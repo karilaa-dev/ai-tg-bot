@@ -149,6 +149,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     }
   }, [session.drafts]);
   const name = displayName(session, t);
+  const maxFileBytes = session.maxFileBytes ?? MAX_FILE_BYTES;
   const theme = useTheme();
   const avatar = useAvatar(session.user.id);
   const [avatarFailed, setAvatarFailed] = useState<string | null>(null);
@@ -204,8 +205,8 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     </Sidebar>
     <main id="chat-main" className="chat-main" tabIndex={-1}>
       <p className="chat-update-status" role="status">{updateReady ? t.appUpdateReady : null}</p>
-      {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
-      {route.view === "home" && <Home name={session.user.name} drafts={session.drafts} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
+      {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} maxFileBytes={maxFileBytes} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
+      {route.view === "home" && <Home name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
       {route.view === "schedules" && <SchedulesView schedules={schedules} threads={threads.threads} onOpenThread={threadId => navigate({ view: "thread", threadId })} />}
       {route.view === "settings" && <ChatSettingsView onOpenMemories={() => navigate({ view: "memories" })} />}
       {route.view === "memories" && <div className="chat-view chat-legacy-view"><Memories page load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
@@ -215,7 +216,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   </>;
 }
 
-function Home({ name, drafts, onStarted, onSearch, notice }: { name: string | null; drafts: DraftStore; onStarted: (thread: ChatThread) => void; onSearch: () => void; notice?: ReactNode }) {
+function Home({ name, drafts, maxFileBytes, onStarted, onSearch, notice }: { name: string | null; drafts: DraftStore; maxFileBytes: number; onStarted: (thread: ChatThread) => void; onSearch: () => void; notice?: ReactNode }) {
   const t = useChatStrings();
   const language = useUiLanguage();
   const [draft, setDraftState] = useState<Draft>(() => drafts.read("new"));
@@ -248,7 +249,7 @@ function Home({ name, drafts, onStarted, onSearch, notice }: { name: string | nu
     <div className="chat-home-body">
       <h1 className="chat-home-title">{t.greeting(new Date().getHours())}{name ? `, ${name.split(" ")[0]}` : ""}</h1>
       {creation.kind === "failed" && <Banner variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(creation.error, t.startFailed, language)} />}
-      <Composer draft={draft} onDraftChange={setDraft} onSubmit={value => void start(value)} maxFileBytes={MAX_FILE_BYTES} disabled={creation.kind === "pending"} autoFocus placeholder={t.askAnything} />
+      <Composer draft={draft} onDraftChange={setDraft} onSubmit={value => void start(value)} maxFileBytes={maxFileBytes} disabled={creation.kind === "pending"} autoFocus placeholder={t.askAnything} />
       {notice}
     </div>
   </div>;

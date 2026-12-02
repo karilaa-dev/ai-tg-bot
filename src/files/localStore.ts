@@ -27,7 +27,7 @@ export function localFileKey(value: string): string {
 export class LocalFileStore {
   private directory?: Promise<string>;
 
-  constructor(readonly rootDirectory: string) {}
+  constructor(readonly rootDirectory: string, private readonly maxStoredBytes = MAX_FILE_BYTES) {}
 
   async read(key: string, signal?: AbortSignal, maxBytes = MAX_FILE_BYTES): Promise<Buffer> {
     const filename = await this.filename(key);
@@ -36,7 +36,7 @@ export class LocalFileStore {
     try {
       const stat = await handle.stat();
       if (!stat.isFile()) throw new Error("Local attachment is not a regular file.");
-      if (stat.size > MAX_FILE_BYTES || stat.size > maxBytes) throw new FileTooLargeError();
+      if (stat.size > this.maxStoredBytes || stat.size > maxBytes) throw new FileTooLargeError();
       const bytes = Buffer.alloc(stat.size);
       let offset = 0;
       while (offset < bytes.length) {
@@ -55,7 +55,7 @@ export class LocalFileStore {
   }
 
   async write(key: string, bytes: Uint8Array, signal?: AbortSignal): Promise<LocalFileIntegrity> {
-    if (bytes.byteLength > MAX_FILE_BYTES) throw new FileTooLargeError();
+    if (bytes.byteLength > this.maxStoredBytes) throw new FileTooLargeError();
     const filename = await this.filename(key);
     const integrity = { size: bytes.byteLength, contentSha256: sha256Hex(bytes) };
     throwIfAborted(signal);
@@ -113,7 +113,7 @@ export class LocalFileStore {
   /** Replace damaged bytes only after the caller verifies the canonical hash. */
   async repair(key: string, bytes: Uint8Array, expected: LocalFileIntegrity, signal?: AbortSignal): Promise<void> {
     assertLocalIntegrity(bytes, expected);
-    if (bytes.byteLength > MAX_FILE_BYTES) throw new FileTooLargeError();
+    if (bytes.byteLength > this.maxStoredBytes) throw new FileTooLargeError();
     const filename = await this.filename(key);
     const temporary = `${filename}.${randomUUID()}.tmp`;
     throwIfAborted(signal);

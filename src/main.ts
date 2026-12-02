@@ -1,3 +1,4 @@
+import { maxStoredFileBytes } from "./files/limits.js";
 import { startWebServer } from "./web/server.js";
 import { ConversationRepository } from "./web/repository.js";
 import { CodexLoginManager } from "./web/codex-login.js";
@@ -55,7 +56,7 @@ try {
   await checkManagedE2BTemplate(config, logger);
   await checkConfiguredBrowserUse(config, logger);
   const repos = createRepos(db.db, db.search);
-  const fileResolver = new FileResolver(repos.files, undefined, new LocalFileStore(config.FILE_STORAGE_PATH));
+  const fileResolver = new FileResolver(repos.files, undefined, new LocalFileStore(config.FILE_STORAGE_PATH, maxStoredFileBytes(config)));
   fileResolver.registry.register(new WebFileSourceAdapter(db.db));
   // Uploads abandoned by a crash are reclaimed now and then periodically, so their quota and bytes come back.
   const recovery = uploadRecovery = new UploadRecovery({

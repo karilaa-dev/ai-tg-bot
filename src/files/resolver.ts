@@ -130,7 +130,7 @@ export class FileResolver {
     const adapter = this.registry.get(source);
     if (!adapter) throw new Error(`No ${source.transport}/${source.connectionKey} file adapter is configured.`);
     throwIfAborted(signal);
-    const limit = Math.min(maxBytes, source.transport === "telegram" ? TG_DOWNLOAD_MAX_BYTES : MAX_FILE_BYTES);
+    const limit = source.transport === "telegram" ? Math.min(maxBytes, TG_DOWNLOAD_MAX_BYTES) : maxBytes;
     const payload = await adapter.fetch(source, signal, limit, policy);
     throwIfAborted(signal);
     const bytes = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);

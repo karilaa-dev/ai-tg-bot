@@ -35,7 +35,7 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
   const action = ready?.url
     ? <a className={buttonVariants({ variant: "ghost", size: image ? "icon-sm" : "sm" })} href={ready.url} download={file.name} aria-label={image ? t.saveImage : t.saveFile(file.name)} title={image ? t.saveImage : undefined}><IconDownload aria-hidden="true" />{!image && t.save}</a>
     : !oversized && !needsSandbox && <Button variant="outline" size="sm" disabled={pending} onClick={() => load()}>{pending ? t.loading : state?.status === "error" ? t.retry : image ? t.loadImage : audio ? t.loadAudio : t.loadFile}</Button>;
-  const placeholder = oversized ? t.exceedsLimit : needsSandbox ? t.waitingSandbox
+  const placeholder = oversized ? t.exceedsLimit(fileSize(language, maxBytes)) : needsSandbox ? t.waitingSandbox
     : state?.status === "error" || mediaError ? t.previewUnavailable : pending ? t.loadingKind(kind) : t.mediaPreview(image ? "image" : "audio");
 
   return <div ref={ref} className={`file-block ${image ? "image-attachment" : audio ? "audio-attachment" : ""}`}>
@@ -61,7 +61,7 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
       {file.transcription && <details className="media-details audio-transcription"><summary>{t.transcription}{file.transcriptionTruncated ? t.savedPreview : ""}</summary><p className="transcription-text">{file.transcription}</p></details>}
     </div>}
     {!image && !audio && <div className="file-card">
-      <IconFileText aria-hidden="true" /><div className="file-info"><strong>{file.name}</strong><small>{size}{pending ? t.loadingSuffix : oversized ? t.exceedsLimitShort : ""}</small></div>{action}
+      <IconFileText aria-hidden="true" /><div className="file-info"><strong>{file.name}</strong><small>{size}{pending ? t.loadingSuffix : oversized ? t.exceedsLimitShort(fileSize(language, maxBytes)) : ""}</small></div>{action}
     </div>}
     {needsSandbox && <div className="sandbox-prompt" role="status"><p>{t.sandboxPrompt}</p><Button variant="outline" size="sm" onClick={() => load(true)}>{t.sandboxLoad}</Button></div>}
     {state?.status === "error" && state.error && <p role="status" className="file-error">{localizeServerError(state.error, language)}</p>}

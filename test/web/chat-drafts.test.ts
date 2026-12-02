@@ -282,8 +282,8 @@ it("accepts any file type within the separate file, count and aggregate limits",
   expect(capped.problem).toEqual({ kind: "too-many" });
 });
 
-it("accepts ten Telegram-sized files without treating the per-file limit as the message limit", () => {
-  const limit = 50 * 1024 * 1024;
+it.each([50, 200])("accepts ten files at the configured %i MiB limit", mib => {
+  const limit = mib * 1024 * 1024;
   const files = Array.from({ length: 10 }, (_, index) => {
     const file = new File([], `archive-${index}.zip`);
     Object.defineProperty(file, "size", { value: limit });

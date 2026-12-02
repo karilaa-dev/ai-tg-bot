@@ -1,3 +1,4 @@
+import { MAX_FILE_BYTES } from "../../files/limits.js";
 import { z } from "zod";
 import { resolveThreadFileDescriptors } from "../../e2b/threadFiles.js";
 import type { FileRow } from "../../db/types.js";
@@ -84,6 +85,8 @@ function recommendedTools(file: FileRow): string[] {
       "docx read <path>",
     ];
   }
-  if (file.type === "image") return ["load_message with this file id for model vision"];
+  if (file.type === "image") return file.size > MAX_FILE_BYTES
+    ? ["resize the original in the workspace and use inspect_workspace_images or reference_paths"]
+    : ["load_message with this file id for model vision"];
   return ["rg, sed, awk, file, or another relevant sandbox command"];
 }

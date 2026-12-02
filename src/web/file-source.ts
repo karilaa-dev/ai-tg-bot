@@ -19,7 +19,7 @@ export class WebFileSourceAdapter implements ChatFileSourceAdapter {
     if (!isUuid(source.remoteKey)) throw new Error("Invalid web file reference.");
     const row = await queryOne<{ bytes: Uint8Array }>(this.db, sql`
       select b.bytes from web_file_blobs b join files f on f.id = b.file_id
-      where b.file_id = ${source.remoteKey} and f.size <= ${Math.min(maxBytes, MAX_FILE_BYTES)}
+      where b.file_id = ${source.remoteKey} and f.size <= ${maxBytes}
     `);
     signal?.throwIfAborted();
     if (!row) throw new Error("Web attachment unavailable or exceeds the download limit.");

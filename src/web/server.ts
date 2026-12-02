@@ -1,3 +1,4 @@
+import { webFileLimits } from "../files/limits.js";
 import path from "node:path";
 import { readdir } from "node:fs/promises";
 import { file as bunFile, serve, type BunRequest, type HTMLBundle, type Server } from "bun";
@@ -9,14 +10,14 @@ import { ConversationError } from "../application/errors.js";
 import type { FileResolver } from "../files/resolver.js";
 import { SandboxConsentRequired } from "../files/source.js";
 import { isAudioMime, imageMimeTypes } from "./media.js";
-import { MAX_FILE_BYTES } from "../files/limits.js";
+import { maxChatBodyBytes } from "./chat-upload.js";
 import type { Logger } from "../logger.js";
 import { ConversationRepository, WebNotFound } from "./repository.js";
 import { WebHttpError as HttpError, requireAdminMutation } from "./auth.js";
 import type { AdminSession, CodexStatus } from "./admin-types.js";
 import type { ChatService } from "./chat-types.js";
 import { readBoundedBody, WebChatAuth, type TelegramAuthDependencies } from "./chat-auth.js";
-import { createChatRoutes, MAX_CHAT_BODY_BYTES } from "./chat-routes.js";
+import { createChatRoutes } from "./chat-routes.js";
 import { uuid } from "./ids.js";
 import type { SqlExecutor } from "../db/sql.js";
 import { WebSessionStore } from "./session-store.js";
@@ -27,7 +28,7 @@ import { DownloadPool } from "./download-pool.js";
 
 export interface WebServerOptions {
   db: SqlExecutor;
-  config: Pick<AppConfig, "WEB_ENABLED" | "WEB_ADMIN_USER_IDS" | "WEB_HOST" | "WEB_PORT" | "WEB_AUTOLOAD_MAX_BYTES"
+  config: Pick<AppConfig, "WEB_ENABLED" | "WEB_ADMIN_USER_IDS" | "WEB_HOST" | "WEB_PORT" | "WEB_AUTOLOAD_MAX_BYTES" | "WEB_FILE_MAX_BYTES"
     | "WEB_TELEGRAM_CLIENT_ID" | "WEB_TELEGRAM_CLIENT_SECRET" | "WEB_PUBLIC_URL" | "WEB_TRUSTED_PROXY_IPS" | "WEB_UPLOAD_MIN_FREE_BYTES" | "FILE_STORAGE_PATH">;
   access: AccessControl;
   repository: ConversationRepository;
@@ -112,8 +113,9 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
     if (mode !== "auto" && mode !== "download") throw new HttpError(400, "Invalid file mode.");
     const sandbox = url.searchParams.get("sandbox");
     if (sandbox !== null && !sandboxConsent) throw new HttpError(400, "Sandbox consent requires a same-origin POST.");
-    const maxBytes = mode === "auto" ? options.config.WEB_AUTOLOAD_MAX_BYTES : MAX_FILE_BYTES;
-    if (file.size > MAX_FILE_BYTES) throw new HttpError(413, "This file exceeds the 50 MiB download limit.");
+    const { maxFileBytes, autoLoadMaxBytes } = webFileLimits(options.config);
+    const maxBytes = mode === "auto" ? autoLoadMaxBytes : maxFileBytes;
+    if (file.size > maxFileBytes) throw new HttpError(413, "Attachment exceeds the download limit.");
     if (mode === "auto" && (maxBytes === 0 || file.size <= 0 || file.size > maxBytes)) {
       throw new HttpError(413, "Load this attachment manually.");
     }
@@ -219,7 +221,7 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         if (before !== undefined && after !== undefined) throw new HttpError(400, "Use either before or after.");
         return Response.json({
           ...await options.repository.history(uuid(request.params.threadId), before, after),
-          autoLoadMaxBytes: options.config.WEB_AUTOLOAD_MAX_BYTES, maxFileBytes: MAX_FILE_BYTES,
+          ...webFileLimits(options.config),
         }, { headers });
       }),
       "/api/threads/:threadId/files/:fileId": { ...read<"/api/threads/:threadId/files/:fileId">(attachment), POST: guard<"/api/threads/:threadId/files/:fileId">(attachment) },
@@ -284,7 +286,7 @@ export async function startWebServer(options: WebServerOptions) {
       port: options.config.WEB_PORT,
       reusePort: false,
       idleTimeout: 130,
-      maxRequestBodySize: MAX_CHAT_BODY_BYTES,
+      maxRequestBodySize: maxChatBodyBytes(options.config.WEB_FILE_MAX_BYTES),
       development: options.development ? { hmr: true, console: false } : false,
       routes: { ...assets, ...api.routes, "/admin/": redirect("/admin"), "/chat": redirect("/chat/") },
       fetch: api.fetch,

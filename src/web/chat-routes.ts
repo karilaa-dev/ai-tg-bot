@@ -1,10 +1,10 @@
+import { webFileLimits } from "../files/limits.js";
 import { matchesIfNoneMatch, privateMediaHeaders } from "./http-cache.js";
 import { createHash } from "node:crypto";
 import type { BunRequest, Server } from "bun";
 import { ScheduleError, ScheduleInputSchema, SchedulePatchSchema } from "../scheduling/types.js";
 import { z } from "zod";
 import { ConversationError } from "../application/errors.js";
-import { MAX_FILE_BYTES } from "../files/limits.js";
 import { WebHttpError } from "./auth.js";
 import { chatClientAddress, ChatRateLimit, readBoundedBody, requireChatMutation, TelegramLoginError, WebChatAuth } from "./chat-auth.js";
 import type { ChatService, ChatSession } from "./chat-types.js";
@@ -14,7 +14,6 @@ import type { WebServerOptions } from "./server.js";
 
 import { readChatUpload } from "./chat-upload.js";
 import { uploadStorageInstance } from "./upload-budget.js";
-export { MAX_CHAT_BODY_BYTES } from "./chat-upload.js";
 const MAX_JSON_BYTES = 256 * 1024;
 const TitleSchema = z.object({ title: z.string().trim().min(1).refine(value => Array.from(value).length <= 128).optional() }).strict();
 const SendSchema = z.object({ text: z.string().max(32_000), requestId: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/) }).strict();
@@ -43,7 +42,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
     if (userId === undefined || !options.chat) return { authenticated: false, loginAvailable: auth.available && Boolean(options.chat) };
     if (!await options.access.isAllowed(userId)) return { authenticated: false, loginAvailable: auth.available };
     reads.take(String(userId));
-    try { return { authenticated: true, user: await service().profile(userId), botUsername: options.chat.botUsername, admin: auth.isAdmin(userId) }; }
+    try { return { authenticated: true, user: await service().profile(userId), botUsername: options.chat.botUsername, maxFileBytes: options.config.WEB_FILE_MAX_BYTES, admin: auth.isAdmin(userId) }; }
     catch (error) { if (error instanceof WebNotFound || (error instanceof ConversationError && error.status === 404)) return { authenticated: false, loginAvailable: auth.available }; throw error; }
   };
   function guard<Path extends string>(handler: (request: BunRequest<Path>, server?: Pick<Server<unknown>, "requestIP">) => Promise<Response> | Response) {
@@ -159,7 +158,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           const before = query.has("before") ? integer(query.get("before")) : undefined;
           const after = query.has("after") ? integer(query.get("after")) : undefined;
           if (before !== undefined && after !== undefined) throw new WebHttpError(400, "Use either before or after.");
-          return conditionalJson(request, JSON.stringify({ ...await chat.history(userId, threadId, before, after), autoLoadMaxBytes: options.config.WEB_AUTOLOAD_MAX_BYTES, maxFileBytes: MAX_FILE_BYTES }));
+          return conditionalJson(request, JSON.stringify({ ...await chat.history(userId, threadId, before, after), ...webFileLimits(options.config) }));
         }),
         POST: user<"/api/chat/threads/:threadId/messages">(async (request, userId, chat) => {
           const threadId = await owned(request, userId, chat);
@@ -262,6 +261,6 @@ async function textInput(request: Request): Promise<Parameters<ChatService["send
 }
 async function uploadInput(request: Request, userId: number, options: WebServerOptions): Promise<{ value: Parameters<ChatService["send"]>[2]; dispose(): Promise<void> }> {
   const instance = await uploadStorageInstance(options.config.FILE_STORAGE_PATH);
-  const { dispose, ...value } = await readChatUpload(request, options.db, userId, options.config.WEB_UPLOAD_MIN_FREE_BYTES, instance);
+  const { dispose, ...value } = await readChatUpload(request, options.db, userId, options.config.WEB_UPLOAD_MIN_FREE_BYTES, instance, options.config.WEB_FILE_MAX_BYTES);
   return { value, dispose };
 }

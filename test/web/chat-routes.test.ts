@@ -14,7 +14,7 @@ import type { FileResolver } from "../../src/files/resolver.js";
 import { WebNotFound, type ConversationRepository } from "../../src/web/repository.js";
 import type { ChatService, ChatThread } from "../../src/web/chat-types.js";
 import { createWebRoutes, startWebServer, type WebServerOptions } from "../../src/web/server.js";
-import { MAX_CHAT_BODY_BYTES } from "../../src/web/chat-routes.js";
+import { maxChatBodyBytes } from "../../src/web/chat-upload.js";
 import { ChatRateLimit } from "../../src/web/chat-auth.js";
 import { WebHttpError } from "../../src/web/auth.js";
 import { WebSessionStore } from "../../src/web/session-store.js";
@@ -85,7 +85,7 @@ beforeEach(async () => {
   options = { db: db.db, config, access, chat: { service: chat, botUsername: "test_bot" }, repository: { file: fileLookup } as unknown as ConversationRepository, fileResolver: { resolveFile: resolver } as unknown as FileResolver, logger: createLogger(config) };
   controller = new AbortController();
   api = createWebRoutes(options, controller.signal);
-  server = serve({ hostname: "127.0.0.1", port: 0, maxRequestBodySize: MAX_CHAT_BODY_BYTES, routes: api.routes, fetch: api.fetch });
+  server = serve({ hostname: "127.0.0.1", port: 0, maxRequestBodySize: maxChatBodyBytes(options.config.WEB_FILE_MAX_BYTES), routes: api.routes, fetch: api.fetch });
 });
 afterEach(async () => {
   controller.abort();
@@ -104,7 +104,7 @@ it("refuses every private route before identity and keeps admin routes from ordi
   expect(chat.profile).not.toHaveBeenCalled();
   const cookie = await login();
   const session = await request("/api/chat/session", { headers: { Cookie: cookie } });
-  expect(await session.json()).toEqual({ authenticated: true, user: profile(42), botUsername: "test_bot", admin: false });
+  expect(await session.json()).toEqual({ authenticated: true, user: profile(42), botUsername: "test_bot", maxFileBytes: options.config.WEB_FILE_MAX_BYTES, admin: false });
   expect(session.headers.get("Cache-Control")).toBe("no-store");
   expect(session.headers.get("Set-Cookie")).toContain(`${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000; Secure`);
   for (const path of ["/api/users", "/api/usage", "/api/admin/codex", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`]) expect((await request(path, { headers: { Cookie: cookie } })).status).toBe(403);

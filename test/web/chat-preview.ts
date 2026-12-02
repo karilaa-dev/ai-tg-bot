@@ -176,7 +176,7 @@ const server = serve({
     ...pages,
     "/__preview/settings": { POST: async request => { settings = withOffset({ ...settings, ...await request.json() }); return json(settings); } },
     "/api/chat/session": {
-      GET: () => json(signedIn ? { authenticated: true, user: { id: 1001, name: "Alice Morgan", username: "alice_m" }, botUsername: "karilaa_bot", admin } satisfies ChatSession : { authenticated: false, loginAvailable: true } satisfies ChatSession),
+      GET: () => json(signedIn ? { authenticated: true, user: { id: 1001, name: "Alice Morgan", username: "alice_m" }, botUsername: "karilaa_bot", maxFileBytes: MAX_FILE_BYTES, admin } satisfies ChatSession : { authenticated: false, loginAvailable: true } satisfies ChatSession),
       DELETE: request => { if (!requireWrite(request)) return json({ error: "Missing chat header." }, 403); signedIn = false; return json({ authenticated: false, loginAvailable: true }); },
     },
     "/api/auth/telegram/start": () => { signedIn = true; return Response.redirect("/", 302); },

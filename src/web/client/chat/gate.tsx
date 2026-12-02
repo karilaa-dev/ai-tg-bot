@@ -38,7 +38,7 @@ function rememberSignOut(userId: number | null) {
   } catch { /* Keep the intent in memory while this page is open. */ }
 }
 
-export interface SignedIn { user: ChatProfile; botUsername: string; admin: boolean; drafts: DraftStore }
+export interface SignedIn { user: ChatProfile; botUsername: string; maxFileBytes: number; admin: boolean; drafts: DraftStore }
 
 type Notice = "none" | "signed-out" | "session-ended";
 type GateState =
@@ -113,7 +113,7 @@ export function ChatGate({ children }: { children: (session: SignedIn, signOut: 
           bindChatRequests(session.user.id);
         }
         rememberSignedIn(true);
-        setState({ kind: "signed-in", session: { user: session.user, botUsername: session.botUsername, admin: session.admin, drafts: drafts.current } });
+        setState({ kind: "signed-in", session: { ...session, drafts: drafts.current } });
       } else {
         endSession();
         rememberSignedIn(false);

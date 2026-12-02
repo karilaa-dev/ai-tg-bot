@@ -1,7 +1,4 @@
 import { createContext, useContext } from "react";
-import { MAX_FILE_BYTES } from "../../files/limits.js";
-
-const fileLimitMiB = MAX_FILE_BYTES / (1024 * 1024);
 
 /** Interface languages; the chat follows the bot's persisted ChatSettings.language. */
 export type UiLanguage = "en" | "ru";
@@ -63,8 +60,8 @@ const en = {
   loadImage: "Load image",
   loadAudio: "Load audio",
   loadFile: "Load file",
-  exceedsLimit: `Exceeds the ${fileLimitMiB} MiB limit`,
-  exceedsLimitShort: ` · Exceeds ${fileLimitMiB} MiB limit`,
+  exceedsLimit: (limit: string) => `Exceeds the ${limit} limit`,
+  exceedsLimitShort: (limit: string) => ` · Exceeds ${limit} limit`,
   loadingSuffix: " · Loading",
   waitingSandbox: "Waiting for sandbox approval",
   previewUnavailable: "Preview unavailable",
@@ -143,8 +140,8 @@ const ru: SharedStrings = {
   loadImage: "Загрузить изображение",
   loadAudio: "Загрузить аудио",
   loadFile: "Загрузить файл",
-  exceedsLimit: `Превышает лимит ${fileLimitMiB} МиБ`,
-  exceedsLimitShort: ` · Превышает лимит ${fileLimitMiB} МиБ`,
+  exceedsLimit: (limit: string) => `Превышает лимит ${limit}`,
+  exceedsLimitShort: (limit: string) => ` · Превышает лимит ${limit}`,
   loadingSuffix: " · Загрузка",
   waitingSandbox: "Ожидает подтверждения песочницы",
   previewUnavailable: "Предпросмотр недоступен",
@@ -221,10 +218,8 @@ const russianErrors = new Map<string, string>([
   ["This message has no saved model checkpoint. Fork the whole chat or choose an earlier completed reply.", "Для этого сообщения нет сохранённой точки модели. Создайте форк всего чата или выберите более ранний завершённый ответ."],
   ["Write a message or attach a file.", "Напишите сообщение или прикрепите файл."],
   ["Enter a message of at most 32,000 characters and a valid request ID.", "Сообщение должно быть не длиннее 32 000 символов."],
-  ["Attach up to 10 files, each at most 50 MiB (500 MiB total).", "Прикрепите не больше 10 файлов размером до 50 МиБ каждый (до 500 МиБ всего)."],
-  ["Upload up to 10 files, each at most 50 MiB (500 MiB total).", "Загрузите не больше 10 файлов размером до 50 МиБ каждый (до 500 МиБ всего)."],
   ["Upload up to 10 files.", "Можно загрузить не больше 10 файлов."],
-  ["Upload exceeds the file size limit.", "Размер каждого файла не должен превышать 50 МиБ (до 500 МиБ всего)."],
+  ["Upload exceeds the file size limit.", "Размер файла превышает допустимый лимит."],
   ["Upload timed out.", "Время загрузки истекло. Попробуйте снова."],
   ["Invalid file name or empty file.", "Недопустимое имя файла или пустой файл."],
   ["These files are too large to send.", "Файлы слишком большие для отправки."],
@@ -243,7 +238,6 @@ const russianErrors = new Map<string, string>([
   ["The bot could not complete this request. Try again.", "Бот не смог выполнить запрос. Попробуйте ещё раз."],
   ["The request could not be completed. Try again.", "Не удалось выполнить запрос. Попробуйте ещё раз."],
   ["Could not load this file.", "Не удалось загрузить файл."],
-  ["This file exceeds the 50 MiB download limit.", "Файл превышает лимит загрузки 50 МиБ."],
   ["Load this attachment manually.", "Загрузите это вложение вручную."],
   ["Attachment exceeds the download limit.", "Вложение превышает лимит загрузки."],
   ["This attachment could not be retrieved. Try again later.", "Не удалось получить вложение. Попробуйте позже."],
