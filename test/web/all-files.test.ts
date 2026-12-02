@@ -231,16 +231,19 @@ describe("all file formats through HTTP, storage, and Telegram", () => {
     expect(uploaded).toEqual([]);
   });
 
-  it("serves an upload at the configured limit and mirrors its smaller sibling", async () => {
+  it("keeps a large image available for sandbox inspection and mirrors its smaller sibling", async () => {
     const thread = await chat.createThread(env.user.id, "Website-only file");
-    const bytes = Buffer.alloc(env.config.WEB_FILE_MAX_BYTES, 0xa5);
+    const bytes = Buffer.alloc(env.config.WEB_FILE_MAX_BYTES);
+    TEST_PNG.copy(bytes);
     const result = await upload(thread.id, [
-      { name: "large.bin", mime: "application/octet-stream", bytes },
+      { name: "large.png", mime: "image/png", bytes },
       opaque[0]!,
     ]);
     expect(result.status).toBe(202);
     expect(uploaded.map(file => file.name)).toEqual([opaque[0]!.name]);
-    const file = (await env.repos.files.listForThreads([thread.id])).find(file => file.name === "large.bin")!;
+    const file = (await env.repos.files.listForThreads([thread.id])).find(file => file.name === "large.png")!;
+    expect(file).toMatchObject({ type: "image", extraction_status: "source_only", is_inline: 0 });
+    expect((await env.repos.messages.get(file.message_id!))?.text_plain).toContain("materialize_chat_files");
     const download = await request(`/api/chat/threads/${thread.id}/files/${file.id}`, { headers: headers() });
     expect(download.status).toBe(200);
     expect(Buffer.from(await download.arrayBuffer()).equals(bytes)).toBe(true);

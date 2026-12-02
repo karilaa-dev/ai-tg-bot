@@ -101,6 +101,7 @@ export function createLoadMessageTool(input: ToolBuildInput) {
             caption: file.summary,
             note: materializedIds.includes(file.id)
               ? "image bytes were selected for transient Pi context"
+              : file.extraction_status === "source_only" ? "use materialize_chat_files to inspect the original image in the sandbox"
               : "pass this file_id in load_message.file_ids to restore image bytes for this turn",
           })),
         materialized_file_ids: materializedIds,

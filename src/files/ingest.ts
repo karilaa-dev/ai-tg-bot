@@ -6,7 +6,7 @@ import type { Logger } from "../logger.js";
 import { isAbortError, throwIfAborted } from "./cancel.js";
 import { CsvError } from "csv-parse/sync";
 import { chunkCsv, chunkMarkdown, CsvIndexLimitError, parseIndexedCsv, type CsvRecord } from "./chunker.js";
-import { MAX_INDEXED_TEXT_BYTES } from "./limits.js";
+import { MAX_FILE_BYTES, MAX_INDEXED_TEXT_BYTES } from "./limits.js";
 import { chatFileMarker } from "./contextMarker.js";
 import { sha256Hex } from "./hash.js";
 import { audioFormat } from "../audio/transcription.js";
@@ -85,7 +85,7 @@ export async function ingestFileBytes(input: FileIngestInput): Promise<FileInges
     userId: input.userId,
     threadId: input.threadId,
   });
-  if (type === "image") {
+  if (type === "image" && input.bytes.byteLength <= MAX_FILE_BYTES) {
     throwIfAborted(input.signal);
     const bytes = Buffer.isBuffer(input.bytes) ? input.bytes : Buffer.from(input.bytes);
     const file = await input.repo.insertFile({
@@ -218,7 +218,7 @@ export async function refreshExtractedFileBytes(input: FileRefreshInput): Promis
   const bytes = Buffer.isBuffer(input.bytes) ? input.bytes : Buffer.from(input.bytes);
   const contentSha256 = sha256Hex(bytes);
   const { text, reason: sourceOnlyReason } = extractedText(type, bytes);
-  if (type === "image") {
+  if (type === "image" && input.bytes.byteLength <= MAX_FILE_BYTES) {
     return input.repo.updateExtraction(input.file.id, {
       contentSha256,
       mimeType: input.mime ?? input.file.mime_type,
@@ -398,6 +398,7 @@ export function sourceFileSummary(type: AcceptedFileType, reason: SourceOnlyReas
   if (type === "csv" && reason === "malformed") return "CSV could not be parsed (for example, an unclosed quote); the original is kept unchanged for inspection or repair in the sandbox.";
   if (type === "txt" || type === "csv") return "File exceeds automatic indexing limits; inspect the original in the sandbox.";
   if (type === "other") return "Original file available through materialize_chat_files in the sandbox.";
+  if (type === "image") return "Use materialize_chat_files, then resize the original in the workspace for vision or reference_paths.";
   if (type === "audio") return "Original audio available for transcribe_audio.";
   return type === "pdf"
     ? "Original PDF available for PDF Inspector or model vision in the sandbox."

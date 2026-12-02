@@ -288,6 +288,9 @@ async function loadReferences(
         `Reference image #${id} is not available in this thread.`,
       );
     }
+    if (file.size > MAX_FILE_BYTES) {
+      throw new Error(`Image #${id} exceeds the reference size limit. Use materialize_chat_files, resize it in the workspace, and pass the smaller image in reference_paths.`);
+    }
     const resolved = await bridge.resolveImage(file, signal);
     images.push({
       type: "image",
