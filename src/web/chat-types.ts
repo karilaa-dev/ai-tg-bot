@@ -12,7 +12,7 @@ export interface ChatProfile {
 
 export type ChatSession =
   | { authenticated: false; loginAvailable: boolean }
-  | { authenticated: true; user: ChatProfile; botUsername: string; admin: boolean };
+  | { authenticated: true; user: ChatProfile; botUsername: string; maxFileBytes: number; admin: boolean };
 
 export interface ChatSettings {
   language: "en" | "ru";

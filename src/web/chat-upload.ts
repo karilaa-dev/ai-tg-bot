@@ -1,13 +1,15 @@
 import { open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { MAX_CHAT_UPLOAD_BYTES, MAX_CHAT_UPLOAD_FILES, MAX_FILE_BYTES } from "../files/limits.js";
+import { MAX_CHAT_UPLOAD_FILES, MAX_FILE_BYTES } from "../files/limits.js";
 import { WebHttpError } from "./auth.js";
 import type { ChatUploadFile } from "./chat-types.js";
 import type { SqlExecutor } from "../db/sql.js";
 import { createTemporaryUploadLease } from "./upload-budget.js";
 import { createUploadDirectory } from "./upload-recovery.js";
 
-export const MAX_CHAT_BODY_BYTES = MAX_CHAT_UPLOAD_BYTES + 256 * 1024;
+export function maxChatBodyBytes(maxFileBytes: number): number {
+  return MAX_CHAT_UPLOAD_FILES * maxFileBytes + 256 * 1024;
+}
 const MAX_HEADERS_BYTES = 16 * 1024;
 const CHUNK_BYTES = 64 * 1024;
 const IDLE_TIMEOUT_MS = 60_000;
@@ -61,12 +63,13 @@ function partHeaders(bytes: Buffer): { name: string; filename: string | undefine
  * `storageInstance` names the local storage volume that owns the spool directory (see uploadStorageInstance).
  * The returned `dispose` owns cleanup: the upload lease and its directory record last until it finishes.
  */
-export async function readChatUpload(request: Request, db: SqlExecutor, userId: number, minimumFreeBytes = 512 * 1024 ** 2, storageInstance = "local"): Promise<{
+export async function readChatUpload(request: Request, db: SqlExecutor, userId: number, minimumFreeBytes = 512 * 1024 ** 2, storageInstance = "local", maxFileBytes = MAX_FILE_BYTES): Promise<{
   text: string;
   requestId: string;
   files: ChatUploadFile[];
   dispose(): Promise<void>;
 }> {
+  const maxBodyBytes = maxChatBodyBytes(maxFileBytes);
   if (!request.body) throw invalid();
   const reader = request.body.getReader();
   let spool: Awaited<ReturnType<typeof createUploadDirectory>> | undefined;
@@ -115,7 +118,7 @@ export async function readChatUpload(request: Request, db: SqlExecutor, userId: 
       checkInterrupted();
       if (next.done) { ended = true; return false; }
       received += next.value.byteLength;
-      if (received > MAX_CHAT_BODY_BYTES) throw new WebHttpError(413, "Upload body is too large.");
+      if (received > maxBodyBytes) throw new WebHttpError(413, "Upload body is too large.");
       if (!next.value.byteLength) continue;
       resetTimeout();
       chunk = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
@@ -143,7 +146,7 @@ export async function readChatUpload(request: Request, db: SqlExecutor, userId: 
   }
   try {
     checkInterrupted();
-    if (Number(request.headers.get("content-length")) > MAX_CHAT_BODY_BYTES) throw new WebHttpError(413, "Upload body is too large.");
+    if (Number(request.headers.get("content-length")) > maxBodyBytes) throw new WebHttpError(413, "Upload body is too large.");
     const contentType = request.headers.get("content-type") ?? "";
     if (contentType.length > MAX_HEADERS_BYTES) throw invalid();
     const content = parameters(contentType);
@@ -198,7 +201,6 @@ export async function readChatUpload(request: Request, db: SqlExecutor, userId: 
     const files: ChatUploadFile[] = [];
     let text = "";
     let requestId: string | undefined;
-    let uploaded = 0;
     let boundaryState: "next_part" | "epilogue" = "next_part";
     while (boundaryState === "next_part") {
       const part = await headers();
@@ -214,8 +216,7 @@ export async function readChatUpload(request: Request, db: SqlExecutor, userId: 
         try {
           boundaryState = await payload(async bytes => {
             size += bytes.length;
-            uploaded += bytes.length;
-            if (size > MAX_FILE_BYTES || uploaded > MAX_CHAT_UPLOAD_BYTES) throw new WebHttpError(413, "Upload exceeds the file size limit.");
+            if (size > maxFileBytes) throw new WebHttpError(413, "Upload exceeds the file size limit.");
             if (allowance < bytes.length || Date.now() >= renewAt) {
               // Settle completed writes before reserving the next shared allowance.
               if (writtenBytes) await disk!.written(writtenBytes);

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readdir, readFile, rm, stat, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAX_CHAT_UPLOAD_BYTES, MAX_CHAT_UPLOAD_FILES, MAX_FILE_BYTES } from "../../src/files/limits.js";
-import { MAX_CHAT_BODY_BYTES, readChatUpload as parseChatUpload } from "../../src/web/chat-upload.js";
+import { MAX_CHAT_UPLOAD_FILES, MAX_FILE_BYTES } from "../../src/files/limits.js";
+import { maxChatBodyBytes, readChatUpload as parseChatUpload } from "../../src/web/chat-upload.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { sql } from "drizzle-orm";
 
@@ -12,6 +12,7 @@ vi.mock("node:fs/promises", async importOriginal => {
   return { ...filesystem, statfs: vi.fn(filesystem.statfs) };
 });
 
+const MAX_CHAT_BODY_BYTES = maxChatBodyBytes(MAX_FILE_BYTES);
 let database: AppDatabase;
 function readChatUpload(request: Request, minimumFreeBytes?: number) {
   return parseChatUpload(request, database.db, 42, minimumFreeBytes);
@@ -227,8 +228,7 @@ it("rejects truncated bodies and stream failures after spooling file content", a
 it("accepts ten generated 50 MiB files and reads each file lazily", async () => {
   expect(MAX_FILE_BYTES).toBe(50 * 1024 * 1024);
   expect(MAX_CHAT_UPLOAD_FILES).toBe(10);
-  expect(MAX_CHAT_UPLOAD_BYTES).toBe(500 * 1024 * 1024);
-  expect(MAX_CHAT_BODY_BYTES).toBe(MAX_CHAT_UPLOAD_BYTES + 256 * 1024);
+  expect(MAX_CHAT_BODY_BYTES).toBe(500 * 1024 * 1024 + 256 * 1024);
   const upload = await readChatUpload(streamRequest(generatedUpload(MAX_CHAT_UPLOAD_FILES, MAX_FILE_BYTES)));
   try {
     expect(upload.files).toHaveLength(10);

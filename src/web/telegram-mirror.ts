@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Repos } from "../db/repos/index.js";
 import type { MessageRow, TurnRunRow } from "../db/types.js";
 import type { FileResolver } from "../files/resolver.js";
+import { MAX_FILE_BYTES } from "../files/limits.js";
 import { telegramFileSource } from "../files/telegramSource.js";
 import { prefixPlainForThreadFallback, withThreadNotFoundFallback } from "../telegram/richApi.js";
 import { silentSends } from "../telegram/silent.js";
@@ -51,6 +52,7 @@ export async function mirrorWebMessage(input: {
   for (const ref of parsed.success ? parsed.data.files ?? [] : []) {
     const file = await repos.files.get(ref.id);
     if (!file || file.user_id !== run.user_id || file.thread_id !== run.thread_id || file.message_id !== message.id) throw new Error("Web attachment ownership mismatch.");
+    if (file.size > MAX_FILE_BYTES) continue;
     const resolved = await input.resolver.resolveFile(file, signal);
     const sent = await withThreadNotFoundFallback({ messageThreadId: run.message_thread_id ?? undefined },
       () => api.sendDocument(run.chat_id, new InputFile(resolved.bytes, file.name), {

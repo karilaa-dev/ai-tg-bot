@@ -26,6 +26,8 @@ const ConfigSchema = z.object({
   }, "WEB_PUBLIC_URL must be an HTTPS origin (HTTP is permitted only on loopback).").transform(value => new URL(value).origin).optional()),
   WEB_HOST: z.string().trim().min(1).default("0.0.0.0"),
   WEB_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  // File sizes must fit the PostgreSQL files.size integer column.
+  WEB_FILE_MAX_BYTES: z.coerce.number().int().positive().max(2 ** 31 - 1).default(MAX_FILE_BYTES),
   WEB_AUTOLOAD_MAX_BYTES: z.coerce.number().int().min(0).max(MAX_FILE_BYTES).default(5 * 1024 * 1024),
   WEB_UPLOAD_USER_MAX_BYTES: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).default(5 * 1024 ** 3),
   WEB_UPLOAD_MIN_FREE_BYTES: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).default(512 * 1024 ** 2),

@@ -10,7 +10,7 @@ import type { FileRow, ThreadRow, UserRow } from "../db/types.js";
 import type { AcceptedTurnRun } from "../db/repos/turnRuns.js";
 import { ingestFileBytes } from "../files/ingest.js";
 import { downloadTelegramFile, type TelegramFileDownloader } from "../files/telegram.js";
-import { MAX_CHAT_UPLOAD_BYTES, MAX_CHAT_UPLOAD_FILES, MAX_FILE_BYTES } from "../files/limits.js";
+import { MAX_CHAT_UPLOAD_FILES, webFileLimits } from "../files/limits.js";
 import { WebHttpError } from "./auth.js";
 import { ConversationRepository, WebNotFound } from "./repository.js";
 import type { ChatService, ChatSettings, ChatSettingsPatch, ChatThread, ChatSendResult, ChatUploadFile } from "./chat-types.js";
@@ -107,7 +107,7 @@ export class BotChatService implements ChatService {
     const history = await this.input.repository.history(threadId, before, after);
     return { ...history, thread: { ...history.thread, origin: thread.origin, topicId: thread.topic_id },
       draft: this.input.services.turnCoordinator.draft(threadId),
-      autoLoadMaxBytes: this.input.services.config.WEB_AUTOLOAD_MAX_BYTES, maxFileBytes: MAX_FILE_BYTES };
+      ...webFileLimits(this.input.services.config) };
   }
 
   async createThread(userId: number, title = "New conversation"): Promise<ChatThread> {
@@ -133,8 +133,9 @@ export class BotChatService implements ChatService {
     if (thread.archived) throw new WebHttpError(409, "Fork this archived conversation to continue it.");
     const files = input.files ?? [];
     if (!input.text.trim() && !files.length) throw new WebHttpError(400, "Write a message or attach a file.");
-    if (files.length > MAX_CHAT_UPLOAD_FILES || files.some(file => !Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_FILE_BYTES) || files.reduce((sum, file) => sum + file.size, 0) > MAX_CHAT_UPLOAD_BYTES) {
-      throw new WebHttpError(413, "Attach up to 10 files, each at most 50 MiB (500 MiB total).");
+    if (files.length > MAX_CHAT_UPLOAD_FILES) throw new WebHttpError(413, `Upload up to ${MAX_CHAT_UPLOAD_FILES} files.`);
+    if (files.some(file => !Number.isSafeInteger(file.size) || file.size <= 0 || file.size > this.input.services.config.WEB_FILE_MAX_BYTES)) {
+      throw new WebHttpError(413, "Upload exceeds the file size limit.");
     }
     await this.user(userId);
     // A retry frees quota abandoned by an earlier crash before this upload is measured against it.

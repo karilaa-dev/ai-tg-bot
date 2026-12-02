@@ -10,6 +10,14 @@ const required = {
 };
 
 describe("website access configuration", () => {
+  it("defaults website files to 50 MiB and accepts a positive byte limit", () => {
+    expect(loadConfig(required).WEB_FILE_MAX_BYTES).toBe(50 * 1024 ** 2);
+    expect(loadConfig({ ...required, WEB_FILE_MAX_BYTES: "209715200" }).WEB_FILE_MAX_BYTES).toBe(200 * 1024 ** 2);
+    for (const value of ["0", "-1", "1.5", "200MB"]) {
+      expect(() => loadConfig({ ...required, WEB_FILE_MAX_BYTES: value })).toThrow("WEB_FILE_MAX_BYTES");
+    }
+  });
+
   it("requires Telegram login only when the website is enabled", () => {
     expect(loadConfig(required).WEB_ENABLED).toBe(false);
     expect(() => loadConfig({ ...required, WEB_ENABLED: "true" })).toThrow("WEB_ENABLED=true requires Telegram login");

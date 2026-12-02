@@ -5,7 +5,7 @@ import { fileSize, useUiLanguage, type UiLanguage } from "../i18n.js";
 import { cn } from "../lib/utils.js";
 import { isEmptyDraft, type Draft } from "./drafts.js";
 import { chatStrings, useChatStrings } from "./strings.js";
-import { MAX_CHAT_UPLOAD_BYTES, MAX_CHAT_UPLOAD_FILES } from "../../../files/limits.js";
+import { MAX_CHAT_UPLOAD_FILES } from "../../../files/limits.js";
 
 export const MAX_FILES = MAX_CHAT_UPLOAD_FILES;
 const coarsePointer = () => matchMedia("(pointer: coarse)").matches;
@@ -28,7 +28,7 @@ export function fileProblemText(problem: FileProblem, language: UiLanguage): str
 
 /** Any file type is accepted within the server's separate per-file and message limits.
  * Returns the files that fit, plus the reason any were left out. */
-export function acceptFiles(current: File[], incoming: File[], maxBytes: number, maxTotalBytes = MAX_CHAT_UPLOAD_BYTES): { files: File[]; problem: FileProblem | null } {
+export function acceptFiles(current: File[], incoming: File[], maxBytes: number, maxTotalBytes = MAX_FILES * maxBytes): { files: File[]; problem: FileProblem | null } {
   const tooLarge = incoming.filter(file => file.size > maxBytes);
   const fitting = incoming.filter(file => file.size <= maxBytes);
   const files = [...current];

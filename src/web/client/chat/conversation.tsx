@@ -7,7 +7,6 @@ import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
 import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
 import { IconAlertCircle, IconArchive, IconArrowDown, IconBrandTelegram, IconCalendarClock, IconCheck, IconClock, IconCopy, IconDots, IconFile, IconFold, IconGitFork, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
-import { MAX_FILE_BYTES } from "../../../files/limits.js";
 import { resolveOpenUiLanguage } from "../../../openui/language.js";
 import { attachmentKind } from "../../media.js";
 import type { WebAttachment } from "../../types.js";
@@ -57,9 +56,10 @@ function newestVisibleMessage(viewport: HTMLElement, cap: number): number | null
   return null;
 }
 
-export function Conversation({ threadId, drafts, onThreadChange, onOpenThread, onRead, notice, schedules }: {
+export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, onOpenThread, onRead, notice, schedules }: {
   threadId: string;
   drafts: DraftStore;
+  maxFileBytes: number;
   onThreadChange: () => void;
   onOpenThread: (thread: ChatThread) => void;
   onRead: (threadId: string, result: ChatReadResult) => void;
@@ -319,7 +319,7 @@ export function Conversation({ threadId, drafts, onThreadChange, onOpenThread, o
     ? { state: activity.state, queuedTurns: activity.queuedTurns, startedAt: activity.startedAt ?? firstSeen.current ?? sentAt ?? Date.now() }
     : sentAt !== null ? { state: "generating", queuedTurns: 0, startedAt: sentAt } : null;
   const web = thread?.origin === "web";
-  const maxBytes = history?.maxFileBytes ?? MAX_FILE_BYTES;
+  const maxBytes = history?.maxFileBytes ?? maxFileBytes;
   const actionError = action?.phase === "failed" ? describeError(action.error, t.actionFailed, language) : "";
 
   const drop = (event: DragEvent) => {

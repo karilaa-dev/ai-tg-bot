@@ -468,10 +468,11 @@ describe("thread E2B runtime manager", () => {
     expect(client.onlySandbox().files.get(`${E2B_TELEGRAM_FILES}/${file.fileId}--empty.txt`)).toEqual(Buffer.alloc(0));
   });
 
-  it("materializes a 50 MiB web source after Telegram acceptance and sandbox replacement", async () => {
-    const bytes = Buffer.alloc(MAX_FILE_BYTES, 0xa5);
+  it("materializes a web source above the Telegram limit after sandbox replacement", async () => {
+    config.WEB_FILE_MAX_BYTES = MAX_FILE_BYTES + 1;
+    const bytes = Buffer.alloc(config.WEB_FILE_MAX_BYTES, 0xa5);
     const file = await storeWebDescriptor("maximum.bin", bytes);
-    file.telegramRefs = descriptor(file.fileId, file.name, "too-large-for-getFile", 9_113, MAX_FILE_BYTES).telegramRefs;
+    file.telegramRefs = descriptor(file.fileId, file.name, "too-large-for-getFile", 9_113, bytes.length).telegramRefs;
     for (let attempt = 0; attempt < 2; attempt++) {
       const restored = await runtime.materializeFiles({ userId, threadId, files: [file] });
       expect(restored.available).toBe(1);

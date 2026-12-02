@@ -7,7 +7,7 @@ import { z } from "zod";
 import { BotChatService } from "../../src/web/chat-service.js";
 import { ConversationRepository } from "../../src/web/repository.js";
 import { createWebRoutes } from "../../src/web/server.js";
-import { MAX_CHAT_BODY_BYTES } from "../../src/web/chat-routes.js";
+import { maxChatBodyBytes } from "../../src/web/chat-upload.js";
 import { MAX_FILE_BYTES } from "../../src/files/limits.js";
 import { resolveThreadFileDescriptors } from "../../src/e2b/threadFiles.js";
 import type { StoredFileType } from "../../src/db/types.js";
@@ -82,7 +82,7 @@ describe("all file formats through HTTP, storage, and Telegram", () => {
     uploaded = [];
     env = await createGrammyEmulator({ privateTopics: true, config: {
       WEB_ENABLED: true, WEB_TELEGRAM_CLIENT_ID: "123", WEB_TELEGRAM_CLIENT_SECRET: "local-test-secret",
-      WEB_PUBLIC_URL: publicOrigin, WEB_PORT: 0, WEB_AUTOLOAD_MAX_BYTES: MAX_FILE_BYTES,
+      WEB_PUBLIC_URL: publicOrigin, WEB_PORT: 0, WEB_AUTOLOAD_MAX_BYTES: MAX_FILE_BYTES, WEB_FILE_MAX_BYTES: MAX_FILE_BYTES + 1,
     } });
     await env.bot.sendCommand(env.user, env.chat, "/start");
     const repository = new ConversationRepository(env.db.db, env.repos, 999);
@@ -108,7 +108,7 @@ describe("all file formats through HTTP, storage, and Telegram", () => {
     controller = new AbortController();
     routes = createWebRoutes({ db: env.db.db, config: env.config, access: env.services.access, repository, chat: { service: chat, botUsername: "ai_test_bot" },
       fileResolver: env.services.fileResolver, logger: env.services.logger }, controller.signal);
-    server = serve({ hostname: "127.0.0.1", port: 0, maxRequestBodySize: MAX_CHAT_BODY_BYTES, routes: routes.routes, fetch: routes.fetch });
+    server = serve({ hostname: "127.0.0.1", port: 0, maxRequestBodySize: maxChatBodyBytes(env.config.WEB_FILE_MAX_BYTES), routes: routes.routes, fetch: routes.fetch });
     cookie = await login();
   });
   afterEach(async () => {
@@ -226,10 +226,25 @@ describe("all file formats through HTTP, storage, and Telegram", () => {
   it("rejects too many files and oversized individual files before persistence", async () => {
     const thread = await chat.createThread(env.user.id, "Limits");
     expect((await upload(thread.id, Array.from({ length: 11 }, () => opaque[0]!))).status).toBe(413);
-    expect((await upload(thread.id, [{ name: "oversized.bin", mime: "application/octet-stream", bytes: Buffer.alloc(MAX_FILE_BYTES + 1) }])).status).toBe(413);
+    expect((await upload(thread.id, [{ name: "oversized.bin", mime: "application/octet-stream", bytes: Buffer.alloc(env.config.WEB_FILE_MAX_BYTES + 1) }])).status).toBe(413);
     expect(await env.repos.files.listForThreads([thread.id])).toEqual([]);
     expect(uploaded).toEqual([]);
   });
+
+  it("serves an upload at the configured limit and mirrors its smaller sibling", async () => {
+    const thread = await chat.createThread(env.user.id, "Website-only file");
+    const bytes = Buffer.alloc(env.config.WEB_FILE_MAX_BYTES, 0xa5);
+    const result = await upload(thread.id, [
+      { name: "large.bin", mime: "application/octet-stream", bytes },
+      opaque[0]!,
+    ]);
+    expect(result.status).toBe(202);
+    expect(uploaded.map(file => file.name)).toEqual([opaque[0]!.name]);
+    const file = (await env.repos.files.listForThreads([thread.id])).find(file => file.name === "large.bin")!;
+    const download = await request(`/api/chat/threads/${thread.id}/files/${file.id}`, { headers: headers() });
+    expect(download.status).toBe(200);
+    expect(Buffer.from(await download.arrayBuffer()).equals(bytes)).toBe(true);
+  }, 30_000);
 
   it("accepts a 50 MiB file plus another attachment and serves the canonical bytes after Telegram accepts it", async () => {
     const thread = await chat.createThread(env.user.id, "Large uploads");

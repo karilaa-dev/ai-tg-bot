@@ -13,7 +13,7 @@ import { quoteShellToken, shellJoin } from "../util/shell.js";
 import { isUuid } from "../utils/uuid.js";
 import { type E2BSandbox } from "./client.js";
 import { E2B_CONTROL_TMP, E2B_FILE_SOURCES, E2B_TELEGRAM_FILES } from "./paths.js";
-import { MAX_FILE_BYTES, TG_DOWNLOAD_MAX_BYTES } from "../files/limits.js";
+import { MAX_FILE_BYTES, maxStoredFileBytes, TG_DOWNLOAD_MAX_BYTES } from "../files/limits.js";
 
 import { runControl, runCommandResult } from "./sandboxCommandExecutor.js";
 export type ThreadFileSync = {
@@ -365,18 +365,19 @@ async function restoreTelegramFile(context: MaterializerInput,
     try {
       const timeoutSignal = AbortSignal.timeout(context.config.TELEGRAM_FILE_RESTORE_TIMEOUT_MS);
       const transferSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      if (item.file.expectedSize !== null && item.file.expectedSize > MAX_FILE_BYTES) {
+      const maxBytes = maxStoredFileBytes(context.config);
+      if (item.file.expectedSize !== null && item.file.expectedSize > maxBytes) {
         throw new Error("file exceeds the configured size limit");
       }
       const stored = await context.repos.files.get(item.file.fileId);
       if (!stored) throw new Error("Attachment not found.");
       const bytes = context.fileResolver
-        ? (await context.fileResolver.resolveFile(stored, transferSignal, MAX_FILE_BYTES,
+        ? (await context.fileResolver.resolveFile(stored, transferSignal, maxBytes,
           { allowSandboxResume: false, pauseAfterRead: false, excludeSandbox: true })).bytes
         : await context.webFileSource!.fetch(
-          webFileSource(item.file.fileId, item.file.mimeType ?? "application/octet-stream"), transferSignal, MAX_FILE_BYTES);
+          webFileSource(item.file.fileId, item.file.mimeType ?? "application/octet-stream"), transferSignal, maxBytes);
       throwIfAborted(transferSignal);
-      if (bytes.length > MAX_FILE_BYTES
+      if (bytes.length > maxBytes
         || (item.file.expectedSize !== null && bytes.length !== item.file.expectedSize)) {
         throw new Error("web attachment did not match the recorded file");
       }

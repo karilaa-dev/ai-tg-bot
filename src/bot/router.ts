@@ -1,3 +1,4 @@
+import { maxStoredFileBytes } from "../files/limits.js";
 import { telegramTurnFrontend } from "../telegram/turnFrontend.js";
 import { DraftStreamer } from "../telegram/draftStreamer.js";
 import { withThreadNotFoundFallback } from "../telegram/richApi.js";
@@ -99,7 +100,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
   });
   const downloadFile = options.downloadFile ?? downloadTelegramFile;
   const fileResolver = options.fileResolver ?? new FileResolver(
-    repos.files, undefined, new LocalFileStore(options.config.FILE_STORAGE_PATH),
+    repos.files, undefined, new LocalFileStore(options.config.FILE_STORAGE_PATH, maxStoredFileBytes(options.config)),
   );
   if (!fileResolver.registry.get({ transport: "telegram", connectionKey: TELEGRAM_CONNECTION_KEY })) {
     fileResolver.registry.register(new TelegramFileSourceAdapter({
