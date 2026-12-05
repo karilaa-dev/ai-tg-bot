@@ -7,8 +7,9 @@ import { z } from "zod";
 import { ConversationError } from "../application/errors.js";
 import { WebHttpError } from "./auth.js";
 import { chatClientAddress, ChatRateLimit, readBoundedBody, requireChatMutation, TelegramLoginError, WebChatAuth } from "./chat-auth.js";
-import type { ChatService, ChatSession } from "./chat-types.js";
+import type { ChatPasskeyPrompt, ChatService, ChatSession } from "./chat-types.js";
 import { WebNotFound } from "./repository.js";
+import { PasskeyCredentialSchema, PasskeyIdSchema, PasskeyOptionsSchema, PasskeyRenameSchema, type WebPasskeys } from "./passkeys.js";
 import { uuid } from "./ids.js";
 import type { WebServerOptions } from "./server.js";
 
@@ -27,23 +28,31 @@ const SettingsSchema = z.object({
 const responseHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
 
 export function createChatRoutes(options: WebServerOptions, shutdownSignal: AbortSignal,
-  attachment: (request: Request & { params: { threadId: string; fileId: string } }) => Promise<Response>, auth: WebChatAuth) {
+  attachment: (request: Request & { params: { threadId: string; fileId: string } }) => Promise<Response>, auth: WebChatAuth, passkeys: WebPasskeys) {
   const reads = new ChatRateLimit(240);
   const writes = new ChatRateLimit(30);
   const tasks = new Set<Promise<Response>>();
   const submitting = new Set<number>();
-  shutdownSignal.addEventListener("abort", () => { auth.clear(); reads.clear(); writes.clear(); }, { once: true });
+  const passkeyStarts = new ChatRateLimit(20);
+  const passkeyLogins = new ChatRateLimit(20);
+  const globalPasskeyLogins = new ChatRateLimit(300);
+  shutdownSignal.addEventListener("abort", () => {
+    auth.clear(); passkeys.clear(); reads.clear(); writes.clear(); passkeyStarts.clear(); passkeyLogins.clear(); globalPasskeyLogins.clear();
+  }, { once: true });
+  const signedOut = (): ChatSession => ({ authenticated: false, loginAvailable: auth.available && Boolean(options.chat), passkeyAvailable: auth.available && passkeys.available });
+  const address = (request: Request, server?: Pick<Server<unknown>, "requestIP">) =>
+    chatClientAddress(request, server?.requestIP(request)?.address, options.config.WEB_TRUSTED_PROXY_IPS);
+  const notStarted = (error: unknown) => error instanceof WebNotFound || (error instanceof ConversationError && error.status === 404);
   const service = (): ChatService => {
     if (!options.chat) throw new WebHttpError(503, "Web chat is unavailable.");
     return options.chat.service;
   };
   const session = async (request: Request): Promise<ChatSession> => {
     const userId = await auth.userId(request);
-    if (userId === undefined || !options.chat) return { authenticated: false, loginAvailable: auth.available && Boolean(options.chat) };
-    if (!await options.access.isAllowed(userId)) return { authenticated: false, loginAvailable: auth.available };
+    if (userId === undefined || !options.chat || !await options.access.isAllowed(userId)) return signedOut();
     reads.take(String(userId));
-    try { return { authenticated: true, user: await service().profile(userId), botUsername: options.chat.botUsername, maxFileBytes: options.config.WEB_FILE_MAX_BYTES, admin: auth.isAdmin(userId) }; }
-    catch (error) { if (error instanceof WebNotFound || (error instanceof ConversationError && error.status === 404)) return { authenticated: false, loginAvailable: auth.available }; throw error; }
+    try { return { authenticated: true, user: await service().profile(userId), botUsername: options.chat.botUsername, maxFileBytes: options.config.WEB_FILE_MAX_BYTES, admin: auth.isAdmin(userId), passkeyAvailable: passkeys.available }; }
+    catch (error) { if (notStarted(error)) return signedOut(); throw error; }
   };
   function guard<Path extends string>(handler: (request: BunRequest<Path>, server?: Pick<Server<unknown>, "requestIP">) => Promise<Response> | Response) {
     return (request: BunRequest<Path>, server?: Pick<Server<unknown>, "requestIP">): Promise<Response> => {
@@ -105,22 +114,42 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
         GET: sessionRead, HEAD: sessionRead,
         DELETE: guard(async request => {
           await requireBoundSession(request);
-          return Response.json({ authenticated: false, loginAvailable: auth.available && Boolean(options.chat) } satisfies ChatSession,
+          return Response.json(signedOut(),
             { headers: { "Set-Cookie": await auth.logout(request), "Clear-Site-Data": '"cache"' } });
         }),
       },
-      "/api/auth/telegram/start": { GET: guard((request, server) => auth.start(request, chatClientAddress(request, server?.requestIP(request)?.address, options.config.WEB_TRUSTED_PROXY_IPS))) },
+      "/api/auth/telegram/start": { GET: guard((request, server) => auth.start(request, address(request, server))) },
+      // Passkey sign-in: the same access rules as Telegram, and the same durable session afterwards.
+      "/api/auth/passkey/options": { POST: guard(async (request, server) => {
+        if (!auth.available) throw new WebHttpError(503, "Sign-in is not available.");
+        passkeyStarts.take(address(request, server));
+        globalPasskeyLogins.take("all");
+        return Response.json(await passkeys.loginOptions());
+      }) },
+      "/api/auth/passkey/verify": { POST: guard(async (request, server) => {
+        if (!auth.available) throw new WebHttpError(503, "Sign-in is not available.");
+        passkeyLogins.take(address(request, server));
+        const userId = await passkeys.authenticate(PasskeyCredentialSchema.parse(await json(request)).credential);
+        const denied = () => new WebHttpError(403, "This Telegram account is not allowed to use this bot.");
+        if (!auth.isAdmin(userId)) {
+          if (!await options.access.isAllowed(userId)) throw denied();
+          try { await service().profile(userId); }
+          catch (error) { if (notStarted(error)) throw new WebHttpError(403, "Send /start to the bot in Telegram before signing in here."); throw error; }
+          if (!await options.access.isAllowed(userId)) throw denied();
+        }
+        return Response.json({ signedIn: true }, { headers: { "Set-Cookie": await auth.establishSession(request, userId) } });
+      }) },
       "/api/auth/telegram/callback": { GET: guard(async (request, server) => {
         try {
           return await auth.callback(request, async (userId, returnTo) => {
             try { await service().profile(userId); }
             catch (error) {
-              if (error instanceof WebNotFound || (error instanceof ConversationError && error.status === 404)) {
+              if (notStarted(error)) {
                 throw new TelegramLoginError(403, "Send /start to the bot in Telegram before signing in here.", "start-bot", returnTo);
               }
               throw error;
             }
-          }, chatClientAddress(request, server?.requestIP(request)?.address, options.config.WEB_TRUSTED_PROXY_IPS));
+          }, address(request, server));
         } catch (error) {
           if (!(error instanceof TelegramLoginError) || request.signal.aborted) throw error;
           if (error.internalError !== undefined) {
@@ -208,6 +237,29 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
         ...read(async (_request, userId, chat) => Response.json(await chat.settings(userId))),
         PATCH: user(async (request, userId, chat) => Response.json(await chat.updateSettings(userId, SettingsSchema.parse(await json(request))))),
       },
+      "/api/chat/passkeys": {
+        ...read(async (_request, userId) => Response.json(await passkeys.list(userId))),
+        POST: user(async (request, userId) => {
+          await passkeys.register(userId, PasskeyCredentialSchema.parse(await json(request)).credential);
+          return Response.json(await passkeys.list(userId), { status: 201 });
+        }),
+      },
+      "/api/chat/passkeys/options": { POST: user(async (request, userId, chat) => {
+        PasskeyOptionsSchema.parse(await json(request));
+        return Response.json(await passkeys.registrationOptions(userId, await chat.profile(userId)));
+      }) },
+      "/api/chat/passkeys/:passkeyId": {
+        PATCH: user<"/api/chat/passkeys/:passkeyId">(async (request, userId) => {
+          await passkeys.rename(userId, PasskeyIdSchema.parse(request.params.passkeyId), PasskeyRenameSchema.parse(await json(request)).name);
+          return Response.json(await passkeys.list(userId));
+        }),
+        DELETE: user<"/api/chat/passkeys/:passkeyId">(async (request, userId) => {
+          await passkeys.delete(userId, PasskeyIdSchema.parse(request.params.passkeyId));
+          return Response.json(await passkeys.list(userId));
+        }),
+      },
+      // Claims the one-time offer for the account: only the first browser to ask may show it.
+      "/api/chat/passkey-prompt": { POST: user(async (_request, userId) => Response.json({ offer: await passkeys.claimPrompt(userId) } satisfies ChatPasskeyPrompt)) },
       "/api/chat/memories": read(async (request, userId, chat) => Response.json(await chat.memories(userId, integer(new URL(request.url).searchParams.get("offset"), 0)))),
       "/api/chat/memories/:memoryId": { DELETE: user<"/api/chat/memories/:memoryId">(async (request, userId, chat) => {
         await chat.deleteMemory(userId, integer(request.params.memoryId, 0));
@@ -248,7 +300,7 @@ function mediaType(request: Request): string | undefined {
 function isMultipart(request: Request): boolean {
   return mediaType(request) === "multipart/form-data";
 }
-async function json(request: Request): Promise<unknown> {
+export async function json(request: Request): Promise<unknown> {
   if (mediaType(request) !== "application/json") throw new WebHttpError(415, "Send JSON.");
   const body = await readBoundedBody(request, MAX_JSON_BYTES);
   try { return JSON.parse(body); }

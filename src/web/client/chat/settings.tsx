@@ -10,6 +10,8 @@ import { IconAlertCircle, IconCheck, IconRefresh } from "@tabler/icons-react";
 import type { ChatSettings, ChatSettingsPatch } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { describeError } from "./api.js";
+import type { PasskeyApi } from "../passkeys.js";
+import { PasskeySettings } from "./passkey-settings.js";
 import { usePreferences } from "./preferences.js";
 import { PageHeader, PageTitle } from "./shell-parts.js";
 import { useChatStrings } from "./strings.js";
@@ -19,7 +21,11 @@ import { deviceZone, useMinute, utc, zoneNames, zoneOffset, zoneSearchText, zone
 const languages = [{ value: "en", label: "English" }, { value: "ru", label: "Русский" }] satisfies { value: ChatSettings["language"]; label: string }[];
 type SaveResult = { kind: "idle" } | { kind: "saved" } | { kind: "failed"; error: unknown };
 
-export function ChatSettingsView({ onOpenMemories }: { onOpenMemories: () => void }) {
+/**
+ * `passkeys` is the account's passkey API, or null where this website cannot use passkeys.
+ * `passkeysRevision` changes when a passkey was added elsewhere on the page, such as the offer.
+ */
+export function ChatSettingsView({ onOpenMemories, passkeys, onPasskeyAdded, passkeysRevision }: { onOpenMemories: () => void; passkeys: PasskeyApi | null; onPasskeyAdded: () => void; passkeysRevision?: number }) {
   const t = useChatStrings();
   const language = useUiLanguage();
   const { state, reload, update } = usePreferences();
@@ -100,6 +106,7 @@ export function ChatSettingsView({ onOpenMemories }: { onOpenMemories: () => voi
           </LayerCard>
         </section>
       </>}
+      {passkeys && state.kind !== "loading" && <PasskeySettings api={passkeys} onAdded={onPasskeyAdded} revision={passkeysRevision} />}
     </div></div>
   </div>;
 }

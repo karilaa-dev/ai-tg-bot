@@ -22,7 +22,7 @@ One assistant, two frontends: every website conversation is also a Telegram topi
 
 - Users switch between Telegram on a phone and the website on desktop or mobile browsers.
 - Replies can take from seconds to minutes because the assistant runs tools; users watch progress (thinking, tool calls) and may stop a reply.
-- Sign-in is Telegram OAuth only; the user must already have started the bot.
+- Sign-in is Telegram OAuth, or a passkey the account added after signing in with Telegram; the user must already have started the bot.
 - The interface supports English and Russian, driven by the same language preference as the bot.
 
 ## Capabilities and Constraints

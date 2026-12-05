@@ -12,7 +12,7 @@ import { MAX_FILE_BYTES } from "../../../files/limits.js";
 import { BrandMark } from "../brand.js";
 import { useUiLanguage } from "../i18n.js";
 import { Memories } from "../memories.js";
-import { ChatApiError, chatApi, describeError } from "./api.js";
+import { ChatApiError, chatApi, chatPasskeyApi, describeError } from "./api.js";
 import { Composer } from "./composer.js";
 import { Conversation } from "./conversation.js";
 import { emptyDraft, type Draft, type DraftStore } from "./drafts.js";
@@ -25,6 +25,7 @@ import { MobileNavButton, useTheme } from "./shell-parts.js";
 import { useChatStrings, type ChatStrings } from "./strings.js";
 import { ThreadList } from "./thread-list.js";
 import { TimeZonePrompt } from "./time-zone-prompt.js";
+import { PasskeyPrompt, usePasskeyOffer } from "./passkey-prompt.js";
 import { useThreads } from "./use-threads.js";
 import { isUuid } from "../../../utils/uuid.js";
 
@@ -121,7 +122,14 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     threads.remember(thread); navigate({ view: "thread", threadId: thread.id });
   }, [threads.remember, navigate, session.drafts]);
   const openSearch = useCallback(() => { if (session.drafts.active) setSearchOpen(true); }, [session.drafts]);
-  const zonePrompt = <TimeZonePrompt userId={session.user.id} onChoose={() => navigate({ view: "settings" })} />;
+  const passkeysAvailable = session.passkeyAvailable === true;
+  const passkeyApi = useMemo(() => chatPasskeyApi(session.user.id), [session.user.id]);
+  // The offer lives above every page, so it is claimed wherever the visit starts and survives
+  // navigation while the claim is still in flight.
+  const passkeyOffer = usePasskeyOffer(session.user.id, passkeyApi, passkeysAvailable);
+  // One question at a time: the passkey offer, then the time zone.
+  const zonePrompt = passkeyOffer.phase.kind !== "hidden" ? null
+    : <TimeZonePrompt userId={session.user.id} onChoose={() => navigate({ view: "settings" })} />;
   const searchShortcut = useRef(shortcutLabel());
 
   useEffect(() => {
@@ -205,10 +213,11 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     </Sidebar>
     <main id="chat-main" className="chat-main" tabIndex={-1}>
       <p className="chat-update-status" role="status">{updateReady ? t.appUpdateReady : null}</p>
+      {passkeyOffer.phase.kind !== "hidden" && <div className="chat-workspace-notice"><PasskeyPrompt offer={passkeyOffer} /></div>}
       {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} maxFileBytes={maxFileBytes} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
       {route.view === "home" && <Home name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
       {route.view === "schedules" && <SchedulesView schedules={schedules} threads={threads.threads} onOpenThread={threadId => navigate({ view: "thread", threadId })} />}
-      {route.view === "settings" && <ChatSettingsView onOpenMemories={() => navigate({ view: "memories" })} />}
+      {route.view === "settings" && <ChatSettingsView onOpenMemories={() => navigate({ view: "memories" })} passkeys={passkeysAvailable ? passkeyApi : null} onPasskeyAdded={passkeyOffer.answered} passkeysRevision={passkeyOffer.created} />}
       {route.view === "memories" && <div className="chat-view chat-legacy-view"><Memories page load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
         describeError={(error, fallback) => describeError(error, fallback, language)} leading={<MobileNavButton />} /></div>}
     </main>

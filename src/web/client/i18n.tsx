@@ -206,6 +206,15 @@ export function useSharedStrings(): SharedStrings { return shared[useUiLanguage(
 
 /** Server messages are English; the Russian interface translates the ones a person can act on. */
 const russianErrors = new Map<string, string>([
+  ["This passkey is not registered here. Sign in with Telegram, then add a new passkey in Settings.", "Этот ключ доступа здесь не зарегистрирован. Войдите через Telegram и добавьте новый ключ в настройках."],
+  ["This passkey could not be verified. Try again.", "Не удалось проверить ключ доступа. Попробуйте ещё раз."],
+  ["The passkey request expired. Try again.", "Время запроса ключа доступа истекло. Попробуйте ещё раз."],
+  ["The passkey response is invalid. Try again.", "Ответ ключа доступа некорректен. Попробуйте ещё раз."],
+  ["This passkey is already saved.", "Этот ключ доступа уже сохранён."],
+  ["This passkey was already removed.", "Этот ключ доступа уже удалён."],
+  ["Passkeys are not available on this website.", "Ключи доступа недоступны на этом сайте."],
+  ["You can add up to 20 passkeys. Remove one first.", "Можно добавить не больше 20 ключей доступа. Сначала удалите один."],
+  ["Send /start to the bot in Telegram before signing in here.", "Отправьте /start боту в Telegram, прежде чем входить здесь."],
   ["Your session ended. Sign in again to continue.", "Сеанс завершён. Войдите снова, чтобы продолжить."],
   ["Sign in with Telegram to continue.", "Войдите через Telegram, чтобы продолжить."],
   ["Your account changed. Reload the page to continue.", "Аккаунт изменился. Обновите страницу, чтобы продолжить."],

@@ -5,6 +5,8 @@ import { loadTestConfig } from "../../src/config.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { WebSessionStore } from "../../src/web/session-store.js";
+import { WebPasskeyStore } from "../../src/web/passkey-store.js";
+import { fillPasskeys } from "../helpers/webauthn.js";
 
 const postgresUrl = process.env.TEST_POSTGRES_URL;
 
@@ -83,6 +85,23 @@ describe.skipIf(!postgresUrl)("PostgreSQL schema initialization", () => {
     expect(await database.db.query<{ tg_id: number }>(sql`select tg_id from users`)).toEqual([{ tg_id: 42 }]);
     await expect(database.search.searchMessages([thread.id], "needle", 5))
       .resolves.toEqual([expect.objectContaining({ id: message.id })]);
+  });
+
+  it("serializes passkey registrations so an account never passes the limit", async () => {
+    await database.initialize();
+    const limit = 20;
+    const userId = 4242;
+    await fillPasskeys(new WebPasskeyStore(database.db), userId, limit - 1);
+    // Separate pools, so the contenders really run in parallel transactions.
+    const contenders = Array.from({ length: 4 }, () => createDatabase(loadTestConfig({ DB_URL: databaseUrl() })));
+    try {
+      const saved = await Promise.all(contenders.map(contender => new WebPasskeyStore(contender.db).add({
+        id: randomUUID(), userId, publicKey: Buffer.alloc(77), counter: 0, transports: [], deviceType: "singleDevice",
+        backedUp: false, aaguid: "00000000-0000-0000-0000-000000000000", name: "",
+      }, limit)));
+      expect(saved.filter(Boolean)).toHaveLength(1);
+      expect(await new WebPasskeyStore(database.db).count(userId)).toBe(limit);
+    } finally { await Promise.all(contenders.map(contender => contender.destroy())); }
   });
 
   function databaseUrl(): string {

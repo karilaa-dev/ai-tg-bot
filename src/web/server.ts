@@ -17,7 +17,10 @@ import { WebHttpError as HttpError, requireAdminMutation } from "./auth.js";
 import type { AdminSession, CodexStatus } from "./admin-types.js";
 import type { ChatService } from "./chat-types.js";
 import { readBoundedBody, WebChatAuth, type TelegramAuthDependencies } from "./chat-auth.js";
-import { createChatRoutes } from "./chat-routes.js";
+import { createChatRoutes, json } from "./chat-routes.js";
+import { PasskeyCredentialSchema, PasskeyIdSchema, PasskeyOptionsSchema, PasskeyRenameSchema, WebPasskeys } from "./passkeys.js";
+import { WebPasskeyStore } from "./passkey-store.js";
+import type { ChatPasskeyPrompt } from "./chat-types.js";
 import { uuid } from "./ids.js";
 import type { SqlExecutor } from "../db/sql.js";
 import { WebSessionStore } from "./session-store.js";
@@ -64,6 +67,22 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
   const auth = new WebChatAuth(options.config, options.access, new WebSessionStore(options.db), options.telegramAuth);
   const requireAdmin = async (request: Request) => {
     if (!auth.isAdmin(await auth.requireSession(request))) throw new HttpError(403, "This Telegram account does not have admin access.");
+  };
+  // One instance, so a ceremony begun on either surface is answered by the same challenge store.
+  const passkeys = new WebPasskeys(options.config, new WebPasskeyStore(options.db));
+  /**
+   * The admin's own account, as the dashboard that sent the request knows it. Passkeys belong to an
+   * account, so a dashboard left open after another account signed in must not change the new one's.
+   */
+  const adminAccount = async (request: Request) => {
+    const userId = await auth.requireSession(request);
+    if (request.headers.get("X-Admin-User") !== String(userId)) throw new HttpError(401, "Your account changed. Reload the page to continue.");
+    return userId;
+  };
+  /** Labels the admin's passkey with their bot profile when they have one; admins need not use the bot. */
+  const adminProfile = async (userId: number) => {
+    try { return await options.chat?.service.profile(userId); }
+    catch (error) { if (error instanceof WebNotFound || (error instanceof ConversationError && error.status === 404)) return undefined; throw error; }
   };
   const downloads = new DownloadPool();
   const tasks = new Set<Promise<Response>>();
@@ -155,15 +174,15 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
       throw new HttpError(502, "This attachment could not be retrieved. Try again later.");
     } finally { release(); }
   };
-  const chat = createChatRoutes(options, shutdownSignal, attachment, auth);
+  const chat = createChatRoutes(options, shutdownSignal, attachment, auth, passkeys);
   return {
     routes: {
       ...chat.routes,
       "/api/admin/session": read(async request => {
         const userId = await auth.userId(request);
         const session: AdminSession = userId === undefined
-          ? { authenticated: false, loginAvailable: auth.available }
-          : { authenticated: true, userId, admin: auth.isAdmin(userId) };
+          ? { authenticated: false, loginAvailable: auth.available, passkeyAvailable: auth.available && passkeys.available }
+          : { authenticated: true, userId, admin: auth.isAdmin(userId), passkeyAvailable: passkeys.available };
         const response = Response.json(session, { headers });
         return session.authenticated ? auth.refreshSession(request, response) : response;
       }, true),
@@ -187,6 +206,35 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
           return Response.json({ users: await options.access.list() }, { headers });
         }),
       },
+      // The admin's own passkeys, also for admins who never used the bot and so have no chat profile.
+      // Admin access alone never opens the chat: these routes manage sign-in credentials only.
+      "/api/admin/passkeys": {
+        ...read(async request => Response.json(await passkeys.list(await adminAccount(request)), { headers })),
+        POST: guard(async request => {
+          const userId = await adminAccount(request);
+          await passkeys.register(userId, PasskeyCredentialSchema.parse(await json(request)).credential);
+          return Response.json(await passkeys.list(userId), { status: 201, headers });
+        }),
+      },
+      "/api/admin/passkeys/options": { POST: guard(async request => {
+        const userId = await adminAccount(request);
+        PasskeyOptionsSchema.parse(await json(request));
+        return Response.json(await passkeys.registrationOptions(userId, await adminProfile(userId)), { headers });
+      }) },
+      "/api/admin/passkeys/:passkeyId": {
+        PATCH: guard<"/api/admin/passkeys/:passkeyId">(async request => {
+          const userId = await adminAccount(request);
+          await passkeys.rename(userId, PasskeyIdSchema.parse(request.params.passkeyId), PasskeyRenameSchema.parse(await json(request)).name);
+          return Response.json(await passkeys.list(userId), { headers });
+        }),
+        DELETE: guard<"/api/admin/passkeys/:passkeyId">(async request => {
+          const userId = await adminAccount(request);
+          await passkeys.delete(userId, PasskeyIdSchema.parse(request.params.passkeyId));
+          return Response.json(await passkeys.list(userId), { headers });
+        }),
+      },
+      // The same once-per-account offer as the chat: whichever surface claims it first shows it.
+      "/api/admin/passkey-prompt": { POST: guard(async request => Response.json({ offer: await passkeys.claimPrompt(await adminAccount(request)) } satisfies ChatPasskeyPrompt, { headers })) },
       "/api/admin/codex": read(async () => Response.json(await codexLogin().status(), { headers })),
       "/api/admin/codex/login": {
         POST: guard(async () => Response.json(await codexLogin().start(), { headers })),

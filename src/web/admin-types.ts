@@ -1,8 +1,8 @@
 export type { AllowedUser } from "../access/control.js";
 
 export type AdminSession =
-  | { authenticated: false; loginAvailable: boolean }
-  | { authenticated: true; userId: number; admin: boolean };
+  | { authenticated: false; loginAvailable: boolean; passkeyAvailable?: boolean }
+  | { authenticated: true; userId: number; admin: boolean; passkeyAvailable?: boolean };
 
 export interface CodexStatus {
   credentialStatus: "available" | "missing" | "invalid";
