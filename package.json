@@ -24,7 +24,7 @@
     "e2b:template:build": "bun e2b-template/build.ts",
     "e2b:template:promote": "bun e2b-template/promote.ts",
     "e2b:template:check": "bun e2b-template/check.ts",
-    "e2b:release": "bun e2b-template/release.ts",
+    "e2b:release": "bun install --frozen-lockfile && bun run typecheck && bun run test && bun run build && bun e2b-template/release.ts",
     "build:web": "bun scripts/build-web.ts",
     "memo": "bun src/memory/optmem/cli.ts"
   },
