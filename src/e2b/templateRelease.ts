@@ -1,5 +1,6 @@
 import { Template, defaultBuildLogger, type BuildInfo } from "e2b";
 import { buildE2BToolboxTemplate } from "../../e2b-template/builder.js";
+import { e2bToolboxFingerprint } from "../../e2b-template/template.js";
 import { validateE2BToolboxTemplate } from "../../e2b-template/validate.js";
 import type { Logger } from "../logger.js";
 import {
@@ -34,7 +35,7 @@ export class E2BTemplateReleaseManager {
       build: dependencies.build ?? ((templateRef, key) =>
         buildE2BToolboxTemplate(templateRef, key, defaultBuildLogger())),
       validate: dependencies.validate ?? (async (templateRef, key) => {
-        await validateE2BToolboxTemplate(templateRef, key);
+        await validateE2BToolboxTemplate(templateRef, key, await e2bToolboxFingerprint());
       }),
     };
   }

@@ -1,5 +1,9 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Template, type TemplateClass } from "e2b";
+import { sha256Hex } from "../src/files/hash.js";
 import {
   E2B_TOOLBOX_PRODUCTION_REF,
   E2B_TOOLBOX_PRODUCTION_TAG,
@@ -13,6 +17,7 @@ export {
 };
 export const E2B_TOOLBOX_CPU_COUNT = 2;
 export const E2B_TOOLBOX_MEMORY_MB = 2048;
+export const E2B_TOOLBOX_FINGERPRINT_PATH = "/usr/local/share/ai-tg-bot/template.sha256";
 
 export function e2bToolboxBuildRef(tag: string): string {
   const normalized = tag.trim();
@@ -85,9 +90,9 @@ export const E2B_TOOLBOX_APT_PACKAGES = [
   "zstd",
 ] as const;
 
-const contextPath = fileURLToPath(new URL(".", import.meta.url));
+const sourceContext = fileURLToPath(new URL(".", import.meta.url));
 
-export function createE2BToolboxTemplate(): TemplateClass {
+function createE2BToolboxTemplate(contextPath: string) {
   return Template({
     fileContextPath: contextPath,
     fileIgnorePatterns: ["README.md", "*.ts"],
@@ -123,6 +128,39 @@ export function createE2BToolboxTemplate(): TemplateClass {
     .runCmd("/usr/local/bin/tool-contract.sh", { user: "user" })
     .setWorkdir("/home/user/workspace")
     .setUser("user");
+}
+
+export async function withE2BToolboxTemplate<T>(
+  use: (template: ReturnType<typeof createE2BToolboxTemplate>) => Promise<T>,
+  source = sourceContext,
+): Promise<T> {
+  const context = await fs.mkdtemp(path.join(os.tmpdir(), "e2b-toolbox-"));
+  try {
+    const assets = path.join(context, "assets");
+    await fs.cp(path.join(source, "assets"), assets, { recursive: true });
+    await normalizeAssetModes(assets);
+    return await use(createE2BToolboxTemplate(context));
+  } finally {
+    await fs.rm(context, { recursive: true, force: true });
+  }
+}
+
+async function normalizeAssetModes(directory: string): Promise<void> {
+  await fs.chmod(directory, 0o755);
+  for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+    const asset = path.join(directory, entry.name);
+    if (entry.isDirectory()) await normalizeAssetModes(asset);
+    else if (entry.isFile()) {
+      const { mode } = await fs.stat(asset);
+      await fs.chmod(asset, mode & 0o100 ? 0o755 : 0o644);
+    }
+  }
+}
+
+export async function e2bToolboxFingerprint(template?: TemplateClass): Promise<string> {
+  if (!template) return withE2BToolboxTemplate(e2bToolboxFingerprint);
+  const recipe = await Template.toJSON(template, true);
+  return sha256Hex(JSON.stringify([E2B_TOOLBOX_CPU_COUNT, E2B_TOOLBOX_MEMORY_MB, recipe]));
 }
 
 function installOpenScadCommand(): string {
@@ -162,5 +200,3 @@ function installPdfInspectorCommand(): string {
 npm install -g --omit=dev --no-audit --no-fund '@firecrawl/pdf-inspector@${PDF_INSPECTOR_VERSION}'
 [[ "$(pdf-inspector --version)" == '${PDF_INSPECTOR_VERSION}' ]]`;
 }
-
-export const e2bToolboxTemplate = createE2BToolboxTemplate();
