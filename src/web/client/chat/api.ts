@@ -1,7 +1,8 @@
 import { AttachmentCache, type AttachmentSource } from "../attachments.js";
-import type { ChatHistory, ChatSchedule, ChatScheduleInput, ChatSchedulePatch, ChatSendResult, ChatSession, ChatSettings, ChatSettingsPatch, ChatThread } from "../../chat-types.js";
+import type { ChatHistory, ChatPasskeyPrompt, ChatPasskeys, ChatSchedule, ChatScheduleInput, ChatSchedulePatch, ChatSendResult, ChatSession, ChatSettings, ChatSettingsPatch, ChatThread } from "../../chat-types.js";
 import type { WebMemories, WebMessage, WebPage } from "../../types.js";
 import { localizeServerError, type UiLanguage } from "../i18n.js";
+import type { PasskeyApi } from "../passkeys.js";
 
 export const CHAT_SESSION_EXPIRED_EVENT = "chat-session-expired";
 type RequestSession =
@@ -57,7 +58,8 @@ function errorText(body: unknown): string | null {
 export async function chatFetch(url: string, init: RequestInit = {}): Promise<Response> {
   const session = requestSession;
   const headers = new Headers(init.headers);
-  if (session.kind === "bound") headers.set("X-Chat-User", String(session.userId));
+  // A request made for a specific account keeps naming it, even if the page has since rebound.
+  if (session.kind === "bound" && !headers.has("X-Chat-User")) headers.set("X-Chat-User", String(session.userId));
   if (init.method && !["GET", "HEAD"].includes(init.method.toUpperCase())) headers.set("X-Chat-Request", "1");
   const response = await fetch(url, { ...init, headers, credentials: "same-origin", cache: init.cache ?? "no-store" });
   if (response.status === 401) {
@@ -151,6 +153,23 @@ export type { ChatSchedulePatch } from "../../chat-types.js";
 export const MAX_SEARCH_LENGTH = 200;
 
 /** Server and status messages in the interface language; network failures read as the caller's fallback. */
+/**
+ * Passkey calls for `userId` only. They name that account rather than whichever one the page is bound
+ * to when they run, so a claim or ceremony begun before an account switch cannot reach the next account.
+ */
+export function chatPasskeyApi(userId: number): PasskeyApi {
+  const as = (init: RequestInit = {}): RequestInit => ({ ...init, headers: { ...init.headers as Record<string, string> | undefined, "X-Chat-User": String(userId) } });
+  const item = (id: string) => `/api/chat/passkeys/${encodeURIComponent(id)}`;
+  return {
+    list: signal => chatJson<ChatPasskeys>("/api/chat/passkeys", as({ signal })),
+    options: () => chatJson<Record<string, unknown>>("/api/chat/passkeys/options", as(json("POST", {}))),
+    save: credential => chatJson<ChatPasskeys>("/api/chat/passkeys", as(json("POST", { credential }))),
+    rename: (id, name) => chatJson<ChatPasskeys>(item(id), as(json("PATCH", { name }))),
+    remove: id => chatJson<ChatPasskeys>(item(id), as(json("DELETE"))),
+    claimOffer: () => chatJson<ChatPasskeyPrompt>("/api/chat/passkey-prompt", as(json("POST"))),
+  };
+}
+
 export function describeError(error: unknown, fallback: string, language: UiLanguage): string {
   return error instanceof ChatApiError ? localizeServerError(error.message, language, error.status) : fallback;
 }

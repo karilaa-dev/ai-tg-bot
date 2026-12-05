@@ -11,8 +11,8 @@ export interface ChatProfile {
 }
 
 export type ChatSession =
-  | { authenticated: false; loginAvailable: boolean }
-  | { authenticated: true; user: ChatProfile; botUsername: string; maxFileBytes: number; admin: boolean };
+  | { authenticated: false; loginAvailable: boolean; passkeyAvailable?: boolean }
+  | { authenticated: true; user: ChatProfile; botUsername: string; maxFileBytes: number; admin: boolean; passkeyAvailable?: boolean };
 
 export interface ChatSettings {
   language: "en" | "ru";
@@ -70,4 +70,31 @@ export interface ChatService {
   memories(userId: number, offset: number): Promise<WebMemories>;
   deleteMemory(userId: number, memoryId: number): Promise<void>;
   usage(userId: number, days: number, signal?: AbortSignal): Promise<WebUsageReport>;
+}
+
+/** A registered passkey as the account's owner sees it; key material never leaves the server. */
+export interface ChatPasskey {
+  /** The Base64URL credential ID, as the Signal API expects it. */
+  id: string;
+  name: string;
+  /** The provider derived from the AAGUID, only as a display hint. */
+  provider: string | null;
+  synced: boolean;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+export interface ChatPasskeys {
+  /** The relying party ID and Base64URL user handle the passkeys belong to, for the Signal API. */
+  rpId: string;
+  userId: string;
+  passkeys: ChatPasskey[];
+  /** True while the account has never been offered a passkey and has none. */
+  prompt: boolean;
+  limit: number;
+}
+
+/** Whether this browser claimed the account's one-time passkey offer and should show it. */
+export interface ChatPasskeyPrompt {
+  offer: boolean;
 }

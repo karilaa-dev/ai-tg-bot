@@ -252,7 +252,7 @@ it("bootstraps configured administrators without bot registration or chat access
   options.chat = undefined;
   const cookie = await signIn();
   expect(await (await request("/api/admin/session", { headers: { Cookie: cookie } })).json())
-    .toEqual({ authenticated: true, userId: adminId, admin: true });
+    .toEqual({ authenticated: true, userId: adminId, admin: true, passkeyAvailable: true });
   expect(await (await request("/api/chat/session", { headers: { Cookie: cookie } })).json())
     .toMatchObject({ authenticated: false });
   expect((await request("/api/admin/allowed-users", { headers: { Cookie: cookie } })).status).toBe(200);

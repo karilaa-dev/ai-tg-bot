@@ -66,12 +66,13 @@ export async function fakeTelegramLogin() {
     /**
      * A local Telegram consent page that approves `userId` at once and returns to `website()`.
      * Pass its `authorizeUrl` in the dependencies so browsers can sign in without Telegram.
+     * A function picks the account for each sign-in.
      */
-    serveAuthorizePage(userId: number, website: () => URL, port = 0) {
+    serveAuthorizePage(userId: number | (() => number), website: () => URL, port = 0) {
       const server = serve({ hostname: "127.0.0.1", port, fetch: request => {
         const query = new URL(request.url).searchParams;
         const callback = new URL("/api/auth/telegram/callback", website());
-        callback.search = new URLSearchParams({ code: grant(userId, query.get("nonce") ?? ""), state: query.get("state") ?? "" }).toString();
+        callback.search = new URLSearchParams({ code: grant(typeof userId === "function" ? userId() : userId, query.get("nonce") ?? ""), state: query.get("state") ?? "" }).toString();
         return new Response(null, { status: 302, headers: { Location: callback.href } });
       } });
       return { authorizeUrl: new URL("/auth", server.url).href, stop: () => server.stop(true) };

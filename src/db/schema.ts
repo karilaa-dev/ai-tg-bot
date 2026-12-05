@@ -50,6 +50,34 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
       )
     `);
     await tx.execute(sql`create index if not exists web_sessions_user_idx on web_sessions(user_id)`);
+    // Passkey accounts are keyed like sessions, so admins without a bot profile can enroll too.
+    // user_handle is the random WebAuthn user.id; it never reveals the Telegram ID to authenticators.
+    // enrollment_prompt records the one-time offer per account, shared by every device: 'offered'
+    // once a browser has shown it, whatever the answer, and 'enrolled' once a passkey is saved.
+    await tx.execute(sql`
+      create table if not exists web_passkey_accounts (
+        user_id ${timeType} primary key not null check(user_id > 0 and user_id <= 9007199254740991),
+        user_handle text not null unique,
+        enrollment_prompt text not null default 'pending' check(enrollment_prompt in ('pending', 'offered', 'enrolled')),
+        updated_at ${timeType} not null
+      )
+    `);
+    await tx.execute(sql`
+      create table if not exists web_passkeys (
+        id text primary key not null,
+        user_id ${timeType} not null references web_passkey_accounts(user_id) on delete cascade,
+        public_key text not null,
+        counter ${timeType} not null default 0 check(counter >= 0),
+        transports text not null default '[]',
+        device_type text not null check(device_type in ('singleDevice', 'multiDevice')),
+        backed_up integer not null default 0 check(backed_up in (0, 1)),
+        aaguid text not null,
+        name text not null,
+        created_at ${timeType} not null,
+        last_used_at ${timeType}
+      )
+    `);
+    await tx.execute(sql`create index if not exists web_passkeys_user_idx on web_passkeys(user_id)`);
     await tx.execute(sql`
       create table if not exists chat_schedules (
         id text primary key, user_id ${timeType} not null references users(tg_id),

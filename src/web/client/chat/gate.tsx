@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, LinkButton } from "@cloudflare/kumo/components/button";
 import { Loader } from "@cloudflare/kumo/components/loader";
-import { IconAlertCircle, IconBrandTelegram, IconLock, IconRefresh } from "@tabler/icons-react";
+import { IconAlertCircle, IconBrandTelegram, IconFingerprint, IconLock, IconRefresh } from "@tabler/icons-react";
 import type { ChatProfile } from "../../chat-types.js";
 import { loginReturnPath, type LoginFailure } from "../../login-return.js";
 import { logo } from "../brand.js";
-import { UiLanguageContext } from "../i18n.js";
+import { localizeServerError, UiLanguageContext, useUiLanguage } from "../i18n.js";
 import { useLoginFailure } from "../login-failure.js";
+import type { PasskeyError } from "../passkeys.js";
+import { usePasskeySignIn } from "../use-passkey-sign-in.js";
 import { CHAT_SESSION_EXPIRED_EVENT, ChatApiError, bindChatRequests, chatApi, invalidateChatRequests } from "./api.js";
 import { clearStoredDrafts, DraftStore } from "./drafts.js";
 import { deviceLanguage, DocumentLanguage } from "./preferences.js";
@@ -38,14 +40,14 @@ function rememberSignOut(userId: number | null) {
   } catch { /* Keep the intent in memory while this page is open. */ }
 }
 
-export interface SignedIn { user: ChatProfile; botUsername: string; maxFileBytes: number; admin: boolean; drafts: DraftStore }
+export interface SignedIn { user: ChatProfile; botUsername: string; maxFileBytes: number; admin: boolean; passkeyAvailable?: boolean; drafts: DraftStore }
 
 type Notice = "none" | "signed-out" | "session-ended";
 type GateState =
   | { kind: "checking" | "signing-out" }
   | { kind: "unreachable"; notice: Notice }
   | { kind: "sign-out-failed"; userId: number }
-  | { kind: "signed-out"; loginAvailable: boolean; notice: Notice }
+  | { kind: "signed-out"; loginAvailable: boolean; passkeyAvailable: boolean; notice: Notice }
   | { kind: "signed-in"; session: SignedIn };
 
 /** The signed-out frame; the workspace reuses it while it learns the account's language. */
@@ -117,7 +119,7 @@ export function ChatGate({ children }: { children: (session: SignedIn, signOut: 
       } else {
         endSession();
         rememberSignedIn(false);
-        setState({ kind: "signed-out", loginAvailable: session.loginAvailable, notice });
+        setState({ kind: "signed-out", loginAvailable: session.loginAvailable, passkeyAvailable: session.passkeyAvailable === true, notice });
       }
     } catch (error) {
       if (signal.aborted || operation.current !== attempt) return;
@@ -125,7 +127,7 @@ export function ChatGate({ children }: { children: (session: SignedIn, signOut: 
         reconnectDelay.current = FIRST_RECONNECT_DELAY_MS;
         endSession();
         rememberSignedIn(false);
-        setState({ kind: "signed-out", loginAvailable: true, notice });
+        setState({ kind: "signed-out", loginAvailable: true, passkeyAvailable: false, notice });
       } else {
         setState({ kind: "unreachable", notice });
       }
@@ -191,8 +193,10 @@ export function ChatGate({ children }: { children: (session: SignedIn, signOut: 
     endSession();
     rememberSignedIn(false);
     setState({ kind: "signing-out" });
+    let passkeyAvailable = false;
     try {
-      await logout;
+      const result = await logout;
+      passkeyAvailable = typeof result === "object" && result !== null && "passkeyAvailable" in result && result.passkeyAvailable === true;
     } catch (error) {
       if (!(error instanceof ChatApiError) || error.status !== 401) {
         operation.current = { kind: "sign-out-failed" };
@@ -203,7 +207,7 @@ export function ChatGate({ children }: { children: (session: SignedIn, signOut: 
     operation.current = { kind: "idle" };
     rememberSignOut(null);
     history.replaceState(null, "", location.pathname);
-    setState({ kind: "signed-out", loginAvailable: true, notice: "signed-out" });
+    setState({ kind: "signed-out", loginAvailable: true, passkeyAvailable, notice: "signed-out" });
   }, [endSession]);
 
   if (state.kind === "signed-in") return children(state.session, signOut);
@@ -214,12 +218,22 @@ export function ChatGate({ children }: { children: (session: SignedIn, signOut: 
     <SignedOut state={state} retry={() => {
       if (state.kind === "sign-out-failed") void signOut(state.userId);
       else if (state.kind === "unreachable") retry(state.notice);
-    }} loginFailure={loginFailure} />
+    }} onPasskeySignIn={() => retry("none")} loginFailure={loginFailure} />
   </UiLanguageContext.Provider>;
 }
 
-function SignedOut({ state, retry, loginFailure }: { state: Exclude<GateState, { kind: "signed-in" }>; retry: () => void; loginFailure?: LoginFailure }) {
+/** The message for a passkey sign-in the browser or the server did not complete. */
+export function passkeySignInError(error: PasskeyError, t: ReturnType<typeof useChatStrings>, language: ReturnType<typeof useUiLanguage>) {
+  if (error.reason === "wrong-site") return t.passkeyWrongSite;
+  if ((error.reason === "unknown" || error.reason === "rejected") && error.message !== error.reason) return localizeServerError(error.message, language, error.status);
+  return t.passkeySignInFailed;
+}
+
+function SignedOut({ state, retry, onPasskeySignIn, loginFailure }: { state: Exclude<GateState, { kind: "signed-in" }>; retry: () => void; onPasskeySignIn: () => void; loginFailure?: LoginFailure }) {
   const t = useChatStrings();
+  const language = useUiLanguage();
+  const passkey = usePasskeySignIn(state.kind === "signed-out" && state.loginAvailable && state.passkeyAvailable, onPasskeySignIn);
+  const waiting = passkey.state.kind === "waiting";
   const returnTo = loginReturnPath(window.location.pathname + window.location.search);
   const signInUrl = `/api/auth/telegram/start${returnTo === "/" ? "" : `?return=${encodeURIComponent(returnTo)}`}`;
   const checking = state.kind === "checking" || state.kind === "signing-out";
@@ -230,10 +244,16 @@ function SignedOut({ state, retry, loginFailure }: { state: Exclude<GateState, {
       <Button size="lg" variant="secondary" className="chat-access-button" icon={<IconRefresh size={18} aria-hidden="true" />} onClick={retry}>{t.tryAgain}</Button>
     </>}
     {state.kind === "signed-out" && <>
-      {loginFailure && <p className="chat-access-note is-error" role="alert">{t.loginFailure[loginFailure]}</p>}
+      {loginFailure && passkey.state.kind === "idle" && <p className="chat-access-note is-error" role="alert">{t.loginFailure[loginFailure]}</p>}
+      {passkey.state.kind === "failed" && <p className="chat-access-note is-error" role="alert">{passkeySignInError(passkey.state.error, t, language)}</p>}
       {state.notice !== "none" && <p className="chat-access-note" role="status">{state.notice === "signed-out" ? t.signedOutNotice : t.sessionEnded}</p>}
       {state.loginAvailable
-        ? <LinkButton variant="primary" size="lg" className="chat-access-button" href={signInUrl}><IconBrandTelegram size={18} aria-hidden="true" />{t.signInWithTelegram}</LinkButton>
+        ? <>
+          <LinkButton variant="primary" size="lg" className="chat-access-button" href={signInUrl}><IconBrandTelegram size={18} aria-hidden="true" />{t.signInWithTelegram}</LinkButton>
+          {passkey.available && <Button variant="secondary" size="lg" className="chat-access-button" loading={waiting}
+            icon={<IconFingerprint size={18} aria-hidden="true" />} onClick={() => void passkey.start()}>{t.signInWithPasskey}</Button>}
+          <p className="sr-only" role="status">{waiting ? t.waitingForPasskey : ""}</p>
+        </>
         : <p className="chat-access-note" role="note"><IconLock size={16} aria-hidden="true" /><span><strong>{t.signInUnavailable}.</strong> {t.signInNotConfigured}</span></p>}
     </>}
   </AccessFrame>;

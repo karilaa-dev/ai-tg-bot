@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button as BaseButton } from "@base-ui/react/button";
 import { Input } from "@base-ui/react/input";
-import { IconArchive, IconArrowDown, IconArrowLeft, IconBrain, IconChartBar, IconChevronRight, IconFolderOpen, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconSun, IconUsers } from "@tabler/icons-react";
+import { IconArchive, IconArrowDown, IconArrowLeft, IconBrain, IconChartBar, IconChevronRight, IconFingerprint, IconFolderOpen, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconSun, IconUsers } from "@tabler/icons-react";
 import { startPoll, type PollState } from "./request-state.js";
 import { AdminGate } from "./auth.js";
 import { BrandMark } from "./brand.js";
@@ -9,6 +9,7 @@ import { apiJson } from "./api.js";
 import { Memories } from "./memories.js";
 import { CodexConnection } from "./codex-connection.js";
 import { AllowedUsers } from "./allowed-users.js";
+import { AdminPasskeyOffer, AdminSignIn, useAdminPasskeys } from "./admin-passkeys.js";
 import { userLabel, type WebAttachment, type WebHistory, type WebMessage, type WebPage, type WebThread, type WebUser } from "../types.js";
 import { AttachmentLoader, type LoadedAttachment } from "./attachments.js";
 import { RichText } from "./rich-text.js";
@@ -34,7 +35,7 @@ function Failure({ message, retry }: { message: string; retry?: () => void }) {
   return <div className="failure" role="alert">{message}{retry && <Button variant="outline" size="sm" onClick={retry}>Retry</Button>}</div>;
 }
 
-type AdminView = "users" | "threads" | "messages" | "memories" | "codex" | "allowed-users" | "usage";
+type AdminView = "users" | "threads" | "messages" | "memories" | "codex" | "allowed-users" | "sign-in" | "usage";
 function selection() {
   const params = new URLSearchParams(location.search);
   const parse = (name: string) => { const value = Number(params.get(name)); return Number.isSafeInteger(value) && value > 0 ? value : null; };
@@ -43,7 +44,7 @@ function selection() {
   const userId = parse("user");
   const section = params.get("view");
   let view: AdminView;
-  if (section === "codex" || section === "allowed-users") view = section;
+  if (section === "codex" || section === "allowed-users" || section === "sign-in") view = section;
   else if (threadId) view = "messages";
   else if (section === "usage") view = "usage";
   else if (userId && section === "memories") view = "memories";
@@ -104,7 +105,8 @@ function App() {
   const [selected, setSelected] = useState(selection);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  const view = selected.view === "usage" || selected.view === "codex" || selected.view === "allowed-users" ? selected.view : "conversations";
+  const view = selected.view === "usage" || selected.view === "codex" || selected.view === "allowed-users" || selected.view === "sign-in" ? selected.view : "conversations";
+  const passkeys = useAdminPasskeys();
   const users = usePages<WebUser>(view !== "conversations" ? null : `/api/users?q=${encodeURIComponent(query)}`);
   const threads = usePages<WebThread>(selected.userId && view === "conversations" ? `/api/users/${selected.userId}/threads` : null);
   const user = users.items.find(u => u.id === selected.userId);
@@ -120,6 +122,7 @@ function App() {
   };
   const openCodex = () => { history.pushState(null, "", "/admin?view=codex"); setSelected(selection()); };
   const openAllowedUsers = () => { history.pushState(null, "", "/admin?view=allowed-users"); setSelected(selection()); };
+  const openSignIn = () => { history.pushState(null, "", "/admin?view=sign-in"); setSelected(selection()); };
   const openMemories = () => { history.pushState(null, "", `/admin?user=${selected.userId}&view=memories`); setSelected(selection()); };
   const screen = selected.view === "memories" ? "messages" : selected.view;
   return <div className="app-shell">
@@ -131,6 +134,7 @@ function App() {
         <BaseButton className="nav-item" aria-current={view === "usage" ? "page" : undefined} onClick={() => navigate(null, null, true)}><IconChartBar aria-hidden="true" /><span>Usage</span></BaseButton>
         <BaseButton className="nav-item" aria-current={view === "codex" ? "page" : undefined} onClick={openCodex}><IconKey aria-hidden="true" /><span>Codex</span></BaseButton>
         <BaseButton className="nav-item" aria-current={view === "allowed-users" ? "page" : undefined} onClick={openAllowedUsers}><IconUsers aria-hidden="true" /><span>Allowed users</span></BaseButton>
+        {passkeys.available && <BaseButton className="nav-item" aria-current={view === "sign-in" ? "page" : undefined} onClick={openSignIn}><IconFingerprint aria-hidden="true" /><span>Sign-in</span></BaseButton>}
       </div>
       <div className="nav-account"><ThemeToggle /><a className="nav-item nav-chat" href="/" aria-label="Back to chat" title="Back to chat"><IconMessageChatbot aria-hidden="true" /><span>Back to chat</span></a></div>
     </nav>
@@ -164,10 +168,11 @@ function App() {
       </div>
     </aside>
     </>}
-    <main id="main-content" tabIndex={-1} className="messages-pane pane" aria-label={selected.view === "memories" ? "Saved memories" : selected.view === "codex" ? "Codex connection" : selected.view === "allowed-users" ? "Allowed users" : selected.view === "usage" ? "Usage statistics" : "Message history"}>
-      {selected.view === "memories" && selected.userId ? <Memories key={selected.userId} load={(offset, signal) => apiJson(`/api/users/${selected.userId}/memories?offset=${offset}`, { signal })} back={() => navigate(selected.userId, null)} /> : selected.view === "codex" ? <CodexConnection /> : selected.view === "allowed-users" ? <AllowedUsers /> : selected.view === "usage" ? <UsageDashboard key={selected.userId} userId={selected.userId} title={selected.userId ? user ? userLabel(user) : `Telegram ID ${selected.userId}` : "All conversations"} back={() => navigate(selected.userId, null)} all={() => navigate(null, null, true)} openThread={navigate} /> : selected.threadId ? <Transcript key={selected.threadId} threadId={selected.threadId} back={() => navigate(selected.userId, null)} showUsage={selected.threadUsage} /> : <><header className="pane-header"><div><h2>Messages</h2></div><span className="read-only-label"><IconLock aria-hidden="true" size={13} /> Read-only</span></header><div className="welcome"><div className="welcome-mark"><IconFolderOpen size={28} aria-hidden="true" /></div><Notice title={selected.userId ? "Select a conversation" : "Select a person"} description={selected.userId ? "Choose a thread to view its messages and shared files." : "Then choose a conversation to view its messages."} /></div></>}
+    <main id="main-content" tabIndex={-1} className="messages-pane pane" aria-label={selected.view === "memories" ? "Saved memories" : selected.view === "codex" ? "Codex connection" : selected.view === "allowed-users" ? "Allowed users" : selected.view === "sign-in" ? "Sign-in" : selected.view === "usage" ? "Usage statistics" : "Message history"}>
+      {selected.view === "memories" && selected.userId ? <Memories key={selected.userId} load={(offset, signal) => apiJson(`/api/users/${selected.userId}/memories?offset=${offset}`, { signal })} back={() => navigate(selected.userId, null)} /> : selected.view === "codex" ? <CodexConnection /> : selected.view === "allowed-users" ? <AllowedUsers /> : selected.view === "sign-in" && passkeys.available ? <AdminSignIn passkeys={passkeys} /> : selected.view === "usage" ? <UsageDashboard key={selected.userId} userId={selected.userId} title={selected.userId ? user ? userLabel(user) : `Telegram ID ${selected.userId}` : "All conversations"} back={() => navigate(selected.userId, null)} all={() => navigate(null, null, true)} openThread={navigate} /> : selected.threadId ? <Transcript key={selected.threadId} threadId={selected.threadId} back={() => navigate(selected.userId, null)} showUsage={selected.threadUsage} /> : <><header className="pane-header"><div><h2>Messages</h2></div><span className="read-only-label"><IconLock aria-hidden="true" size={13} /> Read-only</span></header><div className="welcome"><div className="welcome-mark"><IconFolderOpen size={28} aria-hidden="true" /></div><Notice title={selected.userId ? "Select a conversation" : "Select a person"} description={selected.userId ? "Choose a thread to view its messages and shared files." : "Then choose a conversation to view its messages."} /></div></>}
     </main>
     </div>
+    <AdminPasskeyOffer offer={passkeys.offer} />
   </div>;
 }
 

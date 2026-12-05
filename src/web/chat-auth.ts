@@ -217,14 +217,9 @@ export class WebChatAuth {
         await requireExistingUser(userId, returnTo);
         if (!await this.access.isAllowed(userId)) throw denied();
       }
-      this.credentials();
-      request.signal.throwIfAborted();
       this.prune();
-      const previous = this.cookieValue(request, "session");
-      const session = token();
-      await this.sessions.create(key(session), userId, previous ? key(previous) : undefined);
       const headers = new Headers({ Location: returnTo });
-      headers.append("Set-Cookie", this.cookie("session", session, SESSION_COOKIE_SECONDS));
+      headers.append("Set-Cookie", await this.establishSession(request, userId));
       headers.append("Set-Cookie", this.cookie("login", "", 0));
       return new Response(null, { status: 303, headers });
     } catch (error) {
@@ -233,6 +228,18 @@ export class WebChatAuth {
       throw new TelegramLoginError(status, "Telegram sign-in could not be completed.", "try-again", returnTo,
         status >= 500 ? error : undefined);
     }
+  }
+  /**
+   * Starts a session for a user whose identity and access were already verified, by Telegram or a passkey.
+   * Returns the Set-Cookie value; the browser's previous session on this website is replaced.
+   */
+  async establishSession(request: Request, userId: number): Promise<string> {
+    this.credentials();
+    request.signal.throwIfAborted();
+    const previous = this.cookieValue(request, "session");
+    const session = token();
+    await this.sessions.create(key(session), userId, previous ? key(previous) : undefined);
+    return this.cookie("session", session, SESSION_COOKIE_SECONDS);
   }
   loginFailure(error: TelegramLoginError) {
     const target = new URL(error.returnTo ?? "/chat/", "https://chat.invalid");

@@ -12,7 +12,7 @@
     "build": "bun --bun tsc -p tsconfig.json && bun dist/scripts/copy-e2b-template-assets.js && bun run build:web",
     "typecheck": "bun --bun tsc --noEmit && bun --bun tsc -p tsconfig.web.json --noEmit",
     "test": "bun node_modules/vitest/vitest.mjs run",
-    "test:web:browser": "bun test/web/browser-smoke.ts && bun test/web/chat-browser-smoke.ts --production && bun test/web/chat-polish-browser-smoke.ts --production && bun test/web/chat-read-browser-smoke.ts --production && bun test/web/chat-media-browser-smoke.ts && bun test/web/chat-openui-language-browser-smoke.ts && bun test/web/chat-search-schedules-browser-smoke.ts --production",
+    "test:web:browser": "bun test/web/browser-smoke.ts && bun test/web/chat-browser-smoke.ts --production && bun test/web/chat-polish-browser-smoke.ts --production && bun test/web/chat-read-browser-smoke.ts --production && bun test/web/chat-media-browser-smoke.ts && bun test/web/chat-openui-language-browser-smoke.ts && bun test/web/chat-search-schedules-browser-smoke.ts --production && bun test/web/passkey-browser-smoke.ts --production",
     "live:pi-check": "bun scripts/live-pi-check.ts",
     "live:codex-tools-check": "bun scripts/live-codex-tools-check.ts",
     "live:pi-tools-check": "bun scripts/live-pi-tools-check.ts",
@@ -41,6 +41,7 @@
     "@grammyjs/runner": "^2.0.3",
     "@openuidev/lang-core": "1.0.2",
     "@openuidev/react-lang": "1.0.2",
+    "@simplewebauthn/server": "14.1.0",
     "@tavily/core": "^0.7.14",
     "@unicode/unicode-16.0.0": "2.1.0",
     "csv-parse": "^7.0.3",
@@ -80,7 +81,8 @@
     "tailwind-merge": "^3.7.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "webauthn-polyfills": "0.1.7"
   },
   "packageManager": "bun@1.4.4"
 }

@@ -99,6 +99,8 @@
 /* Main column */
 .chat-main { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; outline: none; background: var(--color-kumo-base); }
 .chat-update-status:not(:empty) { flex-shrink: 0; padding: 8px var(--chat-gutter); border-bottom: 1px solid var(--color-kumo-line); background: var(--color-kumo-elevated); color: var(--chat-subtle); text-align: center; }
+/* Account-wide offers that stay put across every page, above the current view. */
+.chat-workspace-notice { flex-shrink: 0; width: 100%; max-width: calc(var(--chat-column) + 2 * var(--chat-gutter)); margin-inline: auto; padding: 12px var(--chat-gutter) 0; }
 .chat-view { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .chat-view-header { position: relative; z-index: 2; display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 8px 12px 8px 20px; background: var(--color-kumo-base); }
 .chat-view-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
@@ -233,6 +235,12 @@
 .chat-setting-copy .chat-muted { line-height: 1.5; }
 .chat-setting-label { font-weight: 500; }
 .chat-setting-control { min-width: 10rem; }
+.chat-passkey-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--color-kumo-line); }
+.chat-setting.chat-passkey { gap: 14px; }
+.chat-passkey-icon { display: grid; flex-shrink: 0; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: color-mix(in srgb, var(--color-kumo-brand) 14%, transparent); color: var(--color-kumo-brand); }
+.chat-passkey-actions { display: flex; flex-shrink: 0; gap: 4px; color: var(--chat-subtle); }
+.chat-passkey-banner { width: 100%; }
+.chat-passkey-form { display: grid; gap: 12px; margin-top: 12px; }
 .chat-setting-inline { justify-self: start; margin: 4px 0 0 -8px; color: var(--text-color-kumo-link); }
 /* Zone names run long (America/Argentina/ComodRivadavia), so the picker is wider than other controls. */
 .chat-zone-input { width: 17rem; }
@@ -382,6 +390,7 @@
   .chat-legacy-view .memory-content { padding: 12px 16px 40px; }
   .chat-setting { flex-wrap: wrap; gap: 12px; padding: 14px 16px; }
   .chat-setting-control { width: 100%; }
+  .chat-setting.chat-passkey { flex-wrap: nowrap; }
   .chat-archived { flex-wrap: wrap; border-radius: 16px; }
   .chat-notice { border-radius: 16px; }
   .chat-notice-actions { grid-column: 1 / -1; }

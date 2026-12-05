@@ -97,14 +97,14 @@ afterEach(async () => {
 });
 
 it("refuses every private route before identity and keeps admin routes from ordinary accounts", async () => {
-  expect(await (await request("/api/chat/session")).json()).toEqual({ authenticated: false, loginAvailable: true });
+  expect(await (await request("/api/chat/session")).json()).toEqual({ authenticated: false, loginAvailable: true, passkeyAvailable: true });
   for (const path of ["/api/chat/threads", "/api/chat/settings", "/api/chat/memories", "/api/chat/usage", `/api/chat/threads/${fixtureUuid(1)}/messages`, `/api/chat/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`]) {
     expect((await request(path)).status).toBe(401);
   }
   expect(chat.profile).not.toHaveBeenCalled();
   const cookie = await login();
   const session = await request("/api/chat/session", { headers: { Cookie: cookie } });
-  expect(await session.json()).toEqual({ authenticated: true, user: profile(42), botUsername: "test_bot", maxFileBytes: options.config.WEB_FILE_MAX_BYTES, admin: false });
+  expect(await session.json()).toEqual({ authenticated: true, user: profile(42), botUsername: "test_bot", maxFileBytes: options.config.WEB_FILE_MAX_BYTES, admin: false, passkeyAvailable: true });
   expect(session.headers.get("Cache-Control")).toBe("no-store");
   expect(session.headers.get("Set-Cookie")).toContain(`${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000; Secure`);
   for (const path of ["/api/users", "/api/usage", "/api/admin/codex", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`]) expect((await request(path, { headers: { Cookie: cookie } })).status).toBe(403);
