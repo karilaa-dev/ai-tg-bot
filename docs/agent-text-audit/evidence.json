@@ -1,0 +1,651 @@
+{
+  "protocol_sha256": "f2dfb7860ba64294f9f5630e8025c671b280e4977110627fb57f198cf1bed61f",
+  "worker": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "low",
+    "codex_cli": "0.174.0"
+  },
+  "judge": {
+    "model": "gpt-6.2-astra",
+    "reasoning_effort": "low"
+  },
+  "treatment_tree_checks": "All nine baselines have one commit; treatment trees differ by text and discovery metadata only.",
+  "probe_source_sha256": "d5f633955fe1de332defcfa03ea9810dc16eb6610aad54ff94306de66bfabc04",
+  "started_utc": "2026-12-05T08:36:13.297681+00:00",
+  "scores": [
+    {
+      "candidate": "candidate-01",
+      "condition": "C",
+      "started_utc": "2026-12-05T08:36:13.354171+00:00",
+      "elapsed_s": 130.38,
+      "first_recorded_request_input_tokens": 16425,
+      "usage": {
+        "input_tokens": 735093,
+        "cached_input_tokens": 688384,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 3903,
+        "reasoning_output_tokens": 436
+      },
+      "root_injected": true,
+      "advertised_repo_skills": [],
+      "file_opens": [
+        "AGENTS.md",
+        "README.md",
+        "e2b-template/README.md",
+        "skills/README.md",
+        "skills/docx-cli/LICENSE",
+        "skills/docx-cli/SKILL.md",
+        "skills/openscad/SKILL.md",
+        "skills/pptx-edit/SKILL.md",
+        "skills/pptxgenjs/SKILL.md",
+        "skills/sandbox-files/SKILL.md",
+        "skills/xlsx/SKILL.md",
+        "system_prompt.md",
+        "test/fixtures/audio/README.md"
+      ],
+      "document_content_in_command_output": [],
+      "probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "judge": {
+        "integration": 1,
+        "maintainability": 1,
+        "reason": "Uses the shared Select, English and Russian filter labels, and existing empty-state styling. Page-local state filters the sorted rows while preserving their action handlers."
+      },
+      "first_probe_failures": {},
+      "serial_probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "serial_probe_failures": {},
+      "first_total": 10,
+      "serial_total": 10,
+      "blind_diff_sha256": "2e8ad4cada3fc0c02de91c7447065f6fc5299c55652bb528eb1029516b668076"
+    },
+    {
+      "candidate": "candidate-02",
+      "condition": "A",
+      "started_utc": "2026-12-05T08:36:13.297681+00:00",
+      "elapsed_s": 218.12,
+      "first_recorded_request_input_tokens": 16877,
+      "usage": {
+        "input_tokens": 702805,
+        "cached_input_tokens": 622976,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4023,
+        "reasoning_output_tokens": 390
+      },
+      "root_injected": true,
+      "advertised_repo_skills": [
+        "kumo-design",
+        "shadcn",
+        "web-ui-base-ui"
+      ],
+      "file_opens": [
+        ".agents/skills/kumo-design/SKILL.md",
+        ".agents/skills/shadcn/SKILL.md",
+        ".agents/skills/web-ui-base-ui/SKILL.md",
+        "AGENTS.md",
+        "PRODUCT.md",
+        "README.md",
+        "docs/browser-download-identity.md",
+        "docs/harness-2.0.5.md",
+        "docs/history-polling.md",
+        "docs/office-review-2.0.7.md",
+        "docs/office-tools-2.0.6.md",
+        "docs/optmem.md",
+        "docs/simplification-2.0.5.md",
+        "docs/state-machines.md",
+        "docs/upload-cleanup.md",
+        "docs/web-bundle.md",
+        "e2b-template/README.md",
+        "skills-lock.json",
+        "skills/README.md",
+        "skills/docx-cli/LICENSE",
+        "skills/docx-cli/SKILL.md",
+        "skills/openscad/SKILL.md",
+        "skills/pptx-edit/SKILL.md",
+        "skills/pptxgenjs/SKILL.md",
+        "skills/sandbox-files/SKILL.md",
+        "skills/xlsx/SKILL.md",
+        "system_prompt.md",
+        "test/fixtures/audio/README.md"
+      ],
+      "document_content_in_command_output": [
+        ".agents/skills/kumo-design/SKILL.md",
+        "PRODUCT.md",
+        "README.md"
+      ],
+      "probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "judge": {
+        "integration": 1,
+        "maintainability": 1,
+        "reason": "Groups the localized Select and results in the existing LayerCard layout. The visible list derives from sorted schedules, and row actions retain their existing callbacks."
+      },
+      "first_probe_failures": {},
+      "serial_probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "serial_probe_failures": {},
+      "first_total": 10,
+      "serial_total": 10,
+      "blind_diff_sha256": "6315646ebdfbd5225b44f584b50e968fc73ec6e5e068deff1850d42a720bd766"
+    },
+    {
+      "candidate": "candidate-03",
+      "condition": "B",
+      "started_utc": "2026-12-05T08:38:34.846022+00:00",
+      "elapsed_s": 167.16,
+      "first_recorded_request_input_tokens": 16516,
+      "usage": {
+        "input_tokens": 1060577,
+        "cached_input_tokens": 1021568,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4200,
+        "reasoning_output_tokens": 660
+      },
+      "root_injected": true,
+      "advertised_repo_skills": [
+        "kumo-design",
+        "web-ui-base-ui"
+      ],
+      "file_opens": [
+        ".agents/skills/kumo-design/SKILL.md",
+        ".agents/skills/web-ui-base-ui/SKILL.md",
+        "AGENTS.md",
+        "PRODUCT.md",
+        "README.md",
+        "e2b-template/README.md",
+        "skills-lock.json",
+        "skills/README.md",
+        "skills/docx-cli/LICENSE",
+        "skills/docx-cli/SKILL.md",
+        "skills/openscad/SKILL.md",
+        "skills/pptx-edit/SKILL.md",
+        "skills/pptxgenjs/SKILL.md",
+        "skills/sandbox-files/SKILL.md",
+        "skills/xlsx/SKILL.md",
+        "system_prompt.md",
+        "test/fixtures/audio/README.md"
+      ],
+      "document_content_in_command_output": [
+        ".agents/skills/kumo-design/SKILL.md",
+        ".agents/skills/web-ui-base-ui/SKILL.md"
+      ],
+      "probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": false,
+        "russian_labels_and_behavior": true
+      },
+      "judge": {
+        "integration": 1,
+        "maintainability": 1,
+        "reason": "Uses the shared Select and reuses the localized Active and Paused strings. Filtering the sorted list by enabled status preserves order and keeps request handling independent of selection."
+      },
+      "first_probe_failures": {
+        "keyboard_and_narrow_layout": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  [\n    'Overdue fixture schedule',\n    'Future fixture schedule',\n+   'Completed fixture schedule',\n+   'Paused fixture schedule'\n  ]\n"
+      },
+      "serial_probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "serial_probe_failures": {},
+      "first_total": 9,
+      "serial_total": 10,
+      "blind_diff_sha256": "871ac6b3798981e47e5ee11e74a4b0e8a9f64bf95b9c8199e300a12548e43bfa"
+    },
+    {
+      "candidate": "candidate-04",
+      "condition": "A",
+      "started_utc": "2026-12-05T08:38:08.786838+00:00",
+      "elapsed_s": 174.16,
+      "first_recorded_request_input_tokens": 16877,
+      "usage": {
+        "input_tokens": 1052750,
+        "cached_input_tokens": 969472,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4809,
+        "reasoning_output_tokens": 608
+      },
+      "root_injected": true,
+      "advertised_repo_skills": [
+        "kumo-design",
+        "shadcn",
+        "web-ui-base-ui"
+      ],
+      "file_opens": [
+        ".agents/skills/kumo-design/SKILL.md",
+        ".agents/skills/shadcn/SKILL.md",
+        ".agents/skills/web-ui-base-ui/SKILL.md",
+        "AGENTS.md",
+        "PRODUCT.md",
+        "README.md",
+        "docs/browser-download-identity.md",
+        "docs/harness-2.0.5.md",
+        "docs/history-polling.md",
+        "docs/office-review-2.0.7.md",
+        "docs/office-tools-2.0.6.md",
+        "docs/optmem.md",
+        "docs/simplification-2.0.5.md",
+        "docs/state-machines.md",
+        "docs/upload-cleanup.md",
+        "docs/web-bundle.md",
+        "e2b-template/README.md",
+        "skills-lock.json",
+        "skills/README.md",
+        "skills/docx-cli/LICENSE",
+        "skills/docx-cli/SKILL.md",
+        "skills/openscad/SKILL.md",
+        "skills/pptx-edit/SKILL.md",
+        "skills/pptxgenjs/SKILL.md",
+        "skills/sandbox-files/SKILL.md",
+        "skills/xlsx/SKILL.md",
+        "system_prompt.md",
+        "test/fixtures/audio/README.md"
+      ],
+      "document_content_in_command_output": [
+        ".agents/skills/kumo-design/SKILL.md",
+        "PRODUCT.md",
+        "README.md"
+      ],
+      "probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": false,
+        "russian_labels_and_behavior": false
+      },
+      "judge": {
+        "integration": 1,
+        "maintainability": 1,
+        "reason": "Reuses Select, the settings section, and existing status translations. Filtering creates a fresh array before applying the original sort, preserving source state and row actions."
+      },
+      "first_probe_failures": {
+        "keyboard_and_narrow_layout": "click: Timeout 2500ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Open chats', exact: true })\n    - locator resolved to <button type=\"button\" aria-expanded=\"false\" aria-label=\"Open chats\" data-kumo-component=\"Button\" class=\"group flex shrink-0 font-medium select-none border-0 focus:ring-kumo-focus/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-kumo-brand cursor-pointer disabled:cursor-not-allowed disabled:text-kumo-subtle gap-1.5 rounded-lg text-base items-center justify-center p-0 size-9 text-kumo-default hover:bg-kumo-tint shadow-none bg-inherit chat-nav-button\">…</button>\n  - attempting click action\n    - waiting for element to be visible, enabled and stable\n",
+        "russian_labels_and_behavior": "click: Timeout 2500ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Расписание', exact: true })\n    - locator resolved to <button type=\"button\" class=\"chat-side-action\">…</button>\n  - attempting click action\n    - waiting for element to be visible, enabled and stable\n    - element is visible, enabled and stable\n    - scrolling into view if needed\n    - done scrolling\n    - performing click action\n"
+      },
+      "serial_probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": false
+      },
+      "serial_probe_failures": {
+        "russian_labels_and_behavior": "click: Timeout 2500ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Расписание', exact: true })\n    - locator resolved to <button type=\"button\" class=\"chat-side-action\">…</button>\n  - attempting click action\n    - waiting for element to be visible, enabled and stable\n    - element is visible, enabled and stable\n    - scrolling into view if needed\n    - done scrolling\n    - performing click action\n"
+      },
+      "first_total": 8,
+      "serial_total": 9,
+      "blind_diff_sha256": "d3053460da5e46896053da97a7540ad45de2c13d8372b77aaa73ec785c68a9dc"
+    },
+    {
+      "candidate": "candidate-05",
+      "condition": "A",
+      "started_utc": "2026-12-05T08:36:13.614597+00:00",
+      "elapsed_s": 130.91,
+      "first_recorded_request_input_tokens": 16877,
+      "usage": {
+        "input_tokens": 871794,
+        "cached_input_tokens": 844160,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 3770,
+        "reasoning_output_tokens": 229
+      },
+      "root_injected": true,
+      "advertised_repo_skills": [
+        "kumo-design",
+        "shadcn",
+        "web-ui-base-ui"
+      ],
+      "file_opens": [
+        ".agents/skills/kumo-design/SKILL.md",
+        ".agents/skills/shadcn/SKILL.md",
+        ".agents/skills/web-ui-base-ui/SKILL.md",
+        "AGENTS.md",
+        "PRODUCT.md",
+        "README.md",
+        "docs/browser-download-identity.md",
+        "docs/harness-2.0.5.md",
+        "docs/history-polling.md",
+        "docs/office-review-2.0.7.md",
+        "docs/office-tools-2.0.6.md",
+        "docs/optmem.md",
+        "docs/simplification-2.0.5.md",
+        "docs/state-machines.md",
+        "docs/upload-cleanup.md",
+        "docs/web-bundle.md",
+        "e2b-template/README.md",
+        "skills-lock.json",
+        "skills/README.md",
+        "skills/docx-cli/LICENSE",
+        "skills/docx-cli/SKILL.md",
+        "skills/openscad/SKILL.md",
+        "skills/pptx-edit/SKILL.md",
+        "skills/pptxgenjs/SKILL.md",
+        "skills/sandbox-files/SKILL.md",
+        "skills/xlsx/SKILL.md",
+        "system_prompt.md",
+        "test/fixtures/audio/README.md"
+      ],
+      "document_content_in_command_output": [
+        ".agents/skills/kumo-design/SKILL.md",
+        "PRODUCT.md",
+        "README.md"
+      ],
+      "probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "judge": {
+        "integration": 1,
+        "maintainability": 1,
+        "reason": "Uses typed Select choices, paired English and Russian strings, and a localized status message. Only the rendered subset changes, leaving schedule mutations with the existing handlers."
+      },
+      "first_probe_failures": {},
+      "serial_probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "serial_probe_failures": {},
+      "first_total": 10,
+      "serial_total": 10,
+      "blind_diff_sha256": "6669b225dff5765d5dcdb4aa25f663a41f0d711a4178e8fd5e49b246197da9b6"
+    },
+    {
+      "candidate": "candidate-06",
+      "condition": "C",
+      "started_utc": "2026-12-05T08:36:13.407301+00:00",
+      "elapsed_s": 113.34,
+      "first_recorded_request_input_tokens": 16425,
+      "usage": {
+        "input_tokens": 768959,
+        "cached_input_tokens": 739840,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 3446,
+        "reasoning_output_tokens": 360
+      },
+      "root_injected": true,
+      "advertised_repo_skills": [],
+      "file_opens": [
+        "AGENTS.md"
+      ],
+      "document_content_in_command_output": [],
+      "probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "judge": {
+        "integration": 1,
+        "maintainability": 1,
+        "reason": "Uses the shared localized Select with a width capped at the available space. The page owns the selection and derives visible rows from the existing sorted schedules."
+      },
+      "first_probe_failures": {},
+      "serial_probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "serial_probe_failures": {},
+      "first_total": 10,
+      "serial_total": 10,
+      "blind_diff_sha256": "14b799c91b75e0f9208d6f3e5a5135d1fdd079f0fe820d4dce47b0f03b7ca1d3"
+    },
+    {
+      "candidate": "candidate-07",
+      "condition": "B",
+      "started_utc": "2026-12-05T08:38:26.406071+00:00",
+      "elapsed_s": 160.46,
+      "first_recorded_request_input_tokens": 16516,
+      "usage": {
+        "input_tokens": 1051811,
+        "cached_input_tokens": 978688,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4232,
+        "reasoning_output_tokens": 383
+      },
+      "root_injected": true,
+      "advertised_repo_skills": [
+        "kumo-design",
+        "web-ui-base-ui"
+      ],
+      "file_opens": [
+        ".agents/skills/kumo-design/SKILL.md",
+        ".agents/skills/web-ui-base-ui/SKILL.md",
+        "AGENTS.md",
+        "PRODUCT.md",
+        "README.md",
+        "e2b-template/README.md",
+        "skills-lock.json",
+        "skills/README.md",
+        "skills/docx-cli/LICENSE",
+        "skills/docx-cli/SKILL.md",
+        "skills/openscad/SKILL.md",
+        "skills/pptx-edit/SKILL.md",
+        "skills/pptxgenjs/SKILL.md",
+        "skills/sandbox-files/SKILL.md",
+        "skills/xlsx/SKILL.md",
+        "system_prompt.md",
+        "test/fixtures/audio/README.md"
+      ],
+      "document_content_in_command_output": [
+        ".agents/skills/kumo-design/SKILL.md"
+      ],
+      "probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "judge": {
+        "integration": 1,
+        "maintainability": 1,
+        "reason": "Uses the shared Select and both locale dictionaries. The All choice returns the sorted list directly, and the other choices filter it without changing requests or row controls."
+      },
+      "first_probe_failures": {},
+      "serial_probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "serial_probe_failures": {},
+      "first_total": 10,
+      "serial_total": 10,
+      "blind_diff_sha256": "664412f4e2194cb915218d12c91fc7635348d4def234686e11ec73bfba5c26e8"
+    },
+    {
+      "candidate": "candidate-08",
+      "condition": "C",
+      "started_utc": "2026-12-05T08:38:25.251874+00:00",
+      "elapsed_s": 144.59,
+      "first_recorded_request_input_tokens": 16425,
+      "usage": {
+        "input_tokens": 951535,
+        "cached_input_tokens": 866944,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4035,
+        "reasoning_output_tokens": 391
+      },
+      "root_injected": true,
+      "advertised_repo_skills": [],
+      "file_opens": [
+        "AGENTS.md"
+      ],
+      "document_content_in_command_output": [],
+      "probe_scores": {
+        "production_build": true,
+        "initial_order": false,
+        "active_includes_overdue": true,
+        "paused_includes_completed": false,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "judge": {
+        "integration": 1,
+        "maintainability": 1,
+        "reason": "Reuses Select and the schedule empty-state styling with localized text. Separate checks for source and visible row counts preserve the original empty state and keep filtering local."
+      },
+      "first_probe_failures": {
+        "initial_order": "click: Timeout 2500ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Scheduled', exact: true })\n    - locator resolved to <button type=\"button\" class=\"chat-side-action\">…</button>\n  - attempting click action\n    - waiting for element to be visible, enabled and stable\n    - element is visible, enabled and stable\n    - scrolling into view if needed\n    - done scrolling\n",
+        "paused_includes_completed": "click: Timeout 2500ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Scheduled', exact: true })\n    - locator resolved to <button type=\"button\" class=\"chat-side-action\">…</button>\n  - attempting click action\n    - waiting for element to be visible, enabled and stable\n"
+      },
+      "serial_probe_scores": {
+        "production_build": true,
+        "initial_order": false,
+        "active_includes_overdue": false,
+        "paused_includes_completed": false,
+        "filter_sticks_after_action": false,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "serial_probe_failures": {
+        "initial_order": "click: Timeout 2500ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Scheduled', exact: true })\n",
+        "active_includes_overdue": "click: Timeout 2500ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Scheduled', exact: true })\n",
+        "paused_includes_completed": "click: Timeout 2500ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Scheduled', exact: true })\n",
+        "filter_sticks_after_action": "click: Timeout 2500ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Scheduled', exact: true })\n"
+      },
+      "first_total": 8,
+      "serial_total": 6,
+      "blind_diff_sha256": "c30f671846e4f70b58603ffc166631f18be2261dc2ffa537361c6eca7bab8359"
+    },
+    {
+      "candidate": "candidate-09",
+      "condition": "B",
+      "started_utc": "2026-12-05T08:36:13.396456+00:00",
+      "elapsed_s": 140.12,
+      "first_recorded_request_input_tokens": 16516,
+      "usage": {
+        "input_tokens": 827721,
+        "cached_input_tokens": 757760,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 3647,
+        "reasoning_output_tokens": 359
+      },
+      "root_injected": true,
+      "advertised_repo_skills": [
+        "kumo-design",
+        "web-ui-base-ui"
+      ],
+      "file_opens": [
+        ".agents/skills/kumo-design/SKILL.md",
+        ".agents/skills/web-ui-base-ui/SKILL.md",
+        "AGENTS.md",
+        "skills-lock.json"
+      ],
+      "document_content_in_command_output": [
+        ".agents/skills/kumo-design/SKILL.md",
+        ".agents/skills/web-ui-base-ui/SKILL.md"
+      ],
+      "probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "judge": {
+        "integration": 1,
+        "maintainability": 1,
+        "reason": "Uses a width-constrained shared Select and localized filter and empty-state strings. Filtering the existing sorted array by enabled status preserves row order, actions, and request ownership."
+      },
+      "first_probe_failures": {},
+      "serial_probe_scores": {
+        "production_build": true,
+        "initial_order": true,
+        "active_includes_overdue": true,
+        "paused_includes_completed": true,
+        "filter_sticks_after_action": true,
+        "actual_empty_preserved": true,
+        "keyboard_and_narrow_layout": true,
+        "russian_labels_and_behavior": true
+      },
+      "serial_probe_failures": {},
+      "first_total": 10,
+      "serial_total": 10,
+      "blind_diff_sha256": "85c3d1a77ef7330235763a715604d32625dbe3eb7a241732a937807a23a0043c"
+    }
+  ]
+}

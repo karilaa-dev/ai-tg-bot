@@ -12,7 +12,7 @@ import { deferred } from "../helpers/async.js";
 const development = !process.argv.includes("--production");
 const browser = await chromium.launch({ headless: true });
 const server = spawn(process.execPath, ["test/web/chat-preview.ts", ...(development ? ["--dev"] : [])], {
-  env: { ...process.env, CHAT_PREVIEW_PORT: "0" }, stdio: ["ignore", "pipe", "inherit"], timeout: 180_000,
+  env: { ...process.env, TZ: "UTC", CHAT_PREVIEW_PORT: "0" }, stdio: ["ignore", "pipe", "inherit"], timeout: 180_000,
 });
 const stopped = once(server, "exit");
 try {
