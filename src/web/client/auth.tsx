@@ -69,7 +69,9 @@ export function AdminGate({ children }: { children: ReactNode }) {
   const passkeyAvailable = state.kind === "admin" && state.passkeyAvailable;
   const account = useMemo(() => userId === null ? null : { userId, passkeyAvailable }, [userId, passkeyAvailable]);
 
-  if (account) return <AdminAccountContext.Provider value={account}>{children}</AdminAccountContext.Provider>;
+  // Keyed by account: another admin signing in from another tab starts a fresh dashboard, so no
+  // list, dialog or late request of the previous admin carries over.
+  if (account) return <AdminAccountContext.Provider key={account.userId} value={account}>{children}</AdminAccountContext.Provider>;
   return <main className="access-page">
     <section className="access-panel" aria-labelledby="access-title" aria-busy={state.kind === "checking"}>
       <img className="access-logo" src={logo} alt="" width={56} height={56} />

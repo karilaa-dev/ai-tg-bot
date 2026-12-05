@@ -2,7 +2,9 @@
  * Passkeys end to end in real Chromium: the real Bun website and database, Telegram replaced by a
  * local consent page, and Chrome's virtual WebAuthn authenticator standing in for the device.
  * Covers the one-time enrollment offer (also with only a security key, when ignored, when the visit
- * starts on Settings, and when the claim answers after the visitor moved on), Settings management, passkey sign-in, and an admin without a bot profile.
+ * starts on Settings, when the claim answers after the visitor moved on, and when the visitor signs out
+ * and back in on the same page), Settings management, passkey sign-in, an admin without a bot profile,
+ * and an admin dashboard whose account changes in another tab.
  * Run with `bun test/web/passkey-browser-smoke.ts` (bundles the client) or `--production` (dist/web).
  * Set PLAYWRIGHT_CHROMIUM_EXECUTABLE to use an installed Chromium.
  */
@@ -29,11 +31,13 @@ const DIRECT = 1004;
 /** A configured admin who never used the bot: the dashboard works, the chat does not. */
 const ADMIN_ONLY = 1005;
 const DELAYED = 1006;
+/** A second admin who signs in over ADMIN_ONLY's open dashboard from another tab. */
+const ADMIN_OTHER = 1007;
 let consentUser = USER;
 const production = process.argv.includes("--production");
 const temp = await mkdtemp(path.join(os.tmpdir(), "passkey-browser-"));
 // WebAuthn needs a domain, and localhost is the one secure-context domain available over plain HTTP.
-const config = loadTestConfig({ WEB_ENABLED: true, ...telegramLoginConfig, WEB_PUBLIC_URL: "http://localhost", WEB_PORT: 0, WEB_HOST: "127.0.0.1", WEB_ADMIN_USER_IDS: [ADMIN_ONLY],
+const config = loadTestConfig({ WEB_ENABLED: true, ...telegramLoginConfig, WEB_PUBLIC_URL: "http://localhost", WEB_PORT: 0, WEB_HOST: "127.0.0.1", WEB_ADMIN_USER_IDS: [ADMIN_ONLY, ADMIN_OTHER],
   DB_URL: `sqlite:${path.join(temp, "bot.sqlite")}` });
 const db = createDatabase(config);
 await db.initialize();
@@ -42,7 +46,7 @@ await access.initialize();
 for (const id of [USER, IGNORING, SECURITY_KEY, DIRECT, DELAYED]) await access.allow(id);
 const chat = signInOnlyChat("passkey_test_bot");
 const profile = chat.service.profile.bind(chat.service);
-chat.service.profile = async (id: number) => { if (id === ADMIN_ONLY) throw new WebNotFound(); return await profile(id); };
+chat.service.profile = async (id: number) => { if (id === ADMIN_ONLY || id === ADMIN_OTHER) throw new WebNotFound(); return await profile(id); };
 chat.service.avatar = async () => null;
 chat.service.settings = async () => ({ language: "en", timeZone: "UTC", timezoneOffsetMinutes: 0, streaming: true, memoryEnabled: true });
 chat.service.threads = async () => ({ items: [], nextOffset: null });
@@ -100,6 +104,9 @@ async function addSession(context: BrowserContext, userId: number) {
   const [name, value] = (await telegram.signIn(site, userId)).split(/=(.*)/s) as [string, string];
   await context.addCookies([{ name, value, url: site }]);
 }
+/** Makes the open page check its session now, as returning to the tab does. */
+const recheckAdmin = async (page: Page) => { await page.evaluate(() => window.dispatchEvent(new Event("focus"))); };
+const recheckChat = async (page: Page) => { await page.evaluate(() => window.dispatchEvent(new Event("chat-session-expired"))); };
 const signOut = async (page: Page) => {
   await page.getByRole("button", { name: /^Account:/ }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
@@ -185,6 +192,13 @@ try {
   await signInWithTelegram(ignoring.page, IGNORING);
   await offerRegion(ignoring.page).waitFor();
   assert.equal(await promptState(IGNORING), "offered");
+  // Signing out and back in without leaving the page mounts the workspace again; the ignored offer stays answered.
+  await signOut(ignoring.page);
+  await addSession(ignoring.context, IGNORING);
+  await recheckChat(ignoring.page);
+  await ignoring.page.getByRole("button", { name: /^Account:/ }).waitFor();
+  await ignoring.page.waitForLoadState("networkidle");
+  assert.equal(await offerRegion(ignoring.page).count(), 0, "An ignored offer is not shown again after signing back in on the same page");
   await ignoring.page.reload();
   await ignoring.page.getByRole("button", { name: /^Account:/ }).waitFor();
   await ignoring.page.waitForLoadState("networkidle");
@@ -269,13 +283,38 @@ try {
   await adminOnly.page.goto(`${site}/chat/`);
   await adminOnly.page.getByRole("link", { name: "Sign in with Telegram" }).waitFor();
   assert.equal(await adminOnly.page.getByRole("button", { name: /^Account:/ }).count(), 0, "Admin access alone does not open the chat");
+
+  // Another admin signing in from another tab replaces the whole dashboard: the first admin's open
+  // dialog and passkey list do not carry over to the new account.
+  await adminOnly.page.goto(`${site}/admin?view=sign-in`);
+  await adminOnly.page.getByRole("button", { name: "Rename Passkey" }).click();
+  const renameDialog = adminOnly.page.getByRole("dialog", { name: "Rename passkey" });
+  await renameDialog.waitFor();
+  await addSession(adminOnly.context, ADMIN_OTHER);
+  await recheckAdmin(adminOnly.page);
+  await waitFor(async () => (await adminOnly.page.evaluate(() => fetch("/api/admin/session").then(r => r.json()) as Promise<{ userId?: number }>)).userId === ADMIN_OTHER, "The other tab's sign-in replaces the session");
+  // The previous admin's dialog closes when the account changes.
+  await renameDialog.waitFor({ state: "detached" });
+  await offerRegion(adminOnly.page).waitFor();
+  await adminOnly.page.getByText("No passkeys yet. You sign in with Telegram.").waitFor();
+  assert.equal(await adminOnly.page.getByRole("button", { name: "Rename Passkey" }).count(), 0, "The previous admin's passkeys are not listed");
+  assert.equal(await promptState(ADMIN_OTHER), "offered");
+  // The second admin ignores the offer, the session ends, and they sign in again on the same page: no second offer.
+  await adminOnly.context.clearCookies();
+  await recheckAdmin(adminOnly.page);
+  await adminOnly.page.getByText("Your session ended. Sign in again to continue.").waitFor();
+  await addSession(adminOnly.context, ADMIN_OTHER);
+  await recheckAdmin(adminOnly.page);
+  await adminOnly.page.getByRole("button", { name: "Sign-in" }).waitFor();
+  await adminOnly.page.waitForLoadState("networkidle");
+  assert.equal(await offerRegion(adminOnly.page).count(), 0, "An ignored admin offer is not shown again after signing back in on the same page");
   await adminOnly.context.close();
 
   const unexpected = errors.filter(error => !/status of (401|404)/.test(error));
   assert.deepEqual(unexpected, []);
   await laptop.context.close();
   await phone.context.close();
-  console.log("Passkey browser smoke passed: enrollment offer (platform, security key, ignored, direct Settings entry, delayed claim), Settings management, passkey sign-in, removal, admin-only account");
+  console.log("Passkey browser smoke passed: enrollment offer (platform, security key, ignored, direct Settings entry, delayed claim), Settings management, passkey sign-in, removal, admin-only account, same-page sign-out and return, admin account switch");
 } finally {
   await browser.close();
   await web.stop();

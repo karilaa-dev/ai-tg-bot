@@ -24,9 +24,11 @@ export interface PasskeyOffer {
 }
 
 // One claim per account and page: React can mount the offer twice, and a remount must not ask the
-// server again. A failed request is forgotten so a later mount retries; an answer hides it for good.
-// The claim goes through the account's own API, so if another account signs in while WebAuthn
-// detection is still running, the server refuses it rather than spending the new account's offer.
+// server again. A failed request is forgotten so a later mount retries. The first mount still on
+// screen when the claim resolves takes the offer and spends it, so signing out and back in on the
+// same page, or a second mount, never shows it again; a mount that left before then leaves it for
+// the next one. The claim goes through the account's own API, so if another account signs in while
+// WebAuthn detection is still running, the server refuses it rather than spending the new account's offer.
 const claims = new Map<number, Promise<boolean>>();
 function claimOffer(userId: number, api: PasskeyApi): Promise<boolean> {
   let claim = claims.get(userId);
@@ -38,6 +40,12 @@ function claimOffer(userId: number, api: PasskeyApi): Promise<boolean> {
   return claim;
 }
 const settle = (userId: number) => { claims.set(userId, Promise.resolve(false)); };
+/** Hands a resolved offer to one mount only: true once per claim, then it is answered. */
+function takeOffer(userId: number, claim: Promise<boolean>): boolean {
+  if (claims.get(userId) !== claim) return false;
+  settle(userId);
+  return true;
+}
 
 /**
  * The one-time offer to add a passkey, on the account's first signed-in visit from a browser that
@@ -59,8 +67,9 @@ export function usePasskeyOffer(userId: number, api: PasskeyApi, available: bool
   useEffect(() => {
     if (!available) return;
     let live = true;
-    claimOffer(userId, api).then(offer => {
-      if (offer && live) setPhase(current => current.kind === "hidden" ? { kind: "ask" } : current);
+    const claim = claimOffer(userId, api);
+    claim.then(offer => {
+      if (offer && live && takeOffer(userId, claim)) setPhase(current => current.kind === "hidden" ? { kind: "ask" } : current);
     }, () => { /* The offer is optional; Settings still adds passkeys. */ });
     return () => { live = false; };
   }, [userId, api, available]);
