@@ -3,6 +3,7 @@ import type { CompactionAction } from "../application/compactionAction.js";
 import type { MemoryPage } from "../memory/view.js";
 import type { ToolActivity } from "../ai/toolActivity.js";
 import type { OpenUiLanguage } from "../openui/language.js";
+import type { ChatSchedule } from "../scheduling/types.js";
 
 export interface WebMemories extends MemoryPage {
   user: WebUser;
@@ -19,6 +20,27 @@ export interface WebUser {
 
 export function userLabel(user: Pick<WebUser, "id" | "name" | "username">): string {
   return user.username ? `@${user.username}` : user.name || `User ${user.id}`;
+}
+
+/** What an admin sees about one person: account, saved settings, and activity at a glance. */
+export interface WebUserProfile {
+  user: Pick<WebUser, "id" | "name" | "username">;
+  registeredAt: number;
+  /** The newest message or conversation, or registration when there is neither. */
+  lastActivity: number;
+  /** Whether the person may use the bot now; registered people can lose access. */
+  allowed: boolean;
+  admin: boolean;
+  settings: {
+    language: "en" | "ru";
+    timeZone: string | null;
+    /** From the named zone, or an offset saved in Telegram. */
+    timezoneOffsetMinutes: number | null;
+    streaming: boolean;
+    memoryEnabled: boolean;
+  };
+  stats: { threads: number; archivedThreads: number; webThreads: number; messages: number; files: number; memories: number; passkeys: number };
+  schedules: ChatSchedule[];
 }
 
 export interface WebThreadActivity {

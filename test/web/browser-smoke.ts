@@ -98,7 +98,7 @@ try {
   await thinking.press("Enter");
   const toolDetails = page.getByRole("region", { name: "Thinking and tool details" });
   await toolDetails.waitFor();
-  const reply = page.locator(".message").filter({ has: thinking });
+  const reply = page.locator(".chat-turn").filter({ has: thinking });
   await reply.locator(".message-usage > button").click();
   const usageDetails = reply.getByRole("region", { name: "Usage details" });
   await usageDetails.getByRole("button", { name: "1 recorded call", exact: true }).click();
@@ -110,10 +110,12 @@ try {
   await call.getByText("Requested tier", { exact: true }).waitFor();
   for (const width of [320, 390, 1440]) {
     await page.setViewportSize({ width, height: 844 });
+    const usage = await usageDetails.evaluate(node => ({ height: node.getBoundingClientRect().height, scroll: node.scrollHeight, client: node.clientHeight }));
+    assert(usage.height <= 320, `Usage details stay compact at ${width}px`);
+    assert(usage.scroll > usage.client, "Long usage details scroll internally");
+    // The tool chain opens inline, as it does in the chat.
     for (const region of [toolDetails, usageDetails]) {
-      const bounds = await region.evaluate(node => ({ height: node.getBoundingClientRect().height, scroll: node.scrollHeight, client: node.clientHeight, width: node.scrollWidth, clientWidth: node.clientWidth }));
-      assert(bounds.height <= 320, `Details stay compact at ${width}px`);
-      assert(bounds.scroll > bounds.client, "Long details scroll internally");
+      const bounds = await region.evaluate(node => ({ width: node.scrollWidth, clientWidth: node.clientWidth }));
       assert(bounds.width <= bounds.clientWidth, `Details have no horizontal overflow at ${width}px`);
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `No transcript overflow at ${width}px`);

@@ -36,18 +36,11 @@ export function fileSize(language: UiLanguage, size: number, digits = 1): string
   return `${format(size / 1024 / 1024, 1)} ${units[2]}`;
 }
 
-const toolCalls = (language: UiLanguage, count: number) => language === "ru"
-  ? `${count} ${plural("ru", count, { one: "вызов инструмента", few: "вызова инструментов", many: "вызовов инструментов" })}`
-  : `${count} tool ${count === 1 ? "call" : "calls"}`;
-
 const en = {
   copyCode: "Copy code",
   copied: "Copied",
   codeRegion: (language: string) => `${language} code`,
   externalImage: (alt: string) => alt ? `[External image: ${alt}]` : "[External image]",
-  thinking: "Thinking",
-  thinkingRegion: "Thinking and tool details",
-  toolCalls: (count: number) => toolCalls("en", count),
   activity: { queued: "Waiting to start", generating: "Generating response…", delivering: "Sending response…", stopping: "Stopping response…", interrupted: "Response interrupted" },
   queuedTurns: (count: number) => `${count} queued`,
   statusUnavailable: "Status unavailable · Reconnecting…",
@@ -125,9 +118,6 @@ const ru: SharedStrings = {
   copied: "Скопировано",
   codeRegion: language => `Код: ${language}`,
   externalImage: alt => alt ? `[Внешнее изображение: ${alt}]` : "[Внешнее изображение]",
-  thinking: "Рассуждения",
-  thinkingRegion: "Рассуждения и вызовы инструментов",
-  toolCalls: count => toolCalls("ru", count),
   activity: { queued: "Ожидает запуска", generating: "Пишет ответ…", delivering: "Отправляет ответ…", stopping: "Останавливает ответ…", interrupted: "Ответ прерван" },
   queuedTurns: count => `в очереди: ${count}`,
   statusUnavailable: "Статус недоступен · Переподключение…",

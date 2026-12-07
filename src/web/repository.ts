@@ -6,7 +6,8 @@ import type { Repos } from "../db/repos/index.js";
 import { messageSearchScopesForChain } from "../db/repos/messages.js";
 import { messageScopePredicate, type MessageSearchScope } from "../db/search.js";
 import type { MessageRow, ThreadRow } from "../db/types.js";
-import type { WebThread, WebThreadActivity, WebUser, WebPage } from "./types.js";
+import type { WebThread, WebThreadActivity, WebUser, WebPage, WebUserProfile } from "./types.js";
+import { userOffsetMinutes } from "../bot/timezone.js";
 import type { ChatThread } from "./chat-types.js";
 
 import { attachmentDeliveryTurnId, messageView, type SavedAttachment, type SavedTranscript } from "./message-view.js";
@@ -91,6 +92,34 @@ export class ConversationRepository {
     const user = await this.repos.users.get(id);
     if (!user || id === this.botUserId) throw new WebNotFound();
     return { id: user.tg_id, name: user.first_name, username: user.username, lastActivity: user.created_at, threadCount: 0 };
+  }
+
+  /** Account details, saved settings and activity totals. Access and passkeys are added by the caller. */
+  async profile(userId: number): Promise<Omit<WebUserProfile, "allowed" | "admin" | "stats"> & { stats: Omit<WebUserProfile["stats"], "passkeys"> }> {
+    const row = await this.repos.users.get(userId);
+    if (!row || userId === this.botUserId) throw new WebNotFound();
+    const counts = await this.db.query<{ threads: number; archived: number; web: number; messages: number; files: number; memories: number; lastMessage: number | null; lastThread: number | null }>(sql`
+      select
+        (select count(*) from threads where user_id = ${userId}) as threads,
+        (select count(*) from threads where user_id = ${userId} and archived = 1) as archived,
+        (select count(*) from threads where user_id = ${userId} and origin = 'web') as web,
+        (select count(*) from messages m join threads t on t.id = m.thread_id where t.user_id = ${userId} and m.role in ('user', 'assistant')) as messages,
+        (select count(*) from files where user_id = ${userId}) as files,
+        (select count(*) from optmem_notes where user_id = ${userId} and deleted = 0) as memories,
+        (select max(m.created_at) from messages m join threads t on t.id = m.thread_id where t.user_id = ${userId}) as "lastMessage",
+        (select max(created_at) from threads where user_id = ${userId}) as "lastThread"
+    `);
+    const total = counts[0]!;
+    return {
+      user: { id: row.tg_id, name: row.first_name, username: row.username },
+      registeredAt: Number(row.created_at),
+      lastActivity: Math.max(Number(row.created_at), Number(total.lastMessage ?? 0), Number(total.lastThread ?? 0)),
+      settings: { language: row.lang, timeZone: row.tz_name, timezoneOffsetMinutes: userOffsetMinutes(row),
+        streaming: Boolean(row.stream_mode), memoryEnabled: Boolean(row.memory_enabled) },
+      stats: { threads: Number(total.threads), archivedThreads: Number(total.archived), webThreads: Number(total.web),
+        messages: Number(total.messages), files: Number(total.files), memories: Number(total.memories) },
+      schedules: await this.repos.schedules.list(userId),
+    };
   }
 
   async memories(userId: number, offset: number): Promise<WebMemories> {

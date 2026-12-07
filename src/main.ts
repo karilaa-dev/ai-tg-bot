@@ -100,6 +100,7 @@ try {
     db: db.db,
     development: process.argv.includes("--web-dev"), config, repository,
     fileResolver: services.fileResolver, logger, codexLogin, access,
+    turnDraft: threadId => services.turnCoordinator.draft(threadId),
     chat: { service: new BotChatService({ services, repository, api: bot.api, uploadRecovery: recovery }), botUsername: bot.botInfo.username },
   });
   logger.debug("registering bot commands");

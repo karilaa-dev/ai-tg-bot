@@ -31,7 +31,7 @@ type StatusMock = ReturnType<typeof vi.fn<() => Promise<CodexStatus>>>;
 let codex: { status: StatusMock; start: StatusMock; cancel: StatusMock; stop: ReturnType<typeof vi.fn<() => Promise<void>>> };
 const request = (pathname: string, init?: RequestInit) => fetch(new URL(pathname, server.url), init);
 const signIn = (userId = adminId) => login.signIn(server.url, userId);
-const adminPaths = ["/api/users", "/api/users/1/threads", "/api/users/1/memories", `/api/threads/${fixtureUuid(1)}/messages`, "/api/usage", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`, "/api/admin/codex", "/api/admin/allowed-users"];
+const adminPaths = ["/api/users", "/api/users/1/threads", "/api/users/1/memories", "/api/users/1/profile", `/api/threads/${fixtureUuid(1)}/messages`, "/api/usage", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`, "/api/admin/codex", "/api/admin/allowed-users"];
 
 beforeAll(async () => { login = await fakeTelegramLogin(); });
 beforeEach(async () => {

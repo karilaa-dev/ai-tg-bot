@@ -28,6 +28,8 @@ import { matchesIfNoneMatch, privateMediaHeaders } from "./http-cache.js";
 import { sha256Hex } from "../files/hash.js";
 import { webAssetTypes } from "./asset-types.js";
 import { DownloadPool } from "./download-pool.js";
+import type { TurnDraft } from "../ai/types.js";
+import type { WebUserProfile } from "./types.js";
 
 export interface WebServerOptions {
   db: SqlExecutor;
@@ -40,6 +42,8 @@ export interface WebServerOptions {
   assetsDirectory?: string;
   development?: boolean;
   chat?: { service: ChatService; botUsername: string };
+  /** The reply being written in a thread, so admins see it live as the chat does. */
+  turnDraft?: (threadId: string) => TurnDraft | null;
   /** Replaces Telegram's key set and token endpoint, for tests and local previews. */
   telegramAuth?: TelegramAuthDependencies;
   codexLogin?: {
@@ -69,7 +73,8 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
     if (!auth.isAdmin(await auth.requireSession(request))) throw new HttpError(403, "This Telegram account does not have admin access.");
   };
   // One instance, so a ceremony begun on either surface is answered by the same challenge store.
-  const passkeys = new WebPasskeys(options.config, new WebPasskeyStore(options.db));
+  const passkeyStore = new WebPasskeyStore(options.db);
+  const passkeys = new WebPasskeys(options.config, passkeyStore);
   /**
    * The admin's own account, as the dashboard that sent the request knows it. Passkeys belong to an
    * account, so a dashboard left open after another account signed in must not change the new one's.
@@ -258,6 +263,13 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         const query = new URL(request.url).searchParams;
         return Response.json(await options.repository.memories(integer(request.params.userId), integer(query.get("offset"), 0, true)), { headers });
       }),
+      "/api/users/:userId/profile": read<"/api/users/:userId/profile">(async request => {
+        const userId = integer(request.params.userId);
+        const profile = await options.repository.profile(userId);
+        const [allowed, passkeyCount] = await Promise.all([options.access.isAllowed(userId), passkeyStore.count(userId)]);
+        return Response.json({ ...profile, allowed, admin: auth.isAdmin(userId),
+          stats: { ...profile.stats, passkeys: passkeyCount } } satisfies WebUserProfile, { headers });
+      }),
       "/api/users/:userId/threads": read<"/api/users/:userId/threads">(async request => {
         const query = new URL(request.url).searchParams;
         return Response.json(await options.repository.threads(integer(request.params.userId), integer(query.get("offset"), 0, true)), { headers });
@@ -267,8 +279,10 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         const before = optionalInteger(query.get("before"));
         const after = optionalInteger(query.get("after"));
         if (before !== undefined && after !== undefined) throw new HttpError(400, "Use either before or after.");
+        const threadId = uuid(request.params.threadId);
         return Response.json({
-          ...await options.repository.history(uuid(request.params.threadId), before, after),
+          ...await options.repository.history(threadId, before, after),
+          draft: options.turnDraft?.(threadId) ?? null,
           ...webFileLimits(options.config),
         }, { headers });
       }),
