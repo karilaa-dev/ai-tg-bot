@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
@@ -6,18 +6,13 @@ import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
 import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
-import { IconAlertCircle, IconArchive, IconArrowDown, IconBrandTelegram, IconCalendarClock, IconCheck, IconClock, IconCopy, IconDots, IconFile, IconFold, IconGitFork, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
-import { resolveOpenUiLanguage } from "../../../openui/language.js";
+import { IconAlertCircle, IconArchive, IconArrowDown, IconBrandTelegram, IconCalendarClock, IconClock, IconDots, IconFile, IconFold, IconGitFork, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { attachmentKind } from "../../media.js";
 import type { WebAttachment } from "../../types.js";
-import { AttachmentLoader, type AttachmentSource, type LoadedAttachment } from "../attachments.js";
-import { FileAttachment } from "../file-attachment.js";
-import { useUiLanguage, type UiLanguage } from "../i18n.js";
-import { copyText } from "../lib/clipboard.js";
-import { GenerativeResponse } from "../openui-response.js";
-import { RichText } from "../rich-text.js";
+import { AttachmentLoader, type LoadedAttachment } from "../attachments.js";
+import { useUiLanguage } from "../i18n.js";
 import { activityLabel } from "../thread-activity.js";
-import { ResponseChain, type LiveChainState } from "../tool-details.js";
+import type { LiveChainState } from "../tool-details.js";
 import { chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
 import { acceptFiles, Composer, fileProblemText, type FileProblem } from "./composer.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore, type PendingSend } from "./drafts.js";
@@ -25,7 +20,7 @@ import { hasDraftContent, LiveDraft } from "./live-draft.js";
 import { MobileNavButton } from "./shell-parts.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 import type { ChatHistory, ChatThread } from "../../chat-types.js";
-import { CompactionStatus } from "./compaction-status.js";
+import { TranscriptMessages } from "./message-view.js";
 import { ScheduleDialog, scheduleState, type Schedules } from "./schedules.js";
 import { CoalescedRead } from "../request-state.js";
 
@@ -306,6 +301,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   const followUp = useCallback((text: string) => void send({ text, files: [], requestId: null }), [send]);
   const autoLoadFile = useCallback((file: WebAttachment) => loader.load(file, "auto"), [loader]);
   const loadFile = useCallback((file: WebAttachment, sandbox: boolean) => loader.load(file, "download", true, sandbox), [loader]);
+  const transcriptFiles = useMemo(() => ({ files, imageSource, autoLoad: autoLoadFile, load: loadFile }), [files, imageSource, autoLoadFile, loadFile]);
 
   const thread = history?.thread;
   const activity = thread?.activity ?? null;
@@ -375,17 +371,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
             <h2>{t.startConversation}</h2>
             <p className="chat-muted">{web ? t.emptyWeb : t.emptyTelegram}</p>
           </div>}
-          {history?.messages.map((message, index) => {
-            const previous = history.messages[index - 1];
-            const newDay = !previous || new Date(previous.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
-            const boundary = message.threadId !== previous?.threadId && (message.threadId !== threadId || index > 0);
-            return <div key={message.id} className="chat-turn">
-              {newDay && <div className="chat-day" role="separator"><span>{format.day(message.createdAt)}</span></div>}
-              {boundary && <div className="chat-boundary">{message.threadId === threadId ? t.continuedInFork : t.fromChat(history.chain.find(item => item.id === message.threadId)?.title ?? t.originalChat)}</div>}
-              <MessageView message={message} web={web} files={files} maxBytes={history.maxFileBytes} autoLoadMaxBytes={history.autoLoadMaxBytes} autoLoad={autoLoadFile} language={language} imageSource={imageSource}
-                load={loadFile} onFork={forkFrom} onAction={followUp} />
-            </div>;
-          })}
+          {history && <TranscriptMessages history={history} threadId={threadId} files={transcriptFiles} onFork={forkFrom} onAction={followUp} />}
           {pending.map(item => {
             const fileNames = item.status === "sent" ? item.fileNames : item.files.map(file => file.name);
             return <article key={item.requestId} className="chat-message" data-role="user" data-pending={item.status}>
@@ -444,58 +430,4 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
       </Dialog>
     </Dialog.Root>
   </div>;
-}
-
-/** Messages re-render only when their own data, files, or language change. */
-const MessageView = memo(function MessageView({ message, web, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction }: {
-  message: ChatMessage; web: boolean; files: Map<string, LoadedAttachment>; maxBytes: number; autoLoadMaxBytes: number; autoLoad: (file: WebAttachment) => void; language: UiLanguage;
-  imageSource: { threadId: string; source: AttachmentSource };
-  load: (file: WebAttachment, sandbox: boolean) => void; onFork: (message: ChatMessage) => void; onAction: (text: string) => void;
-}) {
-  const t = useChatStrings();
-  const format = useMemo(() => chatFormat(language), [language]);
-  const [renderedImages, setRenderedImages] = useState<{ source: ChatMessage["openui"]; ids: ReadonlySet<string> }>({ source: undefined, ids: new Set() });
-  const messageImageSource = useMemo(() => ({ ...imageSource, fileNames: new Map(message.attachments.map(file => [file.id, file.name])) }), [imageSource, message.attachments]);
-  const imagesRendered = useCallback((ids: ReadonlySet<string>) => setRenderedImages({ source: message.openui, ids }), [message.openui]);
-  if (message.role === "system") return message.action
-    ? <CompactionStatus action={message.action} messageId={message.id} language={language} />
-    : <div className="chat-system" role="note" data-message-id={message.id}><RichText text={message.text} /></div>;
-  const assistant = message.role === "assistant";
-  const openui = assistant && web && message.openui ? message.openui : null;
-  // Tool-only records (for example a cancelled run) have nothing to copy or fork from.
-  const hasContent = Boolean(message.text || message.attachments.length || openui);
-  // Generated components speak the answer's language; the surrounding app keeps the reader's locale.
-  const answerLanguage = message.openuiLanguage ?? resolveOpenUiLanguage(message.text);
-  // An image the generated view actually mounted already has its own preview and save action there.
-  const represented = openui && renderedImages.source === openui ? renderedImages.ids : null;
-  const attachments = represented ? message.attachments.filter(file => !(attachmentKind(file) === "image" && represented.has(file.id))) : message.attachments;
-  const stopped = assistant && !hasContent && Boolean(message.toolActivity?.calls.some(call => call.status === "cancelled"));
-  return <article className="chat-message" data-role={message.role} data-message-id={message.id}>
-    {assistant && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
-      durationMs={message.durationMs ?? null} stopped={stopped} />}
-    {message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
-    {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}
-    {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => <FileAttachment key={file.id} file={file} messageText={message.text} messageAttachments={message.attachments}
-      state={files.get(file.id)} maxBytes={maxBytes}
-      autoLoad={attachmentKind(file) === "image" && file.size !== null && file.size <= autoLoadMaxBytes ? autoLoad : undefined} load={(allowSandbox = false) => load(file, allowSandbox)} />)}</div>}
-    {message.telegramSyncFailed && <p className="chat-message-meta" role="note">{t.syncFailed}</p>}
-    {hasContent && <footer className="chat-message-actions" role="group" aria-label={assistant ? t.responseActions : t.messageActions}>
-      <time className="chat-message-time" dateTime={new Date(message.createdAt).toISOString()} title={format.full(message.createdAt)}>{format.time(message.createdAt)}</time>
-      {message.text && <CopyButton text={message.text} />}
-      <Tooltip content={t.forkFromHere} render={<Button variant="ghost" size="sm" shape="square" className="chat-action-button" aria-label={t.forkFromHere} onClick={() => onFork(message)}><IconGitFork size={16} aria-hidden="true" /></Button>} />
-    </footer>}
-  </article>;
-});
-
-function CopyButton({ text }: { text: string }) {
-  const t = useChatStrings();
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1_600);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  const label = copied ? t.copied : t.copy;
-  return <Tooltip content={label} render={<Button variant="ghost" size="sm" shape="square" className="chat-action-button" aria-label={label}
-    onClick={() => void copyText(text).then(done => setCopied(done))}>{copied ? <IconCheck size={16} aria-hidden="true" /> : <IconCopy size={16} aria-hidden="true" />}</Button>} />;
 }

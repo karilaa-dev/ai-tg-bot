@@ -21,7 +21,7 @@ export interface AttachmentSource {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   cache?: AttachmentCache;
 }
-const adminSource: AttachmentSource = { url: (threadId, fileId) => `/api/threads/${threadId}/files/${fileId}`, fetch: apiFetch };
+export const adminAttachmentSource: AttachmentSource = { url: (threadId, fileId) => `/api/threads/${threadId}/files/${fileId}`, fetch: apiFetch };
 const FileError = z.object({ error: z.string().optional(), code: z.string().optional() });
 interface CacheEntry {
   key: string;
@@ -220,7 +220,7 @@ export class AttachmentLoader {
   private subscriptions = new Map<string, ReturnType<AttachmentCache["subscribe"]>>();
   private cache: AttachmentCache;
   private closed = false;
-  constructor(private threadId: string, private changed: (states: Map<string, LoadedAttachment>) => void, private source: AttachmentSource = adminSource) {
+  constructor(private threadId: string, private changed: (states: Map<string, LoadedAttachment>) => void, private source: AttachmentSource = adminAttachmentSource) {
     this.cache = source.cache ?? new AttachmentCache();
   }
 

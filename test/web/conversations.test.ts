@@ -20,7 +20,7 @@ import type { SqlExecutor } from "../../src/db/sql.js";
 import { UsageRepository } from "../../src/web/usage.js";
 import { UsagePricing } from "../../src/web/usage-pricing.js";
 import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
-import type { WebMemories } from "../../src/web/types.js";
+import type { WebMemories, WebUserProfile } from "../../src/web/types.js";
 
 // Not a stored account: admin sign-in only asks the stubbed chat service whether the user exists.
 const ADMIN_ID = 900;
@@ -146,6 +146,62 @@ describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])]
     expect((await request("/api/users/1/memories", { method: "POST" })).status).toBe(405);
     expect((await repos.users.get(1))?.memory_enabled).toBe(0);
     expect(await store.length()).toBe(51);
+  });
+
+  it("shows a person's account, saved settings, activity and schedules without changing them", async () => {
+    const general = await thread(1);
+    const archived = await thread(1, "Old");
+    await repos.threads.archive(archived.id);
+    await thread(2, "Someone else");
+    const hello = await message(general.id);
+    await repos.messages.insert({ threadId: general.id, role: "assistant", content: {}, textPlain: "Hi" });
+    await repos.messages.insert({ threadId: general.id, role: "system", content: {}, textPlain: "Not counted" });
+    await attachment(general.id, hello.id, 10);
+    await repos.users.setLang(1, "ru");
+    await repos.users.setTimeZoneName(1, "Europe/Berlin", 60);
+    const store = new DatabaseMemoryStore(database.db, 1);
+    await store.initialize();
+    await store.append([["2026-10-10", "One"], ["2026-10-11", "Two"]]);
+    await repos.users.setMemoryEnabled(1, false);
+    const schedule = await repos.schedules.create(1, { threadId: general.id, title: "Daily digest", prompt: "Summarize", intervalMinutes: 1440, nextRunAt: Date.now() + 3_600_000 });
+    expect((await fetch(new URL("/api/users/1/profile", server.url))).status).toBe(401);
+    const response = await request("/api/users/1/profile");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const profile: WebUserProfile = await response.json();
+    expect(profile).toMatchObject({
+      user: { id: 1, name: "Person 1", username: "alice" },
+      allowed: false, admin: false,
+      settings: { language: "ru", timeZone: "Europe/Berlin", streaming: true, memoryEnabled: false },
+      stats: { threads: 2, archivedThreads: 1, webThreads: 0, messages: 2, files: 1, memories: 2, passkeys: 0 },
+      schedules: [{ id: schedule.id, title: "Daily digest", threadId: general.id, enabled: true }],
+    });
+    expect(typeof profile.settings.timezoneOffsetMinutes).toBe("number");
+    expect(profile.lastActivity).toBeGreaterThanOrEqual(profile.registeredAt);
+    expect(JSON.stringify(profile)).not.toContain("Someone else");
+    await access.allow(1);
+    expect(await (await request("/api/users/1/profile")).json()).toMatchObject({ allowed: true });
+    for (const userId of [99, 9999]) expect((await request(`/api/users/${userId}/profile`)).status).toBe(404);
+    expect((await request("/api/users/abc/profile")).status).toBe(400);
+    expect((await request("/api/users/1/profile", { method: "POST" })).status).toBe(405);
+    expect((await repos.users.get(1))?.memory_enabled).toBe(0);
+  });
+
+  it("includes the reply being written in an admin transcript", async () => {
+    const general = await thread(1);
+    await message(general.id);
+    expect(await (await request(`/api/threads/${general.id}/messages`)).json()).toMatchObject({ draft: null, thread: { origin: "telegram" } });
+    controller.abort();
+    await server.stop(true);
+    await api.drain();
+    controller = new AbortController();
+    const login = await telegram;
+    const drafts = new Map([[general.id, { text: "Half a sentence", thinking: "" }]]);
+    api = createWebRoutes({ db: database.db, config, access, repository, fileResolver: resolver, logger: createLogger(config), chat: signInOnlyChat(), telegramAuth: login.dependencies,
+      turnDraft: threadId => drafts.get(threadId) ?? null }, controller.signal);
+    server = serve({ hostname: "127.0.0.1", port: 0, development: false, routes: api.routes, fetch: api.fetch });
+    const cookie = await login.signIn(server.url, ADMIN_ID);
+    const history = await (await fetch(new URL(`/api/threads/${general.id}/messages`, server.url), { headers: { Cookie: cookie } })).json();
+    expect(history).toMatchObject({ draft: { text: "Half a sentence" }, messages: [{ text: "Hello" }] });
   });
 
   async function thread(userId = 1, title = "General") {
