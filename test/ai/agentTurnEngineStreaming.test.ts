@@ -2,6 +2,7 @@ import { fixtureUuid } from "./uuid.js";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
+import { ToolActivityCollector } from "../../src/ai/toolActivity.js";
 import { type TurnInput } from "../../src/ai/types.js";
 import { loadTestConfig } from "../../src/config.js";
 import { deferred } from "../helpers/async.js";
@@ -36,8 +37,7 @@ describe("turn streaming", () => {
           currentTurnBudget: () => undefined,
           attachments: [], publishedWebsites: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
         session: {
-          sessionManager: { getEntries: () => [] },
-          getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }),
+          sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
           subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
           prompt: async () => {
             for (const [type, delta] of [["thinking_delta", "Preparing the answer"], ["text_delta", "Completed answer"]]) {
@@ -83,8 +83,7 @@ describe("turn streaming", () => {
         currentTurnBudget: () => undefined, releaseCommandActivity: async () => undefined,
         attachments: [], publishedWebsites: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
       session: {
-        sessionManager: { getEntries: () => [] },
-        getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }),
+        sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
         subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
         prompt: async () => {
           events.push("prompt");
@@ -152,8 +151,7 @@ describe("turn streaming", () => {
       pi: { runtime: async () => ({
         bridge: { beginTurn: async () => undefined, endTurn: async () => undefined },
         session: {
-          sessionManager: { getEntries: () => [] },
-          getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }),
+          sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
           subscribe: () => () => undefined, prompt: () => prompt.promise, abort,
         },
       }) },
@@ -181,6 +179,10 @@ describe("turn streaming", () => {
     const prompt = deferred<void>();
     const releaseStarted = deferred<void>();
     const releaseCommandActivity = deferred<void>();
+    const getEntries = vi.fn().mockReturnValue([{
+      id: "answer", type: "message",
+      message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Created and validated the STL." }] },
+    }]);
     const onDeliveryConfirmed = vi.fn(async () => undefined);
     const onDraft = vi.fn();
     let emit: ((event: AgentSessionEvent) => void) | undefined;
@@ -230,8 +232,7 @@ describe("turn streaming", () => {
           currentTurnBudget: () => undefined,
         },
         session: {
-          sessionManager: { getEntries: () => [] },
-          getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }),
+          sessionManager: { getEntryCount: () => 0, getEntries },
           subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
           prompt: () => prompt.promise,
         },
@@ -245,7 +246,13 @@ describe("turn streaming", () => {
         assistantMessageEvent: { type, delta, contentIndex: 0, partial: { content: [{ type: "text", text: delta }] } },
       } as AgentSessionEvent);
       update("thinking_delta", "**Refining the wall offset**");
-      update("text_delta", "I'll use 3");
+      const redact = vi.spyOn(ToolActivityCollector.prototype, "sanitizeText");
+      try {
+        update("text_delta", "I'll use ");
+        update("text_delta", "3");
+        expect(redact).not.toHaveBeenCalled();
+        expect(onDraft.mock.calls.at(-1)?.[0]?.thinking).toContain("Refining the wall offset");
+      } finally { redact.mockRestore(); }
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect([...sent]).toEqual([]);
@@ -268,7 +275,9 @@ describe("turn streaming", () => {
         result: { content: [{ type: "text", text: "Build complete" }], details: {} }, isError: false,
       });
       const openui = 'root = Stack([Text("Private DSL")])';
+      const previousDrafts = onDraft.mock.calls.length;
       update("toolcall_delta", JSON.stringify({ openui }));
+      expect(onDraft).toHaveBeenCalledTimes(previousDrafts);
       emit!({ type: "tool_execution_start", toolCallId: "finish", toolName: "finish_response", args: { text: "Fallback", openui } });
       emit!({
         type: "tool_execution_end", toolCallId: "finish", toolName: "finish_response",

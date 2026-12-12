@@ -3,12 +3,13 @@ import { getCurrentSystemMessage, type TranscriptContext } from "@earendil-works
 import { convertToLlm, type CompactionEntry, type SessionManager } from "@earendil-works/pi-coding-agent";
 import { asRecord } from "../util/records.js";
 import { CONTEXT_BASELINE_TYPE } from "./turnContext.js";
-import { OPTMEM_COMPACTION_CONTEXT } from "./optmem.js";
+import { isLegacyOptMemNotice, OPTMEM_COMPACTION_CONTEXT, OPTMEM_WAKE_CONTEXT } from "./optmem.js";
 
 export interface CodexCheckpoint {
   version: 1 | 2;
   model: string;
   items: Record<string, unknown>[];
+  omitsMemoryNotices?: true;
 }
 const CHECKPOINT = Symbol("codex-checkpoint");
 interface Projection { entry: CompactionEntry; suffixLength: number; baseline: AgentMessage[] }
@@ -32,9 +33,14 @@ export function annotateCodexCheckpoint(messages: AgentMessage[], manager: Pick<
   const index = messages.findIndex(message => message.role === "compactionSummary");
   if (index < 0) return messages;
   const after = new Set(branch.slice(boundary + 1).map(item => item.id));
+  // A filtered startup notice must not pull an extra pre-checkpoint message
+  // into the suffix when memory is disabled or the chat is compacted again.
+  const isWake = (message: AgentMessage) => message.role === "custom" && message.customType === OPTMEM_WAKE_CONTEXT;
+  const keepWake = messages.some(isWake);
   const suffixLength = manager.buildSessionProjection().entries
     .filter(item => after.has(item.sourceEntry.id))
-    .reduce((count, item) => count + convertToLlm(item.messages).filter(message => message.role !== "system").length, 0);
+    .reduce((count, item) => count + convertToLlm(keepWake ? item.messages : item.messages.filter(message => !isWake(message)))
+      .filter(message => message.role !== "system").length, 0);
   const marker: MarkedMessage = { ...convertToLlm([messages[index]!])[0]!, [CHECKPOINT]: { entry, suffixLength,
     baseline: messages.filter(message => message.role === "custom" && (message.customType === CONTEXT_BASELINE_TYPE
       || message.customType === OPTMEM_COMPACTION_CONTEXT)) } };
@@ -67,7 +73,12 @@ export function replayCodexCheckpoint(payload: unknown, entry: CompactionEntry |
       && asRecord(content[0])?.type === "input_text" && asRecord(content[0])?.text === text;
   });
   if (index < 0) return payload;
-  return { ...body, input: [...body.input.slice(0, index), ...saved.items, ...body.input.slice(index + 1)] };
+  const items = saved.omitsMemoryNotices ? saved.items : saved.items.filter(item => {
+    if (item.role !== "user" || !Array.isArray(item.content) || item.content.length !== 1) return true;
+    const part = asRecord(item.content[0]);
+    return part?.type !== "input_text" || !isLegacyOptMemNotice(part.text);
+  });
+  return { ...body, input: [...body.input.slice(0, index), ...items, ...body.input.slice(index + 1)] };
 }
 
 // Codex v2 retains bounded user requests before the encrypted item. Keep text and

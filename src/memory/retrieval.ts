@@ -71,9 +71,15 @@ export async function threadChainScope(repos: Repos, thread: ThreadRow, maxMessa
 }
 
 export async function threadVisibilityScope(repos: Repos, thread: ThreadRow, maxMessageId?: number): Promise<ThreadScope> {
-  const chain = await repos.threads.chain(thread);
+  const [chain, priorResultIds] = await Promise.all([
+    repos.threads.chain(thread),
+    maxMessageId ? repos.turnRuns.deliveredPredecessorIds(thread.id, maxMessageId) : [],
+  ]);
   const threadIds = chain.map((row) => row.id);
   const messageScopes = messageSearchScopesForChain(chain, maxMessageId);
+  // Keep every ancestor's fork boundary and the current input cutoff intact.
+  const leaf = messageScopes.at(-1);
+  if (leaf?.threadId === thread.id && priorResultIds.length) leaf.priorResultIds = priorResultIds;
   const [messageIds, fileIds] = await Promise.all([
     repos.messages.listIdsForScopes(messageScopes),
     repos.files.listVisibleIds(messageScopes, maxMessageId === undefined),

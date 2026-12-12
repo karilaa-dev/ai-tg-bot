@@ -4,7 +4,7 @@ import type { Api } from "grammy";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { ModelRegistry, type InlineExtension } from "@earendil-works/pi-coding-agent";
-import type { AppConfig } from "../config.js";
+import type { AppConfig, availableWebTools } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import type { Repos } from "../db/repos/index.js";
 import type { FileRow, ThreadRow, UserRow } from "../db/types.js";
@@ -28,6 +28,7 @@ import { OutgoingFiles } from "../files/outgoingFiles.js";
 import { OfficeValidation } from "../office/validation.js";
 import { searchCodexWeb } from "./codexWebSearch.js";
 import type { FileResolver } from "../files/resolver.js";
+import { raceWithAbort } from "../files/cancel.js";
 
 interface PiTurnTransport {
   fileResolver?: FileResolver;
@@ -49,19 +50,20 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
   readonly commandRuntime?: CommandRuntime;
   readonly modelRegistry: ModelRegistry;
   readonly providerRouter: PiProviderRouter;
+  readonly webTools?: ReturnType<typeof availableWebTools>;
   publishedWebsites: PublishedWebsite[] = [];
   get activeMessageId(): number | undefined { return this.turn?.transport.userMessageId; }
   outgoingFiles: OutgoingFiles;
   readonly officeValidation: OfficeValidation;
-  get attachments(): CreatedFileAttachment[] { return this.outgoingFiles.items; }
+  get attachments(): CreatedFileAttachment[] { return this.outgoingFiles.ready; }
   get outgoingBuffers() { return this.outgoingFiles.buffers; }
   private turn?: {
     transport: PiTurnTransport;
     visibility: ThreadScope;
     systemPrompt: string;
     sessionContext: string;
+    fileCache: Map<string, ResolvedChatFile>;
   };
-  private readonly turnFileCache = new Map<string, ResolvedChatFile>();
   private readonly contextFileIds = new Set<string>();
   private readonly durableContextFileIds = new Set<string>();
   private commandActivity:
@@ -82,6 +84,7 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     thread: ThreadRow;
     modelRegistry: ModelRegistry;
     providerRouter: PiProviderRouter;
+    webTools?: ReturnType<typeof availableWebTools>;
     browserRuntime?: BrowserUseRuntimeManager;
   }) {
     this.user = input.user;
@@ -93,6 +96,7 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     this.commandRuntime = input.commandRuntime;
     this.modelRegistry = input.modelRegistry;
     this.providerRouter = input.providerRouter;
+    this.webTools = input.webTools;
     this.browserRuntime = input.browserRuntime;
     this.officeValidation = new OfficeValidation({runtime: this.commandRuntime, config: this.config, userId: this.user.tg_id, threadId: this.thread.id});
     this.outgoingFiles = this.createOutgoingFiles();
@@ -118,7 +122,7 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     visibility.fileIds = [...new Set([...visibility.fileIds, ...(input.currentFileIds ?? [])])];
     const fileIds = await this.repos.files.listRecoverableIds(visibility.fileIds);
     const [turnSystemPrompt, turnSessionContext] = await Promise.all([
-      renderSystemPrompt({ user: this.user, thread: this.thread, config: this.config }),
+      renderSystemPrompt({ user: this.user, thread: this.thread, config: this.config, webTools: this.webTools }),
       renderThreadSessionContext({
         repos: this.repos,
         user: this.user,
@@ -129,7 +133,7 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
       }),
     ]);
     await this.browserRuntime?.beginTurn(this.user.tg_id, this.thread.id);
-    this.turn = { transport: input, visibility, systemPrompt: turnSystemPrompt, sessionContext: turnSessionContext };
+    this.turn = { transport: input, visibility, systemPrompt: turnSystemPrompt, sessionContext: turnSessionContext, fileCache: new Map() };
     this.outgoingFiles = this.createOutgoingFiles();
     this.publishedWebsites = [];
     this.responseDraft = { text: "" };
@@ -139,7 +143,6 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
       maxConsecutiveToolFailures: this.config.PI_MAX_CONSECUTIVE_TOOL_FAILURES,
       maxIdenticalToolFailures: this.config.PI_MAX_IDENTICAL_TOOL_FAILURES,
     });
-    this.turnFileCache.clear();
     this.contextFileIds.clear();
     this.durableContextFileIds.clear();
     for (const fileId of input.currentFileIds ?? []) this.contextFileIds.add(fileId);
@@ -165,7 +168,8 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     await this.releaseCommandActivity();
     const wasActive = this.turn !== undefined;
     this.turn = undefined;
-    this.turnFileCache.clear();
+    this.contextFileIds.clear();
+    this.durableContextFileIds.clear();
     this.responseDraft.text = "";
     await this.outgoingFiles?.dispose();
     if (wasActive) await this.browserRuntime?.endTurn(this.user.tg_id, this.thread.id);
@@ -220,8 +224,10 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
   }
 
   async resolveFile(file: FileRow, signal?: AbortSignal): Promise<ResolvedChatFile> {
-    const cached = this.turnFileCache.get(file.id);
-    if (cached) return cached;
+    signal?.throwIfAborted();
+    const turn = this.turn;
+    const cached = turn?.fileCache.get(file.id);
+    if (cached && (!file.content_sha256 || cached.contentSha256 === file.content_sha256)) return cached;
     const currentAttachment = this.attachments.find((attachment) => attachment.fileId === file.id);
     const currentBytes = currentAttachment?.data ?? (currentAttachment ? await this.outgoingBuffers.readSpool(currentAttachment, signal) : undefined);
     if (currentAttachment && currentBytes) {
@@ -241,15 +247,17 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
       };
       return resolved;
     }
-    if (!this.turn) throw new Error(`File #${file.id} has no active chat transport resolver.`);
-    const loaded = await this.turn.transport.resolveFile(file, signal);
+    if (!turn) throw new Error(`File #${file.id} has no active chat transport resolver.`);
+    const loaded = await raceWithAbort(turn.transport.resolveFile(file, signal), signal);
+    signal?.throwIfAborted();
+    if (this.turn !== turn) throw new DOMException("File load outlived its turn", "AbortError");
     const resolved: ResolvedChatFile = {
       ...loaded,
       mimeType: file.type === "image"
         ? detectImageMediaType(loaded.bytes) ?? loaded.mimeType ?? imageMediaTypeFromName(file.name) ?? "image/jpeg"
         : loaded.mimeType,
     };
-    this.turnFileCache.set(file.id, resolved);
+    turn.fileCache.set(file.id, resolved);
     return resolved;
   }
 
@@ -282,7 +290,8 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
   return {
     name: "chat-file-context",
     factory: (pi) => {
-      pi.on("context", async (event) => {
+      pi.on("context", async (event, ctx) => {
+        if (ctx.signal?.aborted || !bridge.selectedContextFileIds().size) return;
         const messages = event.messages.map((message) => cloneMessage(message));
         const scope = bridge.currentScope
           ? await bridge.currentScope()
@@ -306,6 +315,7 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
           const byId = new Map(rows.map((file) => [file.id, file]));
           const additions: Array<TextContent | ImageContent> = [];
           for (const fileId of fileIds) {
+            if (ctx.signal?.aborted) return;
             let file = byId.get(fileId);
             if (!file) continue;
             if (file.type === "audio") {
@@ -335,7 +345,7 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
             }
             try {
               injectedIds.add(fileId);
-              const resolved = await bridge.resolveFile(file);
+              const resolved = await bridge.resolveFile(file, ctx.signal);
               const contentChanged = Boolean(resolved.contentSha256
                 && file.content_sha256 !== resolved.contentSha256);
               const needsExtractionRetry = file.type !== "image"
@@ -378,6 +388,7 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
                 additions.push(durableDocumentContext(file));
               }
             } catch (error) {
+              if (ctx.signal?.aborted) return;
               bridge.logger.warn("chat file context materialization failed", {
                 fileId: file.id,
                 threadId: bridge.thread.id,

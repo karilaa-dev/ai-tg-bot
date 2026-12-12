@@ -44,15 +44,24 @@ export class OutgoingFiles {
   }
 
   get unresolved(): Array<{ path: string; error: string }> {
-    return [...this.slots].flatMap(([path, slot]) => slot.phase === "failed" ? [{ path, error: slot.error }] : []);
+    return [...this.slots].flatMap(([path, slot]) => slot.phase === "ready" ? []
+      : [{ path, error: slot.phase === "failed" ? slot.error : "File preparation is incomplete." }]);
+  }
+
+  /** A failed replacement can still own an older copy for repair and cleanup. */
+  get ready(): CreatedFileAttachment[] {
+    return this.items.filter(file => this.slots.get(fileKey(file))?.phase === "ready");
   }
 
   async workspace(files: Array<FileOptions & { path: string }>, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const paths = files.map((file) => normalizeCreatedFilePath(file.path));
+    // A rejected batch must not leave an older revision eligible for delivery.
+    const added = paths.filter(key => !this.slots.has(key));
+    for (const key of paths) if (this.slots.has(key)) this.slots.set(key, { phase: "reserved" });
     if (new Set(paths).size !== paths.length) throw new Error("File paths must be unique.");
-    this.assertCapacity(paths.filter((key) => !this.slots.has(key)).length);
-    for (const key of paths) if (!this.slots.has(key)) this.slots.set(key, { phase: "reserved" });
+    this.assertCapacity(added.length);
+    for (const key of added) this.slots.set(key, { phase: "reserved" });
     const results = await prepareWithTwoWorkers(files, (file, index) => this.prepare(async () => {
       if (!this.input.commandRuntime) throw new Error("E2B command runtime is unavailable.");
       const exported = await this.input.commandRuntime.readWorkspaceFile({
@@ -225,7 +234,7 @@ export class OutgoingFiles {
       try {
         const ingested = await ingestFileBytes({
           config: this.input.config, repo: this.input.repos.files, userId: this.input.user.tg_id,
-          threadId: this.input.thread.id, bytes: file.bytes, name, mime: file.mime,
+          threadId: this.input.thread.id, requireMessage: true, bytes: file.bytes, name, mime: file.mime,
           imageSummary: file.summary, logger: this.input.logger, signal,
         });
         stored = await this.input.repos.files.get(ingested.fileId);
@@ -238,7 +247,7 @@ export class OutgoingFiles {
     }
     stored ??= await this.input.repos.files.insertFile({
       userId: this.input.user.tg_id, threadId: this.input.thread.id,
-      type: type === "image" ? "image" : "other", contentSha256: sha256Hex(file.bytes),
+      type: type === "image" ? "image" : "other", contentSha256: sha256Hex(file.bytes), requireMessage: true,
       extractionStatus: type === "image" ? "ready" : "source_only",
       mimeType: file.mime?.trim() || null, name, size: file.bytes.length,
       summary: file.origin === "generated_image" ? file.summary : `Outbound file ${name}`, isInline: false,

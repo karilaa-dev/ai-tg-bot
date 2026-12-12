@@ -4,7 +4,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { sql } from "drizzle-orm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDatabase } from "../../src/db/index.js";
 import { UsersRepo } from "../../src/db/repos/users.js";
 import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
@@ -36,6 +36,17 @@ async function fixture() {
 }
 
 describe("OptMem database", () => {
+  it("fetches adjacent raw wake notes in one range and retains their original order", async () => {
+    const { store, run } = await fixture();
+    await store.append(Array.from({ length: 48 }, (_, i) => ["2026-10-07", `note ${i}`] as const));
+    const slice = vi.spyOn(store, "slice");
+    const result = await run("wake");
+    expect(result.exit_code).toBe(0);
+    expect(result.stdout).toMatch(/#0 2026-10-07 note 0[\s\S]*#47 2026-10-07 note 47/);
+    // The second read prepares the pending compression separately.
+    expect(slice.mock.calls).toEqual([[0, 48], [0, 2]]);
+  });
+
   it("deletes saved text and summaries with stable IDs, disabled memory and scoped pagination", async () => {
     const { db, store, users, run } = await fixture();
     await store.append([["2026-10-07", "erase this secret"], ["2026-10-07", "keep this fact"], ["2026-10-07", "another fact"]]);

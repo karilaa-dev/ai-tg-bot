@@ -34,13 +34,17 @@ export function createReadFileSectionTool(input: ToolBuildInput) {
           message: "This file is source-only. Call materialize_chat_files, then inspect it with the recommended sandbox tools.",
         };
       }
-      const chunks = await input.repos.files.chunks(file_id);
+      if (file.is_inline && file.content_md !== null) {
+        if (chunk_index === -1) return { outline: [{ chunk_index: 0, heading_path: null }] };
+        if (chunk_index !== 0) return { error: "This inline file has only section 0.", file_id };
+        return { content: file.content_md };
+      }
       if (chunk_index === -1) {
         const outline = decodeOutline(file.outline_json) ??
-            chunks.map((chunk) => ({
-              chunk_index: chunk.idx,
-              heading_path: chunk.heading_path,
-            }));
+          (await input.repos.files.chunkOutline(file_id)).map((chunk) => ({
+            chunk_index: chunk.idx,
+            heading_path: chunk.heading_path,
+          }));
         input.logger?.info("tool read_file_section outline complete", {
           threadId: input.thread.id,
           fileId: file_id,
@@ -48,10 +52,9 @@ export function createReadFileSectionTool(input: ToolBuildInput) {
         });
         return { outline };
       }
-      const content = chunks
-          .filter((chunk) => chunk.idx >= chunk_index && chunk.idx < chunk_index + count)
-          .map((chunk) => `# chunk ${chunk.idx}${chunk.heading_path ? ` - ${chunk.heading_path}` : ""}\n${chunk.content}`)
-          .join("\n\n");
+      const content = (await input.repos.files.chunkRange(file_id, chunk_index, count))
+        .map((chunk) => `# chunk ${chunk.idx}${chunk.heading_path ? ` - ${chunk.heading_path}` : ""}\n${chunk.content}`)
+        .join("\n\n");
       input.logger?.info("tool read_file_section complete", {
         threadId: input.thread.id,
         fileId: file_id,

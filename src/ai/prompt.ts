@@ -4,7 +4,7 @@ import { describeUserTimeZone, userOffsetMinutes } from "../bot/timezone.js";
 import type { Repos } from "../db/repos/index.js";
 import { threadChainScope } from "../memory/retrieval.js";
 import type { MessageSearchScope } from "../db/search.js";
-import { isBrowserUseConfigured, type AppConfig } from "../config.js";
+import { availableWebTools, isBrowserUseConfigured, type AppConfig } from "../config.js";
 import { memoryInstructions } from "../memory/optmem/prompt.js";
 import { threadAllowsOpenUi } from "./openui.js";
 import { openUiInstructions } from "../openui/library.js";
@@ -38,7 +38,10 @@ export async function renderThreadSessionContext(input: {
   const scope = input.fileIds && input.messageScopes
     ? { fileIds: input.fileIds, messageScopes: input.messageScopes }
     : await threadChainScope(input.repos, input.thread, input.maxMessageId);
-  const files = await input.repos.files.listByIds(input.fileIds ?? scope.fileIds, scope.messageScopes);
+  // listRecoverableIds already orders the visible IDs by creation time and ID.
+  const ids = input.fileIds ?? scope.fileIds;
+  const recent = ids.slice(-MAX_SYSTEM_PROMPT_FILES);
+  const files = await input.repos.files.listByIds(recent, scope.messageScopes);
   const promptFiles: PromptFileContext[] = files.map((file) => ({
     id: file.id,
     name: file.name,
@@ -50,22 +53,31 @@ export async function renderThreadSessionContext(input: {
       : file.is_inline ? "inline" : "searchable",
     summary: file.summary,
   }));
-  return renderSessionContext({ ...input, files: promptFiles });
+  return renderSessionContext({ ...input, files: promptFiles, omittedFileCount: ids.length - recent.length });
 }
 
 export async function renderSystemPrompt(input: {
   user: UserRow;
   thread?: Pick<ThreadRow, "origin">;
-  config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES"> & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS">>;
+  config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
+    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "WEB_SEARCH_PROVIDER" | "TAVILY_API_KEY">>;
+  webTools?: ReturnType<typeof availableWebTools>;
 }): Promise<string> {
+  const web = input.webTools ?? availableWebTools(input.config, false);
+  const webTools = [
+    ...(web.search ? ["web_search for discovery"] : []),
+    ...(web.extract ? ["web_extract for readable pages"] : []),
+    web.extract ? "bash for raw URLs or APIs" : "bash for known URLs and APIs",
+  ];
   const base = renderPromptTemplate(await loadTemplate(), {
     language: input.user.lang === "ru" ? "Russian" : "English",
+    web_guidance: `Use ${new Intl.ListFormat("en").format(webTools)}.`,
     browser_guidance: browserGuidance(input.config),
   });
   const memory = input.user.memory_enabled === 0
     ? "Permanent memory is disabled for this user. Do not call memo or save permanent memories."
     : [
-      memoryInstructions("memo", "this user's private database across all their chats", input.config?.OPTMEM_ENTRY_CHARS),
+      memoryInstructions("memo", "this user's private database across all their chats", input.config?.OPTMEM_ENTRY_CHARS, true),
       'Use the native memo tool, unavailable in bash. For example, `memo note "fact"` means {"args":["note","fact"]}. Global settings are read-only. Users can switch memory with /memory on or /memory off.',
     ].join("\n\n");
   return [
@@ -80,6 +92,7 @@ export function renderSessionContext(input: {
   user: UserRow;
   thread: ThreadRow;
   files: PromptFileContext[];
+  omittedFileCount?: number;
   now?: Date;
 }): string {
   const now = input.now ?? new Date();
@@ -91,6 +104,7 @@ export function renderSessionContext(input: {
     timezone: describeUserTimeZone(input.user, now),
     threadTitle: input.thread.title,
     files: input.files,
+    omittedFileCount: input.omittedFileCount,
   });
 }
 
@@ -124,6 +138,7 @@ function formatSessionContext(input: {
   timezone: string;
   threadTitle: string;
   files: PromptFileContext[];
+  omittedFileCount?: number;
 }): string {
   const included = input.files.slice(-MAX_SYSTEM_PROMPT_FILES);
   const json = JSON.stringify({
@@ -140,7 +155,7 @@ function formatSessionContext(input: {
         ? truncate(singleLine(file.summary), MAX_PROMPT_FILE_SUMMARY_CHARS)
         : null,
     })),
-    omitted_file_count: input.files.length - included.length,
+    omitted_file_count: (input.omittedFileCount ?? 0) + input.files.length - included.length,
   }, null, 2)
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e")

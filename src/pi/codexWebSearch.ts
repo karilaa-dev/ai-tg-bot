@@ -44,7 +44,7 @@ export async function searchCodexWeb(runtime: CodexRequestRuntime, query: string
 async function requestSearch(runtime: CodexRequestRuntime, query: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const circuit = runtime.providerRouter.circuit;
-  const attempt = circuit.acquire();
+  const attempt = circuit.acquire("web_search");
   if (!attempt.allowed) throw new Error(`Codex is temporarily unavailable; retry after ${new Date(attempt.retryAt).toISOString()}.`);
   let status: number | undefined;
   let resetAt: number | undefined;
@@ -53,7 +53,7 @@ async function requestSearch(runtime: CodexRequestRuntime, query: string, signal
       kind: "helper", signal, source: "web_search",
       onResponse: response => {
         status = response.status;
-        resetAt = resetAtFromHeaders(response.headers);
+        resetAt = resetAtFromHeaders(response.headers, Date.now(), status);
       },
       context: {
         systemPrompt: [
@@ -71,7 +71,8 @@ async function requestSearch(runtime: CodexRequestRuntime, query: string, signal
     return result;
   } catch (error) {
     if (!signal?.aborted) {
-      if (retryableCodexError({ status, message: String(error) })) attempt.recordFailure(resetAt);
+      const failure = { status, message: String(error) };
+      if (retryableCodexError(failure)) attempt.recordFailure(resetAt, failure);
       else attempt.recordSuccess();
     }
     throw error;

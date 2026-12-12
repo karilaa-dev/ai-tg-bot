@@ -21,7 +21,8 @@ export class TurnFinalizer {
   }
   get deliveryUnknown(): boolean { return this.phase === "unknown"; }
   get cancelRequested(): boolean { return this.phase === "cancelled"; }
-  executionFailed = false;
+  private executionFailure?: string;
+  get executionFailed(): boolean { return this.executionFailure !== undefined; }
   private deliveryRegistration?: { messageId: number; ready: Promise<void> };
 
   constructor(private readonly input: {
@@ -83,8 +84,8 @@ export class TurnFinalizer {
   }
 
   confirmDelivery(assistantMessageId: number): Promise<void> {
-    return this.settle("confirmed", () => this.executionFailed
-      ? this.input.repos.turnRuns.markFailed(this.input.turnRunId, "agent_execution_failed", "delivered", this.input.ownerId)
+    return this.settle("confirmed", () => this.executionFailure
+      ? this.input.repos.turnRuns.markFailed(this.input.turnRunId, this.executionFailure, "delivered", this.input.ownerId)
       : this.input.repos.turnRuns.markSucceeded(this.input.turnRunId, assistantMessageId, this.input.ownerId));
   }
 
@@ -108,9 +109,9 @@ export class TurnFinalizer {
     await this.persistDeliveryOutcome();
   }
 
-  recordExecutionFailure(): void {
+  recordExecutionFailure(code = "agent_execution_failed"): void {
     if (this.hasDeliveryOutcome) return;
-    this.executionFailed = true;
+    this.executionFailure ??= code;
   }
 
   private async persistDeliveryOutcome(): Promise<void> {
@@ -136,8 +137,8 @@ export class TurnFinalizer {
       await this.input.repos.turnRuns.markCancelled(this.input.turnRunId, this.input.ownerId);
     } else if (this.phase === "unknown" || this.phase === "rejected") {
       // Delivery callbacks already persisted their authoritative outcomes.
-    } else if (this.executionFailed) {
-      await this.input.repos.turnRuns.markFailed(this.input.turnRunId, "agent_execution_failed", "failed", this.input.ownerId);
+    } else if (this.executionFailure) {
+      await this.input.repos.turnRuns.markFailed(this.input.turnRunId, this.executionFailure, "failed", this.input.ownerId);
     } else {
       await this.input.repos.turnRuns.markFailed(this.input.turnRunId, "turn_finished_without_delivery", "failed", this.input.ownerId);
     }

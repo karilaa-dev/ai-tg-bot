@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMaterializeChatFilesTool } from "../../src/ai/tools/materializeChatFiles.js";
 import { createRenderPdfPagesTool } from "../../src/ai/tools/renderPdfPages.js";
 import { createSearchInFileTool } from "../../src/ai/tools/searchInFile.js";
+import { createReadFileSectionTool } from "../../src/ai/tools/readFileSection.js";
+import { toolResultFailed } from "../../src/pi/toolOutcome.js";
+import { fixtureUuid } from "./uuid.js";
 import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
 import { loadTestConfig } from "../../src/config.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
@@ -86,6 +89,10 @@ describe("sandbox document tools", () => {
       type: "txt", name: "notes.txt", size: 100, isInline: false,
     });
     const chunk = await repos.files.insertChunk({ fileId: file.id, idx: 3, content: "Obsidian launch code is ZULU-817." });
+    await repos.files.insertChunk({ fileId: file.id, idx: 4, content: "Adjacent section." });
+    const allChunks = vi.spyOn(repos.files, "chunks");
+    const metadata = vi.spyOn(repos.files, "chunkMetadata");
+    const range = vi.spyOn(repos.files, "chunkRange");
     const tools = createPiToolAdapters({ buildInput: () => buildInput(fakeRuntime(pdf.id)) });
     const search = tools.find(tool => tool.name === "search_thread")!;
     const matched = await search.execute("search", { query: "Obsidian" }, undefined, undefined, {} as never);
@@ -94,6 +101,41 @@ describe("sandbox document tools", () => {
     const read = tools.find(tool => tool.name === "read_file_section")!;
     const section = await read.execute("read", result.results[0]!, undefined, undefined, {} as never);
     expect(section.structuredContent).toMatchObject({ content: expect.stringContaining("ZULU-817") });
+    expect(metadata).toHaveBeenCalledWith([chunk.id], expect.arrayContaining([file.id]));
+    expect(range).toHaveBeenCalledWith(file.id, 3, 1);
+    expect(allChunks).not.toHaveBeenCalled();
+    expect(await repos.files.chunkMetadata([chunk.id], [pdf.id])).toEqual([]);
+  });
+
+  it("searches and reads inline text without claiming that it has a stored chunk ID", async () => {
+    const content = "A short report about Obsidian.";
+    const file = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, type: "txt", name: "inline.txt",
+      size: content.length, contentMd: content, isInline: true });
+    const input = buildInput(fakeRuntime(pdf.id));
+    const search = createSearchInFileTool(input);
+    const read = createReadFileSectionTool(input);
+    const match = await search.execute({ file_id: file.id, query: "missing OBSIDIAN", limit: 1 });
+    expect(match).toMatchObject({ results: [{ chunk_index: 0, snippet: content }] });
+    expect(JSON.stringify(match)).not.toContain("chunk_id");
+    expect(await search.execute({ file_id: file.id, query: "absent", limit: 1 })).toEqual({ results: [] });
+    expect(await read.execute({ file_id: file.id, chunk_index: 0, count: 1 })).toEqual({ content });
+    expect(await read.execute({ file_id: file.id, chunk_index: -1, count: 1 })).toEqual({ outline: [{ chunk_index: 0, heading_path: null }] });
+  });
+
+  it("checks visibility once for a batch and counts only wholly unsuccessful restorations as failures", async () => {
+    const runtime = fakeRuntime(pdf.id);
+    const tool = createMaterializeChatFilesTool(buildInput(runtime));
+    const scopes = vi.spyOn(repos.files, "listRecoverableIds");
+    const missing = [1, 2, 3, 4].map(fixtureUuid);
+    const mixed = await tool.execute({ file_ids: [...missing, pdf.id] });
+    expect(scopes).toHaveBeenCalledOnce();
+    expect(toolResultFailed(mixed)).toBe(false);
+    expect(mixed).toMatchObject({ files: [...missing.map(file_id => ({ file_id, error_code: "file_not_found_in_thread" })),
+      { file_id: pdf.id, status: "available" }] });
+    const failed = await tool.execute({ file_ids: missing });
+    expect(toolResultFailed(failed)).toBe(true);
+    expect(failed).toMatchObject({ files: missing.map(file_id => ({ file_id, status: "source_unavailable" })) });
+    expect(runtime.materializeFiles).toHaveBeenCalledOnce();
   });
 
   it("materializes only requested scoped IDs and returns exact read-only paths", async () => {

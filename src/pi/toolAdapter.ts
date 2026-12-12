@@ -25,12 +25,12 @@ const BASE_BOT_TOOL_NAMES = [
   "finish_response",
   "publish_website",
   "bash",
-  "web_search",
-  "web_extract",
   "transcribe_audio",
 ] as const;
 
-const BROWSER_TOOL_NAMES = [
+const OPTIONAL_TOOL_NAMES = [
+  "web_search",
+  "web_extract",
   "browser_open",
   "browser_list_tabs",
   "browser_navigate",
@@ -57,7 +57,7 @@ export function createPiToolAdapters(bridge: PiToolBridge): ToolDefinition[] {
   const initial = buildToolRegistry(initialInput);
   const names = [
     ...BASE_BOT_TOOL_NAMES,
-    ...BROWSER_TOOL_NAMES.filter((name) => Boolean(initial[name])),
+    ...OPTIONAL_TOOL_NAMES.filter((name) => Boolean(initial[name])),
   ];
   return names.map((name) => {
     const definition = initial[name];

@@ -81,6 +81,7 @@ export function recordInferenceUsage(source: UsageSource, metadata: InferenceUsa
 
 export function inferenceUsageFromEntries(entries: SessionEntry[]): InferenceUsageDelta {
   const sources = entries.flatMap<UsageSource>(entry => {
+    if (entry.type === "usage") return [{ provider: entry.provider, model: entry.model, usage: entry.usage, source: entry.kind }];
     if (entry.type === "message" && entry.message.role === "assistant" && entry.message.usage) return [entry.message];
     const usage = entry.type === "compaction" || entry.type === "branch_summary" ? entry.usage
       : entry.type === "message" && entry.message.role === "toolResult" ? entry.message.usage : undefined;

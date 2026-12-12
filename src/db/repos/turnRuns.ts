@@ -74,6 +74,22 @@ export class TurnRunsRepo {
     return rows.map((row) => row.telegram_message_id);
   }
 
+  /** A reply to an earlier queued turn can arrive after this turn's user
+   * message. An incomplete answer may still have been delivered successfully. */
+  async deliveredPredecessorIds(threadId: string, userMessageId: number): Promise<number[]> {
+    const rows = await this.db.query<{ id: number }>(sql`
+      select m.id from turn_runs current_run
+      join turn_runs prior on prior.thread_id = current_run.thread_id
+        and prior.user_id = current_run.user_id and prior.id < current_run.id
+      join messages m on m.id = prior.result_message_id and m.thread_id = prior.thread_id
+      where current_run.thread_id = ${threadId} and current_run.user_message_id = ${userMessageId}
+        and prior.status in ('succeeded', 'failed') and prior.delivery_status = 'delivered'
+        and m.id > ${userMessageId} and m.role = 'assistant'
+      order by m.id
+    `);
+    return rows.map(row => row.id);
+  }
+
   async accept(input: TurnAcceptanceInput): Promise<AcceptedTurnRun> {
     input.signal?.throwIfAborted();
     const sources = uniqueSources(input.sources);

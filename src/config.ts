@@ -99,6 +99,16 @@ function normalizeOptionalString(value: unknown): unknown {
 
 export type AppConfig = z.infer<typeof ConfigSchema>;
 
+export function availableWebTools(
+  config: Partial<Pick<AppConfig, "WEB_SEARCH_PROVIDER" | "TAVILY_API_KEY">> | undefined,
+  codexConfigured: boolean,
+) {
+  const extract = Boolean(config?.TAVILY_API_KEY);
+  const provider = config?.WEB_SEARCH_PROVIDER ?? "auto";
+  const search = (provider !== "tavily" && codexConfigured) || (provider !== "codex" && extract);
+  return { search, extract };
+}
+
 export function isBrowserUseConfigured(
   config: Pick<AppConfig, "BROWSER_USE_API_KEY">,
 ): config is Pick<AppConfig, "BROWSER_USE_API_KEY"> & {
