@@ -1,10 +1,10 @@
-import { cn } from "@cloudflare/kumo/utils";
+import { Button, LinkButton } from "@cloudflare/kumo/components/button";
+import { Loader } from "@cloudflare/kumo/components/loader";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { IconArrowLeft, IconBrandTelegram, IconFingerprint, IconLoader2, IconRefresh } from "@tabler/icons-react";
+import { IconArrowLeft, IconBrandTelegram, IconFingerprint, IconRefresh } from "@tabler/icons-react";
 import type { AdminSession } from "../admin-types.js";
-import { logo } from "./brand.js";
+import { AdminAccessFrame } from "./chat/gate.js";
 import { apiJson, SESSION_EXPIRED_EVENT } from "./api.js";
-import { Button, buttonVariants } from "./components/ui/button.js";
 import { useLoginFailure } from "./login-failure.js";
 import { usePasskeySignIn } from "./use-passkey-sign-in.js";
 
@@ -72,37 +72,29 @@ export function AdminGate({ children }: { children: ReactNode }) {
   // Keyed by account: another admin signing in from another tab starts a fresh dashboard, so no
   // list, dialog or late request of the previous admin carries over.
   if (account) return <AdminAccountContext.Provider key={account.userId} value={account}>{children}</AdminAccountContext.Provider>;
-  return <main className="access-page">
-    <section className="access-panel" aria-labelledby="access-title" aria-busy={state.kind === "checking"}>
-      <img className="access-logo" src={logo} alt="" width={56} height={56} />
-      <h1 id="access-title">Admin</h1>
-      <p className="access-lede">AI KaRiLaA conversations, usage, and connections.</p>
-      <div className="access-slot">
-        {state.kind === "checking" && <p className="access-check" role="status"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> Checking your session…</p>}
-        {state.kind === "unreachable" && <>
-          <p className="access-note is-error" role="alert">Could not check your session. Check your connection and try again.</p>
-          <Button className="access-submit" onClick={() => { setState({ kind: "checking" }); setRevision(v => v + 1); }}><IconRefresh aria-hidden="true" /> Try again</Button>
-        </>}
-        {state.kind === "signed-out" && <>
-          {loginFailure && passkey.state.kind === "idle" && <p className="access-note is-error" role="alert">Telegram sign-in did not complete. Try signing in again.</p>}
-          {passkey.state.kind === "failed" && <p className="access-note is-error" role="alert">{passkey.state.error.reason === "wrong-site"
-            ? "Passkeys work only at this website's main address."
-            : passkey.state.error.message !== passkey.state.error.reason ? passkey.state.error.message : "Passkey sign-in did not complete. Try again or sign in with Telegram."}</p>}
-          {state.ended && <p className="access-note" role="status">Your session ended. Sign in again to continue.</p>}
-          {state.loginAvailable
-            ? <>
-              <a className={cn(buttonVariants({ variant: "primary" }), "access-submit")} href="/api/auth/telegram/start?return=/admin"><IconBrandTelegram aria-hidden="true" /> Sign in with Telegram</a>
-              {passkey.available && <Button className="access-submit" disabled={passkey.state.kind === "waiting"} aria-busy={passkey.state.kind === "waiting"} onClick={() => void passkey.start()}>
-                {passkey.state.kind === "waiting" ? <IconLoader2 className="activity-spinner" aria-hidden="true" /> : <IconFingerprint aria-hidden="true" />} Sign in with a passkey
-              </Button>}
-            </>
-            : <p className="access-note" role="note">Telegram sign-in is not available. Check the website's Telegram login settings.</p>}
-        </>}
-        {state.kind === "not-admin" && <>
-          <p className="access-note" role="status">You're signed in with <strong>Telegram ID {state.id}</strong>, which isn't an admin account.</p>
-          <a className={cn(buttonVariants(), "access-submit")} href="/"><IconArrowLeft aria-hidden="true" /> Back to chat</a>
-        </>}
-      </div>
-    </section>
-  </main>;
+  return <AdminAccessFrame busy={state.kind === "checking"}>
+    {state.kind === "checking" && <p className="chat-access-status" role="status"><Loader size="sm" /> Checking your session…</p>}
+    {state.kind === "unreachable" && <>
+      <p className="chat-access-note is-error" role="alert">Could not check your session. Check your connection and try again.</p>
+      <Button size="lg" variant="secondary" className="chat-access-button" icon={<IconRefresh size={18} aria-hidden="true" />} onClick={recheck}>Try again</Button>
+    </>}
+    {state.kind === "signed-out" && <>
+      {loginFailure && passkey.state.kind === "idle" && <p className="chat-access-note is-error" role="alert">Telegram sign-in did not complete. Try signing in again.</p>}
+      {passkey.state.kind === "failed" && <p className="chat-access-note is-error" role="alert">{passkey.state.error.reason === "wrong-site"
+        ? "Passkeys work only at this website's main address."
+        : passkey.state.error.message !== passkey.state.error.reason ? passkey.state.error.message : "Passkey sign-in did not complete. Try again or sign in with Telegram."}</p>}
+      {state.ended && <p className="chat-access-note" role="status">Your session ended. Sign in again to continue.</p>}
+      {state.loginAvailable
+        ? <>
+          <LinkButton variant="primary" size="lg" className="chat-access-button" href="/api/auth/telegram/start?return=/admin"><IconBrandTelegram size={18} aria-hidden="true" />Sign in with Telegram</LinkButton>
+          {passkey.available && <Button variant="secondary" size="lg" className="chat-access-button" loading={passkey.state.kind === "waiting"}
+            icon={<IconFingerprint size={18} aria-hidden="true" />} onClick={() => void passkey.start()}>Sign in with a passkey</Button>}
+        </>
+        : <p className="chat-access-note" role="note">Telegram sign-in is not available. Check the website's Telegram login settings.</p>}
+    </>}
+    {state.kind === "not-admin" && <>
+      <p className="chat-access-note" role="status"><span>You're signed in with <strong>Telegram ID {state.id}</strong>, which isn't an admin account.</span></p>
+      <LinkButton variant="secondary" size="lg" className="chat-access-button" href="/"><IconArrowLeft size={18} aria-hidden="true" />Back to chat</LinkButton>
+    </>}
+  </AdminAccessFrame>;
 }

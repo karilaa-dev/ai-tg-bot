@@ -51,16 +51,20 @@ type GateState =
   | { kind: "signed-in"; session: SignedIn };
 
 /** The signed-out frame; the workspace reuses it while it learns the account's language. */
-function AccessFrame({ busy, children }: { busy: boolean; children: ReactNode }) {
+function AccessFrame({ busy, children, title, description }: { busy: boolean; children: ReactNode; title?: string; description?: string }) {
   const t = useChatStrings();
   return <main className="chat-access">
     <section className="chat-access-panel" aria-labelledby="chat-access-title" aria-busy={busy}>
       <img className="chat-access-logo" src={logo} alt="" width={56} height={56} />
-      <h1 id="chat-access-title">{t.appName}</h1>
-      <p className="chat-access-lede">{t.signInDescription}</p>
+      <h1 id="chat-access-title">{title ?? t.appName}</h1>
+      <p className="chat-access-lede">{description ?? t.signInDescription}</p>
       <div className="chat-access-slot">{children}</div>
     </section>
   </main>;
+}
+
+export function AdminAccessFrame({ busy, children }: { busy: boolean; children: ReactNode }) {
+  return <AccessFrame busy={busy} title="Admin" description="AI KaRiLaA conversations, usage, and connections.">{children}</AccessFrame>;
 }
 
 export function WorkspaceLoading() {

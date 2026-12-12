@@ -1,11 +1,10 @@
 import type { RequestState } from "../request-state.js";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
-import { TooltipProvider } from "@cloudflare/kumo/components/tooltip";
-import { IconAlertCircle, IconArrowUpRight, IconBrain, IconBrandTelegram, IconCalendarClock, IconEdit, IconLayoutSidebar, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
+import { IconAlertCircle, IconArrowUpRight, IconBrain, IconBrandTelegram, IconCalendarClock, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
 import type { ChatThread } from "../../chat-types.js";
 import { MAX_FILE_BYTES } from "../../../files/limits.js";
 import { BrandMark } from "../brand.js";
@@ -21,7 +20,7 @@ import { ChatPreferences } from "./preferences.js";
 import { SchedulesView, useSchedules } from "./schedules.js";
 import { ChatSearch } from "./search.js";
 import { ChatSettingsView } from "./settings.js";
-import { MobileNavButton } from "./shell-parts.js";
+import { MobileNavButton, WorkspaceShell, WorkspaceSidebarHeader } from "./shell-parts.js";
 import { useChatStrings } from "./strings.js";
 import { ThreadList, ThreadPreview } from "./thread-list.js";
 import { TimeZonePrompt } from "./time-zone-prompt.js";
@@ -46,22 +45,12 @@ function routeUrl(route: Route) {
 const sameRoute = (a: Route, b: Route) => routeUrl(a) === routeUrl(b);
 const shortcutLabel = () => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
 
-declare module "react" {
-  interface CSSProperties { "--sidebar-width"?: string }
-}
-// Room for a title and a time; Kumo's 16.25rem default is narrower on this app's 14px root.
-const sidebarStyle = { "--sidebar-width": "258px" } satisfies CSSProperties;
-
 interface ChatAppProps { session: SignedIn; signOut: () => Promise<void>; updateReady: boolean }
 
 export function ChatApp(props: ChatAppProps) {
   const { session } = props;
   return <ChatPreferences userId={session.user.id} fallback={<WorkspaceLoading />}>
-    <TooltipProvider>
-      <Sidebar.Provider collapsible="offcanvas" className="chat-shell" style={sidebarStyle}>
-        <Workspace {...props} />
-      </Sidebar.Provider>
-    </TooltipProvider>
+    <WorkspaceShell><Workspace {...props} /></WorkspaceShell>
   </ChatPreferences>;
 }
 
@@ -73,7 +62,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const threads = useThreads();
   const schedules = useSchedules();
   const scheduledThreads = useMemo(() => new Set(schedules.items.filter(item => item.enabled).map(item => item.threadId)), [schedules.items]);
-  const { isMobile, setOpenMobile, toggleSidebar } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
 
   useEffect(() => {
     // Retired views such as the old usage page resolve to the home screen.
@@ -135,10 +124,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const maxFileBytes = session.maxFileBytes ?? MAX_FILE_BYTES;
   return <>
     <Sidebar className="chat-sidebar">
-      <Sidebar.Header className="chat-sidebar-head">
-        <a className="chat-brand" href={location.pathname} onClick={event => { event.preventDefault(); navigate({ view: "home" }); }}><BrandMark /><span>{t.appName}</span></a>
-        {!isMobile && <Button variant="ghost" shape="square" aria-label={t.closeChats} aria-expanded onClick={toggleSidebar}><IconLayoutSidebar size={17} aria-hidden="true" /></Button>}
-      </Sidebar.Header>
+      <WorkspaceSidebarHeader href={location.pathname} onHome={() => navigate({ view: "home" })} />
       <div className="chat-sidebar-actions">
         <button type="button" className="chat-side-action chat-new" aria-current={route.view === "home" ? "page" : undefined} onClick={() => navigate({ view: "home" })}>
           <IconEdit size={18} aria-hidden="true" /><span>{t.newChat}</span>
@@ -173,7 +159,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
       {route.view === "home" && <Home recent={threads.threads.slice(0, 3)} scheduled={scheduledThreads} name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
       {route.view === "schedules" && <SchedulesView schedules={schedules} threads={threads.threads} onOpenThread={threadId => navigate({ view: "thread", threadId })} />}
       {route.view === "settings" && <ChatSettingsView onOpenMemories={() => navigate({ view: "memories" })} passkeys={passkeysAvailable ? passkeyApi : null} onPasskeyAdded={passkeyOffer.answered} passkeysRevision={passkeyOffer.created} />}
-      {route.view === "memories" && <div className="chat-view chat-memories"><Memories page load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
+      {route.view === "memories" && <div className="chat-view chat-memories"><Memories byTopic load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
         describeError={(error, fallback) => describeError(error, fallback, language)} leading={<MobileNavButton />} /></div>}
     </main>
     <ChatSearch open={searchOpen} onOpenChange={setSearchOpen} recent={threads.threads} onOpen={openThread} />

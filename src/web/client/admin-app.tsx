@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { TooltipProvider } from "@cloudflare/kumo/components/tooltip";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Badge } from "@cloudflare/kumo/components/badge";
+import { Button } from "@cloudflare/kumo/components/button";
+import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { cn } from "@cloudflare/kumo/utils";
-import { Button as BaseButton } from "@base-ui/react/button";
-import { Input } from "@base-ui/react/input";
-import { IconArchive, IconArrowDown, IconArrowLeft, IconBrain, IconChartBar, IconChevronRight, IconFingerprint, IconFolderOpen, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconSun, IconUser, IconUsers } from "@tabler/icons-react";
+import { IconArchive, IconArrowDown, IconBrain, IconChartBar, IconChevronRight, IconFingerprint, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconShieldCheck, IconSun, IconUser, IconUsers } from "@tabler/icons-react";
+import { AdminNavigation, AdminPage } from "./admin-page.js";
+import { WorkspaceShell, WorkspaceSidebarHeader } from "./chat/shell-parts.js";
+import { ThreadPreview } from "./chat/thread-list.js";
+import { chatFormat } from "./chat/strings.js";
 import { startPoll, type PollState } from "./request-state.js";
 import { useTheme } from "./use-theme.js";
-import { AdminGate } from "./auth.js";
+import { AdminGate, useAdminAccount } from "./auth.js";
 import { BrandMark } from "./brand.js";
 import { apiJson } from "./api.js";
 import { Memories } from "./memories.js";
@@ -14,11 +18,10 @@ import { CodexConnection } from "./codex-connection.js";
 import { AllowedUsers } from "./allowed-users.js";
 import { AdminPasskeyOffer, AdminSignIn, useAdminPasskeys } from "./admin-passkeys.js";
 import { userLabel, type WebMessage, type WebPage, type WebThread, type WebUser } from "../types.js";
-import type { ChatHistory } from "../chat-types.js";
+import type { ChatHistory, ChatThread } from "../chat-types.js";
 import { adminAttachmentSource } from "./attachments.js";
 import { mergeMessages, TranscriptContent, useLiveChain, useTranscriptScroll } from "./chat/transcript.js";
 import { UserProfile } from "./user-profile.js";
-import { Button } from "./components/ui/button.js";
 import { ThreadActivity, activityLabel } from "./thread-activity.js";
 import { MessageUsage, ThreadUsage, UsageDashboard } from "./usage.js";
 import { isUuid } from "../../utils/uuid.js";
@@ -26,45 +29,48 @@ import { isUuid } from "../../utils/uuid.js";
 async function get<T>(url: string, signal: AbortSignal): Promise<T> {
   return apiJson<T>(url, { signal });
 }
-const timestamp = (value: number) => new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-
 
 function Notice({ title, description }: { title: string; description?: string }) {
   return <div className="notice"><h3>{title}</h3>{description && <p>{description}</p>}</div>;
 }
 function Loading() { return <div className="loading" role="status"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" />Loading…</div>; }
 function Failure({ message, retry }: { message: string; retry?: () => void }) {
-  return <div className="failure" role="alert">{message}{retry && <Button variant="outline" size="sm" onClick={retry}>Retry</Button>}</div>;
+  return <div className="failure" role="alert">{message}{retry && <Button variant="secondary" size="sm" onClick={retry}>Retry</Button>}</div>;
 }
 
-type AdminView = "users" | "threads" | "messages" | "memories" | "profile" | "codex" | "allowed-users" | "sign-in" | "usage";
 function selection() {
   const params = new URLSearchParams(location.search);
-  const parse = (name: string) => { const value = Number(params.get(name)); return Number.isSafeInteger(value) && value > 0 ? value : null; };
-  const thread = params.get("thread");
-  const threadId = thread !== null && isUuid(thread) ? thread : null;
-  const userId = parse("user");
-  const section = params.get("view");
-  let view: AdminView;
-  if (section === "codex" || section === "allowed-users" || section === "sign-in") view = section;
-  else if (threadId) view = "messages";
-  else if (section === "usage") view = "usage";
-  else if (userId && section === "memories") view = "memories";
-  else if (userId && section === "profile") view = "profile";
-  else view = userId ? "threads" : "users";
-  return { view, userId, threadId, threadUsage: view === "messages" && (params.get("usage") === "thread" || section === "usage") };
+  const view = params.get("view");
+  if (view === "codex" || view === "allowed-users" || view === "sign-in") return { view, userId: null, threadId: null } as const;
+  const user = Number(params.get("user"));
+  const userId = Number.isSafeInteger(user) && user > 0 ? user : null;
+  const threadId = params.get("thread");
+  if (threadId && isUuid(threadId)) {
+    return { view: "messages", userId, threadId, threadUsage: params.get("usage") === "thread" || view === "usage" } as const;
+  }
+  if (view === "usage") return { view, userId, threadId: null } as const;
+  if (!userId) return { view: "users", userId: null, threadId: null } as const;
+  return { view: view === "memories" || view === "profile" ? view : "threads", userId, threadId: null } as const;
 }
 
-function usePages<T extends Pick<WebUser, "id"> | Pick<WebThread, "id">>(url: string | null) {
+function usePages<T extends WebUser | WebThread>(url: string | null) {
   const [items, setItems] = useState<T[]>([]);
   const [next, setNext] = useState<number | null>(null);
-  const [poll, setPoll] = useState<PollState<string>>({ kind: "ready" });
+  const [poll, setPoll] = useState<PollState<string>>({ kind: "loading" });
   const error = "error" in poll ? poll.error : "";
   const loading = poll.kind === "loading" || poll.kind === "retrying";
   const [revision, setRevision] = useState(0);
   const count = useRef(1);
   const more = useCallback(() => { count.current++; setRevision(v => v + 1); }, []);
-  useEffect(() => { if (url) { count.current = 1; setItems([]); setNext(null); } }, [url]);
+  // Keep loaded pages when a settings view pauses polling. Never show another user's rows.
+  const [scope, setScope] = useState(url);
+  if (url && scope !== url) {
+    setScope(url);
+    setItems([]);
+    setNext(null);
+    setPoll({ kind: "loading" });
+  }
+  useEffect(() => { count.current = 1; }, [scope]);
   useEffect(() => {
     if (!url) return;
     const controller = new AbortController();
@@ -94,85 +100,217 @@ function usePages<T extends Pick<WebUser, "id"> | Pick<WebThread, "id">>(url: st
   return { items, next, more, error, loading, retry: () => setRevision(v => v + 1) };
 }
 
-function ThemeToggle() {
-  const { dark, toggle } = useTheme();
-  return <Button variant="ghost" size="icon-sm" aria-label={`Switch to ${dark ? "light" : "dark"} theme`} title={`Switch to ${dark ? "light" : "dark"} theme`} onClick={toggle}>{dark ? <IconSun aria-hidden="true" /> : <IconMoon aria-hidden="true" />}</Button>;
-}
+const sections = [
+  { id: "conversations", label: "Conversations", icon: IconMessage },
+  { id: "usage", label: "Usage", icon: IconChartBar },
+  { id: "allowed-users", label: "Allowed users", icon: IconUsers },
+  { id: "codex", label: "Codex", icon: IconKey },
+  { id: "sign-in", label: "Sign-in", icon: IconFingerprint },
+] as const;
 
 function App() {
   const [selected, setSelected] = useState(selection);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  const view = selected.view === "usage" || selected.view === "codex" || selected.view === "allowed-users" || selected.view === "sign-in" ? selected.view : "conversations";
+  const { isMobile, openMobile, setOpenMobile, open } = useSidebar();
+  const account = useAdminAccount();
+  const theme = useTheme();
   const passkeys = useAdminPasskeys();
-  const users = usePages<WebUser>(view !== "conversations" ? null : `/api/users?q=${encodeURIComponent(query)}`);
-  const threads = usePages<WebThread>(selected.userId && view === "conversations" ? `/api/users/${selected.userId}/threads` : null);
-  const user = users.items.find(u => u.id === selected.userId);
-  useEffect(() => { const timeout = setTimeout(() => setQuery(search), 250); return () => clearTimeout(timeout); }, [search]);
-  useEffect(() => { const pop = () => setSelected(selection()); window.addEventListener("popstate", pop); return () => window.removeEventListener("popstate", pop); }, []);
-  const navigate = (userId: number | null, threadId: string | null, usage = false) => {
-    const params = new URLSearchParams();
-    if (userId) params.set("user", String(userId));
-    if (threadId) params.set("thread", String(threadId));
-    if (usage) { if (threadId) params.set("usage", "thread"); else params.set("view", "usage"); }
-    history.pushState(null, "", `/admin${params.size ? `?${params}` : ""}`);
+  const { view, userId, threadId } = selected;
+  const section = sections.find(item => item.id === view) ?? sections[0];
+  const browsing = section.id === "conversations";
+  const users = usePages<WebUser>(browsing ? `/api/users?q=${encodeURIComponent(query)}` : null);
+  const threads = usePages<ChatThread>(userId && browsing ? `/api/users/${userId}/threads` : null);
+  const user = users.items.find(u => u.id === userId);
+  const name = user ? userLabel(user) : `Telegram ID ${userId}`;
+  const themeLabel = `Switch to ${theme.dark ? "light" : "dark"} theme`;
+
+  useEffect(() => {
+    const timeout = setTimeout(() => setQuery(search.trim()), 250);
+    return () => clearTimeout(timeout);
+  }, [search]);
+  useEffect(() => {
+    const pop = () => { setSelected(selection()); setOpenMobile(false); };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, [setOpenMobile]);
+
+  const visit = useCallback((url: string, focus = "main-content") => {
+    if (url !== location.pathname + location.search) history.pushState(null, "", url);
     setSelected(selection());
-  };
-  const openCodex = () => { history.pushState(null, "", "/admin?view=codex"); setSelected(selection()); };
-  const openAllowedUsers = () => { history.pushState(null, "", "/admin?view=allowed-users"); setSelected(selection()); };
-  const openSignIn = () => { history.pushState(null, "", "/admin?view=sign-in"); setSelected(selection()); };
-  const openMemories = () => { history.pushState(null, "", `/admin?user=${selected.userId}&view=memories`); setSelected(selection()); };
-  const openProfile = () => { history.pushState(null, "", `/admin?user=${selected.userId}&view=profile`); setSelected(selection()); };
-  const screen = selected.view === "memories" || selected.view === "profile" ? "messages" : selected.view;
-  return <div className="app-shell">
-    <a className="skip-link" href="#main-content">Skip to main content</a>
-    <nav className="app-navigation" aria-label="Main navigation">
-      <a className="nav-brand" href="/admin" aria-label="AI KaRiLaA home" onClick={event => { event.preventDefault(); navigate(null, null); }}><BrandMark /><span>AI KaRiLaA</span></a>
-      <div className="nav-destinations">
-        <BaseButton className="nav-item" aria-current={view === "conversations" ? "page" : undefined} onClick={() => navigate(null, null)}><IconMessage aria-hidden="true" /><span>Conversations</span></BaseButton>
-        <BaseButton className="nav-item" aria-current={view === "usage" ? "page" : undefined} onClick={() => navigate(null, null, true)}><IconChartBar aria-hidden="true" /><span>Usage</span></BaseButton>
-        <BaseButton className="nav-item" aria-current={view === "codex" ? "page" : undefined} onClick={openCodex}><IconKey aria-hidden="true" /><span>Codex</span></BaseButton>
-        <BaseButton className="nav-item" aria-current={view === "allowed-users" ? "page" : undefined} onClick={openAllowedUsers}><IconUsers aria-hidden="true" /><span>Allowed users</span></BaseButton>
-        {passkeys.available && <BaseButton className="nav-item" aria-current={view === "sign-in" ? "page" : undefined} onClick={openSignIn}><IconFingerprint aria-hidden="true" /><span>Sign-in</span></BaseButton>}
+    if (isMobile) setOpenMobile(false);
+    requestAnimationFrame(() => document.getElementById(focus)?.focus());
+  }, [isMobile, setOpenMobile]);
+  const home = () => visit("/admin");
+  const findPerson = useCallback(() => visit("/admin", "user-search"), [visit]);
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.code !== "KeyK" || document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      findPerson();
+    };
+    window.addEventListener("keydown", keydown);
+    return () => window.removeEventListener("keydown", keydown);
+  }, [findPerson]);
+  const openThread = (person: number, id: string, usage = false) => visit(`/admin?user=${person}&thread=${id}${usage ? "&usage=thread" : ""}`);
+  const back = () => visit(userId ? `/admin?user=${userId}` : "/admin");
+  const openMemories = () => visit(`/admin?user=${userId}&view=memories`);
+  const openUsage = () => visit(`/admin?user=${userId}&view=usage`);
+  const people = <PeopleList users={users} activeId={userId} filtered={Boolean(query)} onSelect={id => visit(`/admin?user=${id}`)} />;
+  const conversations = userId && <ConversationList threads={threads} activeId={threadId} onSelect={id => openThread(userId, id)} />;
+
+  function content() {
+    switch (view) {
+      case "codex": return <CodexConnection />;
+      case "allowed-users": return <AllowedUsers />;
+      case "sign-in": return <AdminSignIn passkeys={passkeys} />;
+      case "usage": return <UsageDashboard key={userId} userId={userId} title={userId ? name : "All conversations"} back={back} all={() => visit("/admin?view=usage")} openThread={openThread} />;
+      case "profile": return <UserProfile key={userId} userId={userId} back={back} openThread={id => openThread(userId, id)} openMemories={openMemories} openUsage={openUsage} />;
+      case "memories": return <div className="chat-view chat-memories">
+        <Memories key={userId} leading={<AdminNavigation back={back} />} load={(offset, signal) => apiJson(`/api/users/${userId}/memories?offset=${offset}`, { signal })} />
+      </div>;
+      case "messages": return <Transcript key={threadId} threadId={threadId} back={back} showUsage={selected.threadUsage} />;
+      case "threads": return <AdminPage key={userId} title={name} description={user ? [user.username && user.name, `Telegram ID ${userId}`].filter(Boolean).join(" · ") : undefined} back={home} backLabel="Back to people">
+        <div className="admin-person-actions">
+          <Button variant="secondary" onClick={() => visit(`/admin?user=${userId}&view=profile`)} icon={<IconUser size={16} aria-hidden="true" />}>Profile</Button>
+          <Button variant="secondary" onClick={openMemories} icon={<IconBrain size={16} aria-hidden="true" />}>Memories</Button>
+          <Button variant="secondary" onClick={openUsage} icon={<IconChartBar size={16} aria-hidden="true" />}>Usage</Button>
+        </div>
+        {conversations}
+      </AdminPage>;
+      case "users": return <div className="chat-view chat-home">
+        <header className="chat-view-header chat-home-header">
+          <AdminNavigation />
+          <div className="chat-home-brand"><BrandMark /><span>AI KaRiLaA · Admin</span></div>
+          <Button variant="ghost" shape="square" className="chat-home-search" aria-label="Search people" onClick={findPerson}><IconSearch size={20} aria-hidden="true" /></Button>
+        </header>
+        <div className="chat-home-body admin-directory">
+          <BrandMark />
+          <h1 className="chat-home-title">Conversations</h1>
+          <label className="chat-composer admin-search" htmlFor="user-search">
+            <IconSearch size={20} aria-hidden="true" />
+            <input className="chat-composer-input" id="user-search" type="search" aria-label="Find a person" placeholder="Name, username or Telegram ID" maxLength={200} value={search} onChange={e => setSearch(e.target.value)} />
+          </label>
+          {people}
+        </div>
+      </div>;
+    }
+  }
+
+  return <>
+    {!isMobile && open && <a className="skip-link" href="#main-content">Skip to main content</a>}
+    <Sidebar className="chat-sidebar" role="navigation" aria-label="Main navigation" inert={isMobile ? undefined : !open}>
+      <WorkspaceSidebarHeader href="/admin" onHome={home} collapseLabel="Collapse navigation" />
+      <div className="chat-sidebar-actions">
+        <a className="chat-side-action chat-new" href="/"><IconMessageChatbot size={18} aria-hidden="true" />Back to chat</a>
+        <button type="button" className="chat-side-action" title="Search people (Ctrl/⌘ K)" aria-keyshortcuts="Control+K Meta+K" aria-label="Search people" onClick={findPerson}><IconSearch size={18} aria-hidden="true" /></button>
       </div>
-      <div className="nav-account"><ThemeToggle /><a className="nav-item nav-chat" href="/" aria-label="Back to chat" title="Back to chat"><IconMessageChatbot aria-hidden="true" /><span>Back to chat</span></a></div>
-    </nav>
-    <div className="workspace" data-screen={screen} data-view={view}>
-    {view === "conversations" && <>
-    <aside className="users-pane pane" aria-label="People">
-      <div className="pane-tools"><label className="search-label" htmlFor="user-search"><IconSearch size={16} aria-hidden="true" /><Input id="user-search" type="search" aria-label="Find a person" placeholder="Search people…" value={search} onChange={e => setSearch(e.target.value)} /></label></div>
-      <div className="list-caption"><IconUsers aria-hidden="true" className="size-3.5" /><span>People</span><span className="list-count">{users.items.length}{users.next !== null ? "+" : ""}</span></div>
-      <div className="pane-scroll">
-        {users.error && <Failure message={users.error} retry={users.retry} />}
-        {!users.items.length && users.loading ? <Loading /> : !users.items.length && !users.error ? <Notice title={query ? "No matching people" : "Your inbox starts here"} description={query ? "Try a name, username, or Telegram ID." : "People appear here after they message your Telegram bot."} /> : null}
-        <div className="user-list">{users.items.map(u => <BaseButton key={u.id} className={cn("user-row", selected.userId === u.id && "selected")} onClick={() => navigate(u.id, null)} aria-current={selected.userId === u.id ? "true" : undefined}>
-          <span className="initial" aria-hidden="true">{(u.name || u.username || "?").slice(0, 1).toUpperCase()}</span><span className="user-copy"><span className="user-name"><strong>{userLabel(u)}</strong>{u.username && u.name && <span>{u.name}</span>}</span><small>{u.threadCount} {u.threadCount === 1 ? "conversation" : "conversations"} · <time dateTime={new Date(u.lastActivity).toISOString()} title={timestamp(u.lastActivity)}>{new Date(u.lastActivity).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</time></small></span><IconChevronRight size={14} className="user-chevron" aria-hidden="true" />
-        </BaseButton>)}</div>
-        {users.next !== null && <Button className="m-4" variant="outline" onClick={users.more} disabled={users.loading}>Load more people</Button>}
-      </div>
-    </aside>
-    <aside className="threads-pane pane" aria-label="Conversations">
-      <header className="pane-header"><Button className="mobile-back" variant="ghost" size="icon-sm" aria-label="Back to people" onClick={() => navigate(null, null)}><IconArrowLeft aria-hidden="true" /></Button><div><h2>{user ? userLabel(user) : "Threads"}</h2>{selected.userId && <p>Telegram ID {selected.userId}</p>}</div></header>
-      {selected.userId && <div className="person-usage"><Button variant="ghost" onClick={openProfile} aria-pressed={selected.view === "profile"}><IconUser aria-hidden="true" /> Profile</Button><Button variant="ghost" onClick={openMemories} aria-pressed={selected.view === "memories"}><IconBrain aria-hidden="true" /> Memories</Button><Button variant="ghost" onClick={() => navigate(selected.userId, null, true)}><IconChartBar aria-hidden="true" /> Usage</Button></div>}
-      <div className="pane-scroll thread-list">
-        {threads.error && <Failure message={threads.error} retry={threads.retry} />}
-        {!selected.userId ? null : !threads.items.length && threads.loading ? <Loading /> : !threads.items.length ? <Notice title="No conversations yet" /> : <div className="conversation-list">{threads.items.map(t => <BaseButton key={t.id} className={cn("thread-row", selected.threadId === t.id && "selected")} aria-current={selected.threadId === t.id ? "true" : undefined} onClick={() => navigate(selected.userId, t.id)}>
-          <span className="thread-icon" aria-hidden="true">{t.archived ? <IconArchive aria-hidden="true" size={17} /> : <IconMessage aria-hidden="true" size={17} />}</span>
-          <span className="thread-copy"><strong>{t.title}</strong><time dateTime={new Date(t.lastActivity).toISOString()}>{new Date(t.lastActivity).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</time>
-            {(t.archived || t.parentThreadId) && <span className="thread-labels">{t.archived && <span>Archived</span>}{t.parentThreadId && <span><IconGitFork aria-hidden="true" size={13} /> Fork</span>}</span>}
-            {!threads.error && t.activity && <span className="thread-row-activity"><span className="status-dot" />{activityLabel(t.activity)}</span>}
-          </span>
-        </BaseButton>)}</div>}
-        {threads.next !== null && <Button variant="outline" className="mt-4" disabled={threads.loading} onClick={threads.more}>Load more conversations</Button>}
-      </div>
-    </aside>
-    </>}
-    <main id="main-content" tabIndex={-1} className="messages-pane pane" aria-label={selected.view === "memories" ? "Saved memories" : selected.view === "profile" ? "Profile and settings" : selected.view === "codex" ? "Codex connection" : selected.view === "allowed-users" ? "Allowed users" : selected.view === "sign-in" ? "Sign-in" : selected.view === "usage" ? "Usage statistics" : "Message history"}>
-      {selected.view === "memories" && selected.userId ? <Memories key={selected.userId} load={(offset, signal) => apiJson(`/api/users/${selected.userId}/memories?offset=${offset}`, { signal })} back={() => navigate(selected.userId, null)} /> : selected.view === "profile" && selected.userId ? <UserProfile key={selected.userId} userId={selected.userId} back={() => navigate(selected.userId, null)} openThread={threadId => navigate(selected.userId, threadId)} openMemories={openMemories} openUsage={() => navigate(selected.userId, null, true)} /> : selected.view === "codex" ? <CodexConnection /> : selected.view === "allowed-users" ? <AllowedUsers /> : selected.view === "sign-in" && passkeys.available ? <AdminSignIn passkeys={passkeys} /> : selected.view === "usage" ? <UsageDashboard key={selected.userId} userId={selected.userId} title={selected.userId ? user ? userLabel(user) : `Telegram ID ${selected.userId}` : "All conversations"} back={() => navigate(selected.userId, null)} all={() => navigate(null, null, true)} openThread={navigate} /> : selected.threadId ? <Transcript key={selected.threadId} threadId={selected.threadId} back={() => navigate(selected.userId, null)} showUsage={selected.threadUsage} /> : <><header className="pane-header"><div><h2>Messages</h2></div><span className="read-only-label"><IconLock aria-hidden="true" size={13} /> Read-only</span></header><div className="welcome"><div className="welcome-mark"><IconFolderOpen size={28} aria-hidden="true" /></div><Notice title={selected.userId ? "Select a conversation" : "Select a person"} description={selected.userId ? "Choose a thread to view its messages and shared files." : "Then choose a conversation to view its messages."} /></div></>}
+      <Sidebar.Content className="chat-sidebar-content">
+        <div className="chat-sidebar-pages admin-sections">
+          {sections.map(({ id, label, icon: Icon }) => id === "sign-in" && !passkeys.available ? null :
+            <button key={id} type="button" className="chat-side-action" aria-current={section.id === id ? "page" : undefined} onClick={() => visit(id === "conversations" ? "/admin" : `/admin?view=${id}`)}>
+              <Icon size={18} aria-hidden="true" /><span>{label}</span>
+            </button>)}
+        </div>
+        {browsing && userId && <div className="admin-related">
+          {view === "threads" ? people : <>
+            <button type="button" className="chat-side-action" onClick={back}><IconUser size={18} aria-hidden="true" /><span>{name}</span><IconChevronRight size={14} aria-hidden="true" /></button>
+            {conversations}
+          </>}
+        </div>}
+      </Sidebar.Content>
+      <Sidebar.Footer className="chat-sidebar-foot h-auto! px-2! py-2!">
+        <div className="admin-account">
+          <span className="chat-avatar"><IconShieldCheck size={18} aria-hidden="true" /></span>
+          <span className="chat-account-copy"><span className="chat-account-name">Admin</span><span className="chat-muted">Telegram ID {account.userId}</span></span>
+          <Button variant="ghost" shape="square" aria-label={themeLabel} title={themeLabel} onClick={theme.toggle}>
+            {theme.dark ? <IconSun size={18} aria-hidden="true" /> : <IconMoon size={18} aria-hidden="true" />}
+          </Button>
+        </div>
+      </Sidebar.Footer>
+    </Sidebar>
+    <main id="main-content" tabIndex={-1} className="chat-main admin-main" inert={isMobile && openMobile}>
+      <AdminPasskeyOffer offer={passkeys.offer} />
+      {content()}
     </main>
-    </div>
-    <AdminPasskeyOffer offer={passkeys.offer} />
-  </div>;
+  </>;
+}
+
+const dates = chatFormat("en");
+
+function ActivityDate({ time }: { time: number }) {
+  const date = new Date(time);
+  return <time className="chat-thread-meta" dateTime={date.toISOString()} title={dates.full(time)}>
+    {date.toDateString() === new Date().toDateString() ? dates.time(time) : dates.runDate(time)}
+  </time>;
+}
+
+type Pages<T extends WebUser | WebThread> = ReturnType<typeof usePages<T>>;
+
+function DirectoryList({ title, pages, children, empty }: {
+  title: string; pages: Pages<WebUser | WebThread>; children: ReactNode; empty: ReactNode;
+}) {
+  const { items, error, retry, loading, next, more } = pages;
+  return <section className="admin-list" aria-label={title}>
+    <h2>{title}<span>{items.length}{next !== null && "+"}</span></h2>
+    {error && <Failure message={error} retry={retry} />}
+    {!items.length && !error && (loading ? <Loading /> : empty)}
+    <ul className="chat-thread-list">{children}</ul>
+    {next !== null && <div className="chat-sidebar-more"><Button variant="ghost" disabled={loading} onClick={more}>Load more {title.toLowerCase()}</Button></div>}
+  </section>;
+}
+
+function PeopleList({ users, activeId, filtered, onSelect }: {
+  users: Pages<WebUser>; activeId: number | null; filtered: boolean; onSelect: (id: number) => void;
+}) {
+  return <DirectoryList title="People" pages={users} empty={filtered
+    ? <Notice title="No matching people" description="Try another name, username or Telegram ID." />
+    : <Notice title="No people yet" description="People appear here after they message your Telegram bot." />}>
+    {users.items.map(user => {
+      const active = activeId === user.id;
+      const label = user.name || userLabel(user);
+      return <li key={user.id}>
+        <button type="button" className={cn("chat-thread admin-row", active && "is-active")} aria-current={active || undefined} onClick={() => onSelect(user.id)}>
+          <span className="chat-avatar" aria-hidden="true">{label.replace(/^@/, "").split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join("").toUpperCase()}</span>
+          <span className="admin-row-copy">
+            <span className="chat-thread-line"><span className="chat-thread-title" title={label}>{label}</span>
+              {user.name && user.username && <span className="admin-handle">@{user.username}</span>}
+            </span>
+            <span className="chat-thread-preview">{user.threadCount} {user.threadCount === 1 ? "conversation" : "conversations"} <span className="admin-person-id">· ID {user.id}</span></span>
+          </span>
+          <ActivityDate time={user.lastActivity} />
+          <IconChevronRight size={16} aria-hidden="true" />
+        </button>
+      </li>;
+    })}
+  </DirectoryList>;
+}
+
+function ConversationList({ threads, activeId, onSelect }: {
+  threads: Pages<ChatThread>; activeId: string | null; onSelect: (id: string) => void;
+}) {
+  return <DirectoryList title="Conversations" pages={threads} empty={<Notice title="No conversations yet" />}>
+    {threads.items.map(thread => {
+      const active = activeId === thread.id;
+      const Icon = thread.archived ? IconArchive : IconMessage;
+      return <li key={thread.id}>
+        <button type="button" className={cn("chat-thread admin-row", active && "is-active")} aria-current={active || undefined} onClick={() => onSelect(thread.id)}>
+          <span className="admin-thread-icon"><Icon size={19} aria-hidden="true" /></span>
+          <span className="admin-row-copy">
+            <span className="chat-thread-title" title={thread.title}>{thread.title}</span>
+            {thread.preview && <span className="chat-thread-preview"><ThreadPreview text={thread.preview} /></span>}
+            <span className="admin-thread-labels">
+              {thread.archived && <span>Archived</span>}
+              {thread.parentThreadId && <span><IconGitFork aria-hidden="true" size={13} />Fork</span>}
+              {!threads.error && thread.activity && <span className="admin-activity">{activityLabel(thread.activity)}</span>}
+            </span>
+          </span>
+          <ActivityDate time={thread.lastActivity} />
+          <IconChevronRight size={16} aria-hidden="true" />
+        </button>
+      </li>;
+    })}
+  </DirectoryList>;
 }
 
 function Transcript({ threadId, back, showUsage }: { threadId: string; back: () => void; showUsage: boolean }) {
@@ -224,21 +362,34 @@ function Transcript({ threadId, back, showUsage }: { threadId: string; back: () 
   const live = useLiveChain(data?.thread.activity ?? null);
   const usageFor = useCallback((message: WebMessage) => message.role === "assistant" ? <div className="admin-message-usage"><MessageUsage usage={message.usage} /></div> : null, []);
   return <>
-    <header className="pane-header conversation-header"><Button className="mobile-back" variant="ghost" size="icon-sm" aria-label="Back to conversations" onClick={back}><IconArrowLeft aria-hidden="true" /></Button><div><h2>{data?.thread.title ?? "Conversation"}</h2><p>{data ? <>{userLabel(data.user)} · {data.thread.origin === "web" ? "Web chat" : data.thread.topicId !== null ? "Telegram topic" : "Telegram"}</> : "Loading messages"}</p><ThreadActivity activity={data?.thread.activity} unavailable={Boolean(error && data)} /></div>{data?.thread.archived && <span className="archive-label">Archived</span>}</header>
+    <header className="chat-view-header">
+      <AdminNavigation back={back} />
+      <div className="chat-view-title">
+        <div className="chat-title-copy">
+          <h1 title={data?.thread.title}>{data?.thread.title ?? "Conversation"}</h1>
+          <p>{data ? <>{userLabel(data.user)} · {data.thread.origin === "web" ? "Web chat" : data.thread.topicId !== null ? "Telegram topic" : "Telegram"}</> : "Loading messages"}</p>
+          <ThreadActivity activity={data?.thread.activity} unavailable={Boolean(error && data)} />
+        </div>
+        <span className="chat-view-marks">
+          {data?.thread.parentThreadId && <span className="chat-view-mark" title="Forked conversation"><IconGitFork size={16} aria-label="Forked conversation" /></span>}
+          {data?.thread.archived && <Badge variant="secondary">Archived</Badge>}
+        </span>
+      </div>
+      <span className="admin-read-only" title="Read-only"><IconLock size={15} aria-hidden="true" /><span>Read-only</span></span>
+    </header>
     {error && <div className="px-5"><Failure message={error} retry={() => setRevision(v => v + 1)} /></div>}
     <ThreadUsage threadId={threadId} initiallyOpen={showUsage} />
     {!data ? !error && <Loading /> : <>
-      {data.thread.parentThreadId && <div className="fork-note"><IconGitFork aria-hidden="true" className="size-3.5" />Forked conversation</div>}
-      <div className="admin-chat chat-view">
+      <div className="chat-view">
         <div className="chat-scroller">
           <div ref={viewport} className="chat-viewport" tabIndex={0} aria-label="Conversation messages" onScroll={measure}>
             <div className="chat-transcript" role="log" aria-label="Messages">
-              {data.olderCursor !== null && <div className="chat-older"><Button variant="outline" disabled={busy} onClick={() => void load(true)}>Load older</Button></div>}
+              {data.olderCursor !== null && <div className="chat-older"><Button variant="secondary" disabled={busy} onClick={() => void load(true)}>Load older</Button></div>}
               {!data.messages.length && !live && <Notice title="No messages yet" />}
               <TranscriptContent history={data} threadId={threadId} source={adminAttachmentSource} after={usageFor} live={live} />
             </div>
           </div>
-          {showJump && <Button className="chat-jump" variant="outline" size="icon-sm" aria-label="Jump to latest" onClick={toBottom}><IconArrowDown aria-hidden="true" /></Button>}
+          {showJump && <Button className="chat-jump" variant="secondary" shape="square" aria-label="Jump to latest" onClick={toBottom}><IconArrowDown aria-hidden="true" /></Button>}
         </div>
       </div>
     </>}
@@ -246,5 +397,5 @@ function Transcript({ threadId, back, showUsage }: { threadId: string; back: () 
 }
 
 export function AdminApp() {
-  return <AdminGate><TooltipProvider><App /></TooltipProvider></AdminGate>;
+  return <AdminGate><WorkspaceShell><App /></WorkspaceShell></AdminGate>;
 }

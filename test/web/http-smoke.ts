@@ -70,8 +70,9 @@ for (let i = 1; i < savedMessages.length; i += 2) {
       ${call.provider}, ${call.model}, ${JSON.stringify({ ...call, calls: [call] })}, ${timestamp}, ${timestamp}, ${timestamp}, ${timestamp})
   `);
 }
-const file = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, messageId: response.id, type: "txt", name: "packing-list.txt", mimeType: "text/plain", size: 47, isInline: true });
-payloads.set(String(file.id), Buffer.from("Waterproof jacket\nWalking shoes\nWater bottle\n"));
+const packingList = Buffer.from("Waterproof jacket\nWalking shoes\nWater bottle\n");
+const file = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, messageId: response.id, type: "txt", name: "packing-list.txt", mimeType: "text/plain", size: packingList.length, isInline: true });
+payloads.set(String(file.id), packingList);
 await repos.files.rememberSource(file.id, { transport: "fixture", connectionKey: "default", remoteKey: String(file.id), locator: {} });
 const large = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, messageId: response.id, type: "other", name: "route-map.zip", mimeType: "application/zip", size: 6 * 1024 * 1024, isInline: false });
 payloads.set(String(large.id), Buffer.alloc(6 * 1024 * 1024));
