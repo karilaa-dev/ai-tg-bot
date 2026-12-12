@@ -129,6 +129,26 @@ it("provides an audio player without autoplay and an expandable escaped transcri
   expect(html).toContain('&lt;script&gt;speech&lt;/script&gt; &amp; text');
 });
 
+it("offers video on demand and only plays a verified format, preserving the original download", () => {
+  const props = {
+    file: { id: fixtureUuid(3), name: "demo.MOV", mimeType: null, size: null, caption: null },
+    maxBytes: 20 * 1024 * 1024, load: () => {},
+  };
+  expect(renderToStaticMarkup(createElement(FileAttachment, props))).toContain("Open video");
+  const loaded = (mime: string) => renderToStaticMarkup(createElement(FileAttachment, {
+    ...props, state: { status: "ready", url: "blob:video", mime },
+  }));
+  const video = loaded("video/quicktime");
+  expect(video).toContain("<video");
+  expect(video).toContain('preload="metadata"');
+  expect(video).not.toMatch(/autoplay/i);
+  expect(video).toContain('download="demo.MOV"');
+  const unsupported = loaded("application/octet-stream");
+  expect(unsupported).not.toContain("<video");
+  expect(unsupported).toContain('download="demo.MOV"');
+  expect(unsupported).toContain("This preview could not be opened");
+});
+
 it.each(["image", "audio"] as const)("shows a %s caption unless it is already in the message", kind => {
   const props = {
     file: { id: fixtureUuid(1), kind, name: "media", mimeType: `${kind}/test`, size: 50, caption: "A separate <script>caption</script>" },

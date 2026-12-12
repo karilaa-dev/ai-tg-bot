@@ -125,7 +125,35 @@ try {
 
   // Let the visible preview finish its single download slot before testing HTTP revalidation.
   await page.locator(".image-attachment").first().scrollIntoViewIfNeeded();
-  await page.locator(".image-attachment img").first().waitFor();
+  await page.locator(".image-attachment").first().locator("img").waitFor();
+  const gallery = page.locator(".file-gallery");
+  await gallery.scrollIntoViewIfNeeded();
+  await gallery.locator('[role="tab"] img').nth(4).waitFor();
+  assert.equal(await gallery.locator(".image-frame").count(), 1);
+  await page.setViewportSize({ width: 320, height: 844 });
+  const lastPhoto = gallery.getByRole("tab").last();
+  await gallery.getByRole("tab").first().press("End");
+  assert.equal(await gallery.locator("a[download]").getAttribute("download"), await lastPhoto.getAttribute("title"));
+  assert(await lastPhoto.evaluate(tab => tab.getBoundingClientRect().right <= tab.parentElement!.getBoundingClientRect().right + 1));
+  const videoCard = page.locator(".file-card").filter({ hasText: "route.webm" });
+  await videoCard.scrollIntoViewIfNeeded();
+  const video = videoCard.locator("video");
+  await video.waitFor();
+  const save = videoCard.getByRole("link", { name: "Save route.webm" });
+  assert.equal(await save.getAttribute("href"), await video.getAttribute("src"), "Save reuses the private preview");
+  await video.evaluate(async (player: HTMLVideoElement) => {
+    if (!player.paused || !player.controls || !player.playsInline) throw new Error("Expected inline video with native controls and no autoplay");
+    await player.play();
+    if (!player.videoWidth || !player.videoHeight) throw new Error("Could not decode the video");
+    player.pause();
+  });
+  const saving = page.waitForEvent("download");
+  await save.click();
+  const download = await saving;
+  assert.equal(download.suggestedFilename(), "route.webm");
+  assert.deepEqual(await readFile(await download.path()), await readFile("test/fixtures/video/pattern.webm"));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Attachments fit on narrow screens");
+  await page.setViewportSize({ width: 1440, height: 844 });
   await page.getByRole("button", { name: "Usage", exact: true }).first().click();
   await page.getByRole("img", { name: "Daily stacked token counts", exact: false }).waitFor();
   for (const width of [320, 390, 768, 1440]) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
@@ -10,7 +10,7 @@ import { IconAlertCircle, IconArchive, IconArrowDown, IconBrandTelegram, IconCal
 import { useUiLanguage } from "../i18n.js";
 import { activityLabel } from "../thread-activity.js";
 import { chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
-import { acceptFiles, Composer, fileProblemText, type FileProblem } from "./composer.js";
+import { Composer } from "./composer.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore, type PendingSend } from "./drafts.js";
 import { MobileNavButton } from "./shell-parts.js";
 import { chatFormat, useChatStrings } from "./strings.js";
@@ -74,8 +74,6 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   const closeDialog = (kind: "fork" | "compact" | "schedule") => setDialog(current => current.kind === kind
     ? { kind: "closed", forkMessage: current.kind === "fork" ? current.message : null } : current);
   const schedule = schedules.byThread.get(threadId) ?? null;
-  const [dragging, setDragging] = useState(false);
-  const [dropProblem, setDropProblem] = useState<FileProblem | null>(null);
   const [chatFiles] = useState(getChatAttachmentSource);
   const mounted = useRef(true);
   const controller = useRef(new AbortController());
@@ -261,17 +259,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   const maxBytes = history?.maxFileBytes ?? maxFileBytes;
   const actionError = action?.phase === "failed" ? describeError(action.error, t.actionFailed, language) : "";
 
-  const drop = (event: DragEvent) => {
-    event.preventDefault();
-    setDragging(false);
-    const result = acceptFiles(draft.files, [...event.dataTransfer.files], maxBytes);
-    setDropProblem(result.problem);
-    setDraft({ ...draft, files: result.files, requestId: null });
-  };
-
-  return <div className="chat-view" onDragEnter={event => { if (event.dataTransfer.types.includes("Files")) setDragging(true); }}
-    onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
-    onDragLeave={event => { if (event.currentTarget === event.target) setDragging(false); }} onDrop={drop}>
+  return <div className="chat-view">
     <header className="chat-view-header">
       <MobileNavButton />
       <div className="chat-view-title">
@@ -345,14 +333,12 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
       {thread?.archived ? <div className="chat-archived" role="note">
         <IconArchive size={18} aria-hidden="true" /><p>{t.archivedNotice}</p>
         <Button size="sm" variant="secondary" icon={<IconGitFork size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "fork", message: null })}>{t.forkChat}</Button>
-      </div> : <>
-        {dropProblem && <p className="chat-composer-problem" role="alert">{fileProblemText(dropProblem, language)}</p>}
-        <Composer draft={draft} onDraftChange={next => { setDropProblem(null); setDraft(next); }} onSubmit={submit} maxFileBytes={maxBytes} autoFocus
+      </div> :
+        <Composer draft={draft} onDraftChange={setDraft} onSubmit={submit} maxFileBytes={maxBytes} autoFocus
           placeholder={activity?.state === "generating" && !activity.queuedTurns && !compacting ? t.steeringPlaceholder : undefined}
           disabled={!history} stop={{ visible: canStop, busy: action?.kind === "stop" && action.phase === "pending", onStop: stop }} />
-      </>}
+      }
     </div>
-    {dragging && <div className="chat-drop" aria-hidden="true"><IconFile size={28} /><span>{t.dropFiles}</span></div>}
 
     <ConfirmDialog open={dialog.kind === "fork"} title={t.forkTitle} description={t.forkDescription(Boolean(forkMessage))}
       confirm={t.forkChat} icon={<IconGitFork size={16} aria-hidden="true" />} busy={action?.kind === "fork" && action.phase === "pending"}

@@ -1,6 +1,6 @@
 import { fixtureUuid } from "./uuid-fixtures.js";
 import { describe, expect, it } from "vitest";
-import { groupThreads, recencyGroup, threadPreview } from "../../src/web/client/chat/thread-groups.js";
+import { groupThreads, recencyGroup, threadPreview, threadPreviewParts } from "../../src/web/client/chat/thread-groups.js";
 
 // Local time, so the calendar arithmetic matches what a visitor sees.
 const now = new Date(2026, 9, 23, 15, 30).getTime();
@@ -42,4 +42,13 @@ it("keeps recent chat previews readable without changing plain punctuation", () 
   expect(threadPreview("Open `my_file.ts`\nfor __details__")).toBe("Open my_file.ts for details");
   expect(threadPreview("2 * 3 = 6, snake_case, **incomplete")).toBe("2 * 3 = 6, snake_case, **incomplete");
   expect(threadPreview()).toBe("");
+});
+
+it("preserves nested emphasis and code without creating active links or images in a preview", () => {
+  const text = "**[Важный _текст_](https://example.com)** и `a_b` ![фото](https://example.com/photo.png)";
+  expect(threadPreview(text)).toBe("Важный текст и a_b фото");
+  const parts = threadPreviewParts(text);
+  expect(parts.find(part => part.text === "текст")).toMatchObject({ bold: true, italic: true });
+  expect(parts.find(part => part.text === "a_b")).toMatchObject({ code: true });
+  expect(threadPreview("Цена \\*примерно\\* 5")).toBe("Цена *примерно* 5");
 });

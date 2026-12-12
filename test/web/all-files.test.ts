@@ -151,6 +151,13 @@ describe("all file formats through HTTP, storage, and Telegram", () => {
       expect(Buffer.from(await download.arrayBuffer())).toEqual(sample.bytes);
       expect(download.headers.get("Content-Disposition")).toContain("attachment");
       expect(download.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      if (sample.name === "clip.mp4") {
+        expect(download.headers.get("Content-Type")).toBe("video/mp4");
+        const preview = await request(`/api/chat/threads/${thread.id}/files/${file.id}?mode=auto`, { headers: headers() });
+        expect(preview.headers.get("Content-Type")).toBe("video/mp4");
+        expect(preview.headers.get("Content-Disposition")).toMatch(/^inline;/);
+        expect(Buffer.from(await preview.arrayBuffer())).toEqual(sample.bytes);
+      }
       for (const outside of [fork, unrelated]) expect((await request(`/api/chat/threads/${outside.id}/files/${file.id}`, { headers: headers() })).status).toBe(404);
     }
     const descriptors = await resolveThreadFileDescriptors({ repos: env.repos, thread: (await env.repos.threads.get(thread.id))! });
@@ -210,6 +217,7 @@ describe("all file formats through HTTP, storage, and Telegram", () => {
       { name: "page.html", mime: "text/html", bytes: Buffer.from("<script>alert(1)</script>") },
       { name: "drawing.svg", mime: "image/svg+xml", bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>') },
       { name: "not-a-photo.png", mime: "image/png", bytes: Buffer.from("<html><script>alert(1)</script></html>") },
+      { name: "not-a-video.mp4", mime: "video/mp4", bytes: Buffer.from("<html><script>alert(2)</script></html>") },
     ];
     expect((await upload(thread.id, files)).status).toBe(202);
     for (const file of await env.repos.files.listForThreads([thread.id])) {

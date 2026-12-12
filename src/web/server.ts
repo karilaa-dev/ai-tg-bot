@@ -9,7 +9,7 @@ import type { AccessControl } from "../access/control.js";
 import { ConversationError } from "../application/errors.js";
 import type { FileResolver } from "../files/resolver.js";
 import { SandboxConsentRequired } from "../files/source.js";
-import { isAudioMime, imageMimeTypes } from "./media.js";
+import { isAudioMime, isVideoMime, imageMimeTypes } from "./media.js";
 import { maxChatBodyBytes } from "./chat-upload.js";
 import type { Logger } from "../logger.js";
 import { ConversationRepository, WebNotFound } from "./repository.js";
@@ -144,7 +144,7 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
       throw new HttpError(413, "Load this attachment manually.");
     }
     const mediaHeaders = (hash: string) => privateMediaHeaders(sha256Hex(JSON.stringify([
-      hash, file.name, file.type, file.mime_type, mode,
+      "media-v2", hash, file.name, file.type, file.mime_type, mode,
     ])));
     const requested = request.headers.get("If-None-Match");
     const known = request.method !== "POST" && file.content_sha256 ? mediaHeaders(file.content_sha256) : undefined;
@@ -160,17 +160,16 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
       const detected = await fileTypeFromBuffer(resolved.bytes).catch(() => undefined);
       const mime = detected?.mime === "video/webm" && (file.type === "audio" || file.mime_type?.startsWith("audio/"))
         ? "audio/webm" : detected?.mime === "audio/x-m4a" ? "audio/mp4" : detected?.mime ?? "application/octet-stream";
-      const safeImage = imageMimeTypes.includes(mime);
-      const safeAudio = isAudioMime(mime);
+      const safeMedia = imageMimeTypes.includes(mime) || isAudioMime(mime) || isVideoMime(mime);
       const safeText = !detected && /^(text\/(plain|csv|markdown)|application\/json)$/.test(file.mime_type ?? "")
         && !resolved.bytes.subarray(0, 8192).includes(0);
-      const contentType = safeImage || safeAudio ? mime : safeText ? "text/plain; charset=utf-8" : "application/octet-stream";
+      const contentType = safeMedia ? mime : safeText ? "text/plain; charset=utf-8" : "application/octet-stream";
       const encodedName = encodeURIComponent(file.name.replace(/[\r\n\x00-\x1f]/g, "_")).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16)}`);
       const validators = request.method === "GET" ? known ?? mediaHeaders(resolved.contentSha256) : undefined;
       if (!known && validators && matchesIfNoneMatch(requested, validators.ETag)) return new Response(null, { status: 304, headers: { ...headers, ...validators } });
       return new Response(new Uint8Array(resolved.bytes), { headers: {
         ...headers, ...validators, "Content-Type": contentType, "Content-Length": String(resolved.size),
-        "Content-Disposition": `${mode === "auto" && (safeImage || safeAudio) ? "inline" : "attachment"}; filename*=UTF-8''${encodedName}`,
+        "Content-Disposition": `${mode === "auto" && safeMedia ? "inline" : "attachment"}; filename*=UTF-8''${encodedName}`,
       } });
     } catch (error) {
       if (error instanceof SandboxConsentRequired) return Response.json({ code: "sandbox_consent_required", error: error.message }, { status: 409, headers });

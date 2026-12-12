@@ -246,6 +246,7 @@ svg { flex-shrink: 0; }
 
 .file-block { max-width: 100%; display: flex; flex-direction: column; gap: 8px; }
 .attachment-image { max-width: min(100%, 520px); max-height: 450px; object-fit: contain; border-radius: 10px; border: 1px solid var(--border); }
+.attachment-video { width: 100%; height: auto; max-height: min(65dvh, 480px); object-fit: contain; border-radius: 8px; background: black; }
 .file-error { color: var(--destructive); font-size: 14px; }
 .file-caption { font-size: 14px; color: var(--muted-foreground); }
 .text-preview { font-size: 14px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }

@@ -94,6 +94,8 @@
 .chat-thread.is-active .chat-thread-title { color: var(--text-color-kumo-link); font-weight: 560; }
 .chat-thread-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .chat-thread-preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--chat-subtle); font-size: var(--chat-caption-size); font-weight: 400; }
+.chat-thread-preview strong { font-weight: 650; }
+.chat-thread-preview code { font-family: var(--font-utility); }
 .chat-thread-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-thread-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; color: var(--chat-subtle); font-size: var(--chat-caption-size); font-variant-numeric: tabular-nums; }
 .chat-thread-time { white-space: nowrap; }
