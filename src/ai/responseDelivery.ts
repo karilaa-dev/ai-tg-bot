@@ -401,7 +401,7 @@ export async function sendCreatedFileAttachments(
       // Exactly two preparation workers overlap the next batch with this upload.
       pipeline.start(index + 1);
       await sendAttachmentBatch(input, assistantMessage, ready,
-        ready[0]?.delivery === "photo" ? photoSendStrategy : documentSendStrategy);
+        ready[0]?.delivery === "photo" ? photoSendStrategy : ready[0]?.delivery === "voice" ? voiceSendStrategy : documentSendStrategy);
     }
   } finally {
     if (!preparation) await pipeline.close();
@@ -449,7 +449,7 @@ export function normalizeTelegramAttachmentDeliveries(
 interface AttachmentSendStrategy {
   label: string;
   sendOne(input: TurnInput, attachment: CreatedFileAttachment): Promise<SentTelegramFileMessage>;
-  sendGroup(input: TurnInput, attachments: CreatedFileAttachment[]): Promise<SentTelegramFileMessage[]>;
+  sendGroup?(input: TurnInput, attachments: CreatedFileAttachment[]): Promise<SentTelegramFileMessage[]>;
 }
 
 const documentSendStrategy: AttachmentSendStrategy = {
@@ -462,6 +462,21 @@ const photoSendStrategy: AttachmentSendStrategy = {
   label: "generated image photo",
   sendOne: sendPhotoWithThreadFallback,
   sendGroup: sendPhotoMediaGroupWithThreadFallback,
+};
+
+// Telegram accepts MP3 voice messages individually, outside media groups.
+const voiceSendStrategy: AttachmentSendStrategy = {
+  label: "voice message",
+  sendOne: (input, attachment) => withThreadFallback(
+    input,
+    { message: "telegram topic send failed; retrying voice without message_thread_id", fields: { fileId: attachment.fileId } },
+    () => input.api.sendVoice(input.chatId, attachmentInput(attachment), {
+      ...threadOnlySendOptions(input.messageThreadId), caption: attachment.caption ?? undefined,
+    }, telegramSignal(input)),
+    () => input.api.sendVoice(input.chatId, attachmentInput(attachment), {
+      caption: documentFallbackCaption(input.thread.title, attachment),
+    }, telegramSignal(input)),
+  ),
 };
 
 async function sendAttachmentBatch(
@@ -485,8 +500,8 @@ async function sendAttachmentBatch(
   }
   const ready = attachments.filter(canSendTelegramAttachment);
   if (!ready.length) return;
-  if (ready.length === 1) {
-    await sendOneBufferedAttachment(input, assistantMessage, ready[0]!, strategy);
+  if (ready.length === 1 || !strategy.sendGroup) {
+    for (const attachment of ready) await sendOneBufferedAttachment(input, assistantMessage, attachment, strategy);
     return;
   }
   let sent: SentTelegramFileMessage[];
@@ -590,14 +605,14 @@ async function sendOneBufferedAttachment(
     });
     return;
   }
-  if (strategy === photoSendStrategy && attachment.photoFallback !== "none") {
+  if (strategy === voiceSendStrategy || (strategy === photoSendStrategy && attachment.photoFallback !== "none")) {
     try {
       const sent = await documentSendStrategy.sendOne(input, attachment);
       attachment.delivery = "document";
       recordTelegramAttachmentSend(attachment, { phase: "confirmed", receipt: telegramDeliveryFromSent(sent) });
       releaseAttachmentData(input, attachment);
       await rememberSentCreatedFileAttachment(input, assistantMessage, attachment);
-      input.logger.info("generated image sent as a document after photo rejection", {
+      input.logger.info(`${strategy.label} sent as a document after rejection`, {
         threadId: input.thread.id,
         messageId: assistantMessage.id,
         fileId: attachment.fileId,
@@ -784,7 +799,7 @@ async function rememberTelegramDeliverySource(input: TurnInput, attachment: Crea
         : null,
     }), {
       direction: "outbound",
-      mediaKind: attachment.delivery === "photo" ? "photo" : "document",
+      mediaKind: attachment.delivery ?? "document",
       telegramMessageId: delivery.messageId,
       refs: delivery.refs?.length
         ? delivery.refs
@@ -854,19 +869,21 @@ type SentTelegramPhotoSize = { file_id?: string; file_unique_id?: string; width?
 type SentTelegramFileMessage = {
   message_id: number;
   document?: { file_id?: string; file_unique_id?: string; file_size?: number };
+  voice?: { file_id?: string; file_unique_id?: string; file_size?: number };
   photo?: SentTelegramPhotoSize[];
 };
 
 function telegramDeliveryFromSent(sent: SentTelegramFileMessage): NonNullable<CreatedFileAttachment["telegramDelivery"]> {
-  const fileRecord = sent.document ?? largestTelegramPhoto(sent.photo);
-  const refs = sent.document
-    ? sent.document.file_id
+  const file = sent.document ?? sent.voice;
+  const fileRecord = file ?? largestTelegramPhoto(sent.photo);
+  const refs = file
+    ? file.file_id
       ? [{
-        fileId: sent.document.file_id,
-        fileUniqueId: sent.document.file_unique_id?.trim() || null,
+        fileId: file.file_id,
+        fileUniqueId: file.file_unique_id?.trim() || null,
         width: null,
         height: null,
-        size: sent.document.file_size ?? null,
+        size: file.file_size ?? null,
         primary: true,
       }]
       : []

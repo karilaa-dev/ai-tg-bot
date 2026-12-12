@@ -59,6 +59,8 @@ const ConfigSchema = z.object({
   OPENROUTER_IMAGE_MODEL: z.string().default("openai/gpt-5.4-image-2"),
   OPENROUTER_TRANSCRIPTION_MODEL: z.string().trim().min(1).default("microsoft/mai-transcribe-2"),
   TRANSCRIPTION_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+  OPENROUTER_SPEECH_MODEL: z.string().trim().min(1).default("fish-audio/s3-pro:free"),
+  SPEECH_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
   IMAGE_TIMEOUT_MS: z.coerce.number().int().min(0).default(300_000),
   OPENROUTER_API_KEY: z.string().min(1),
   TAVILY_API_KEY: OptionalStringSchema,

@@ -1,3 +1,18 @@
+// file-type reports video/webm even for audio-only recordings. Look for WebM
+// track codec IDs in the header when the caller has no reliable MIME type.
+export function isAudioOnlyWebm(bytes: Uint8Array): boolean {
+  const header = Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, 64 * 1024));
+  return (header.includes("A_OPUS") || header.includes("A_VORBIS"))
+    && !header.includes("V_VP8") && !header.includes("V_VP9") && !header.includes("V_AV1");
+}
+
+export function isVideoFile(name: string, mime?: string | null, bytes?: Uint8Array): boolean {
+  const mediaType = mime?.toLowerCase().trim();
+  if (mediaType?.startsWith("audio/")) return false;
+  if (bytes && /\.webm$/i.test(name) && isAudioOnlyWebm(bytes)) return false;
+  return Boolean(mediaType?.startsWith("video/") || /\.(mp4|m4v|mov|mkv|avi|webm|mpeg|mpg|3gp)$/i.test(name));
+}
+
 export function imageMediaTypeFromName(name: string): "image/jpeg" | "image/png" | "image/webp" | undefined {
   if (/\.jpe?g$/i.test(name)) return "image/jpeg";
   if (/\.png$/i.test(name)) return "image/png";

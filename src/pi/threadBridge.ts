@@ -12,7 +12,7 @@ import { renderSystemPrompt, renderThreadSessionContext } from "../ai/prompt.js"
 import type { ToolBuildInput } from "../ai/tools/types.js";
 import type { CreatedFileAttachment } from "../files/types.js";
 import type { Logger } from "../logger.js";
-import { detectImageMediaType, imageMediaTypeFromName } from "../files/mediaType.js";
+import { detectImageMediaType, imageMediaTypeFromName, isVideoFile } from "../files/mediaType.js";
 import { type ChatImageBridge } from "./imageExtension.js";
 import { type PiProviderRouter } from "./provider.js";
 import { type PiToolBridge } from "./toolAdapter.js";
@@ -27,6 +27,7 @@ import { TurnBudget, type TurnBudgetSource } from "./turnBudget.js";
 import { OutgoingFiles } from "../files/outgoingFiles.js";
 import { OfficeValidation } from "../office/validation.js";
 import { searchCodexWeb } from "./codexWebSearch.js";
+import { inspectCodexAudio } from "./media.js";
 import type { FileResolver } from "../files/resolver.js";
 import { raceWithAbort } from "../files/cancel.js";
 
@@ -201,6 +202,8 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
       responseDraft: this.responseDraft,
       logger: this.logger,
       commandRuntime: this.commandRuntime,
+      inspectCodexAudio: this.providerRouter.codexConfigured("main")
+        ? (audio, signal) => inspectCodexAudio(this, audio, signal) : undefined,
       codexWebSearch: this.providerRouter.codexConfigured("helper")
         ? (query, maxResults, signal) => searchCodexWeb(this, query, maxResults, signal) : undefined,
       browserRuntime: this.browserRuntime?.forThread(this.user.tg_id, this.thread.id),
@@ -322,8 +325,13 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
               injectedIds.add(file.id);
               additions.push({
                 type: "text",
-                text: `\n\n[Audio attachment #${file.id}. Reuse the transcript already supplied. For a preview, read missing sections with transcribe_audio using its transcript_id and next offset. If no transcript exists, use file_id: "${file.id}".]`,
+                text: `\n\n[Audio attachment #${file.id}. Reuse the transcript if supplied. For missing words use transcribe_audio with transcript_id and next offset or file_id: "${file.id}". For sound use inspect_media.]`,
               });
+              continue;
+            }
+            if (file.type === "other" && isVideoFile(file.name, file.mime_type)) {
+              injectedIds.add(file.id);
+              additions.push({ type: "text", text: `\n\n[Video attachment #${file.id}. Native video inspection is unavailable through Codex.]` });
               continue;
             }
             if (file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only") {

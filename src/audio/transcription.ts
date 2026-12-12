@@ -3,6 +3,7 @@ import { z } from "zod";
 import { fileTypeFromBuffer } from "file-type";
 import type { AppConfig } from "../config.js";
 import { FileTooLargeError } from "../files/limits.js";
+import { isAudioOnlyWebm } from "../files/mediaType.js";
 
 export const MAX_TRANSCRIPTION_BYTES = 20 * 1024 * 1024;
 
@@ -29,6 +30,7 @@ export function audioFormat(name: string, mime = ""): AudioFormat | undefined {
 
 export async function detectAudioType(bytes: Buffer, expected?: AudioFormat): Promise<{ format: AudioFormat; mimeType: string }> {
   const detected = await fileTypeFromBuffer(bytes).catch(() => undefined);
+  if (detected?.ext === "webm" && !isAudioOnlyWebm(bytes)) throw new Error("Expected audio-only WebM.");
   const actual = detected && audioFormat(`audio.${detected.ext}`, detected.mime);
   if (!actual) throw new Error("File does not contain a supported audio format.");
   if (expected && actual !== expected) throw new Error(`Audio format mismatch: expected ${expected}, detected ${actual}.`);

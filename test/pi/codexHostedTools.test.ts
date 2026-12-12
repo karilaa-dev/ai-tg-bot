@@ -5,6 +5,7 @@ import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-respo
 import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { loadTestConfig } from "../../src/config.js";
 import { searchCodexWeb } from "../../src/pi/codexWebSearch.js";
+import { inspectCodexAudio } from "../../src/pi/media.js";
 import { requestCodex, type CodexRequestRuntime } from "../../src/pi/codexRequest.js";
 import { replayCodexCheckpoint } from "../../src/pi/codexCheckpoint.js";
 import { CodexCircuitBreaker } from "../../src/pi/circuit.js";
@@ -41,6 +42,56 @@ function transport(output: Record<string, unknown>[], completed = true) {
   }));
   return requests;
 }
+
+describe("Codex native audio transport", () => {
+  const audio = { format: "ogg" as const, data: "T2dnUw==", question: "What sound is audible?" };
+  function audioRuntime() {
+    const input = runtime();
+    input.providerRouter.codexConfigured = () => true;
+    input.providerRouter.codexModel = () => ({ ...model, id: "gpt-6.3-astra" });
+    return input;
+  }
+
+  it("uses a separate stateless request with a native user audio part and records usage once", async () => {
+    const requests = transport([{ type: "message", role: "assistant", id: "msg_1", status: "completed",
+      content: [{ type: "output_text", text: "A bell.", annotations: [] }] }]);
+    const capture = new InferenceUsageCollector();
+    const result = await capture.run(() => inspectCodexAudio(audioRuntime(), audio, new AbortController().signal));
+    expect(requests[0]!.body).toMatchObject({ model: "gpt-6.3-astra", store: false, input: [{ role: "user", content: [
+      { type: "input_audio", audio_url: "data:audio/ogg;base64,T2dnUw==" },
+      { type: "input_text", text: audio.question },
+    ] }] });
+    expect(result).toMatchObject({ provider: "codex", answer: "A bell." });
+    expect(capture.usage()).toMatchObject({ totalTokens: 37, calls: [{ source: "inspect_media" }] });
+  });
+
+  it("bounds analysis text before it enters the chat", async () => {
+    transport([{ type: "message", role: "assistant", id: "msg_1", status: "completed",
+      content: [{ type: "output_text", text: "x".repeat(9000), annotations: [] }] }]);
+    await expect(inspectCodexAudio(audioRuntime(), audio)).resolves.toMatchObject({ answer: "x".repeat(8000), truncated: true });
+  });
+
+  it("refuses a missing Codex login or incompatible model without making a request", async () => {
+    const input = audioRuntime();
+    const requests = transport([]);
+    input.providerRouter.codexConfigured = () => false;
+    await expect(inspectCodexAudio(input, audio)).rejects.toThrow("Codex OAuth");
+    input.providerRouter.codexConfigured = () => true;
+    input.providerRouter.codexModel = () => model;
+    await expect(inspectCodexAudio(input, audio)).rejects.toThrow("GPT-6.3 Astra");
+    expect(requests).toHaveLength(0);
+  });
+
+  it("stops after a transient error without a paid fallback or disclosing recording bytes", async () => {
+    const input = audioRuntime();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { message: audio.data } }, { status: 503 })));
+    await expect(inspectCodexAudio(input, audio)).rejects.toThrow(/^Codex audio analysis is temporarily unavailable\.$/);
+    await expect(inspectCodexAudio(input, audio)).rejects.toThrow("temporarily unavailable");
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(input.providerRouter.circuit.state("audio").open).toBe(true);
+    expect(input.providerRouter.circuit.state("main").open).toBe(false);
+  });
+});
 
 describe("Codex hosted search transport", () => {
   it("captures hosted helper usage once with its original fast-mode setting", async () => {

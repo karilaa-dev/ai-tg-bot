@@ -15,6 +15,34 @@ import { telegramRetry } from "../../src/telegram/retry.js";
 import { renderFinalThinking } from "../../src/telegram/render.js";
 
 describe("buffered Telegram attachment delivery", () => {
+  it("delivers voice messages individually and persists their Telegram receipts", async () => {
+    const api = fakeApi();
+    const input = turnInput(api);
+    const files = [1, 2].map(id => ({
+      ...imageAttachment(fixtureUuid(id), "speech.mp3", 100), type: "audio" as const,
+      mimeType: "audio/mpeg", delivery: "voice" as const,
+    }));
+    await sendCreatedFileAttachments(input, { id: 99 } as never, files);
+    expect(api.sendMediaGroup).not.toHaveBeenCalled();
+    expect(api.sendVoice).toHaveBeenCalledTimes(2);
+    expect(files[0]!.telegramDelivery).toMatchObject({ fileId: "voice-file", messageId: 601 });
+    expect(input.repos.files.rememberTelegramObservation).toHaveBeenCalledWith(files[0]!.fileId, expect.anything(),
+      expect.objectContaining({ mediaKind: "voice", refs: [expect.objectContaining({ fileId: "voice-file" })] }));
+  });
+
+  it.each([true, false])("only falls back to an MP3 document after definitive voice rejection (%s)", async definitive => {
+    const api = fakeApi();
+    const input = turnInput(api);
+    const file: CreatedFileAttachment = {
+      ...imageAttachment(fixtureUuid(1), "speech.mp3", 100), type: "audio", mimeType: "audio/mpeg", delivery: "voice",
+    };
+    api.sendVoice.mockRejectedValueOnce(definitive ? telegramError("Invalid audio", "sendVoice") : new Error("Timeout"));
+    await sendCreatedFileAttachments(input, { id: 99 } as never, [file]);
+    expect(api.sendDocument).toHaveBeenCalledTimes(definitive ? 1 : 0);
+    if (definitive) expect(file).toMatchObject({ delivery: "document", telegramDelivery: { fileId: "document-file" } });
+    else expect(file.telegramDeliveryUnknown).toBe(true);
+  });
+
   it("prefetches while final text is pending and never sends attachments before text", async () => {
     const api = fakeApi();
     const input = turnInput(api);
@@ -621,6 +649,7 @@ function fakeApi() {
       sendRichMessage: vi.fn(async () => ({ message_id: 700 })),
     },
     deleteMessage: vi.fn(async () => true),
+    sendVoice: vi.fn(async () => ({ message_id: 601, voice: { file_id: "voice-file", file_unique_id: "voice-unique", file_size: 100 } })),
     sendDocument: vi.fn(async (_chatId: number) => ({
       message_id: 600,
       document: {

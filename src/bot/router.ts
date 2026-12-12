@@ -343,8 +343,9 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
     }));
     await Promise.race([fixed, reporting]);
   });
-  bot.on(["message:video", "message:animation"], async (ctx) => {
-    const media = ctx.message.video ?? ctx.message.animation;
+  bot.on(["message:video", "message:animation", "message:video_note"], async (ctx) => {
+    const named = ctx.message.video ?? ctx.message.animation;
+    const media = named ?? ctx.message.video_note;
     if (!media) return;
     if ((media.file_size ?? 0) > TG_DOWNLOAD_MAX_BYTES) {
       await replyWithThreadFallback(ctx, ctx.t("file-too-big"), threadExtra(ctx.thread));
@@ -353,8 +354,8 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
     await handleTelegramFile(ctx, {
       fileId: media.file_id,
       fileUniqueId: media.file_unique_id,
-      name: media.file_name ?? `${media.file_unique_id}.${media.mime_type === "image/gif" ? "gif" : "mp4"}`,
-      mime: media.mime_type ?? "video/mp4",
+      name: named?.file_name ?? `${media.file_unique_id}.${named?.mime_type === "image/gif" ? "gif" : "mp4"}`,
+      mime: named?.mime_type ?? "video/mp4",
       caption: ctx.message.caption,
       type: "other",
       mediaKind: "document",

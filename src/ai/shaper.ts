@@ -218,6 +218,10 @@ function toolLabel(name: string): string {
       return "🧠 Using memory";
     case "transcribe_audio":
       return "🎙️ Transcribing audio";
+    case "inspect_media":
+      return "🎧 Analyzing audio";
+    case "generate_speech":
+      return "🎙️ Generating speech";
     case "publish_website":
       return "🚀 Publishing website";
     case "finish_response":

@@ -309,14 +309,19 @@ export async function handleTelegramFile(ctx: BotContext, input: TelegramFileInp
         format = detected.format;
         input = { ...input, name: `${input.name}.${format}`, mime: detected.mimeType };
       }
+      if (format === "webm") input = { ...input, mime: "audio/webm" };
       await status.updateKey("audio-transcribing");
-      const transcribed = await transcribeAudio(ctx.services.config, {
-        bytes: downloaded.bytes, format, signal: controller.signal,
-      });
+      try {
+        transcript = await transcribeAudio(ctx.services.config, {
+          bytes: downloaded.bytes, format, signal: controller.signal,
+        });
+      } catch (error) {
+        // A song or environmental sound may have no words. Keep it for on-demand listening.
+        if (!(error instanceof EmptyTranscriptError) || (input.mediaKind === "voice" && !input.caption?.trim())) throw error;
+      }
       throwIfAborted(controller.signal);
       await status.clear();
       throwIfAborted(controller.signal);
-      transcript = transcribed;
     }
     phase = "ingesting";
     const result = await ingestTelegramFile(ctx, input, {
