@@ -154,6 +154,71 @@ describe("ThreadTurnCoordinator", () => {
     await coordinator.shutdown();
   });
 
+  it("lets only the live owner apply updates and closes steering before delivery", async () => {
+    const { userId, threadId } = await ownership(repos, 901);
+    const runs = repos.turnRuns;
+    const first = await runs.accept(request(userId, threadId, 60_001, "original"));
+    const active = (await runs.claimRunning(first.turnRun.id, "owner"))!;
+    await runs.openSteering(active, "owner");
+    const correction = request(userId, threadId, 60_002, "change it");
+    const update = await runs.accept(correction);
+    expect(update.queuedBehind).toBe(false);
+    expect(await runs.pendingSteering(active, "other", true)).toEqual([]);
+    await expect(runs.markSteered(active, "other", update.turnRun.id, "wrong")).rejects.toThrow();
+    expect(await runs.pendingSteering(active, "owner", true)).toMatchObject([{ message: { id: update.userMessage.id } }]);
+    await runs.markSteered(active, "owner", update.turnRun.id, "entry");
+    expect(await runs.accept(correction)).toMatchObject({ created: false, turnRun: { status: "steered" } });
+    expect(await repos.turnActivity.state(update.turnRun.id)).toMatchObject({ working: 1 });
+    expect(await runs.pendingSteering(active, "owner", true)).toEqual([]);
+    const late = await runs.accept(request(userId, threadId, 60_003, "next turn"));
+    expect(late).toMatchObject({ queuedBehind: true, turnRun: { steer_into_id: null } });
+    await runs.markSucceeded(active.id, null, "owner");
+    expect(await repos.turnActivity.state(update.turnRun.id)).toMatchObject({ working: 0 });
+    expect(await runs.nextQueued(threadId)).toEqual(late.turnRun);
+  });
+
+  it("recovers a pending correction if the owner dies before Pi records it", async () => {
+    const { userId, threadId } = await ownership(repos, 902);
+    const runs = repos.turnRuns;
+    const first = await runs.accept(request(userId, threadId, 61_001, "original"));
+    const active = (await runs.claimRunning(first.turnRun.id, "owner"))!;
+    await runs.openSteering(active, "owner");
+    const update = await runs.accept(request(userId, threadId, 61_002, "change it"));
+    expect(await runs.pendingSteering(active, "owner", true)).toHaveLength(1);
+    expect(await runs.claimRunning(update.turnRun.id, "other")).toBeUndefined();
+    await runs.interruptStaleRunning({ now: Date.now() + 120_000 });
+    expect(await runs.claimRunning(update.turnRun.id, "other")).toMatchObject({
+      status: "running", steer_into_id: null, user_message_id: update.userMessage.id,
+    });
+    await expect(runs.markSteered(active, "owner", update.turnRun.id, "late")).rejects.toThrow();
+  });
+
+  it("stops pending corrections along with the active generation", async () => {
+    const { userId, threadId } = await ownership(repos, 903);
+    const started = deferred<void>();
+    const executed: string[] = [];
+    const coordinator = createCoordinator(db, repos, async input => {
+      executed.push(input.text);
+      if (input.text !== "original") return confirmDelivery(input);
+      await input.steering!.open();
+      started.resolve();
+      await waitForAbort(input.signal!);
+    });
+    try {
+      await coordinator.accept(request(userId, threadId, 62_001, "original"));
+      await started.promise;
+      const update = await coordinator.accept(request(userId, threadId, 62_002, "change it"));
+      expect(update.queuedBehind).toBe(false);
+      expect(await coordinator.cancelActive(threadId)).toBe(true);
+      await coordinator.accept(request(userId, threadId, 62_003, "start again"));
+      await coordinator.waitForIdle(threadId);
+      expect(executed).toEqual(["original", "start again"]);
+      expect((await repos.turnRuns.listForThread(threadId)).map(run => run.status))
+        .toEqual(["cancelled", "cancelled", "succeeded"]);
+      expect(await repos.turnActivity.pending(Date.now())).toEqual([]);
+    } finally { await coordinator.shutdown(); }
+  });
+
   it("runs identical messages with distinct update IDs FIFO and deduplicates a retried update", async () => {
     const { userId, threadId } = await ownership(repos, 801);
     const firstStarted = deferred<void>();
@@ -1062,7 +1127,7 @@ describe("ThreadTurnCoordinator", () => {
     }
   });
 
-  it("runs a compaction before turns accepted after it was requested", async () => {
+  it.each([false, true])("keeps updates after a compaction request queued (steering enabled: %s)", async steering => {
     const { userId, threadId } = await ownership(repos, 830);
     const started = deferred<void>();
     const release = deferred<void>();
@@ -1070,23 +1135,32 @@ describe("ThreadTurnCoordinator", () => {
     const coordinator = createCoordinator(db, repos, async (input) => {
       order.push(input.text);
       if (input.text === "active") {
+        if (steering) await input.steering!.open();
         started.resolve();
         await release.promise;
+        if (steering) {
+          for (const { run, message } of await input.steering!.pending(true)) {
+            order.push(message.text_plain);
+            await input.steering!.applied(run.id, "entry");
+          }
+        }
       }
       await confirmDelivery(input);
     });
     await coordinator.accept(request(userId, threadId, 30_001, "active"));
     await started.promise;
-    await coordinator.accept(request(userId, threadId, 30_002, "queued before"));
+    const before = await coordinator.accept(request(userId, threadId, 30_002, "before request"));
+    expect(before.queuedBehind).toBe(!steering);
+    const idle = vi.spyOn(coordinator, "waitForIdle");
     const operation = coordinator.withThreadBarrier(threadId, "compact", async () => { order.push("compact"); });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await coordinator.accept(request(userId, threadId, 30_003, "after request"));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(idle).toHaveBeenCalledWith(threadId, false, before.turnRun.id));
+    const after = await coordinator.accept(request(userId, threadId, 30_003, "after request"));
+    expect(after.queuedBehind).toBe(true);
     release.resolve();
 
     await operation;
     await coordinator.waitForIdle(threadId);
-    expect(order).toEqual(["active", "queued before", "compact", "after request"]);
+    expect(order).toEqual(["active", "before request", "compact", "after request"]);
     await coordinator.shutdown();
   });
 

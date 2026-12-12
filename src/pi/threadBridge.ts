@@ -149,6 +149,27 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     for (const fileId of input.currentFileIds ?? []) this.contextFileIds.add(fileId);
   }
 
+  /** Advance the input cutoff without resetting the sandbox, tools or loop budget. */
+  async applySteering(messageIds: number[]): Promise<void> {
+    const turn = this.turn;
+    const latest = messageIds.at(-1);
+    if (!turn || latest === undefined) throw new Error("Steering requires an active turn and a user message.");
+    const [visibility, files] = await Promise.all([
+      threadVisibilityScope(this.repos, this.thread, latest),
+      this.repos.files.listForMessages(messageIds),
+    ]);
+    turn.transport.userMessageId = latest;
+    turn.visibility = visibility;
+    this.selectContextFiles(files.map(file => file.id));
+
+    // A previous finish_response may already have prepared a complete answer.
+    // Keep workspace files, but require fresh delivery choices after a correction.
+    this.responseDraft.text = "";
+    for (const file of this.outgoingFiles.items) this.contextFileIds.delete(file.fileId);
+    await this.outgoingFiles.dispose();
+    this.outgoingFiles = this.createOutgoingFiles();
+  }
+
   holdCommandActivity(): void {
     if (this.commandActivity.phase !== "idle" || !this.commandRuntime?.acquireActivityLease) return;
     const lease = this.commandRuntime.acquireActivityLease(this.user.tg_id, this.thread.id);

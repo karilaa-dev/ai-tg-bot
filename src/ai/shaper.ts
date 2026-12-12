@@ -84,9 +84,13 @@ export class StreamShaper {
     this.text += text;
   }
 
+  resetAnswer(): void {
+    this.text = "";
+  }
+
   onToolCall(name: string, input?: unknown): void {
     this.registerTool(name, toolDisplay(name, input), { called: true });
-    this.text = "";
+    this.resetAnswer();
   }
 
   onToolResult(name: string, summary: string): void {

@@ -159,6 +159,22 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
   });
   // Shutdown waits for updates that are still being handled before it closes the database.
   bot.use((_ctx, next) => routerState.intake.track("telegram update", next()));
+  // Stop must bypass the update that started generation. Callback data is
+  // user-controlled, so verify the private chat and owner of the exact run.
+  bot.callbackQuery(/^turn:stop:([1-9]\d*)$/, async ctx => {
+    const id = Number(ctx.match[1]);
+    const chat = ctx.callbackQuery.message?.chat;
+    if (!Number.isSafeInteger(id) || chat?.type !== "private" || ctx.from.id !== chat.id
+      || !await services.access.isAllowed(ctx.from.id)) {
+      await ctx.answerCallbackQuery();
+      return;
+    }
+    const run = await services.repos.turnRuns.get(id);
+    const cancelled = run?.status === "running" && run.user_id === ctx.from.id && run.chat_id === chat.id
+      && await services.turnCoordinator.cancelActive(run.thread_id, id);
+    const user = await services.repos.users.get(ctx.from.id);
+    await ctx.answerCallbackQuery({ text: localizer.t(user?.lang, cancelled ? "draft-stopped" : "draft-stop-unavailable") });
+  });
   // Native stop updates have no sender. Handle them before conversations and
   // sequentialization so they can interrupt the update that started the turn.
   bot.on("stopped_message_generation", async (ctx) => {

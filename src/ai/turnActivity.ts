@@ -1,4 +1,3 @@
-import { isUnfinishedTurn } from "../db/turnLifecycle.js";
 import { randomUUID } from "node:crypto";
 import { GrammyError, type Api } from "grammy";
 import type { Repos } from "../db/repos/index.js";
@@ -64,9 +63,9 @@ export class TurnActivityCoordinator {
     try {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         this.stopping.signal.throwIfAborted();
-        const run = await this.input.repos.turnRuns.get(runId);
+        const run = await repo.state(runId);
         if (!run) return false;
-        const working = isUnfinishedTurn(run.status);
+        const working = Boolean(run.working);
         const messageIds = await this.input.repos.turnRuns.telegramMessageIds(runId);
         const results = await Promise.allSettled([
           ...messageIds.map((messageId) => this.input.api.raw.setMessageReaction({
@@ -84,8 +83,8 @@ export class TurnActivityCoordinator {
         ]);
         // An accepted turn may finish while Telegram is processing the request.
         // Apply the latest state before acknowledging the durable sync record.
-        const latest = await this.input.repos.turnRuns.get(runId);
-        if (latest && isUnfinishedTurn(latest.status) !== working) continue;
+        const latest = await repo.state(runId);
+        if (latest && Boolean(latest.working) !== working) continue;
         if (results.some((result) => result.status === "rejected" || result.value === false)) {
           await repo.invalidate(runId);
           this.input.logger.warn("turn activity update will be retried", { turnRunId: runId, working });

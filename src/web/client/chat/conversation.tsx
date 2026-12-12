@@ -348,6 +348,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
       </div> : <>
         {dropProblem && <p className="chat-composer-problem" role="alert">{fileProblemText(dropProblem, language)}</p>}
         <Composer draft={draft} onDraftChange={next => { setDropProblem(null); setDraft(next); }} onSubmit={submit} maxFileBytes={maxBytes} autoFocus
+          placeholder={activity?.state === "generating" && !activity.queuedTurns && !compacting ? t.steeringPlaceholder : undefined}
           disabled={!history} stop={{ visible: canStop, busy: action?.kind === "stop" && action.phase === "pending", onStop: stop }} />
       </>}
     </div>

@@ -26,10 +26,16 @@ export function currentTurnAssistantResult(messages: readonly AgentMessage[]): C
     }
     if (message?.role !== "assistant") continue;
     return {
-      text: message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("").trim(),
+      text: message.content.flatMap((part) => part.type === "text" && !isCommentary(part.textSignature) ? [part.text] : []).join("").trim(),
       error: message.errorMessage,
       stopReason: message.stopReason,
     };
   }
   return { text: "" };
+}
+
+function isCommentary(signature?: string): boolean {
+  if (!signature?.startsWith("{")) return false;
+  try { return asRecord(JSON.parse(signature))?.phase === "commentary"; }
+  catch { return false; }
 }

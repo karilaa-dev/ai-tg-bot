@@ -1,5 +1,5 @@
 import { GrammyError } from "grammy";
-import type { Message } from "grammy/types";
+import type { InlineKeyboardMarkup, Message } from "grammy/types";
 import { escapeHtml, escapeMarkdownTitle } from "../util/text.js";
 import { compactHtmlTables, compactMarkdownTables } from "./compactTables.js";
 
@@ -37,6 +37,7 @@ interface EditRichMessageParams {
   chat_id: number;
   message_id: number;
   rich_message: InputRichMessage;
+  reply_markup?: InlineKeyboardMarkup;
 }
 
 export async function sendRich(

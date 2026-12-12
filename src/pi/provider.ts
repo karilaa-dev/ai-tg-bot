@@ -19,6 +19,7 @@ import { CodexCircuitBreaker, resetAtFromHeaders, retryableCodexError } from "./
 import { withModelIdentity } from "./modelIdentity.js";
 import { projectCodexCheckpoint } from "./codexCheckpoint.js";
 import { ProviderUsageCapture } from "./providerUsage.js";
+import { asRecord } from "../util/records.js";
 import { raceWithAbort } from "../files/cancel.js";
 
 const TELEGRAM_AUTO_PROVIDER = "telegram-auto";
@@ -190,6 +191,10 @@ async function* routeStream(input: {
     ...(input.config.CODEX_FAST_MODE ? { requestedServiceTier: "priority" } : {}),
     source: input.source,
   });
+  // Pi writes the phase to textSignature only at text_end. Match message
+  // starts in order so commentary can stay in progress while it streams.
+  const commentaryFlags: boolean[] = [];
+  const commentary = new Set<number>();
   const buffered: AssistantMessageEvent[] = [];
   try {
     const auth = await raceWithAbort(
@@ -213,6 +218,11 @@ async function* routeStream(input: {
         maxRetries: 0,
         onProviderStreamEvent: async (event, model) => {
           usage.observe(event);
+          const raw = asRecord(event);
+          if (raw?.type === "response.output_item.added") {
+            const item = asRecord(raw.item);
+            if (item?.type === "message") commentaryFlags.push(item.phase === "commentary");
+          }
           await input.options?.onProviderStreamEvent?.(event, model);
         },
         // Pi's simple stream options do not forward the Codex serviceTier option.
@@ -230,6 +240,7 @@ async function* routeStream(input: {
       }),
     });
     for await (const event of stream) {
+      if (event.type === "text_start" && commentaryFlags.shift()) commentary.add(event.contentIndex);
       if (event.type === "done") usage.record(event.message);
       else if (event.type === "error") usage.record(event.error);
       if (event.type === "error" && input.options?.signal?.aborted) {
@@ -268,7 +279,9 @@ async function* routeStream(input: {
         phase = "streaming";
         for (const pending of buffered) yield pending;
       }
-      yield event;
+      const visible = event.type === "text_delta" && commentary.has(event.contentIndex)
+        ? { ...event, phase: "commentary" } : event;
+      yield visible;
       if (event.type === "done") attempt.recordSuccess();
     }
     if (phase === "buffering") {

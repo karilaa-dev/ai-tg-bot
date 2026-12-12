@@ -251,7 +251,9 @@ export class ConversationRepository {
       id: string; queued: number; status: string | null; cancelled: number | null; lease: number | null; started: number | null;
     }>(sql`
       select r.thread_id as id,
-        sum(case when r.status = 'queued' then 1 else 0 end) as queued,
+        sum(case when r.status = 'queued' and (r.steer_into_id is null or not exists (
+          select 1 from turn_runs parent where parent.id = r.steer_into_id and parent.status = 'running'
+        )) then 1 else 0 end) as queued,
         max(case when r.status <> 'queued' then r.status end) as status,
         max(case when r.status <> 'queued' then r.cancel_requested_at end) as cancelled,
         max(case when r.status <> 'queued' then r.lease_expires_at end) as lease,

@@ -1,5 +1,6 @@
 import type { TurnInput } from "../ai/types.js";
-import type { MessageRow, ThreadRow, TurnRunRow } from "../db/types.js";
+import type { ThreadRow } from "../db/types.js";
+import type { TurnRunMessage } from "../db/repos/turnRuns.js";
 
 export interface TurnFrontend {
   activity: {
@@ -9,5 +10,5 @@ export interface TurnFrontend {
     shutdown(): Promise<void>;
   };
   run(input: Omit<TurnInput, "api" | "chatId" | "messageThreadId">,
-    context: { run: TurnRunRow; message: MessageRow }): Promise<void>;
+    context: TurnRunMessage): Promise<void>;
 }

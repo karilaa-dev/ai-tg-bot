@@ -167,7 +167,7 @@ export class UsageRepository {
             r.result_message_id as "messageId", r.provider, r.model, r.usage_json as usage,
             coalesce(r.finished_at, r.started_at, r.accepted_at) as timestamp
           from turn_runs r join threads t on r.thread_id = t.id and r.user_id = t.user_id
-          where r.id > ${cursor} and r.status <> 'queued'
+          where r.id > ${cursor} and r.status <> 'queued' and r.steer_into_id is null
         ` : sql`
           select m.id as "rowId", t.id, t.user_id as "userId", t.title, t.archived,
             m.id as "messageId", null as provider, null as model, null as usage, m.created_at as timestamp

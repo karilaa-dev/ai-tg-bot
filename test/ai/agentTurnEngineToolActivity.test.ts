@@ -233,8 +233,27 @@ describe("website tool activity through real Pi execution and response persisten
     const inserts: string[] = [];
     const insert = h.repos.messages.insert.bind(h.repos.messages);
     h.repos.messages.insert = async value => { if (value.role === "assistant") inserts.push(JSON.stringify(value.content)); return insert(value); };
-    await runTurn({ ...h.input, pi: { runtime: async () => runtime } });
-    unsubscribe();
+    const hold = deferred<void>();
+    const resume = runtime.session.agent.subscribe(async event => {
+      if (streaming && event.type === "turn_end" && observed.filter(type => type === "tool_execution_end").length === 2) await hold.promise;
+    });
+    const execution = runTurn({ ...h.input, pi: { runtime: async () => runtime } });
+    try {
+      if (streaming) {
+        await vi.waitFor(() => {
+          const progress = JSON.stringify(h.telegramCalls.filter(call => call.method === "editMessageText"));
+          expect(progress).not.toContain("exit 0");
+          expect(progress).toContain("exit 7");
+          expect(progress).not.toContain("unit-provider-credential");
+        }, { timeout: 3500 });
+        expect(h.drafts).toEqual([]);
+      }
+    } finally {
+      hold.resolve();
+      await execution;
+      resume();
+      unsubscribe();
+    }
     expect(observed.filter(event => event === "tool_execution_start")).toHaveLength(3);
     expect(observed.filter(event => event === "tool_execution_end")).toHaveLength(3);
     const assistant = (await h.repos.messages.listThread(h.thread.id)).find(row => row.role === "assistant");
@@ -259,10 +278,7 @@ describe("website tool activity through real Pi execution and response persisten
     expect(h.sent.join("\n")).not.toContain("measurement 59");
     expect(h.sent.join("\n")).not.toContain("Private response program");
     expect(h.drafts.join("\n")).not.toContain("Private response program");
-    if (streaming) {
-      expect(h.drafts.some(text => text.includes("exit 0"))).toBe(true);
-      expect(h.drafts.some(text => text.includes("exit 7"))).toBe(true);
-    }
+    if (streaming) expect(h.drafts).toEqual(["Report ready"]);
   });
 
   it("persists a cancelled tool with its arguments without adding a Telegram reply", async () => {
@@ -338,7 +354,6 @@ async function setup(calls: Array<{ name: string; arguments: JsonObject }>, stre
     switch (key) {
       case "thinking-final-tool-calls": return `Tool calls: ${params?.count}`;
       case "thinking-final-tools": return "Tools:";
-      case "thinking-summary-running": return `Thinking for ${params?.time}`;
       case "thinking-summary-final": return `Thought for ${params?.time}`;
       default: return key;
     }

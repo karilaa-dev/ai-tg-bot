@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { renderAnswerDraft, renderDraft, renderFinalAnswer, renderFinalThinking } from "../../src/telegram/render.js";
+import { renderAnswerDraft, renderProgress, renderFinalAnswer, renderFinalThinking } from "../../src/telegram/render.js";
 
 describe("Telegram rich messages", () => {
   const t = (key: string, params?: Record<string, string | number>) => {
     if (key === "thinking-placeholder") return "Thinking...";
-    if (key === "thinking-summary-running") return `Thinking for ${params?.time}`;
-    if (key === "thinking-summary-generating-image") return `Generating image for ${params?.time}`;
+    if (key === "thinking-summary-generating-image") return "Generating image...";
     if (key === "thinking-summary-final") return `Thought for ${params?.time}`;
     return key;
   };
@@ -36,7 +35,7 @@ describe("Telegram rich messages", () => {
     expect(draft).toContain("<table compact>");
     expect(draft).toContain(`-end-${rows - 1}`);
     expect(draft.trimEnd()).toMatch(/<\/table>$/);
-    const thinkingDraft = renderDraft({ thinkingMd: answer, answerMd: "", elapsedMs: 0, t }).markdown ?? "";
+    const thinkingDraft = renderProgress(answer, t).markdown ?? "";
     expect(thinkingDraft.match(/<table\b/g)?.length ?? 0).toBe(thinkingDraft.match(/<\/table>/g)?.length ?? 0);
     expect(thinkingDraft).not.toContain("[truncated]");
   });
@@ -44,7 +43,7 @@ describe("Telegram rich messages", () => {
   it("caps thinking without cutting through blank lines inside an HTML table", () => {
     const rows = Array.from({ length: 165 }, (_, index) => `<tr><td>row-${index}-${"x".repeat(160)}-end-${index}</td></tr>`);
     const thinking = `<table>\n\n${rows.join("\n\n")}\n\n</table>`;
-    const draft = renderDraft({ thinkingMd: thinking, answerMd: "", elapsedMs: 0, t });
+    const draft = renderProgress(thinking, t);
     const final = renderFinalThinking({ thinkingLog: thinking, elapsedMs: 0, t });
     for (const payload of [draft, ...final]) {
       const markdown = payload.markdown ?? "";
@@ -135,18 +134,16 @@ describe("Telegram rich messages", () => {
   });
 
   it("uses the generated-image title when reasoning appears before the image tool", () => {
-    const payload = renderDraft({
-      thinkingMd: "Determining final text\n\n🎨 Generating image <code>blue square</code>",
-      answerMd: "",
-      elapsedMs: 31_000,
+    const payload = renderProgress(
+      "Determining final text\n\n🎨 Generating image <code>blue square</code>",
       t,
-    });
+    );
     const markdown = payload.markdown ?? "";
 
-    expect(markdown).toContain("<details>\n<summary>Generating image for 31s</summary>");
+    expect(markdown).toContain("<details>\n<summary>Generating image...</summary>");
     expect(markdown).toContain("Determining final text");
     expect(markdown).toContain("🎨 Generating image <code>blue square</code>");
-    expect(markdown).not.toContain("Thinking for 31s");
+    expect(markdown).not.toContain("Thinking...");
   });
 
   it("caps oversized final thinking without splitting its details wrapper", () => {

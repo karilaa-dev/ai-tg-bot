@@ -38,6 +38,16 @@ export interface AcceptedTurnRun {
   queuedBehind: boolean;
 }
 
+export interface TurnRunMessage {
+  run: TurnRunRow;
+  message: MessageRow;
+}
+
+export function turnMessageContent(message: MessageRow): unknown {
+  try { return JSON.parse(message.content_json); }
+  catch { return { text: message.text_plain }; }
+}
+
 interface TurnAcceptanceInput {
   userId: number;
   threadId: string;
@@ -50,6 +60,7 @@ interface TurnAcceptanceInput {
   sources: TelegramTurnSource[];
   webRequestId?: string;
   scheduled?: { id: string; origin: "web" | "telegram" };
+  waitForCompaction?: boolean;
   attachments?: DurableTurnAttachment[];
   signal?: AbortSignal;
 }
@@ -129,6 +140,17 @@ export class TurnRunsRepo {
 
         const acceptedPayload = web ? input : turnPayloadForSources(input, acceptedSources);
         const now = Date.now();
+        // Acceptance and the last Pi boundary take the same thread lock.
+        // Give any separate queued turn priority so later updates cannot pass it.
+        const earlier = await queryOne<{ target: number | null }>(tx, sql`
+          select case when status = 'running' and steering_open = 1
+            and user_id = ${input.userId} and chat_id = ${input.chatId}
+            and cancel_requested_at is null and lease_expires_at > ${now} then id end as target
+          from turn_runs where thread_id = ${input.threadId}
+            and status in (${unfinishedTurnStatuses})
+          order by case when status = 'queued' and steer_into_id is null then 0 else 1 end, id asc limit 1
+        `);
+        const target = input.scheduled || input.waitForCompaction ? null : earlier?.target ?? null;
         const userMessage = await insertReturning<MessageRow>(tx, sql`
           insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, pi_entry_id, created_at)
           values (
@@ -140,10 +162,10 @@ export class TurnRunsRepo {
         const turnRun = await insertReturning<TurnRunRow>(tx, sql`
           insert into turn_runs(
             user_id, thread_id, user_message_id, chat_id, message_thread_id, locale,
-            status, delivery_status, accepted_at, updated_at, origin, web_request_id, schedule_id
+            status, delivery_status, accepted_at, updated_at, origin, web_request_id, schedule_id, steer_into_id
           ) values (
             ${input.userId}, ${input.threadId}, ${userMessage.id}, ${input.chatId}, ${input.messageThreadId}, ${input.locale},
-            'queued', 'pending', ${now}, ${now}, ${input.scheduled?.origin ?? (web ? "web" : "telegram")}, ${input.webRequestId ?? null}, ${input.scheduled?.id ?? null}
+            'queued', 'pending', ${now}, ${now}, ${input.scheduled?.origin ?? (web ? "web" : "telegram")}, ${input.webRequestId ?? null}, ${input.scheduled?.id ?? null}, ${target}
           ) returning *
         `);
         await tx.execute(sql`insert into turn_activity_sync(turn_run_id) values (${turnRun.id})`);
@@ -158,15 +180,8 @@ export class TurnRunsRepo {
             values (${turnRun.id}, ${source.updateId}, ${source.messageId}, ${now})
           `);
         }
-        const earlier = await queryOne<{ present: number }>(tx, sql`
-          select 1 as present from turn_runs
-          where thread_id = ${input.threadId}
-            and id < ${turnRun.id}
-            and status in (${unfinishedTurnStatuses})
-          limit 1
-        `);
         input.signal?.throwIfAborted();
-        return { turnRun, userMessage, created: true, queuedBehind: Boolean(earlier) };
+        return { turnRun, userMessage, created: true, queuedBehind: Boolean(earlier) && target === null };
       });
     } catch (error) {
       input.signal?.throwIfAborted();
@@ -268,7 +283,7 @@ export class TurnRunsRepo {
       `);
       await tx.execute(sql`
         update turn_runs
-        set status = 'interrupted', failure_code = 'owner_lease_expired',
+        set status = 'interrupted', steering_open = 0, failure_code = 'owner_lease_expired',
             owner_id = null, lease_expires_at = null,
             finished_at = ${now}, updated_at = ${now}
         where thread_id = ${candidate.thread_id}
@@ -280,7 +295,7 @@ export class TurnRunsRepo {
       `);
       return queryOne<TurnRunRow>(tx, sql`
         update turn_runs as target
-        set status = 'running', started_at = ${now}, updated_at = ${now},
+        set status = 'running', started_at = ${now}, updated_at = ${now}, steer_into_id = null,
             owner_id = ${ownerId}, lease_expires_at = ${leaseExpiresAt}
         where target.id = ${id}
           and target.status = 'queued'
@@ -303,6 +318,67 @@ export class TurnRunsRepo {
     });
   }
 
+  async openSteering(run: TurnRunRow, ownerId: string): Promise<void> {
+    await this.db.transaction(async tx => {
+      await lockThreadTransaction(tx, run.thread_id);
+      // Never jump over an existing backlog or a message waiting for compaction.
+      await tx.execute(sql`
+        update turn_runs set steering_open = 1
+        where id = ${run.id} and status = 'running' and owner_id = ${ownerId}
+          and lease_expires_at > ${Date.now()} and cancel_requested_at is null
+          and not exists (select 1 from turn_runs where thread_id = ${run.thread_id} and status = 'queued')
+      `);
+    });
+  }
+
+  /** Close intake under the acceptance lock only if Pi would otherwise finish. */
+  pendingSteering(run: TurnRunRow, ownerId: string, final: boolean, maxId?: number): Promise<TurnRunMessage[]> {
+    return this.db.transaction(async tx => {
+      await lockThreadTransaction(tx, run.thread_id);
+      const rows = await tx.query<TurnRunRow>(sql`
+        select * from turn_runs
+        where steer_into_id = ${run.id} and thread_id = ${run.thread_id} and user_id = ${run.user_id}
+          and status = 'queued' ${maxId === undefined ? sql`` : sql`and id <= ${maxId}`}
+          and exists (select 1 from turn_runs parent where parent.id = ${run.id}
+            and parent.status = 'running' and parent.steering_open = 1 and parent.owner_id = ${ownerId}
+            and parent.lease_expires_at > ${Date.now()} and parent.cancel_requested_at is null)
+        order by id
+      `);
+      if (!rows.length && final) {
+        await tx.execute(sql`
+          update turn_runs set steering_open = 0 where id = ${run.id} and owner_id = ${ownerId}
+        `);
+      }
+      const inputs: TurnRunMessage[] = [];
+      for (const child of rows) {
+        const message = await queryOne<MessageRow>(tx, sql`
+          select * from messages where id = ${child.user_message_id} and thread_id = ${run.thread_id} and role = 'user'
+        `);
+        if (!message) throw new Error("Steering input is missing its user message.");
+        inputs.push({ run: child, message });
+      }
+      return inputs;
+    });
+  }
+
+  /** Keep the FIFO fallback until Pi has appended the user entry to the session. */
+  async markSteered(run: TurnRunRow, ownerId: string, id: number, entryId: string): Promise<void> {
+    await this.db.transaction(async tx => {
+      await lockThreadTransaction(tx, run.thread_id);
+      const now = Date.now();
+      const child = await queryOne<{ user_message_id: number }>(tx, sql`
+        update turn_runs set status = 'steered', finished_at = ${now}, updated_at = ${now}
+        where id = ${id} and steer_into_id = ${run.id} and status = 'queued'
+          and exists (select 1 from turn_runs parent where parent.id = ${run.id}
+            and parent.status = 'running' and parent.owner_id = ${ownerId}
+            and parent.lease_expires_at > ${now} and parent.cancel_requested_at is null)
+        returning user_message_id
+      `);
+      if (!child) throw new Error("Steering input is no longer owned by this turn.");
+      await tx.execute(sql`update messages set pi_entry_id = ${entryId} where id = ${child.user_message_id}`);
+    });
+  }
+
   async interruptStaleRunning(input: {
     now?: number;
     legacyStaleBefore?: number;
@@ -312,7 +388,7 @@ export class TurnRunsRepo {
     const legacyStaleBefore = input.legacyStaleBefore;
     const rows = await this.db.query<{ id: number }>(sql`
       update turn_runs
-      set status = 'interrupted', failure_code = 'process_interrupted',
+      set status = 'interrupted', steering_open = 0, failure_code = 'process_interrupted',
           owner_id = null, lease_expires_at = null,
           finished_at = ${now}, updated_at = ${now}
       where status in (${activeTurnStatuses})
@@ -371,13 +447,22 @@ export class TurnRunsRepo {
       await lockThreadTransaction(tx, threadId);
       const running = await queryOne<Pick<TurnRunRow, "id" | "owner_id" | "status">>(tx, sql`
         update turn_runs
-        set cancel_requested_at = coalesce(cancel_requested_at, ${now}), updated_at = ${now}
+        set cancel_requested_at = coalesce(cancel_requested_at, ${now}), steering_open = 0, updated_at = ${now}
         where thread_id = ${threadId}
           and (${turnRunId === undefined ? 0 : 1} = 0 or id = ${turnRunId ?? 0})
           and status = 'running'
         returning id, owner_id, status
       `);
-      if (running) return running;
+      if (running) {
+        // Stop applies to the whole generation, including corrections that
+        // have not reached a model boundary yet. Leave later turns alone.
+        await tx.execute(sql`
+          update turn_runs set status = 'cancelled', cancel_requested_at = ${now}, failure_code = 'user_cancelled',
+            finished_at = ${now}, updated_at = ${now}
+          where steer_into_id = ${running.id} and status = 'queued'
+        `);
+        return running;
+      }
       const delivery = await queryOne<{ present: number }>(tx, sql`
         select 1 as present from turn_runs
         where thread_id = ${threadId} and status = 'awaiting_delivery'
@@ -508,6 +593,7 @@ export class TurnRunsRepo {
     const transitioned = await queryOne<{ status: string; lease_expires_at: number | null }>(this.db, sql`
       update turn_runs set
         status = case when cancel_requested_at is null then 'awaiting_delivery' else status end,
+        steering_open = 0,
         delivery_status = 'pending',
         result_message_id = coalesce(${input.resultMessageId ?? null}, result_message_id),
         provider = coalesce(${input.provider ?? null}, provider),
@@ -567,7 +653,7 @@ export class TurnRunsRepo {
     const now = Date.now();
     await this.db.execute(sql`
       update turn_runs set
-        status = ${status},
+        status = ${status}, steering_open = 0,
         delivery_status = coalesce(${input.deliveryStatus ?? null}, delivery_status),
         result_message_id = coalesce(${input.resultMessageId ?? null}, result_message_id),
         failure_code = ${input.failureCode ?? null},

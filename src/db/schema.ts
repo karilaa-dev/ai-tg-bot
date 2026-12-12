@@ -93,6 +93,8 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
     await tx.execute(sql`create index if not exists chat_schedules_user_idx on chat_schedules(user_id)`);
     await tx.execute(sql`create unique index if not exists turn_runs_web_request_idx on turn_runs(user_id, thread_id, web_request_id) where web_request_id is not null`);
     for (const [table, name, definition] of [
+      ["turn_runs", "steering_open", "steering_open integer not null default 0"],
+      ["turn_runs", "steer_into_id", `steer_into_id ${dialect === "postgres" ? "bigint" : "integer"} references turn_runs(id)`],
       ["files", "requires_message", "requires_message integer not null default 0 check(requires_message in (0, 1))"],
       ["optmem_notes", "deleted", "deleted integer not null default 0 check(deleted in (0, 1))"],
       ["optmem_stores", "revision", "revision integer not null default 0"],
@@ -105,6 +107,7 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
         if (!columns.some(column => column.name === name)) await tx.execute(sql.raw(`alter table ${table} add column ${definition}`));
       }
     }
+    await tx.execute(sql`create index if not exists turn_runs_steer_into_idx on turn_runs(steer_into_id) where steer_into_id is not null`);
     await tx.execute(sql`create index if not exists files_web_upload_user_idx on files(user_id) where requires_message = 1`);
     await tx.execute(sql`
       create table if not exists web_upload_reservations (
