@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
-import { IconCheck, IconClock, IconX } from "@tabler/icons-react";
+import { Notice } from "./notice.js";
+import { IconClock } from "@tabler/icons-react";
 import { useUiLanguage } from "../i18n.js";
 import { usePreferences } from "./preferences.js";
 import { useChatStrings } from "./strings.js";
@@ -54,22 +55,10 @@ function ZoneCard({ zone, phase, onAccept, onChoose, onClose }: { zone: string; 
   const now = useMinute();
   const saving = phase.kind === "saving";
   const saved = phase.kind === "saved" ? phase.zone : null;
-  return <section className="chat-notice" aria-label={t.zonePromptTitle}>
-    <span className="chat-notice-icon" aria-hidden="true">{saved ? <IconCheck size={18} /> : <IconClock size={18} />}</span>
-    <div className="chat-notice-copy">
-      {saved ? <p className="chat-notice-title">{t.zoneSet(saved)}</p> : <>
-        <h2 className="chat-notice-title">{t.zonePromptTitle}</h2>
-        <p className="chat-notice-text">{t.zonePromptBody(zoneTime(zone, language, now), zone, utc(zoneOffset(zone, now) ?? 0))}</p>
-        {phase.kind === "failed" && <p className="chat-error-text" role="alert">{t.saveFailed}</p>}
-      </>}
-    </div>
-    <Button className="chat-notice-close" variant="ghost" shape="square" aria-label={saved ? t.dismiss : t.notNow}
-      disabled={saving} onClick={onClose}><IconX size={16} aria-hidden="true" /></Button>
-    {!saved && <div className="chat-notice-actions">
-      <Button variant="primary" loading={saving} onClick={onAccept}>{t.useZone(zone)}</Button>
-      <Button variant="secondary" disabled={saving} onClick={onChoose}>{t.otherZone}</Button>
-    </div>}
-    {/* Only the confirmation is announced; the question's clock changes every minute. */}
-    <span className="sr-only" role="status">{saved ? t.zoneSet(saved) : ""}</span>
-  </section>;
+  return <Notice title={t.zonePromptTitle} icon={<IconClock size={18} />}
+    description={t.zonePromptBody(zoneTime(zone, language, now), zone, utc(zoneOffset(zone, now) ?? 0))}
+    confirmation={saved ? t.zoneSet(saved) : undefined} error={phase.kind === "failed" ? t.saveFailed : undefined} busy={saving} onClose={onClose}>
+    <Button variant="primary" loading={saving} onClick={onAccept}>{t.useZone(zone)}</Button>
+    <Button variant="secondary" disabled={saving} onClick={onChoose}>{t.otherZone}</Button>
+  </Notice>;
 }

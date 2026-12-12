@@ -1,8 +1,7 @@
 import type { PollState } from "./request-state.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
-import { Button as KumoButton } from "@cloudflare/kumo/components/button";
-import { Dialog } from "@cloudflare/kumo/components/dialog";
+import { ConfirmDialog } from "./components/ui/confirm-dialog.js";
 import { IconArrowLeft, IconArrowRight, IconBrain, IconCheck, IconLoader2, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { userLabel, type WebMemories } from "../types.js";
 import { Button } from "./components/ui/button.js";
@@ -104,13 +103,13 @@ export function Memories({ load, back, subtitle, leading, page = false, onDelete
   };
 
   return <>
-    <header className="pane-header memory-header">
+    <header className={page ? "chat-view-header memory-header" : "pane-header memory-header"}>
       {leading}{back && <Button variant="ghost" size="icon-sm" aria-label={t.backToConversations} onClick={back}><IconArrowLeft aria-hidden="true" /></Button>}
-      {page ? <span className="memory-header-spacer" /> : <div><h2>{t.memories}</h2><p>{subtitle ?? (data ? userLabel(data.user) : t.loading)}</p></div>}
+      {page ? <span className="chat-view-spacer" /> : <div><h2>{t.memories}</h2><p>{subtitle ?? (data ? userLabel(data.user) : t.loading)}</p></div>}
       <Button variant={page ? "ghost" : "outline"} size="sm" disabled={loading} onClick={() => setRevision(value => value + 1)}><IconRefresh aria-hidden="true" /> {t.refresh}</Button>
     </header>
     <div className="pane-scroll memory-content" aria-busy={loading}>
-      {page && <div className="memory-title"><h1>{t.memories}</h1>{subtitle && <p>{subtitle}</p>}</div>}
+      {page && <div className="chat-page-title"><h1>{t.memories}</h1>{subtitle && <p className="chat-muted">{subtitle}</p>}</div>}
       {error !== null && <div className="failure" role="alert">{describeError(error, t.memoriesFailed)}<Button variant="outline" size="sm" onClick={() => setRevision(value => value + 1)}>{t.retry}</Button></div>}
       {loading ? <div className="loading inline-loading" role="status"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> {t.loadingMemories}</div> : error === null && data && <>
         <div className="memory-toolbar">
@@ -136,17 +135,11 @@ export function Memories({ load, back, subtitle, leading, page = false, onDelete
         </nav>}
       </>}
     </div>
-    {onDelete && <Dialog.Root open={removal.kind !== "closed"} onOpenChange={open => { if (!open && removal.kind !== "deleting") setRemoval({ kind: "closed", memory: removal.memory }); }}>
-      <Dialog size="lg" className="chat-dialog">
-        <Dialog.Title>{t.deleteMemoryTitle}</Dialog.Title>
-        <Dialog.Description>{t.deleteMemoryDescription}</Dialog.Description>
-        {removal.memory && <blockquote className="chat-dialog-quote memory-dialog-quote">{removal.memory.text}</blockquote>}
-        {removal.kind === "failed" && <p className="chat-error-text" role="alert">{describeError(removal.error, t.memoryDeleteFailed)}</p>}
-        <div className="chat-dialog-actions">
-          <Dialog.Close render={<KumoButton variant="secondary" disabled={removal.kind === "deleting"}>{t.cancel}</KumoButton>} />
-          <KumoButton variant="destructive" icon={<IconTrash size={16} aria-hidden="true" />} loading={removal.kind === "deleting"} onClick={() => void remove()}>{t.delete}</KumoButton>
-        </div>
-      </Dialog>
-    </Dialog.Root>}
+    {onDelete && <ConfirmDialog open={removal.kind !== "closed"} title={t.deleteMemoryTitle} description={t.deleteMemoryDescription}
+      confirm={t.delete} destructive icon={<IconTrash size={16} aria-hidden="true" />} busy={removal.kind === "deleting"}
+      error={removal.kind === "failed" ? describeError(removal.error, t.memoryDeleteFailed) : undefined}
+      onClose={() => setRemoval({ kind: "closed", memory: removal.memory })} onConfirm={() => void remove()}>
+      {removal.memory && <blockquote className="chat-dialog-quote memory-dialog-quote">{removal.memory.text}</blockquote>}
+    </ConfirmDialog>}
   </>;
 }

@@ -111,7 +111,6 @@ if (process.argv.includes("--preview")) {
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`${server.url}?thread=${fixtureUuid(401)}`);
     await verify(page, "ru");
-    await page.screenshot({ path: "/tmp/ai-tg-openui-language-ru-app.png", fullPage: true });
 
     await page.getByRole("button", { name: "Настройки", exact: true }).click();
     await page.getByRole("combobox", { name: "Язык", exact: true }).click();
@@ -120,7 +119,6 @@ if (process.argv.includes("--preview")) {
     assert.equal((await saved).status(), 200);
     await page.getByRole("button", { name: /^Language mix/ }).click();
     await verify(page, "en");
-    await page.screenshot({ path: "/tmp/ai-tg-openui-language-en-app.png", fullPage: true });
     await page.close();
 
     // An undecodable generated image keeps a named download of the exact cached bytes, without restoring its row, and retry recovers.
@@ -153,7 +151,6 @@ if (process.argv.includes("--preview")) {
           const inner = await control.boundingBox();
           assert(inner && inner.x >= box.x && inner.y >= box.y && inner.x + inner.width <= box.x + box.width + 0.5 && inner.y + inner.height <= box.y + box.height + 0.5, "Thumbnail controls fit inside it");
         }
-        await failing.screenshot({ path: "/tmp/ai-tg-openui-thumbnail-decode-failure.png", clip: { x: box.x - 8, y: box.y - 8, width: 300, height: box.height + 16 } });
       }
       faults.clear();
       await retry.click();

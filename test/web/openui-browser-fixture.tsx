@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import { GenerativeResponse } from "../../src/web/client/openui-response.js";
 import { bindChatRequests, chatApi, chatFetch } from "../../src/web/client/chat/api.js";
 import { savedRestaurantOpenUi } from "./openui-saved-fixture.js";
-import { openUiVisualExamples } from "./openui-visual-fixtures.js";
 import "../../src/web/client/style.css";
 
 const imageSource = { threadId: fixtureUuid(7), source: { url: chatApi.fileUrl, fetch: chatFetch } };
@@ -12,7 +11,15 @@ const visuals = `root = Stack([Grid([Image("file:${fixtureUuid(42)}", "A saved r
 const examples: Record<string, string> = {
   visuals,
   restaurants: savedRestaurantOpenUi,
-  explanation: openUiVisualExamples.combined,
+  explanation: [
+    'root = Stack([why, keys, picks])',
+    'why = Flow("How the weak keys became trusted", [FlowStep("Strong keys generated", "eMudhra generated strong keys inside hardware security modules.", "default"), FlowStep("Export script bug", "A change to the key-generation script produced a second key set with extremely low entropy.", "issue"), FlowStep("Wrong keys selected", "The weak keys had similar labels and were used for certificate signing requests.", "warning"), FlowStep("Certificates became trusted", "The root CA signed the weak public keys, so they joined trusted certificate chains.", "default")], "Nobody needed to steal a key: it could be recomputed from public certificates.")',
+    'keys = StatGrid("Actual private key values", [Stat("4", "", "issue"), Stat("56", "", "issue"), Stat("66", "", "issue"), Stat("115", "", "issue"), Stat("155", "", "issue"), Stat("156", "", "issue"), Stat("230", "", "issue"), Stat("237", "", "issue")], "All eight keys were smaller than 256, requiring at most 256 guesses per key.")',
+    'picks = ItemList("Other places worth trying", [broiler, lamar, garlic])',
+    `broiler = Item("Broiler Bay Hamburgers", "file:${fixtureUuid(42)}", ["Burgers", "$$"], "Old-school local burger shop. Try a cheeseburger with homemade onion rings.", [Link("Example guide", "https://www.example.org/broiler-bay")])`,
+    'lamar = Item("La Mar Cocina Peruana", "", ["Peruvian", "$$$$", "Lincoln Square"], "Excellent for ceviche, seafood and a more interesting upscale dinner.", [Link("Example review", "https://reviews.example.com/la-mar"), Link("Map", "https://www.openstreetmap.org/search?query=La%20Mar%20Bellevue")])',
+    'garlic = Item("Garlic Crush", "", ["Mediterranean", "$$"], "Fast and casual. Chicken shawarma, kebab plates and their signature garlic sauce.", [])',
+  ].join("\n"),
   unsafe: `root = Stack([Image("file:${fixtureUuid(43)}", "Unsafe format", "Description remains available")])`,
   denied: `root = Stack([Image("file:${fixtureUuid(44)}", "Private picture", "Description remains available")])`,
   expired: `root = Stack([Image("file:${fixtureUuid(45)}", "Expired account", "Description remains available")])`,

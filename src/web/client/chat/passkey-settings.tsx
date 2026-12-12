@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
+import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { Input } from "@cloudflare/kumo/components/input";
 import { LayerCard } from "@cloudflare/kumo/components/layer-card";
@@ -174,15 +175,8 @@ function RemoveDialog({ api, passkey, onClose, onRemoved }: { api: PasskeyApi; p
     }
   };
   const name = passkey ? label(passkey, t) : "";
-  return <Dialog.Root open={passkey !== null} onOpenChange={open => { if (!open && !busy) onClose(); }}>
-    <Dialog size="lg" className="chat-dialog">
-      <Dialog.Title>{t.removePasskeyTitle}</Dialog.Title>
-      <Dialog.Description>{t.removePasskeyDescription(name)}</Dialog.Description>
-      {request.kind === "failed" && <p className="chat-error-text" role="alert">{describeError(request.error, t.passkeyRemoveFailed, language)}</p>}
-      <div className="chat-dialog-actions">
-        <Dialog.Close render={<Button variant="secondary" disabled={busy}>{t.cancel}</Button>} />
-        <Button variant="destructive" icon={<IconTrash size={16} aria-hidden="true" />} loading={busy} onClick={() => void remove()}>{t.remove}</Button>
-      </div>
-    </Dialog>
-  </Dialog.Root>;
+  return <ConfirmDialog open={passkey !== null} title={t.removePasskeyTitle} description={t.removePasskeyDescription(name)}
+    confirm={t.remove} destructive icon={<IconTrash size={16} aria-hidden="true" />} busy={busy}
+    error={request.kind === "failed" ? describeError(request.error, t.passkeyRemoveFailed, language) : undefined}
+    onClose={onClose} onConfirm={() => void remove()} />;
 }

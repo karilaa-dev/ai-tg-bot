@@ -94,5 +94,7 @@ it("waits for explicit sandbox approval without retrying during refresh", async 
   const headers = new Headers(request?.headers);
   expect(headers.get("X-Conversation-Sandbox-Consent")).toBe("start");
   expect(headers.get("X-Admin-Request")).toBe("1");
+  expect(request?.credentials).toBe("same-origin");
+  expect(request?.cache).toBe("no-store");
   loader.dispose();
 });

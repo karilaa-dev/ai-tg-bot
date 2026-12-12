@@ -59,11 +59,7 @@
 .connection-help a { display: inline-flex; align-items: center; gap: 4px; margin-top: 10px; color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
 
 .memory-header > .button:last-child { margin-left: auto; }
-.memory-header-spacer { flex: 1; }
 .memory-content { padding: 28px 32px 40px; font-size: 14px; }
-.memory-title { display: grid; gap: 4px; margin-bottom: 24px; padding-inline: 4px; }
-.memory-title h1 { font-size: 24px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; }
-.memory-title p { margin: 0; color: var(--muted-foreground); line-height: 1.5; }
 .memory-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 12px; padding-inline: 4px; }
 .memory-status { margin: 0; font-weight: 500; }
 .memory-sort { margin-left: auto; color: var(--muted-foreground); }

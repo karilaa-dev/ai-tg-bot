@@ -1,5 +1,5 @@
 import { useContext, type CSSProperties, type ReactNode } from "react";
-import { Text } from "@cloudflare/kumo";
+import { Text } from "@cloudflare/kumo/components/text";
 import { IconAlertTriangle, IconArrowDown, IconCircleCheck, IconExternalLink, IconFlame } from "@tabler/icons-react";
 import { defineComponent } from "@openuidev/react-lang";
 import type { z } from "zod/v4";
@@ -96,9 +96,9 @@ function SourceLink({ label, url }: z.infer<typeof UiLink.props>) {
   const target = new URL(parsed.data);
   const host = target.hostname.replace(/^www\./u, "");
   return <a href={target.href} target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer" title={host}
-    className="inline-flex max-w-full items-center gap-1 rounded-full bg-kumo-tint px-2 py-0.5 text-xs text-kumo-link no-underline hover:underline focus-visible:outline-2 focus-visible:outline-kumo-focus">
-    <span className="truncate">{label}</span>
-    {label.toLowerCase() !== host.toLowerCase() && <span className="truncate text-kumo-subtle">· {host}</span>}
+    className="reply-source inline-flex max-w-full items-center gap-1 rounded-full bg-kumo-tint px-2 py-0.5 text-xs text-kumo-link no-underline hover:underline focus-visible:outline-2 focus-visible:outline-kumo-focus">
+    <span className="reply-source-title truncate">{label}</span>
+    {label.toLowerCase() !== host.toLowerCase() && <span className="reply-source-host truncate text-kumo-subtle">{host}</span>}
     <IconExternalLink size={12} aria-hidden="true" className="shrink-0" />
     <span className="sr-only">{language === "ru" ? "(откроется в новой вкладке)" : "(opens in a new tab)"}</span>
   </a>;
@@ -116,7 +116,7 @@ function ItemRow({ title, image, meta, description, links }: z.infer<typeof UiIt
     {image && <div className="reply-pick-image size-20 shrink-0 overflow-hidden rounded-lg bg-kumo-tint sm:size-24">
       <AuthenticatedImage source={image} alt={title} variant="thumbnail" language={language} />
     </div>}
-    <div className="grid min-w-0 flex-1 gap-1">
+    <div className="grid min-w-0 flex-1 grid-cols-1 gap-1 wrap-anywhere">
       <p className="m-0 min-w-0">
         <Text as="span" bold>{title}</Text>
         {meta.length > 0 && <span className="reply-pick-meta text-kumo-subtle">{meta.join(" · ")}</span>}

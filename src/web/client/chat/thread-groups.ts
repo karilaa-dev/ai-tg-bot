@@ -68,3 +68,11 @@ export function groupLabel(group: RecencyGroup, t: ChatStrings, format: ReturnTy
     }
   }
 }
+
+/** Compact text for recent chats. Avoid parsing a Markdown document for every sidebar row. */
+export function threadPreview(text = ""): string {
+  return text.replace(/^#{1,6}\s+/, "")
+    .replace(/!?\[([^\]]+)\]\(https?:\/\/[^)]+\)/gi, "$1")
+    .replace(/(\*\*|__|`)(.+?)\1/g, "$2")
+    .replace(/\s+/g, " ").trim();
+}

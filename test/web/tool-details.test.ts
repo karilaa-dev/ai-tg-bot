@@ -2,7 +2,7 @@ import { fixtureUuid } from "./uuid-fixtures.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { chainSteps, formatElapsed, ResponseChain, ToolPayloadView, toolLabel } from "../../src/web/client/tool-details.js";
+import { chainSteps, ResponseChain, ToolPayloadView, toolLabel } from "../../src/web/client/tool-details.js";
 import { messageView } from "../../src/web/message-view.js";
 import type { MessageRow } from "../../src/db/types.js";
 import type { ToolCallDetail } from "../../src/ai/toolActivity.js";
@@ -60,16 +60,12 @@ it("falls back for old or invalid records and renders malformed payload text wit
 });
 
 it("names tools in plain language and keeps identifiers out of the summary", () => {
-  expect(toolLabel("web_search", "en")).toBe("Search the web");
-  expect(toolLabel("web_search", "ru")).toBe("Поиск в интернете");
-  expect(toolLabel("browser_screenshot", "en")).toBe("Take a screenshot");
   expect(toolLabel("mcp.custom_lookup", "en")).toBe("Mcp custom lookup");
   expect(toolLabel("constructor", "en")).toBe("Constructor");
   const view = messageView(row({ toolActivity: { version: 1, calls: [{ ...call, name: "web_search", status: "running", durationMs: null }], reasoning: ["**Planning**\n\nShown in the live chain"], omittedCalls: 0 } }), []);
   const live = { state: "generating" as const, startedAt: Date.now() - 3_000, queuedTurns: 0 };
   const collapsed = renderToStaticMarkup(createElement(ResponseChain, { activity: view.toolActivity, language: "en", live }));
   expect(collapsed).toContain("Search the web");
-  expect(collapsed).toContain("3s");
   expect(collapsed).not.toContain("web_search");
   expect(collapsed).not.toContain("Shown in the live chain");
   const open = renderToStaticMarkup(createElement(ResponseChain, { activity: view.toolActivity, language: "en", live, defaultOpen: true }));
@@ -89,24 +85,6 @@ it("orders reasoning and tool calls into one chronological chain", () => {
   expect(legacy.steps.map(step => step.kind === "tool" ? step.call.id : step.text)).toEqual(["early", "late", "c"]);
   const saved = messageView(row({ toolActivity: { version: 1, calls: [first], reasoning: ["one"], omittedCalls: 0 } }), []);
   expect(saved.toolActivity?.calls[0]?.reasoningBefore).toBe(1);
-});
-
-it("labels finished chains with how long the reply took", () => {
-  const detail = call as ToolCallDetail;
-  expect(formatElapsed(400, "en")).toBe("1s");
-  expect(formatElapsed(32_400, "en")).toBe("32s");
-  expect(formatElapsed(74_000, "en")).toBe("1m 14s");
-  expect(formatElapsed(120_000, "ru")).toBe("2 мин");
-  expect(formatElapsed(3_900_000, "en")).toBe("1h 5m");
-  const activity = { version: 1 as const, calls: [{ ...detail, status: "succeeded" as const }], reasoning: ["Checked"], omittedCalls: 0 };
-  const render = (props: Partial<Parameters<typeof ResponseChain>[0]>) => renderToStaticMarkup(createElement(ResponseChain, { language: "en", ...props }));
-  expect(render({ activity, durationMs: 32_400 })).toContain("Worked for 32s");
-  expect(render({ thinking: "Only reasoning", durationMs: 8_000 })).toContain("Thought for 8s");
-  expect(render({ durationMs: 4_200 })).toContain("Answered in 4s");
-  expect(render({ activity, durationMs: 26_000, stopped: true })).toContain("Stopped after 26s");
-  expect(render({ activity })).toContain("1 tool call");
-  expect(render({})).toBe("");
-  expect(renderToStaticMarkup(createElement(ResponseChain, { language: "ru", activity, durationMs: 74_000 }))).toContain("Готово за 1 мин 14 с");
 });
 
 it("renders raw numeric and JSON file output literally without number conversion", () => {

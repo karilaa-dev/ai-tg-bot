@@ -3,8 +3,6 @@ import { createContext, useContext } from "react";
 /** Interface languages; the chat follows the bot's persisted ChatSettings.language. */
 export type UiLanguage = "en" | "ru";
 
-export const isUiLanguage = (value: unknown): value is UiLanguage => value === "en" || value === "ru";
-
 /** Admin pages never provide a language, so shared components stay English there. */
 export const UiLanguageContext = createContext<UiLanguage>("en");
 export const useUiLanguage = () => useContext(UiLanguageContext);
@@ -38,7 +36,9 @@ export function fileSize(language: UiLanguage, size: number, digits = 1): string
 
 const en = {
   copyCode: "Copy code",
+  copy: "Copy",
   copied: "Copied",
+  copyFailed: "Copy failed",
   codeRegion: (language: string) => `${language} code`,
   externalImage: (alt: string) => alt ? `[External image: ${alt}]` : "[External image]",
   activity: { queued: "Waiting to start", generating: "Generating response…", delivering: "Sending response…", stopping: "Stopping response…", interrupted: "Response interrupted" },
@@ -81,7 +81,6 @@ const en = {
   mediaErrorAfter: ".",
   textPreview: "Text preview",
   firstKilobytes: " · First 64 KiB",
-  fileLoadFailed: "Could not load this file.",
   memories: "Memories",
   backToConversations: "Back to conversations",
   refresh: "Refresh",
@@ -109,14 +108,15 @@ const en = {
   cancel: "Cancel",
   memoryDeleted: "Memory deleted.",
   memoryDeleteFailed: "Could not delete this memory.",
-  memoryAlreadyDeleted: "This memory was already deleted.",
 };
 
 export type SharedStrings = typeof en;
 
 const ru: SharedStrings = {
   copyCode: "Копировать код",
+  copy: "Копировать",
   copied: "Скопировано",
+  copyFailed: "Не скопировано",
   codeRegion: language => `Код: ${language}`,
   externalImage: alt => alt ? `[Внешнее изображение: ${alt}]` : "[Внешнее изображение]",
   activity: { queued: "Ожидает запуска", generating: "Пишет ответ…", delivering: "Отправляет ответ…", stopping: "Останавливает ответ…", interrupted: "Ответ прерван" },
@@ -159,7 +159,6 @@ const ru: SharedStrings = {
   mediaErrorAfter: ".",
   textPreview: "Предпросмотр текста",
   firstKilobytes: " · Первые 64 КБ",
-  fileLoadFailed: "Не удалось загрузить файл.",
   memories: "Воспоминания",
   backToConversations: "Назад к разговорам",
   refresh: "Обновить",
@@ -187,7 +186,6 @@ const ru: SharedStrings = {
   cancel: "Отмена",
   memoryDeleted: "Воспоминание удалено.",
   memoryDeleteFailed: "Не удалось удалить воспоминание.",
-  memoryAlreadyDeleted: "Это воспоминание уже удалено.",
 };
 
 const shared: Record<UiLanguage, SharedStrings> = { en, ru };

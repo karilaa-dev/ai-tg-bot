@@ -247,50 +247,18 @@ it("shows a live chain line while a reply starts, before any text or tool output
   expect(queued).not.toContain("chain-time");
 });
 
-it("shows live tool progress with the finished-response renderer, even with streaming text off", () => {
-  const toolActivity = { version: 1 as const, omittedCalls: 0, reasoning: ["private reasoning"], calls: [
-    { id: "tool-1", name: "web_search", status: "running" as const, durationMs: null, args: { format: "json" as const, text: '{"query":"<b>x</b>"}', truncated: false }, result: null },
-  ] };
-  const html = renderToStaticMarkup(createElement(LiveDraft, { draft: { text: "", thinking: "", toolActivity } }));
-  expect(html).toContain("Assistant response in progress");
-  // The collapsed chain names the step in progress instead of a call count.
-  expect(html).toContain('class="chain"');
-  expect(html).toContain("Search the web");
-  expect(html).not.toContain("web_search");
-  expect(html).not.toContain("<b>x</b>");
-  expect(renderToStaticMarkup(createElement(LiveDraft, { draft: { text: "", thinking: "", toolActivity: { ...toolActivity, calls: [] } } }))).toBe("");
-});
+it("keeps valid attachments when another exceeds the size or count limit", () => {
+  const file = (name: string, size: number) => new File([new Uint8Array(size)], name);
+  const ten = Array.from({ length: 10 }, (_, i) => file(i + ".zip", 10));
+  expect(acceptFiles([], ten, 10)).toEqual({ files: ten, problem: null });
+  expect(acceptFiles(ten, [file("extra", 1)], 10).problem).toEqual({ kind: "too-many" });
 
-it("accepts any file type within the separate file, count and aggregate limits", () => {
-  const limit = 50 * 1024 * 1024;
-  const file = (name: string, size: number, type = "") => new File([new Uint8Array(size)], name, { type });
-  const odd = [file("archive.zip", 10, "application/zip"), file("clip.mov", 10, "video/quicktime"), file("old.doc", 10, "application/msword"), file("setup.exe", 10), file("blob", 10)];
-  expect(acceptFiles([], odd, limit)).toEqual({ files: odd, problem: null });
-  const big = file("big.bin", limit - 5);
-  const total = acceptFiles([big], [file("a.zip", 4), file("b.zip", 4)], limit, limit);
-  expect(total.files.map(item => item.name)).toEqual(["big.bin", "a.zip"]);
-  expect(total.problem).toEqual({ kind: "total-too-large", names: ["b.zip"], maxBytes: limit });
-  const nearlyFull = [file("big.zip", 11), ...Array.from({ length: 8 }, (_, i) => file(`small-${i}`, 1))];
-  const recoveredSlot = acceptFiles(nearlyFull, [file("too-big.zip", 2), file("fits.zip", 1)], 20, 20);
-  expect(recoveredSlot.files.map(file => file.name)).toEqual([...nearlyFull.map(file => file.name), "fits.zip"]);
-  expect(recoveredSlot.problem).toEqual({ kind: "total-too-large", names: ["too-big.zip"], maxBytes: 20 });
-  expect(fileProblemText(total.problem!, "ru")).toContain("b.zip");
-  expect(acceptFiles([], [file("huge.mkv", limit + 1)], limit).problem).toMatchObject({ kind: "too-large", names: ["huge.mkv"] });
-  const many = Array.from({ length: 12 }, (_, index) => file(`f${index}.dat`, 1));
-  const capped = acceptFiles([], many, limit);
-  expect(capped.files).toHaveLength(10);
-  expect(capped.problem).toEqual({ kind: "too-many" });
-});
+  const overflow = acceptFiles(ten.slice(1), [file("large.zip", 11), file("fits", 1)], 10);
+  expect(overflow.problem).toMatchObject({ kind: "too-large", names: ["large.zip"] });
+  expect(overflow.files.at(-1)?.name).toBe("fits");
 
-it.each([50, 200])("accepts ten files at the configured %i MiB limit", mib => {
-  const limit = mib * 1024 * 1024;
-  const files = Array.from({ length: 10 }, (_, index) => {
-    const file = new File([], `archive-${index}.zip`);
-    Object.defineProperty(file, "size", { value: limit });
-    return file;
-  });
-  expect(acceptFiles([], files, limit)).toEqual({ files, problem: null });
-  const oversized = new File([], "too-large.zip");
-  Object.defineProperty(oversized, "size", { value: limit + 1 });
-  expect(acceptFiles([], [oversized], limit).problem).toMatchObject({ kind: "too-large" });
+  const total = acceptFiles([file("first", 9)], [file("big.zip", 2), file("small", 1)], 10, 10);
+  expect(total.files.map(item => item.name)).toEqual(["first", "small"]);
+  expect(total.problem).toEqual({ kind: "total-too-large", names: ["big.zip"], maxBytes: 10 });
+  expect(fileProblemText(total.problem!, "ru")).toContain("big.zip");
 });

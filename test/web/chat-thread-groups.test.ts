@@ -1,7 +1,6 @@
 import { fixtureUuid } from "./uuid-fixtures.js";
 import { describe, expect, it } from "vitest";
-import { chatFormat, chatStrings } from "../../src/web/client/chat/strings.js";
-import { groupLabel, groupThreads, recencyGroup } from "../../src/web/client/chat/thread-groups.js";
+import { groupThreads, recencyGroup, threadPreview } from "../../src/web/client/chat/thread-groups.js";
 
 // Local time, so the calendar arithmetic matches what a visitor sees.
 const now = new Date(2026, 9, 23, 15, 30).getTime();
@@ -36,16 +35,11 @@ describe("chat thread recency groups", () => {
       ["today", [fixtureUuid(1), fixtureUuid(3)]], ["yesterday", [fixtureUuid(5)]], ["month", [fixtureUuid(6)]], ["2026-09", [fixtureUuid(4)]], ["2026-07", [fixtureUuid(2)]], ["2025-11", [fixtureUuid(7)]],
     ]);
   });
+});
 
-  it("labels groups in English and Russian, adding the year only for earlier years", () => {
-    const label = (language: "en" | "ru", timestamp: number) => groupLabel(recencyGroup(timestamp, now), chatStrings(language), chatFormat(language), now);
-    expect(label("en", at(9, 23))).toBe("Today");
-    expect(label("ru", at(9, 22))).toBe("Вчера");
-    expect(label("ru", at(9, 18))).toBe("Предыдущие 7 дней");
-    expect(label("en", at(9, 1))).toBe("Last 30 days");
-    expect(label("en", at(7, 3))).toBe("August");
-    expect(label("ru", at(7, 3))).toBe("Август");
-    expect(label("en", at(10, 3, 12, 2025))).toBe("November 2025");
-    expect(label("ru", at(10, 3, 12, 2025))).toBe("Ноябрь 2025");
-  });
+it("keeps recent chat previews readable without changing plain punctuation", () => {
+  expect(threadPreview("## Начните с **Сечеды**, потом — [Брайес](https://example.com/lake).")).toBe("Начните с Сечеды, потом — Брайес.");
+  expect(threadPreview("Open `my_file.ts`\nfor __details__")).toBe("Open my_file.ts for details");
+  expect(threadPreview("2 * 3 = 6, snake_case, **incomplete")).toBe("2 * 3 = 6, snake_case, **incomplete");
+  expect(threadPreview()).toBe("");
 });

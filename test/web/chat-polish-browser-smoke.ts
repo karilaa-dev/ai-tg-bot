@@ -1,37 +1,26 @@
 import { fixtureUuid } from "./uuid-fixtures.js";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { createInterface } from "node:readline";
 import { chromium, type Route } from "playwright-core";
 import type { ChatHistory, ChatSettings } from "../../src/web/chat-types.js";
 import { deferred } from "../helpers/async.js";
 
-// Uses the real chat app and the in-memory preview on a private ephemeral port.
-// CHAT_PREVIEW_ASSETS can point at a temporary production build without touching dist/web.
-const development = !process.argv.includes("--production");
+process.env.TZ = "UTC";
 const browser = await chromium.launch({ headless: true });
-const server = spawn(process.execPath, ["test/web/chat-preview.ts", ...(development ? ["--dev"] : [])], {
-  env: { ...process.env, TZ: "UTC", CHAT_PREVIEW_PORT: "0" }, stdio: ["ignore", "pipe", "inherit"], timeout: 180_000,
-});
-const stopped = once(server, "exit");
+const { server, development } = await import("./chat-preview.js");
+const root = server.url.href;
 try {
-  let preview: string | undefined;
-  for await (const line of createInterface({ input: server.stdout })) {
-    if (line.startsWith("Chat preview: ")) { preview = line.slice("Chat preview: ".length).split(" ")[0]; break; }
-  }
-  assert.ok(preview, "Preview must announce its private URL");
-  const root = preview;
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US", timezoneId: "UTC" });
   page.setDefaultTimeout(10_000);
   await page.clock.install();
   const errors: string[] = [];
   const remote: string[] = [];
+  let loadedTranscript = false;
   const requests: { path: string; method: string; user: string | undefined; write: string | undefined }[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("request", request => {
     if (!request.url().startsWith(root) && !request.url().startsWith("blob:")) remote.push(request.url());
     const url = new URL(request.url());
+    if (/^\/message-view-[a-z0-9]+\.js$/.test(url.pathname)) loadedTranscript = true;
     if (url.pathname.startsWith("/api/")) requests.push({ path: url.pathname + url.search, method: request.method(), user: request.headers()["x-chat-user"], write: request.headers()["x-chat-request"] });
   });
   // Put real usage data in the response, so its absence in the UI is meaningful.
@@ -51,6 +40,21 @@ try {
   });
   await page.goto(new URL("/chat/", root).href);
   await page.getByRole("button", { name: "Account: Alice Morgan", exact: true }).waitFor();
+  const homeInput = page.locator(".chat-composer-input");
+  const inputHeight = () => homeInput.evaluate(input => input.clientHeight);
+  const singleLine = await inputHeight();
+  await homeInput.fill("Первая строка\n第二行\nThird line");
+  assert(await inputHeight() > singleLine, "The composer grows to fit multiple lines");
+  await homeInput.fill("Line\n".repeat(30));
+  assert(await homeInput.evaluate(input => input.clientHeight <= 240 && input.scrollHeight > input.clientHeight && getComputedStyle(input).overflowY === "auto"));
+  await homeInput.fill("入力中");
+  for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+    await homeInput.dispatchEvent("keydown", { key: "Enter", code: "Enter", ...ime });
+  }
+  assert.equal(await homeInput.inputValue(), "入力中");
+  assert.equal(requests.some(item => item.path === "/api/chat/threads" && item.method === "POST"), false);
+  await homeInput.fill("");
+  assert.equal(await inputHeight(), singleLine, "The empty composer shrinks back to one line");
   const sidebar = page.locator(".chat-sidebar");
   await page.locator(".chat-recents a").nth(2).waitFor();
   assert.equal(await page.locator(".chat-recents a").count(), 3);
@@ -84,24 +88,31 @@ try {
   assert.deepEqual(rows.filter(row => row.dot).map(row => row.title).sort(), ["Compare two laptop options"]);
   assert(rows.some(row => !row.telegram) && rows.some(row => row.telegram));
 
+  if (!development) assert.equal(loadedTranscript, false, "Home does not load the transcript renderer");
   await sidebar.getByRole("button", { name: /Planning the autumn trip/ }).click();
   assert.equal(new URL(page.url()).pathname, "/chat/", "Opening a conversation stays inside the installed app");
   const reply = page.locator('article[data-role="assistant"]').filter({ hasText: "Here's a starting point" });
   await reply.getByRole("group", { name: "Response actions", exact: true }).waitFor();
+  if (!development) assert.equal(loadedTranscript, true);
   assert.equal(await page.getByText("Assistant", { exact: true }).count(), 0);
   assert.equal(await page.getByText("Usage", { exact: true }).count(), 0);
   assert.equal(await page.locator(".message-usage").count(), 0);
   assert(!(await reply.innerText()).includes("12.34"));
   const actions = reply.getByRole("group", { name: "Response actions", exact: true });
-  assert.equal(await actions.locator("svg.tabler-icon").count(), 2);
   assert(await reply.evaluate(article => {
     const footer = article.querySelector("footer");
     return footer && [...article.querySelectorAll(".chat-prose, .chat-openui, .chat-attachments")].every(content => footer.getBoundingClientRect().top >= content.getBoundingClientRect().bottom - 1);
   }), "Copy/fork actions render below all reply content");
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async () => { throw new DOMException("Clipboard blocked", "NotAllowedError"); },
+    } });
+  });
+  await actions.getByRole("button", { name: "Copy", exact: true }).click();
+  await actions.getByRole("button", { name: "Copy failed" }).waitFor();
   await page.getByRole("button", { name: "Chat actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Fork chat", exact: true }).waitFor();
   assert.deepEqual(await page.getByRole("menuitem").evaluateAll(items => items.map(item => item.getAttribute("aria-label"))), ["Fork chat", "Compact context", "Schedule…"]);
-  assert.deepEqual(await page.locator(".chat-commands small").allTextContents(), ["Start a new chat with this history.", "Summarize earlier messages.", "Run a prompt later or on repeat."]);
   await page.keyboard.press("Escape");
   // One chain line with the reply's duration opens reasoning and calls in the order they happened.
   const chain = reply.getByRole("button", { name: "Worked for 32s", exact: true });
@@ -118,6 +129,13 @@ try {
   await bash.locator("summary").click();
   await bash.getByRole("heading", { name: "Command", exact: true }).waitFor();
   assert.equal(await bash.getByRole("region", { name: "bash code", exact: true }).innerText(), "python3 -c 'print(7 * 2)'  ");
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async value => { document.body.dataset.clipboard = value; };
+  });
+  await bash.getByRole("button", { name: "Copy code" }).first().click();
+  await bash.getByRole("button", { name: "Copied" }).waitFor();
+  assert.equal(await page.locator("body").getAttribute("data-clipboard"), "python3 -c 'print(7 * 2)'  ");
+  await page.evaluate(() => { Reflect.deleteProperty(navigator, "clipboard"); delete document.body.dataset.clipboard; });
   await bash.getByRole("heading", { name: "Output", exact: true }).waitFor();
   const cancelled = page.locator('article[data-role="assistant"]').filter({ has: page.getByRole("button", { name: "Stopped after 26s", exact: true }) });
   await cancelled.locator(".chain-trigger").click();
@@ -129,7 +147,7 @@ try {
   assert((await picture.getAttribute("src"))?.startsWith("blob:"));
   const images = requests.filter(request => request.path.includes(`/files/${fixtureUuid(502)}`));
   assert(images.length > 0 && images.every(request => request.path === `/api/chat/threads/${fixtureUuid(1)}/files/${fixtureUuid(502)}?mode=auto` && request.method === "GET" && request.user === "1001"));
-  console.log("PASS: groups/paging, source dots, no labels/usage, reply actions, Tabler, nested tools/cancellation, scoped OpenUI image");
+  console.log("PASS: groups/paging, source dots, no labels/usage, reply actions, nested tools/cancellation, scoped OpenUI image");
 
   // Freeze only browser time: Enter must start the search without the 250 ms debounce.
   const heldSearch = deferred<Route>();
@@ -144,6 +162,12 @@ try {
   // Use the browser's own clock, with room for command delivery, so clock drift cannot make the target stale.
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 60_000));
   const beforeSearch = page.url();
+  await search.press("ArrowDown");
+  for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+    await search.dispatchEvent("keydown", { key: "Enter", code: "Enter", ...ime });
+    assert(await palette.isVisible(), "Confirming an IME candidate must not open a search result");
+    assert.equal(page.url(), beforeSearch);
+  }
   await search.fill("spinach");
   const submitted = page.waitForRequest(request => new URL(request.url()).searchParams.get("q") === "spinach");
   await search.press("Enter");
@@ -313,7 +337,6 @@ try {
   assert.equal(await live.locator(".chain-trigger").getAttribute("aria-expanded"), "true");
   await page.locator('article[data-role="assistant"]').filter({ hasText: "Вы написали: «Проверь эти файлы»" }).waitFor({ timeout: 10_000 });
   assert.equal(await page.locator('article[data-live="true"]').count(), 0);
-  await page.screenshot({ path: "/tmp/ai-tg-polish-live-ru.png" });
   console.log("PASS: arbitrary file types upload; live tool calls show friendly Russian names and update while expanded");
 
   // Mobile: the sidebar shows Telegram marks and unread dots; reading on a phone clears the dot.
@@ -336,7 +359,6 @@ try {
   assert.equal(await grocery.locator(".chat-unread-dot").count(), 0, "Read state is shared with the other tab");
   assert(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   await mobile.waitForTimeout(500);
-  await mobile.screenshot({ path: "/tmp/ai-tg-polish-mobile-sidebar.png" });
   await laptop.click();
   await mobile.getByRole("heading", { name: "Compare two laptop options", exact: true }).waitFor();
   if (!mobileReads.length) await mobile.waitForRequest(request => request.url().endsWith(`/api/chat/threads/${fixtureUuid(3)}/read`), { timeout: 5_000 });
@@ -346,7 +368,6 @@ try {
   assert.equal(await laptop.locator(".chat-unread-dot").count(), 0);
   assert(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   await mobile.waitForTimeout(500);
-  await mobile.screenshot({ path: "/tmp/ai-tg-polish-mobile-read.png" });
 
   await laptop.click();
   const compact = async () => {
@@ -387,7 +408,6 @@ try {
   await page.close();
   console.log(`Chat polish browser smoke passed (${development ? "development" : "production"})`);
 } finally {
-  server.kill("SIGTERM");
-  await stopped;
   await browser.close();
+  await server.stop(true);
 }

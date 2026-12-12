@@ -3,8 +3,14 @@
 @import "./settings.css";
 @import "./usage.css";
 @import "./chat/chat.css";
+@import "./chat/transcript.css";
+@import "./chat/composer.css";
+@import "./chat/pages.css";
+@import "./chat/search.css";
 @import "./chat/replies.css";
-@source "../../../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
+@import "./tool-details.css";
+/* Scan the runtime components, excluding generated type declarations and the component catalog. */
+@source "../../../node_modules/@cloudflare/kumo/dist/{components,chunks,primitives}/**/*.js";
 
 :root {
   --background: var(--color-kumo-elevated);
@@ -275,10 +281,10 @@ svg { flex-shrink: 0; }
 .file-info small { color: var(--muted-foreground); font-size: 14px; }
 
 /* Native disclosures share the chain's chevron instead of the browser triangle. */
-.media-details > summary, .text-preview > summary, .person-details > summary { display: flex; align-items: center; gap: 6px; width: fit-content; list-style: none; cursor: pointer; }
-.media-details > summary::-webkit-details-marker, .text-preview > summary::-webkit-details-marker, .person-details > summary::-webkit-details-marker { display: none; }
-.media-details > summary::before, .text-preview > summary::before, .person-details > summary::before { content: ""; flex-shrink: 0; width: 6px; height: 6px; margin: 0 3px 0 1px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease-out; }
-.media-details[open] > summary::before, .text-preview[open] > summary::before, .person-details[open] > summary::before { transform: rotate(45deg); }
+.media-details > summary, .text-preview > summary { display: flex; align-items: center; gap: 6px; width: fit-content; list-style: none; cursor: pointer; }
+.media-details > summary::-webkit-details-marker, .text-preview > summary::-webkit-details-marker { display: none; }
+.media-details > summary::before, .text-preview > summary::before { content: ""; flex-shrink: 0; width: 6px; height: 6px; margin: 0 3px 0 1px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease-out; }
+.media-details[open] > summary::before, .text-preview[open] > summary::before { transform: rotate(45deg); }
 .media-details > summary:hover, .text-preview > summary:hover { color: var(--foreground); }
 /* Kumo menu items render their icon flush with the label. */
 [data-kumo-component="DropdownMenu"][role^="menuitem"] { gap: 10px; min-height: 34px; padding-inline: 10px 14px; }

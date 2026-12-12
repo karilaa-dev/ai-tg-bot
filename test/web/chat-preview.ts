@@ -13,8 +13,9 @@ import type { ChatHistory, ChatSession, ChatSettings, ChatThread } from "../../s
 import type { WebMessage } from "../../src/web/types.js";
 import { zoneOffsetMinutes } from "../../src/bot/timezone.js";
 
-const port = Number(process.env.CHAT_PREVIEW_PORT ?? 3006);
-const development = process.argv.includes("--dev");
+// Browser tests import the same fixture on an ephemeral port, one process per suite.
+const port = import.meta.main ? Number(process.env.CHAT_PREVIEW_PORT ?? 3006) : 0;
+export const development = import.meta.main ? process.argv.includes("--dev") : !process.argv.includes("--production");
 const PAGE_SIZE = 15;
 const MEMORY_PAGE = 50;
 const minute = 60_000;
@@ -167,7 +168,7 @@ const asset = async (request: Request) => {
   return !development && (await readdir(assets)).includes(name) ? new Response(file(path.join(assets, name))) : new Response("Not found", { status: 404 });
 };
 
-const server = serve({
+export const server = serve({
   port,
   hostname: "127.0.0.1",
   development,
@@ -240,10 +241,9 @@ const server = serve({
       const { messageId } = await request.json() as { messageId?: unknown };
       if (!target || typeof messageId !== "number" || !Number.isSafeInteger(messageId) || messageId <= 0) return json({ error: "Invalid request." }, 400);
       if (!messages.get(target.id)!.some(item => item.id === messageId)) return json({ error: "Not found." }, 404);
-      readCursors.set(target.id, Math.max(readCursors.get(target.id) ?? 0, messageId));
-      const state = withRead(target);
-      console.log(`read thread=${target.id} message=${messageId} unread=${state.unread}`);
-      return json({ readMessageId: readCursors.get(target.id) ?? null, unread: state.unread });
+      const readMessageId = Math.max(readCursors.get(target.id) ?? 0, messageId);
+      readCursors.set(target.id, readMessageId);
+      return json({ readMessageId, unread: withRead(target).unread });
     } },
     "/api/chat/threads/:id/stop": { POST: request => { const target = find(request.params.id); if (target) target.activity = { state: "interrupted", queuedTurns: 0 }; return new Response(null, { status: 204 }); } },
     "/api/chat/threads/:id/compact": { POST: request => {
@@ -292,4 +292,4 @@ const server = serve({
     } },
   },
 });
-console.log(`Chat preview: ${server.url}${development ? " (development bundle)" : ""}`);
+if (import.meta.main) console.log(`Chat preview: ${server.url}${development ? " (development bundle)" : ""}`);

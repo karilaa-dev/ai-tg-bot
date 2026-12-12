@@ -199,8 +199,6 @@ const en = {
   actionFailed: "That action could not be completed.",
   messages: "Messages",
   loadingMessages: "Loading messages",
-  copy: "Copy",
-  copied: "Copied",
   forkFromHere: "Fork from here",
   responseActions: "Response actions",
   messageActions: "Message actions",
@@ -210,6 +208,7 @@ const en = {
   composerLabel: "Send a message",
   messageLabel: "Message",
   messagePlaceholder: "Message the assistant",
+  touchComposerHint: "Enter adds a new line. Tap Send to send the message.",
   composerHint: "Press Enter to send and Shift+Enter for a new line.",
   archivedNotice: "This chat is archived. Fork it to keep talking.",
   attachedFiles: "Attached files",
@@ -239,7 +238,6 @@ const en = {
   clearZone: "Clear time zone",
   showZones: "Show time zones",
   useZone: (zone: string) => `Use ${zone}`,
-  notSet: "Not set",
   zonePromptTitle: "Set your time zone",
   zonePromptBody: (time: string, zone: string, offset: string) => `This device is set to ${zone}, where it's ${time} (${offset}). The assistant uses your time zone for dates and reminders.`,
   otherZone: "Choose another",
@@ -294,10 +292,6 @@ const en = {
   passkeyAddedNotice: "Passkey added.",
   passkeyRemovedNotice: "Passkey removed.",
   // Errors
-  tooManyRequests: "Too many requests. Wait a moment and try again.",
-  tooLarge: "These files are too large to send.",
-  serverFailed: "The bot could not complete this request. Try again.",
-  requestFailed: "The request could not be completed. Try again.",
 };
 
 export type ChatStrings = typeof en;
@@ -495,8 +489,6 @@ const ru: ChatStrings = {
   actionFailed: "Не удалось выполнить действие.",
   messages: "Сообщения",
   loadingMessages: "Загрузка сообщений",
-  copy: "Копировать",
-  copied: "Скопировано",
   forkFromHere: "Создать форк отсюда",
   responseActions: "Действия с ответом",
   messageActions: "Действия с сообщением",
@@ -505,6 +497,7 @@ const ru: ChatStrings = {
   composerLabel: "Отправка сообщения",
   messageLabel: "Сообщение",
   messagePlaceholder: "Напишите сообщение",
+  touchComposerHint: "Enter добавляет новую строку. Чтобы отправить сообщение, нажмите кнопку отправки.",
   composerHint: "Enter — отправить, Shift+Enter — новая строка.",
   archivedNotice: "Этот чат в архиве. Создайте форк, чтобы продолжить.",
   attachedFiles: "Прикреплённые файлы",
@@ -533,7 +526,6 @@ const ru: ChatStrings = {
   clearZone: "Сбросить часовой пояс",
   showZones: "Показать часовые пояса",
   useZone: zone => `Использовать ${zone}`,
-  notSet: "Не задан",
   zonePromptTitle: "Укажите часовой пояс",
   zonePromptBody: (time, zone, offset) => `На этом устройстве выбран пояс ${zone}, там сейчас ${time} (${offset}). Ассистент учитывает часовой пояс в датах и напоминаниях.`,
   otherZone: "Выбрать другой",
@@ -587,10 +579,6 @@ const ru: ChatStrings = {
   passkeyRemoveFailed: "Ключ доступа не удалён.",
   passkeyAddedNotice: "Ключ доступа добавлен.",
   passkeyRemovedNotice: "Ключ доступа удалён.",
-  tooManyRequests: "Слишком много запросов. Подождите немного и попробуйте снова.",
-  tooLarge: "Файлы слишком большие для отправки.",
-  serverFailed: "Бот не смог выполнить запрос. Попробуйте ещё раз.",
-  requestFailed: "Не удалось выполнить запрос. Попробуйте ещё раз.",
 };
 
 const catalogs: Record<UiLanguage, ChatStrings> = { en, ru };
@@ -634,7 +622,3 @@ export function chatFormat(language: UiLanguage) {
     },
   };
 }
-
-export const notesCount = (language: UiLanguage, count: number) => language === "ru"
-  ? `${count} ${plural("ru", count, { one: "запись", few: "записи", many: "записей" })}`
-  : `${count} ${count === 1 ? "note" : "notes"}`;

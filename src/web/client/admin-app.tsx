@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { TooltipProvider } from "@cloudflare/kumo/components/tooltip";
+import { cn } from "@cloudflare/kumo/utils";
 import { Button as BaseButton } from "@base-ui/react/button";
 import { Input } from "@base-ui/react/input";
 import { IconArchive, IconArrowDown, IconArrowLeft, IconBrain, IconChartBar, IconChevronRight, IconFingerprint, IconFolderOpen, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconSun, IconUser, IconUsers } from "@tabler/icons-react";
 import { startPoll, type PollState } from "./request-state.js";
+import { useTheme } from "./use-theme.js";
 import { AdminGate } from "./auth.js";
 import { BrandMark } from "./brand.js";
 import { apiJson } from "./api.js";
@@ -11,16 +13,12 @@ import { Memories } from "./memories.js";
 import { CodexConnection } from "./codex-connection.js";
 import { AllowedUsers } from "./allowed-users.js";
 import { AdminPasskeyOffer, AdminSignIn, useAdminPasskeys } from "./admin-passkeys.js";
-import { userLabel, type WebAttachment, type WebMessage, type WebPage, type WebThread, type WebUser } from "../types.js";
+import { userLabel, type WebMessage, type WebPage, type WebThread, type WebUser } from "../types.js";
 import type { ChatHistory } from "../chat-types.js";
-import { attachmentKind } from "../media.js";
-import { AttachmentLoader, adminAttachmentSource, type LoadedAttachment } from "./attachments.js";
-import { TranscriptMessages } from "./chat/message-view.js";
-import { hasDraftContent, LiveDraft } from "./chat/live-draft.js";
-import type { LiveChainState } from "./tool-details.js";
+import { adminAttachmentSource } from "./attachments.js";
+import { mergeMessages, TranscriptContent, useLiveChain, useTranscriptScroll } from "./chat/transcript.js";
 import { UserProfile } from "./user-profile.js";
 import { Button } from "./components/ui/button.js";
-import { cn } from "./lib/utils.js";
 import { ThreadActivity, activityLabel } from "./thread-activity.js";
 import { MessageUsage, ThreadUsage, UsageDashboard } from "./usage.js";
 import { isUuid } from "../../utils/uuid.js";
@@ -97,13 +95,8 @@ function usePages<T extends Pick<WebUser, "id"> | Pick<WebThread, "id">>(url: st
 }
 
 function ThemeToggle() {
-  const [dark, setDark] = useState(() => document.documentElement.dataset.mode === "dark");
-  useEffect(() => {
-    const observer = new MutationObserver(() => setDark(document.documentElement.dataset.mode === "dark"));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode"] });
-    return () => observer.disconnect();
-  }, []);
-  return <Button variant="ghost" size="icon-sm" aria-label={`Switch to ${dark ? "light" : "dark"} theme`} title={`Switch to ${dark ? "light" : "dark"} theme`} onClick={() => window.dispatchEvent(new Event("conversation-theme"))}>{dark ? <IconSun aria-hidden="true" /> : <IconMoon aria-hidden="true" />}</Button>;
+  const { dark, toggle } = useTheme();
+  return <Button variant="ghost" size="icon-sm" aria-label={`Switch to ${dark ? "light" : "dark"} theme`} title={`Switch to ${dark ? "light" : "dark"} theme`} onClick={toggle}>{dark ? <IconSun aria-hidden="true" /> : <IconMoon aria-hidden="true" />}</Button>;
 }
 
 function App() {
@@ -189,46 +182,9 @@ function Transcript({ threadId, back, showUsage }: { threadId: string; back: () 
   const error = "error" in poll ? poll.error : "";
   const busy = poll.kind === "loading" || poll.kind === "retrying";
   const [revision, setRevision] = useState(0);
-  const [files, setFiles] = useState(new Map<string, LoadedAttachment>());
-  const [loader] = useState(() => new AttachmentLoader(threadId, setFiles));
-  const autoLoad = useCallback((file: WebAttachment) => loader.load(file, "auto"), [loader]);
-  const loadFile = useCallback((file: WebAttachment, sandbox: boolean) => loader.load(file, "download", true, sandbox), [loader]);
-  const imageSource = useMemo(() => ({ threadId, source: adminAttachmentSource }), [threadId]);
-  const transcriptFiles = useMemo(() => ({ files, imageSource, autoLoad, load: loadFile }), [files, imageSource, autoLoad, loadFile]);
   const controller = useRef<AbortController | null>(null);
   const fetching = useRef<AbortSignal | null>(null);
-  const viewport = useRef<HTMLDivElement>(null);
-  const restoreScroll = useRef<{ top: number; height: number } | null>(null);
-  const stickToBottom = useRef(true);
-  const [canJump, setCanJump] = useState(false);
-  const measure = () => {
-    const node = viewport.current;
-    if (!node) return;
-    const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
-    stickToBottom.current = distance < 80;
-    setCanJump(distance > 240);
-  };
-  useLayoutEffect(() => {
-    const node = viewport.current;
-    if (!node || !data) return;
-    if (restoreScroll.current) {
-      node.scrollTop = restoreScroll.current.top + node.scrollHeight - restoreScroll.current.height;
-      restoreScroll.current = null;
-    } else if (stickToBottom.current) node.scrollTop = node.scrollHeight;
-  }, [data?.messages, data?.draft]);
-  useEffect(() => {
-    const content = viewport.current?.firstElementChild;
-    if (!content) return;
-    // Images and generated views grow after layout; keep following the latest reply.
-    const observer = new ResizeObserver(() => {
-      const node = viewport.current;
-      if (!node) return;
-      if (stickToBottom.current) node.scrollTop = node.scrollHeight;
-      else setCanJump(node.scrollHeight - node.scrollTop - node.clientHeight > 240);
-    });
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [Boolean(data)]);
+  const { viewport, capturePosition, showJump, measure, toBottom } = useTranscriptScroll(data);
   const load = useCallback(async (older = false) => {
     const signal = controller.current?.signal;
     if (!signal || signal.aborted || fetching.current === signal) return;
@@ -244,14 +200,14 @@ function Transcript({ threadId, back, showUsage }: { threadId: string; back: () 
         cursor = older ? null : latest.newerCursor;
       } while (cursor !== null);
       if (signal.aborted) return;
-      const messages = [...new Map([...(previous?.messages ?? []), ...received].map(m => [m.id, m])).values()].sort((a, b) => a.id - b.id);
+      const messages = mergeMessages(previous?.messages, received);
       // An older page carries the same live draft; keep the newest one seen.
       const merged: ChatHistory = { ...latest, messages, olderCursor: older || !previous ? latest.olderCursor : previous.olderCursor, draft: older && previous ? previous.draft : latest.draft };
-      if (older && viewport.current) restoreScroll.current = { top: viewport.current.scrollTop, height: viewport.current.scrollHeight };
+      if (older) capturePosition();
       dataRef.current = merged; setData(merged); setPoll({ kind: "ready" });
     } catch (err) { if (!signal.aborted) setPoll({ kind: "failed", error: err instanceof Error ? err.message : "Could not load this conversation." }); }
     finally { if (fetching.current === signal) fetching.current = null; }
-  }, [threadId]);
+  }, [threadId, capturePosition]);
   useEffect(() => {
     controller.current = new AbortController();
     let stopped = false;
@@ -265,21 +221,7 @@ function Transcript({ threadId, back, showUsage }: { threadId: string; back: () 
     document.addEventListener("visibilitychange", visible);
     return () => { stopped = true; controller.current?.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
   }, [load, revision]);
-  useEffect(() => () => loader.dispose(), [loader]);
-  useEffect(() => {
-    if (!data) return;
-    for (const message of data.messages) for (const file of message.attachments) {
-      if (attachmentKind(file) === "image") loader.observe(file);
-      else if (data.autoLoadMaxBytes > 0 && file.size !== null && file.size <= data.autoLoadMaxBytes) loader.load(file, "auto");
-    }
-  }, [data, loader]);
-  const activity = data?.thread.activity ?? null;
-  // Without a server start time, the timer counts from when this page first saw the reply working.
-  const firstSeen = useRef<number | null>(null);
-  if (!activity || activity.state === "queued") firstSeen.current = null;
-  else firstSeen.current ??= Date.now();
-  const live: LiveChainState | null = activity
-    ? { state: activity.state, queuedTurns: activity.queuedTurns, startedAt: activity.startedAt ?? firstSeen.current ?? Date.now() } : null;
+  const live = useLiveChain(data?.thread.activity ?? null);
   const usageFor = useCallback((message: WebMessage) => message.role === "assistant" ? <div className="admin-message-usage"><MessageUsage usage={message.usage} /></div> : null, []);
   return <>
     <header className="pane-header conversation-header"><Button className="mobile-back" variant="ghost" size="icon-sm" aria-label="Back to conversations" onClick={back}><IconArrowLeft aria-hidden="true" /></Button><div><h2>{data?.thread.title ?? "Conversation"}</h2><p>{data ? <>{userLabel(data.user)} · {data.thread.origin === "web" ? "Web chat" : data.thread.topicId !== null ? "Telegram topic" : "Telegram"}</> : "Loading messages"}</p><ThreadActivity activity={data?.thread.activity} unavailable={Boolean(error && data)} /></div>{data?.thread.archived && <span className="archive-label">Archived</span>}</header>
@@ -293,11 +235,10 @@ function Transcript({ threadId, back, showUsage }: { threadId: string; back: () 
             <div className="chat-transcript" role="log" aria-label="Messages">
               {data.olderCursor !== null && <div className="chat-older"><Button variant="outline" disabled={busy} onClick={() => void load(true)}>Load older</Button></div>}
               {!data.messages.length && !live && <Notice title="No messages yet" />}
-              <TranscriptMessages history={data} threadId={threadId} files={transcriptFiles} after={usageFor} />
-              {(live || hasDraftContent(data.draft)) && <LiveDraft draft={data.draft} live={live} />}
+              <TranscriptContent history={data} threadId={threadId} source={adminAttachmentSource} after={usageFor} live={live} />
             </div>
           </div>
-          {canJump && <Button className="chat-jump" variant="outline" size="icon-sm" aria-label="Jump to latest" onClick={() => { const node = viewport.current; if (node) { node.scrollTop = node.scrollHeight; stickToBottom.current = true; setCanJump(false); } }}><IconArrowDown aria-hidden="true" /></Button>}
+          {showJump && <Button className="chat-jump" variant="outline" size="icon-sm" aria-label="Jump to latest" onClick={toBottom}><IconArrowDown aria-hidden="true" /></Button>}
         </div>
       </div>
     </>}

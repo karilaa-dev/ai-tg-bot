@@ -51,7 +51,7 @@ type GateState =
   | { kind: "signed-in"; session: SignedIn };
 
 /** The signed-out frame; the workspace reuses it while it learns the account's language. */
-export function AccessFrame({ busy, children }: { busy: boolean; children: ReactNode }) {
+function AccessFrame({ busy, children }: { busy: boolean; children: ReactNode }) {
   const t = useChatStrings();
   return <main className="chat-access">
     <section className="chat-access-panel" aria-labelledby="chat-access-title" aria-busy={busy}>
@@ -223,7 +223,7 @@ export function ChatGate({ children }: { children: (session: SignedIn, signOut: 
 }
 
 /** The message for a passkey sign-in the browser or the server did not complete. */
-export function passkeySignInError(error: PasskeyError, t: ReturnType<typeof useChatStrings>, language: ReturnType<typeof useUiLanguage>) {
+function passkeySignInError(error: PasskeyError, t: ReturnType<typeof useChatStrings>, language: ReturnType<typeof useUiLanguage>) {
   if (error.reason === "wrong-site") return t.passkeyWrongSite;
   if ((error.reason === "unknown" || error.reason === "rejected") && error.message !== error.reason) return localizeServerError(error.message, language, error.status);
   return t.passkeySignInFailed;

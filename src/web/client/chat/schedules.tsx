@@ -2,6 +2,7 @@ import type { PollState, RequestState } from "../request-state.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
+import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
 import { Input, InputArea } from "@cloudflare/kumo/components/input";
@@ -17,8 +18,8 @@ import { PageHeader, PageTitle } from "./shell-parts.js";
 import { chatFormat, useChatStrings, type ChatStrings } from "./strings.js";
 
 /** Repeating schedules support intervals from one hour through one year. */
-export const MIN_INTERVAL_MINUTES = 60;
-export const MAX_INTERVAL_MINUTES = 525_600;
+const MIN_INTERVAL_MINUTES = 60;
+const MAX_INTERVAL_MINUTES = 525_600;
 const MAX_TITLE = 120;
 const MAX_PROMPT = 4_000;
 
@@ -73,11 +74,11 @@ const repeatFor = (minutes: number | null): Repeat => (Object.entries(presets) a
 
 const pad = (value: number) => String(value).padStart(2, "0");
 /** `datetime-local` values are local wall-clock time without a zone. */
-export function toLocalInput(value: number): string {
+function toLocalInput(value: number): string {
   const date = new Date(value);
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
-export function fromLocalInput(value: string): number | null {
+function fromLocalInput(value: string): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
   if (!match) return null;
   const [, year, month, day, hour, minute] = match.map(Number) as [number, number, number, number, number, number];
@@ -254,7 +255,7 @@ async function deleteSchedule(scheduleId: string) {
   catch (error) { if (!(error instanceof ChatApiError && error.status === 404)) throw error; }
 }
 
-export function scheduleState(schedule: ChatSchedule, t: ChatStrings, format: ReturnType<typeof chatFormat>, now: number): string {
+function scheduleState(schedule: ChatSchedule, t: ChatStrings, format: ReturnType<typeof chatFormat>, now: number): string {
   if (!schedule.enabled) return schedule.intervalMinutes === null && schedule.lastRunAt !== null ? t.scheduleDone : t.schedulePaused;
   return schedule.nextRunAt <= now ? t.scheduleOverdue : t.scheduleNext(format.when(schedule.nextRunAt, now));
 }
@@ -273,7 +274,7 @@ export function SchedulesView({ schedules, threads, onOpenThread }: {
   const [failure, setFailure] = useState<{ error: unknown; fallback: string } | null>(null);
   const titles = useMemo(() => new Map(threads.map(thread => [thread.id, thread])), [threads]);
   const now = Date.now();
-  const sorted = [...schedules.items].sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.nextRunAt - b.nextRunAt);
+  const sorted = schedules.items.toSorted((a, b) => Number(b.enabled) - Number(a.enabled) || a.nextRunAt - b.nextRunAt);
 
   const toggle = async (schedule: ChatSchedule, enabled: boolean) => {
     // A paused schedule whose time has passed needs a new one; the dialog asks for it.
@@ -367,15 +368,8 @@ function DeleteScheduleDialog({ open, onOpenChange, schedule, schedules }: {
       onOpenChange(false);
     } catch (err) { setRequest({ kind: "failed", error: err ?? new Error() }); }
   };
-  return <Dialog.Root open={open} onOpenChange={next => { if (!busy) onOpenChange(next); }}>
-    <Dialog size="lg" className="chat-dialog">
-      <Dialog.Title>{t.scheduleDeleteTitle}</Dialog.Title>
-      <Dialog.Description>{t.scheduleDeleteDescription(schedule?.title ?? "")}</Dialog.Description>
-      {request.kind === "failed" && <p className="chat-error-text" role="alert">{describeError(request.error, t.scheduleDeleteFailed, language)}</p>}
-      <div className="chat-dialog-actions">
-        <Dialog.Close render={<Button variant="secondary" disabled={busy}>{t.cancel}</Button>} />
-        <Button variant="destructive" icon={<IconTrash size={16} aria-hidden="true" />} loading={busy} onClick={() => void remove()}>{t.scheduleDelete}</Button>
-      </div>
-    </Dialog>
-  </Dialog.Root>;
+  return <ConfirmDialog open={open} title={t.scheduleDeleteTitle} description={t.scheduleDeleteDescription(schedule?.title ?? "")}
+    confirm={t.scheduleDelete} destructive icon={<IconTrash size={16} aria-hidden="true" />} busy={busy}
+    error={request.kind === "failed" ? describeError(request.error, t.scheduleDeleteFailed, language) : undefined}
+    onClose={() => onOpenChange(false)} onConfirm={() => void remove()} />;
 }

@@ -7,11 +7,13 @@ import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
 import { IconArrowLeft, IconBrandTelegram, IconCheck, IconChevronDown, IconEye, IconFile, IconLayoutGrid, IconMessage, IconSearch, IconX } from "@tabler/icons-react";
 import type { ChatHistory, ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
-import { RichText } from "../rich-text.js";
+import { routeChunk, useRoute } from "../route-chunk.js";
 import { chatApi, describeError, isAbort, MAX_SEARCH_LENGTH } from "./api.js";
 import { chatFormat, useChatStrings } from "./strings.js";
-import { isUnread, ThreadDate } from "./thread-list.js";
+import { threadPreview } from "./thread-groups.js";
+import { isUnread, isWorking, ThreadDate } from "./thread-list.js";
 
+const previewText = routeChunk(() => import("../rich-text.js").then(module => module.RichText));
 const RECENT_LIMIT = 50;
 const DEBOUNCE_MS = 250;
 const PREVIEW_DELAY_MS = 120;
@@ -22,11 +24,10 @@ type Origin = "all" | ChatThread["origin"];
 interface Results { query: string; items: ChatThread[]; next: number | null; more: "idle" | "loading" | "failed" }
 type Preview = { status: "loading" } | { status: "ready"; history: ChatHistory } | { status: "failed"; error: unknown };
 
-const isWorking = (thread: ChatThread) => thread.activity !== null && thread.activity.state !== "interrupted";
 const previewKey = (thread: ChatThread) => `${thread.id}:${thread.searchMatch?.messageId ?? "recent"}`;
 
 /** The words to mark: the whole query, and each word of two or more letters in it. */
-export function searchTerms(query: string): string[] {
+function searchTerms(query: string): string[] {
   const phrase = query.trim().toLocaleLowerCase();
   if (!phrase) return [];
   const words = phrase.split(/\s+/).filter(word => word.length > 1);
@@ -34,7 +35,7 @@ export function searchTerms(query: string): string[] {
 }
 
 /** Case-insensitive matches of the query and its words as inclusive [start, end] ranges. */
-export function matchRanges(text: string, query: string): [number, number][] {
+function matchRanges(text: string, query: string): [number, number][] {
   const haystack = text.toLocaleLowerCase();
   // Some case mappings change string length; skip highlighting rather than mark the wrong letters.
   if (haystack.length !== text.length) return [];
@@ -46,7 +47,7 @@ export function matchRanges(text: string, query: string): [number, number][] {
 }
 
 /** One line of the matching message, starting a little before the first match so it stays visible. */
-export function matchSnippet(text: string, query: string): string {
+function matchSnippet(text: string, query: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
   const lower = flat.toLocaleLowerCase();
   const first = Math.min(...searchTerms(query).map(term => lower.indexOf(term)).filter(index => index >= 0));
@@ -207,8 +208,20 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
           </DropdownMenu>
           <Button variant="ghost" size="sm" shape="square" aria-label={t.searchClose} onClick={() => onOpenChange(false)}><IconX size={16} aria-hidden="true" /></Button>
         </span>}
-        // Enter during the debounce searches at once instead of choosing from the old list.
-        onKeyDown={event => { if (event.key === "Enter" && typed !== search) setSearch(typed); }}
+        onKeyDownCapture={event => {
+          if (event.key !== "Enter") return;
+          // Let the IME confirm a candidate without forwarding Enter to the command palette.
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+            event.stopPropagation();
+            return;
+          }
+          // Enter during the debounce runs the new search before the palette can select an old hit.
+          if (typed !== search) {
+            event.stopPropagation();
+            event.preventDefault();
+            setSearch(typed);
+          }
+        }}
         autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} enterKeyHint="search" />
       <div className="chat-search-body" data-pane={narrow ? (paneOpen ? "preview" : "list") : "split"}>
         <section className="chat-search-results" aria-labelledby={headingId} hidden={!showList}>
@@ -220,7 +233,7 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
             {failed ? <p className="chat-search-status chat-error-text" role="alert">{describeError(failure.error, t.searchFailed, language)}</p> : <>
               <CommandPalette.Results className="chat-search-options">
                 {(thread: ChatThread) => {
-                  const snippet = shown && thread.searchMatch ? matchSnippet(thread.searchMatch.text, shownQuery) : thread.preview ?? "";
+                  const snippet = shown && thread.searchMatch ? matchSnippet(thread.searchMatch.text, shownQuery) : threadPreview(thread.preview);
                   return <CommandPalette.Item key={thread.id} value={thread} disabled={pending} onClick={event => activate(thread, event.metaKey || event.ctrlKey)} className="chat-search-item">
                     <span className="chat-search-icon" aria-hidden="true">{thread.origin === "telegram" ? <IconBrandTelegram size={16} /> : <IconMessage size={16} />}</span>
                     <span className="chat-search-main">
@@ -275,6 +288,8 @@ function SearchPreview({ thread, query, cache, narrow, canOpen, onOpen, onBack }
   const t = useChatStrings();
   const language = useUiLanguage();
   const format = useMemo(() => chatFormat(language), [language]);
+  const [renderer, retry] = useRoute(previewText);
+  const RichText = renderer.kind === "ready" ? renderer.component : null;
   const key = thread ? previewKey(thread) : null;
   const [, rerender] = useState(0);
   const viewport = useRef<HTMLDivElement>(null);
@@ -305,7 +320,8 @@ function SearchPreview({ thread, query, cache, narrow, canOpen, onOpen, onBack }
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps -- the key names the thread and its match
 
   const matchId = thread?.searchMatch?.messageId ?? null;
-  const history = preview?.status === "ready" ? preview.history : null;
+  const loading = Boolean(thread && (!preview || preview.status === "loading" || (preview.status === "ready" && renderer.kind === "loading")));
+  const history = RichText && preview?.status === "ready" ? preview.history : null;
   const messages = history?.messages.filter(message => message.role !== "system" && (message.text || message.attachments.length || message.openui)) ?? [];
   // Matches open at the matching message; recent chats open at their latest reply.
   useLayoutEffect(() => {
@@ -326,11 +342,14 @@ function SearchPreview({ thread, query, cache, narrow, canOpen, onOpen, onBack }
         <Button variant="primary" size="sm" disabled={!canOpen} onClick={onOpen}>{t.searchOpen}</Button>
       </>}
     </div>
-    <div ref={viewport} className="chat-search-preview-body" tabIndex={thread ? 0 : -1} aria-busy={preview?.status === "loading"}>
+    <div ref={viewport} className="chat-search-preview-body" tabIndex={thread ? 0 : -1} aria-busy={loading}>
       {!thread && <p className="chat-search-preview-empty chat-muted">{t.searchPreviewEmpty}</p>}
-      {thread && (!preview || preview.status === "loading") && <div className="chat-search-preview-skeleton" aria-label={t.loadingMessages}>
+      {loading && <div className="chat-search-preview-skeleton" aria-label={t.loadingMessages}>
         {[80, 55, 70].map(width => <SkeletonLine key={width} minWidth={width - 20} maxWidth={width} />)}</div>}
       {preview?.status === "failed" && <p className="chat-search-preview-empty chat-error-text" role="alert">{describeError(preview.error, t.searchPreviewFailed, language)}</p>}
+      {thread && preview?.status === "ready" && renderer.kind === "failed" && <div className="chat-search-status" role="alert">
+        {t.searchPreviewFailed}<Button variant="secondary" onClick={retry}>{t.retry}</Button>
+      </div>}
       {history && !messages.length && <p className="chat-search-preview-empty chat-muted">{t.searchPreviewNoMessages}</p>}
       {messages.map(message => {
         const assistant = message.role === "assistant";
@@ -341,7 +360,7 @@ function SearchPreview({ thread, query, cache, narrow, canOpen, onOpen, onBack }
             <time dateTime={new Date(message.createdAt).toISOString()} title={format.full(message.createdAt)}>{format.listDate(message.createdAt)}</time>
             {matched && <span className="chat-search-match-label">{t.searchPreviewMatch}</span>}
           </header>
-          {message.text && <div className={assistant ? "chat-prose" : "chat-search-bubble"}><RichText text={message.text} /></div>}
+          {message.text && RichText && <div className={assistant ? "chat-prose" : "chat-search-bubble"}><RichText text={message.text} /></div>}
           {assistant && message.openui && <p className="chat-search-chip"><IconLayoutGrid size={14} aria-hidden="true" />{t.interactiveView}</p>}
           {message.attachments.length > 0 && <ul className="chat-search-files">{message.attachments.map(file =>
             <li key={file.id} className="chat-search-chip"><IconFile size={14} aria-hidden="true" />{file.name}</li>)}</ul>}

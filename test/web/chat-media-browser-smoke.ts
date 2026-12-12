@@ -130,7 +130,19 @@ if (process.argv.includes("--preview")) {
     assert.equal(maxActive, 1);
     assert.equal(requests.length, 5, "Four images plus one automatic retry, without manual clicks");
     assert(requests.every(request => request.user === "1001" && request.method === "GET" && request.url.endsWith("?mode=auto")));
-    await page.screenshot({ path: "/tmp/ai-tg-gallery-cache.png", fullPage: true });
+    await page.setViewportSize({ width: 340, height: 740 });
+    await page.getByRole("button", { name: "Previous photo" }).click();
+    const tabVisible = () => tabs.evaluate(strip => {
+      const selected = strip.querySelector('[aria-selected="true"]')!.getBoundingClientRect();
+      const bounds = strip.getBoundingClientRect();
+      return selected.left >= bounds.left - 1 && selected.right <= bounds.right + 1;
+    });
+    assert.equal(await tabs.getByRole("tab").last().getAttribute("aria-selected"), "true");
+    assert(await tabVisible(), "The photo arrow reveals the selected tab on a narrow screen");
+    await tabs.getByRole("tab").last().press("Home");
+    assert(await tabVisible());
+    assert(await tabs.getByRole("tab").first().evaluate(tab => tab === document.activeElement));
+    await page.setViewportSize({ width: 1440, height: 1000 });
     const originalUrls = await images.evaluateAll(images => images.map(image => image.getAttribute("src")));
     const open = async (title: string) => { await page.getByRole("button", { name: new RegExp(`^${title} `) }).click(); };
     await open("Other conversation");

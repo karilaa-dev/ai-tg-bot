@@ -11,7 +11,7 @@ import type { InferenceUsageCall } from "../../pi/usage.js";
 
 const number = (n: number) => n.toLocaleString();
 const compact = (n: number) => Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(n);
-export const money = (n: number | null) => n === null ? "Unavailable" : n > 0 && n < 0.0001 ? "<$0.0001" : `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: n < 1 ? 4 : 2 })}`;
+const money = (n: number | null) => n === null ? "Unavailable" : n > 0 && n < 0.0001 ? "<$0.0001" : `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: n < 1 ? 4 : 2 })}`;
 const percent = (n: number | null) => n === null ? "Unavailable" : `${(n * 100).toFixed(1)}%`;
 const categories = [
   { key: "inputTokens", label: "Uncached input", color: "var(--usage-input)" },
@@ -55,7 +55,7 @@ export function TokenBreakdown({ usage }: { usage: WebUsageTotals }) {
   </dl>;
 }
 
-export function CacheExplanation() {
+function CacheExplanation() {
   return <Collapsible.Root className="cache-explanation">
     <Collapsible.Trigger className="usage-disclosure"><IconChevronDown aria-hidden="true" />Why can cache reads be much higher than writes?</Collapsible.Trigger>
     <Collapsible.Panel hiddenUntilFound><div className="cache-explanation-content">
@@ -234,7 +234,7 @@ export function UsageDashboard({ userId, title, back, all, openThread }: {
   </>;
 }
 
-export function ModelTable({ models }: { models: WebModelUsage[] }) {
+function ModelTable({ models }: { models: WebModelUsage[] }) {
   return <div className="usage-table-scroll"><table className="usage-table"><thead><tr><th>Model</th>{categories.map(c => <th key={c.key}>{c.label}</th>)}<th>Fast mode</th><th>Est. USD</th></tr></thead><tbody>{models.map(model => <tr key={`${model.provider}/${model.model}`}><td>{model.model}<small>{model.provider}</small></td>{categories.map(c => <td key={c.key}>{tokenValue(model, c.key)}{c.key === "cacheWriteTokens" && <small>{(() => { const reporting = cacheReporting(model, c.key); return reporting.total ? `${number(reporting.reported)} / ${number(reporting.total)} ${recordUnit(model)} reported` : "Coverage unknown"; })()}</small>}</td>)}<td><span>On {number(model.fastModeCalls ?? 0)}</span><small>Off {number(model.standardModeCalls ?? 0)} · Unknown {number(model.unknownFastModeCalls ?? 0)}</small></td><td><Cost usage={model} /></td></tr>)}</tbody></table></div>;
 }
 

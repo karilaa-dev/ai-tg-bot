@@ -1,20 +1,13 @@
 import { fixtureUuid } from "./uuid-fixtures.js";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { createInterface } from "node:readline";
 import { chromium, type Page, type Route } from "playwright-core";
 import type { ChatHistory, ChatThread } from "../../src/web/chat-types.js";
 import type { WebPage } from "../../src/web/types.js";
 import { deferred } from "../helpers/async.js";
 
-// Real client, isolated in-memory fixture; production assets can live outside dist/web.
-const development = !process.argv.includes("--production");
 const browser = await chromium.launch({ headless: true });
-const server = spawn(process.execPath, ["--no-env-file", "test/web/chat-preview.ts", ...(development ? ["--dev"] : [])], {
-  env: { ...process.env, CHAT_PREVIEW_PORT: "0" }, stdio: ["ignore", "pipe", "inherit"], timeout: 120_000,
-});
-const stopped = once(server, "exit");
+const { server, development } = await import("./chat-preview.js");
+const root = server.url.href;
 const errors: string[] = [];
 
 async function painted(page: Page) {
@@ -31,19 +24,12 @@ async function within<T>(promise: Promise<T>, message: string): Promise<T> {
 }
 
 try {
-  let root: string | undefined;
-  for await (const line of createInterface({ input: server.stdout })) {
-    if (line.startsWith("Chat preview: ")) { root = line.slice("Chat preview: ".length).split(" ")[0]; break; }
-  }
-  assert.ok(root, "Preview must announce its private URL");
-  const rootUrl = root;
-
   const openPage = async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US" });
     page.setDefaultTimeout(10_000);
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", route => {
-      if (route.request().url().startsWith(rootUrl)) return route.continue();
+      if (route.request().url().startsWith(root)) return route.continue();
       errors.push(`Unexpected external request: ${route.request().url()}`);
       return route.abort();
     });
@@ -92,7 +78,17 @@ try {
         accepted.resolve();
       }
     });
+    const renderer = /\/message-view-[a-z0-9]+\.js$/;
+    if (!development) await page.route(renderer, route => route.abort("connectionfailed"));
     await page.goto(`${root}?thread=${fixtureUuid(3)}`);
+    if (!development) {
+      const retry = page.getByRole("alert").getByRole("button", { name: "Retry", exact: true });
+      await retry.waitFor();
+      await painted(page);
+      assert.deepEqual(requested, [], "A downloaded history is still unread if the renderer failed");
+      await page.unroute(renderer);
+      await retry.click();
+    }
     await within(first.promise, "The visible unread message must be acknowledged");
     await painted(page);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -188,7 +184,6 @@ try {
   assert.deepEqual(errors, []);
   console.log(`Chat read browser smoke passed (${development ? "development" : "production"})`);
 } finally {
-  server.kill("SIGTERM");
-  await stopped;
   await browser.close();
+  await server.stop(true);
 }

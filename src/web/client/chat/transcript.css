@@ -1,0 +1,74 @@
+/* Transcript */
+.chat-scroller { position: relative; display: flex; flex: 1; min-height: 0; }
+.chat-viewport { width: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; outline: none; }
+.chat-viewport:focus-visible { outline: 2px solid var(--color-kumo-brand); outline-offset: -2px; }
+.chat-transcript { display: flex; flex-direction: column; gap: 32px; padding: 24px var(--chat-gutter) 28px; font-size: var(--chat-text-size); }
+.chat-transcript-skeleton { display: grid; gap: 16px; padding-top: 12px; }
+.chat-older { display: flex; justify-content: center; }
+.chat-turn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+.chat-day { display: flex; align-items: center; gap: 12px; color: var(--chat-subtle); font-size: var(--chat-caption-size); font-weight: 500; }
+.chat-day::before, .chat-day::after { content: ""; flex: 1; height: 1px; background: var(--color-kumo-line); }
+.chat-boundary { justify-self: center; padding: 3px 10px; border-radius: 999px; background: var(--color-kumo-elevated); color: var(--chat-subtle); font-size: var(--chat-meta-size); box-shadow: inset 0 0 0 1px var(--color-kumo-line); }
+.chat-message { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; }
+.chat-message[data-role="user"] { position: relative; align-items: flex-end; gap: 6px; }
+.chat-message-actions { display: flex; flex-wrap: wrap; max-width: 100%; align-items: center; gap: 0; min-height: 30px; margin: -4px 0 0 -6px; color: var(--chat-subtle); font-size: var(--chat-meta-size); }
+/* Your own message's actions sit in the gap below it, so revealing them never moves the transcript. */
+.chat-message[data-role="user"] .chat-message-actions { position: absolute; top: 100%; right: 0; margin: 2px 0 0; }
+.chat-message[data-role="assistant"] .chat-message-actions { width: 100%; margin-left: 0; gap: 10px; }
+.chat-message[data-role="assistant"] .chat-message-time { order: 1; margin-left: auto; }
+.chat-message-actions .chat-action-button { gap: 6px; padding: 4px 6px; font-size: var(--chat-meta-size); font-weight: 450; }
+.chat-message[data-role="assistant"] .chat-action-button:first-of-type { margin-left: -6px; }
+.chat-message .chain-trigger { font-size: var(--chat-meta-size); }
+.chat-message .chain[data-live] .chain-label::before { content: ""; display: inline-block; vertical-align: middle; margin-inline-end: 8px; width: 8px; height: 8px; background: var(--color-kumo-brand); border-radius: 50%; }
+.chat-message[data-role="user"] .chat-message-time { margin-right: 6px; }
+.chat-message-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chat-action-button { color: var(--chat-subtle); }
+.chat-action-button:hover { color: var(--text-color-kumo-default); }
+/* Keep reply actions visible. Reveal the user’s own actions on hover or keyboard focus. */
+@media (hover: hover) {
+  .chat-message[data-role="user"] .chat-message-actions { opacity: 0; transition: opacity .15s; }
+  .chat-message[data-role="user"]:is(:hover, :focus-within) .chat-message-actions { opacity: 1; }
+}
+.chat-prose { width: 100%; min-width: 0; }
+.chat-prose .markdown, .chat-bubble .markdown { font-size: var(--chat-text-size); line-height: 1.7; }
+.chat-prose .markdown :is(p + p, ul, ol, table, blockquote) { margin-top: 14px; }
+.chat-prose .markdown li + li { margin-top: 4px; }
+.chat-prose .markdown :is(h1, h2, h3) { margin: 24px 0 8px; font-size: 17px; line-height: 1.4; }
+.chat-prose .markdown :is(h1, h2, h3):first-child { margin-top: 0; }
+.chat-prose .markdown a, .chat-bubble .markdown a { color: var(--text-color-kumo-link); text-underline-offset: 3px; }
+.chat-bubble { max-width: 72%; min-width: 0; padding: 12px 17px; border-radius: 20px; background: var(--chat-bubble); overflow-wrap: anywhere; }
+.chat-bubble .markdown { line-height: 1.55; }
+.chat-plain { white-space: pre-wrap; line-height: 1.55; }
+.chat-message[data-pending] .chat-bubble { opacity: .7; }
+.chat-message[data-pending="failed"] .chat-bubble { opacity: 1; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-color-kumo-danger) 45%, transparent); }
+.chat-pending-files { display: grid; gap: 4px; margin-top: 6px; padding: 0; list-style: none; color: var(--chat-subtle); }
+.chat-pending-files li { display: flex; align-items: center; gap: 6px; }
+.chat-message-meta { display: flex; align-items: center; gap: 6px; color: var(--chat-subtle); font-size: var(--chat-meta-size); }
+.chat-send-failed { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; color: var(--text-color-kumo-danger); font-size: 14px; }
+.chat-send-failed > span { flex: 1 1 12rem; text-align: right; }
+.chat-attachments { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; width: 100%; }
+.chat-message[data-role="user"] .chat-attachments { justify-items: end; }
+.chat-openui { width: 100%; min-width: 0; }
+.chat-system { align-self: center; max-width: 36rem; padding: 6px 12px; border-radius: 10px; color: var(--chat-subtle); background: var(--color-kumo-elevated); text-align: center; font-size: 14px; }
+.chat-thread-action { width: 100%; padding: 12px 0; color: var(--chat-subtle); font-size: 14px; }
+.chat-thread-action-heading { display: flex; align-items: center; gap: 12px; }
+.chat-thread-action-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.chat-thread-action-title > svg { flex-shrink: 0; }
+.chat-thread-action-time { margin-left: auto; flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: var(--chat-meta-size); }
+.chat-thread-action p { margin: 5px 0 0 24px; line-height: 1.5; }
+.chat-empty-state { display: grid; justify-items: center; gap: 8px; margin: 14vh auto 0; max-width: 26rem; text-align: center; }
+.chat-empty-state h2 { font-size: 18px; font-weight: 600; }
+.chat-empty-state .chat-muted { line-height: 1.6; text-wrap: balance; }
+.chat-empty-state > button { margin-top: 8px; }
+/* Kumo draws the button ring with box-shadow, so the lift repeats it. */
+.chat-jump { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: var(--chat-raised); box-shadow: 0 0 0 1px var(--color-kumo-line), 0 6px 16px -6px var(--color-kumo-shadow-drop); }
+
+@media (max-width: 767px) {
+  .chat-transcript { padding-top: 8px; }
+  .chat-bubble { max-width: 88%; }
+}
+
+@media (pointer: coarse) {
+  .chat-message[data-role="user"] .chat-message-actions { position: static; margin: 0; opacity: 1; }
+  .chat-message-actions .chat-action-button { min-height: 36px; }
+}

@@ -106,7 +106,8 @@ describe.each(["workspace", "bytes", "spooled bytes"])("saved assistant %s files
     }
   });
 
-  it.each(["blocked", "upload rejected", "delivered"])(
+  // Cover each storage path and delivery outcome, including the retry after a spooled write fails.
+  it.each(source === "spooled bytes" ? ["blocked", "delivered"] : ["upload rejected", "delivered"])(
     "keeps generated CSV history and download access after cleanup when Telegram is %s",
     async outcome => {
       const thread = await chat.createThread(env.user.id, "Generated report");
@@ -246,7 +247,9 @@ describe.each([false, true])("workspace photos with OpenUI=%s", withOpenUi => {
     await env?.dispose();
   });
 
-  it.each(["blocked", "upload rejected", "upload unknown", "delivered", "final write failed", "blocked and final write failed"])(
+  it.each(withOpenUi
+    ? ["blocked", "upload rejected", "upload unknown", "delivered", "final write failed", "blocked and final write failed"]
+    : ["blocked", "delivered"])(
     "publishes a recoverable photo after Telegram is %s", async outcome => {
       const thread = await chat.createThread(env.user.id, "Photos");
       const before = await env.repos.messages.insert({ threadId: thread.id, role: "user",

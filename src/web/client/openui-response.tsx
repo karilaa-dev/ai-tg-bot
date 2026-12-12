@@ -1,12 +1,16 @@
-import { Component, createContext, useContext, useId, useMemo, useState, type ReactNode } from "react";
-import { IconArrowRight, IconChevronDown, IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
+import { Component, createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { IconArrowRight, IconChevronDown } from "@tabler/icons-react";
 import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
-import { Button, LayerCard, Table, Text } from "@cloudflare/kumo";
+import { Button } from "@cloudflare/kumo/components/button";
+import { LayerCard } from "@cloudflare/kumo/components/layer-card";
+import { Table } from "@cloudflare/kumo/components/table";
+import { Text } from "@cloudflare/kumo/components/text";
 import { createLibrary, defineComponent, Renderer } from "@openuidev/react-lang";
 import { UiBarChart, UiButton, UiCard, UiGrid, UiImage, UiMetric, UiStack, UiSteps, UiTable, UiText } from "../../openui/library.js";
 import { safeOpenUi } from "../../openui/validate.js";
 import { AuthenticatedImage, ImageProvider, type OpenUiImageSource } from "./authenticated-image.js";
 import { LanguageContext, type OpenUiLanguage } from "./openui-language.js";
+import { Panorama } from "./components/ui/panorama.js";
 import { visualComponents } from "./openui-visuals.js";
 
 const ActionContext = createContext<((text: string) => void) | undefined>(undefined);
@@ -89,39 +93,6 @@ const StackComponent = defineComponent({ ...UiStack, component: ({ props, render
   {renderNode(props.children)}
   <FollowUp actions={suggestions(props.children)} />
 </div> });
-/** Overlap the slides so all their private file references stay registered while the gallery is mounted. */
-function Panorama({ pictures }: { pictures: Array<ReturnType<typeof UiImage.props.parse>> }) {
-  const language = useContext(LanguageContext);
-  const [selected, setSelected] = useState(0);
-  const id = useId();
-  const move = (delta: number) => setSelected(index => (index + delta + pictures.length) % pictures.length);
-  return <div className="reply-panorama">
-    <div className="reply-slides">
-      {pictures.map((picture, i) => <div key={i} role="tabpanel" id={`${id}-slide-${i}`} aria-labelledby={`${id}-tab-${i}`} inert={i !== selected}>
-        <AuthenticatedImage {...picture} caption="" language={language} />
-      </div>)}
-      <button type="button" aria-label={language === "ru" ? "Предыдущее фото" : "Previous photo"} onClick={() => move(-1)}><IconChevronLeft size={18} /></button>
-      <button type="button" aria-label={language === "ru" ? "Следующее фото" : "Next photo"} onClick={() => move(1)}><IconChevronRight size={18} /></button>
-    </div>
-    <div role="tablist" aria-label={language === "ru" ? "Фотографии" : "Photos"}>
-      {pictures.map(({ alt }, i) => {
-        const day = /^(.*?\d+)\s+·\s+(.+)$/u.exec(alt);
-        return <button key={i} type="button" role="tab" aria-selected={selected === i}
-        id={`${id}-tab-${i}`} aria-controls={`${id}-slide-${i}`} tabIndex={selected === i ? 0 : -1}
-        onClick={() => setSelected(i)} onKeyDown={event => {
-          const count = pictures.length;
-          const next = { ArrowRight: (i + 1) % count, ArrowLeft: (i + count - 1) % count, Home: 0, End: count - 1 }[event.key];
-          if (next === undefined) return;
-          event.preventDefault();
-          setSelected(next);
-          document.getElementById(`${id}-tab-${next}`)?.focus();
-        }} title={alt}><small>{day?.[1] ?? `${i + 1} / ${pictures.length}`}</small><span>{day?.[2] ?? alt}</span></button>;
-      })}
-    </div>
-    <p aria-live="polite">{pictures[selected]?.caption || pictures[selected]?.alt}</p>
-  </div>;
-}
-
 const GridComponent = defineComponent({ ...UiGrid, component: ({ props, renderNode }) => {
   if (props.children.length > 1 && props.children.every(child => child.typeName === "Image")) {
     return <Panorama pictures={props.children.map(child => UiImage.props.parse(child.props))} />;

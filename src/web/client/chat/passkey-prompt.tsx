@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
-import { IconCheck, IconFingerprint, IconX } from "@tabler/icons-react";
+import { Notice } from "./notice.js";
+import { IconFingerprint } from "@tabler/icons-react";
 import { useUiLanguage } from "../i18n.js";
 import { createPasskey, PasskeyError, passkeySupport, type PasskeyApi } from "../passkeys.js";
 import { describeError } from "./api.js";
@@ -110,21 +111,9 @@ export function PasskeyPrompt({ offer }: { offer: PasskeyOffer }) {
       ? phase.error.reason === "exists" ? t.passkeyExists
         : phase.error.reason === "wrong-site" ? t.passkeyWrongSite : t.passkeyNotSaved
       : describeError(phase.error, t.passkeyNotSaved, language);
-  return <section className="chat-notice" aria-label={t.passkeyPromptTitle}>
-    <span className="chat-notice-icon" aria-hidden="true">{created ? <IconCheck size={18} /> : <IconFingerprint size={18} />}</span>
-    <div className="chat-notice-copy">
-      {created ? <p className="chat-notice-title">{t.passkeyCreated}</p> : <>
-        <h2 className="chat-notice-title">{t.passkeyPromptTitle}</h2>
-        <p className="chat-notice-text">{t.passkeyPromptBody}</p>
-        {failure && <p className="chat-error-text" role="alert">{failure}</p>}
-      </>}
-    </div>
-    <Button className="chat-notice-close" variant="ghost" shape="square" aria-label={created ? t.dismiss : t.notNow}
-      disabled={creating} onClick={offer.close}><IconX size={16} aria-hidden="true" /></Button>
-    {!created && <div className="chat-notice-actions">
-      <Button variant="primary" loading={creating} icon={<IconFingerprint size={16} aria-hidden="true" />} onClick={offer.accept}>{t.createPasskey}</Button>
-      <Button variant="secondary" disabled={creating} onClick={offer.close}>{t.notNow}</Button>
-    </div>}
-    <span className="sr-only" role="status">{created ? t.passkeyCreated : creating ? t.waitingForPasskey : ""}</span>
-  </section>;
+  return <Notice title={t.passkeyPromptTitle} description={t.passkeyPromptBody} icon={<IconFingerprint size={18} />}
+    confirmation={created ? t.passkeyCreated : undefined} error={failure} busy={creating} busyLabel={t.waitingForPasskey} onClose={offer.close}>
+    <Button variant="primary" loading={creating} icon={<IconFingerprint size={16} aria-hidden="true" />} onClick={offer.accept}>{t.createPasskey}</Button>
+    <Button variant="secondary" disabled={creating} onClick={offer.close}>{t.notNow}</Button>
+  </Notice>;
 }

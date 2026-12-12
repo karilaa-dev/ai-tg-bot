@@ -1,4 +1,5 @@
-import { useEffect, useState, type ComponentProps, type ComponentType } from "react";
+import type { ComponentProps } from "react";
+import { routeChunk, useRoute } from "./route-chunk.js";
 import { createRoot, type Root } from "react-dom/client";
 import { Button } from "@cloudflare/kumo/components/button";
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" with { type: "file" };
@@ -17,42 +18,6 @@ if (!admin && typeof FontFace !== "undefined") {
   const options = { weight: "100 900", display: "swap" } as const;
   document.fonts.add(new FontFace("Inter Variable", `url("${interLatin}")`, options));
   document.fonts.add(new FontFace("Inter Variable", `url("${interCyrillic}")`, { ...options, unicodeRange: "U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116" }));
-}
-
-/**
- * A route loaded on demand. Loading is tracked in state rather than with
- * Suspense, so the route appears as soon as its code arrives. A failed
- * download can be requested again without reloading the page.
- */
-function routeChunk<P extends object>(load: () => Promise<ComponentType<P>>) {
-  let loaded: ComponentType<P> | undefined;
-  let pending: Promise<ComponentType<P>> | undefined;
-  const fetch = () => pending ??= load().then(component => (loaded = component), error => { pending = undefined; throw error; });
-  return {
-    loaded: () => loaded,
-    fetch,
-    preload: () => { void fetch().catch(() => { /* Rendering reports the failure and offers a retry. */ }); },
-  };
-}
-
-type RouteState<P> = { kind: "loading" } | { kind: "failed" } | { kind: "ready"; component: ComponentType<P> };
-
-function useRoute<P extends object>(route: ReturnType<typeof routeChunk<P>>): [RouteState<P>, () => void] {
-  const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<RouteState<P>>(() => {
-    const component = route.loaded();
-    return component ? { kind: "ready", component } : { kind: "loading" };
-  });
-  useEffect(() => {
-    // The download may have finished between the first render and this effect.
-    const component = route.loaded();
-    if (component) { setState(current => current.kind === "ready" ? current : { kind: "ready", component }); return; }
-    let live = true;
-    setState({ kind: "loading" });
-    route.fetch().then(component => { if (live) setState({ kind: "ready", component }); }, () => { if (live) setState({ kind: "failed" }); });
-    return () => { live = false; };
-  }, [route, attempt]);
-  return [state, () => setAttempt(value => value + 1)];
 }
 
 // Signed-out visitors download only the sign-in gate; each signed-in route loads its own code.

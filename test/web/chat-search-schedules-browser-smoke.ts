@@ -1,29 +1,15 @@
 import { fixtureUuid } from "./uuid-fixtures.js";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { createInterface } from "node:readline";
 import { chromium } from "playwright-core";
 import type { ChatHistory, ChatSchedule, ChatScheduleInput, ChatThread } from "../../src/web/chat-types.js";
 import type { WebPage } from "../../src/web/types.js";
 
-// Real client against the in-memory preview; search snippets and schedules are layered on with routes.
-const development = !process.argv.includes("--production");
 const browser = await chromium.launch({ headless: true });
-const server = spawn(process.execPath, ["--no-env-file", "test/web/chat-preview.ts", ...(development ? ["--dev"] : [])], {
-  env: { ...process.env, CHAT_PREVIEW_PORT: "0" }, stdio: ["ignore", "pipe", "inherit"], timeout: 120_000,
-});
-const stopped = once(server, "exit");
+const { server } = await import("./chat-preview.js");
+const root = server.url.href;
 const errors: string[] = [];
 
 try {
-  let root: string | undefined;
-  for await (const line of createInterface({ input: server.stdout })) {
-    if (line.startsWith("Chat preview: ")) { root = line.slice("Chat preview: ".length).split(" ")[0]; break; }
-  }
-  assert.ok(root, "Preview must announce its private URL");
-  const rootUrl = root;
-
   const reads: string[] = [];
   const histories: string[] = [];
   const scheduleWrites: { method: string; path: string; body: unknown; csrf: string | null }[] = [];
@@ -39,7 +25,7 @@ try {
       if (url.pathname.endsWith("/messages") && request.method() === "GET") histories.push(`${url.pathname}${url.search}`);
     });
     await page.route("**/*", route => {
-      if (route.request().url().startsWith(rootUrl)) return route.fallback();
+      if (route.request().url().startsWith(root)) return route.fallback();
       errors.push(`Unexpected external request: ${route.request().url()}`);
       return route.abort();
     });
@@ -50,7 +36,7 @@ try {
       const response = await route.fetch();
       const body: WebPage<ChatThread> = await response.json();
       for (const thread of body.items) {
-        const history: ChatHistory = await (await fetch(new URL(`/api/chat/threads/${thread.id}/messages`, rootUrl))).json();
+        const history: ChatHistory = await (await fetch(new URL(`/api/chat/threads/${thread.id}/messages`, root))).json();
         const match = history.messages.find(message => message.text.toLocaleLowerCase().includes(query));
         thread.searchMatch = match ? { messageId: match.id, text: match.text } : null;
       }
@@ -114,7 +100,6 @@ try {
     await preview.getByRole("heading", { name: "Preview of “Compare two laptop options”" }).waitFor();
     await preview.getByText("For frequent travel").waitFor();
     await preview.getByText("Previewing does not mark messages as read.").waitFor();
-    await page.screenshot({ path: "/tmp/uicheck/search-recent.png" });
     await page.waitForTimeout(400);
     assert.equal(reads.length, 0, "Previewing must not acknowledge messages");
 
@@ -127,7 +112,6 @@ try {
     await preview.getByRole("heading", { name: "Preview of “Weekly grocery list”" }).waitFor();
     await preview.locator("[data-match]").filter({ hasText: "Milk, eggs, spinach" }).waitFor();
     assert(histories.some(path => path.startsWith(`/api/chat/threads/${fixtureUuid(2)}/messages?after=`)), "Matches load history from the matching message");
-    await page.screenshot({ path: "/tmp/uicheck/search-match.png" });
 
     // The origin filter narrows results to one source.
     await palette.getByRole("button", { name: "Show chats from: Everything" }).click();
@@ -180,7 +164,6 @@ try {
     await dialog.getByRole("button", { name: "Schedule", exact: true }).click();
     await dialog.getByText("Enter 1 to 8,760 hours, in whole minutes.").waitFor();
     await dialog.getByLabel("Hours between runs").fill("36");
-    await page.screenshot({ path: "/tmp/uicheck/schedule-dialog.png" });
     await dialog.getByRole("button", { name: "Schedule", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     const created = scheduleWrites.find(write => write.method === "POST");
@@ -198,7 +181,6 @@ try {
     await row.getByText("Every 36 hours").waitFor();
     await row.getByText(/^Next run /).waitFor();
     await row.getByText("Has not run yet").waitFor();
-    await page.screenshot({ path: "/tmp/uicheck/schedules.png" });
     await row.getByRole("switch", { name: "Run “Planning the autumn trip” on schedule" }).click();
     await row.getByText("Paused").waitFor();
     assert.deepEqual(scheduleWrites.at(-1)?.body, { enabled: false });
@@ -256,7 +238,16 @@ try {
     await palette.getByRole("option", { name: /Compare two laptop options/ }).waitFor();
     const box = await palette.boundingBox();
     assert(box && box.width <= 390 && box.x >= 0, "Search fits the narrow screen");
-    await page.screenshot({ path: "/tmp/uicheck/search-mobile.png" });
+    const close = palette.getByRole("button", { name: "Close", exact: true });
+    const search = palette.locator(".chat-search-input");
+    for (const query of ["", "laptop"]) {
+      await search.fill(query);
+      const button = await close.boundingBox();
+      assert(button && button.x + button.width <= box.x + box.width, "Search tools stay inside the dialog");
+      assert((await search.boundingBox())!.width >= 100, "The query stays readable beside the filter");
+    }
+    await close.tap();
+    await palette.waitFor({ state: "hidden" });
     assert.equal(reads.length, readsBefore, "Mobile preview does not acknowledge either");
     await page.unrouteAll({ behavior: "wait" });
     await page.close();
@@ -269,7 +260,7 @@ try {
       intervalMinutes: 60, nextRunAt: Date.now() + (overdue ? -60_000 : 3_600_000), enabled: true,
       lastRunAt: null, lastTurnId: null, createdAt: Date.now(), updatedAt: Date.now() }];
     const page = await openPage();
-    await page.goto(`${rootUrl}?thread=${fixtureUuid(1)}`);
+    await page.goto(`${root}?thread=${fixtureUuid(1)}`);
     await page.getByRole("button", { name: /^Scheduled · next run/ }).click();
     const edit = page.getByRole("dialog", { name: "Edit schedule" });
     await edit.getByLabel("Prompt").waitFor();
@@ -316,7 +307,7 @@ try {
       match.text += "\n\n" + Array.from({ length: 60 }, (_, index) => `Grocery note ${index + 1}: keep the spinach chilled until dinner.`).join("\n\n");
       await route.fulfill({ response, json: history });
     });
-    await page.goto(rootUrl);
+    await page.goto(root);
     if (viewport.width < 768) await page.getByRole("button", { name: "Open chats" }).click();
     await page.getByRole("button", { name: "Search chats", exact: true }).click();
     const palette = page.getByRole("dialog", { name: "Search chats", exact: true });
@@ -336,7 +327,6 @@ try {
     });
     assert(bounds.height > bounds.viewportHeight, "The matching message must exceed the preview height");
     assert(bounds.top >= 0 && bounds.top <= 24, `The match opening must be visible in its scroll area (${viewport.width}px): ${JSON.stringify(bounds)}`);
-    await page.screenshot({ path: `/tmp/uicheck/search-long-match-${viewport.width}.png` });
     await page.unrouteAll({ behavior: "wait" });
     await page.close();
     console.log(`PASS: a long matching message opens at its start in the ${viewport.width}px search preview`);
@@ -345,6 +335,5 @@ try {
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
-  server.kill();
-  await stopped;
+  await server.stop(true);
 }
