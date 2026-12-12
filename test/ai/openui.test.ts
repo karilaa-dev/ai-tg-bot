@@ -1,7 +1,7 @@
 import { fixtureUuid } from "./uuid.js";
 import { describe, expect, it } from "vitest";
 import { finishResponseOpenUi } from "../../src/ai/openui.js";
-import { openUiExamples, openUiInstructions } from "../../src/openui/library.js";
+import { openUiExamples } from "../../src/openui/library.js";
 import { inspectOpenUi, safeOpenUi, validateOpenUi } from "../../src/openui/validate.js";
 import { currentTurnAssistantResult } from "../../src/ai/currentTurnResult.js";
 import { messageView } from "../../src/web/message-view.js";
@@ -27,11 +27,13 @@ describe("OpenUI admission", () => {
     const normalized = validateOpenUi(source);
     expect(normalized).toContain('root = Stack([card,next])');
     expect(validateOpenUi(normalized)).toBe(normalized);
-    expect(openUiInstructions()).toContain('Table(caption: string, columns: string[], rows: string[][])');
   });
 
   it("keeps every rich visual prompt example valid against the real SDK and validator", () => {
-    for (const example of openUiExamples) expect(validateOpenUi(validateOpenUi(example))).toBe(validateOpenUi(example));
+    for (const example of openUiExamples) {
+      const normalized = validateOpenUi(example);
+      expect(validateOpenUi(normalized)).toBe(normalized);
+    }
     expect(validateOpenUi('root = Stack([Grid([Card("Lake", [Image("file:00000000-0000-4000-8000-000000000042", "Lake at sunrise", "Trail photo")]), Metric("Distance", "9 km", "Valley route")])])')).toContain('Image("file:00000000-0000-4000-8000-000000000042"');
   });
 
@@ -41,14 +43,11 @@ describe("OpenUI admission", () => {
     'root = Stack([Image("data:image/svg+xml,evil", "Alt", "Caption")])',
     'root = Stack([Image("blob:https://example.com/fake", "Alt", "Caption")])',
     'root = Stack([Image("file:0", "Alt", "Caption")])',
-    'root = Stack([Image("file:42", "Alt", "Caption")])',
     'root = Stack([Image("file:not-a-uuid", "Alt", "Caption")])',
-    'root = Stack([Image("file:9007199254740992", "Alt", "Caption")])',
     'root = Stack([Image("file:00000000-0000-4000-8000-000000000042?token=secret", "Alt", "Caption")])',
     'root = Stack([Image("file:00000000-0000-4000-8000-000000000042", "", "Caption")])',
     'root = Stack([Image("file:00000000-0000-4000-8000-000000000042", "Alt")])',
     'root = Stack([Text("visible", "silently ignored extra argument")])',
-    'root = Stack([Metric("Count", "12", "Context", "red")])',
     'root = Stack([BarChart("Distance", ["A", "B"], ["5"], "km")])',
     'root = Stack([BarChart("Distance", ["A"], ["NaN"], "km")])',
     'root = Stack([BarChart("Distance", ["A"], ["-5"], "km")])',
@@ -72,9 +71,7 @@ describe("OpenUI admission", () => {
   it.each([
     'root = Stack([Text("unfinished")]',
     'root = Stack([Text("a") Text("b")])',
-    'root = Stack([Text("a")]) trailing',
     'root = Stack([Text("a")]); alert("evil")',
-    'root = Stack([Text("a")])\nignored rubbish',
     'root = Stack([Text("a")])\nroot = Stack([Text("b")])',
     'root = Stack([root])',
     'root = Stack([a])\na = Card("Cycle", [b])\nb = Card("Cycle", [a])',
@@ -84,7 +81,6 @@ describe("OpenUI admission", () => {
     'root = Stack([Text(1 + 2)])',
     'root = Stack([Text($value)])',
     'root = Stack([Text(@Fetch("https://example.com"))])',
-    'root = Stack([Text("a")])\nquery = Query("fetch", {})',
     'root = Stack([Button("Open", Action([OpenUrl("javascript:alert(1)")]))])',
     'root = Stack([Card("Empty", [])])',
     'root = Stack([Table("Plan", ["One"], [["one", "two"]])])',

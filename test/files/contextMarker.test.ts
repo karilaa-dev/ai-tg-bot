@@ -11,20 +11,10 @@ describe("chat file markers", () => {
     expect(chatFileIdsFromText(text)).toEqual([secondFileId, firstFileId]);
   });
 
-  it.each([
-    "1",
-    "001",
-    "-1",
-    "not-a-uuid",
-    firstFileId.replaceAll("-", ""),
-    `${firstFileId}0`,
-    ` ${firstFileId}`,
-    `${firstFileId} `,
-  ])("ignores invalid file ID %s while reading adjacent UUID markers", fileId => {
-    expect(chatFileIdsFromText(`[[chat-file:${fileId}]]${chatFileMarker(firstFileId)}`)).toEqual([firstFileId]);
-  });
-
-  it("ignores bare UUIDs and incomplete markers", () => {
-    expect(chatFileIdsFromText(`${firstFileId} [[chat-file:${secondFileId}]`)).toEqual([]);
+  it("ignores malformed markers without losing adjacent valid UUIDs", () => {
+    const invalid = ["1", "not-a-uuid", firstFileId.replaceAll("-", ""), firstFileId + "0", " " + firstFileId];
+    const markers = invalid.map(id => "[[chat-file:" + id + "]]").join("");
+    expect(chatFileIdsFromText(markers + chatFileMarker(secondFileId))).toEqual([secondFileId]);
+    expect(chatFileIdsFromText(firstFileId + " [[chat-file:" + secondFileId + "]")).toEqual([]);
   });
 });

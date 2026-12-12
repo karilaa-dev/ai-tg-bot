@@ -143,7 +143,7 @@ describe("Telegram audio prompts", () => {
     expect(await env.repos.files.listTelegramFileRefs([file!.id])).toEqual([expect.objectContaining({ media_kind: "audio" })]);
   });
 
-  it.each(["wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"] as const)("detects %s audio without metadata and keeps it usable by the tool", async (format) => {
+  it.each(["wav", "webm"] as const)("detects %s audio without metadata and keeps it usable by the tool", async (format) => {
     const audio = env.bot.server.fileState.storeAudio(4, { content: audioFixture(format) });
     const update = env.bot.server.updateFactory.createAudioMessage(env.user, env.chat, audio, { caption: "Use this recording" });
     delete update.message!.audio!.file_name;

@@ -6,7 +6,7 @@ import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { loadTestConfig } from "../../src/config.js";
 import { searchCodexWeb } from "../../src/pi/codexWebSearch.js";
 import { requestCodex, type CodexRequestRuntime } from "../../src/pi/codexRequest.js";
-import { replayCodexCheckpoint } from "../../src/pi/codexCompaction.js";
+import { replayCodexCheckpoint } from "../../src/pi/codexCheckpoint.js";
 import { CodexCircuitBreaker } from "../../src/pi/circuit.js";
 import { InferenceUsageCollector } from "../../src/pi/usage.js";
 

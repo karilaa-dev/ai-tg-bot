@@ -6,7 +6,7 @@ import { loadTestConfig } from "../../src/config.js";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { createLogger } from "../../src/logger.js";
-import { officeSkillPaths } from "../../src/pi/officeSkills.js";
+import { approvedSkillPaths } from "../../src/pi/officeSkills.js";
 import { createChatFileContextExtension, ThreadBridge } from "../../src/pi/threadBridge.js";
 import { telegramFileSource } from "../../src/files/telegramSource.js";
 import { ingestFileBytes } from "../../src/files/ingest.js";
@@ -29,13 +29,13 @@ const contextBlock = [
 ].join("\n");
 
 describe("turn prompt context extension", () => {
-  it("uses the current core prompt and appends exactly one Office skill index", async () => {
+  it("uses the current core prompt and appends exactly one index of approved skills", async () => {
     const source = mutableSource("English core", contextBlock);
     const handlers = await extensionHandlers(source);
     const skills = loadSkills({
       cwd: process.cwd(),
       agentDir: path.resolve("data/pi"),
-      skillPaths: officeSkillPaths(),
+      skillPaths: approvedSkillPaths(),
       includeDefaults: false,
     }).skills;
 

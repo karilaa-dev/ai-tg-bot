@@ -1,3 +1,5 @@
+import { fixtureUuid } from "./uuid.js";
+import { UiItem, UiLink } from "../../src/openui/library.js";
 import { describe, expect, it } from "vitest";
 import { validateOpenUi, safeOpenUi } from "../../src/openui/validate.js";
 
@@ -8,7 +10,8 @@ const item = 'Item("Restaurant", "file:00000000-0000-4000-8000-000000000042", ["
 describe("trusted visual compositions", () => {
   it("accepts linked recommendation rows, causal chains and evidence panels together", () => {
     const source = `root = Stack([Flow("Cause and effect", [${flowStep},FlowStep("Recovered", "Renewing the certificate restored access.", "success")], ""),StatGrid("Evidence", [${stat},Stat("0", "Lost records", "default")], "Measured during the incident."),ItemList("Places", [${item}])])`;
-    expect(validateOpenUi(validateOpenUi(source))).toBe(validateOpenUi(source));
+    const normalized = validateOpenUi(source);
+    expect(validateOpenUi(normalized)).toBe(normalized);
   });
 
   it.each([
@@ -28,8 +31,18 @@ describe("trusted visual compositions", () => {
     expect(safeOpenUi(source)).toBeUndefined();
   });
 
-  it.each(["javascript:alert(1)", "data:text/html,hello", "http://example.com", "https://user:secret@example.com", "/api/chat/session", "file:00000000-0000-4000-8000-000000000042"])("rejects unsafe nested link %s", url => {
-    expect(safeOpenUi(`root = Stack([ItemList("Places", [Item("Name", "", [], "", [Link("Source", ${JSON.stringify(url)})])])])`)).toBeUndefined();
+  it("rejects an unsafe link nested inside a recommendation", () => {
+    expect(safeOpenUi(`root = Stack([ItemList("Places", [${item.replace("https://example.com/place", "javascript:alert(1)")}])])`)).toBeUndefined();
+  });
+
+  it("rejects unsafe link targets and malformed thumbnails at the schema boundary", () => {
+    for (const url of ["javascript:alert(1)", "http://example.org/", "https://user:pw@example.org/", "https://localhost/", "data:text/html,x", `/api/chat/threads/${fixtureUuid(1)}`, `file:${fixtureUuid(42)}`]) {
+      expect(UiLink.props.safeParse({ label: "Source", url }).success, url).toBe(false);
+    }
+    expect(UiLink.props.safeParse({ label: "Source", url: "https://www.example.org/a?b=c#d" }).success).toBe(true);
+    for (const image of ["https://example.org/a.png", "file:0", "/tmp/a.png", `file:${fixtureUuid(12)}abc`]) {
+      expect(UiItem.props.safeParse({ title: "A", image, meta: [], description: "", links: [] }).success, image).toBe(false);
+    }
   });
 
   it("counts thumbnails and gallery images together at the twelve-image limit", () => {

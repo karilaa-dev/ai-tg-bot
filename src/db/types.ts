@@ -1,5 +1,4 @@
 import type { TurnRunStatus } from "./turnLifecycle.js";
-export type { TurnRunStatus } from "./turnLifecycle.js";
 
 export type StoredFileType = "txt" | "csv" | "pdf" | "docx" | "image" | "audio" | "other";
 

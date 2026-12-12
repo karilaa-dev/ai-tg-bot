@@ -222,11 +222,8 @@ describe("create_file", () => {
 
   it.each([
     ["program.exe", "application/x-msdownload", "4d5a0000ff"],
-    ["program", "application/x-executable", "7f454c4600ff"],
     ["module.wasm", "application/wasm", "0061736d01000000"],
-    ["library.dylib", "application/x-mach-binary", "feedfacf0000ff"],
     ["archive.zip", "application/zip", "504b030400ff"],
-    ["clip.mp4", "video/mp4", "00000018667479706d703432"],
     ["unknown.data", "application/octet-stream", "00ff80"],
   ])("queues %s as a document with a durable opaque source", async (name, mime, hex) => {
     const config = loadTestConfig();

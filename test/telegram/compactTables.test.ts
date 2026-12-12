@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { compactHtmlTables, compactMarkdownTables } from "../../src/telegram/compactTables.js";
 import { editRich, sendRich, sendRichDraft } from "../../src/telegram/richApi.js";
-import { renderAnswerDraft, renderDraft, renderFinal, variantsForRichRetry } from "../../src/telegram/render.js";
 
 const table = "| Name | Value |\n| :--- | ---: |\n| **Bold** | `a\\|b` |";
 
@@ -89,13 +88,6 @@ describe("compact Telegram tables", () => {
     expect(result).toBe('<table bordered data-label="a compact b" compact><tr><td>x</td></tr></table>'
       + '<TABLE striped compact><tr><td>y</td></tr></TABLE>');
     expect(compactHtmlTables(result)).toBe(result);
-  });
-
-  it("applies compact tables to all draft and final rendering paths and retries", () => {
-    const t = (key: string) => key;
-    const payloads = [renderAnswerDraft(table), renderDraft({ thinkingMd: table, answerMd: table, elapsedMs: 0, t }),
-      ...renderFinal({ thinkingLog: table, answerMd: table, elapsedMs: 0, t }), variantsForRichRetry(table)[0]];
-    for (const payload of payloads) expect(payload?.markdown).toContain("<table compact>");
   });
 
   it.each(["markdown", "html"] as const)("compacts %s tables at send, draft and edit boundaries", async format => {

@@ -9,7 +9,6 @@ import { decimal } from "./decimal.js";
 import type { MemoryStore } from "./storage.js";
 import { DEFAULT_MEMORY_SIZES, type MemorySizes } from "./settings.js";
 
-export const OPTMEM_UPSTREAM_COMMIT = "1fb164cf39028047781f72ac3bb1e5a691c1dcb0";
 const KNOBS = {
   WAKE_LINES: [96, "the memory context: how many lines wake prints"],
   ENTRY_CHARS: [280, "the longest one memory may be, in bytes"],

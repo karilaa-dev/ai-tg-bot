@@ -17,16 +17,10 @@ describe("OpenRouter transcription", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it.each(["wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"] as const)("refuses non-audio bytes labeled as %s before upload", async (format) => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    await expect(transcribeAudio(loadTestConfig(), { bytes: Buffer.from("harmless text, not audio"), format })).rejects.toThrow("supported audio format");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   it("rejects mismatched and truncated audio signatures before upload", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
+    await expect(transcribeAudio(loadTestConfig(), { bytes: Buffer.from("plain text"), format: "ogg" })).rejects.toThrow("supported audio format");
     await expect(transcribeAudio(loadTestConfig(), { bytes: audioFixture(), format: "mp3" })).rejects.toThrow("format mismatch");
     await expect(transcribeAudio(loadTestConfig(), { bytes: Buffer.from("OggS"), format: "ogg" })).rejects.toThrow("supported audio format");
     expect(fetchMock).not.toHaveBeenCalled();

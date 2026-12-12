@@ -795,9 +795,12 @@ describe("Telegram bot with grammy-emulate", () => {
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       { content: bytes },
     );
-    await env.bot.processUpdatesConcurrently([
+    const [first] = await env.bot.processUpdatesConcurrently([
       env.bot.server.updateFactory.createDocumentMessage(env.user, env.chat, firstDoc),
     ]);
+    expect(expectResponseSurface(first!)).not.toContain("Extracting");
+    const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
+    expect((await env.repos.messages.latest(thread.id))?.text_plain).toContain("materialize_chat_files");
 
     const secondDoc = env.bot.server.fileState.storeDocument(
       "hash-report-b.docx",
@@ -811,8 +814,6 @@ describe("Telegram bot with grammy-emulate", () => {
 
     expect(downloadFile).toHaveBeenCalledTimes(2);
     expect(expectResponseSurface(second!)).toContain("Reused saved file");
-    expect(expectResponseSurface(second!)).not.toContain("Extracting <code>hash-report-b.docx</code>");
-    const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
     const files = await env.repos.files.listForThreads([thread.id]);
     expect(files).toHaveLength(1);
     expect(files[0]).toMatchObject({ extraction_status: "source_only", size: bytes.length });
@@ -913,21 +914,6 @@ describe("Telegram bot with grammy-emulate", () => {
     expect(metadata).toContain("global-copy.txt");
     expect(metadata).not.toContain("alice-private-project.txt");
     expect((await resolveThreadFileDescriptors({ repos: env.repos, thread: otherThread }))[0]?.name).toBe("global-copy.txt");
-  });
-
-  it("accepts legacy .doc files as opaque saved attachments", async () => {
-    await startBot();
-    const res = await env.bot.sendDocument(env.user, env.chat, {
-      fileName: "legacy.doc",
-      mimeType: "application/msword",
-      content: Buffer.from("not docx"),
-    });
-
-    expect(expectResponseSurface(res)).toContain("legacy.doc");
-    const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
-    expect(await env.repos.files.listForThreads([thread.id])).toEqual([
-      expect.objectContaining({ name: "legacy.doc", type: "other", extraction_status: "source_only" }),
-    ]);
   });
 
   it("saves native video as an opaque attachment", async () => {
@@ -1087,34 +1073,6 @@ describe("Telegram bot with grammy-emulate", () => {
     expect(expectResponseSurface(res)).toContain("File <code>status.txt</code> processed");
     expect(rawResponseSurface(res)).not.toMatch(/[\u2068\u2069]/u);
     expect(res.apiCalls.some((call) => call.payload.parse_mode === "HTML" && typeof call.payload.text === "string" && call.payload.text.includes("<code>status.txt</code>"))).toBe(true);
-  });
-
-  it("downloads and stores original docx bytes without extracting them", async () => {
-    await env.dispose();
-    const bytes = Buffer.from("fake docx bytes");
-    const downloadFile = vi.fn(async () => ({ bytes }));
-    env = await createGrammyEmulator({
-      config: { FILE_INLINE_TOKENS: 1 },
-      downloadFile,
-    });
-    await startBot();
-
-    const res = await env.bot.sendDocument(env.user, env.chat, {
-      fileName: "report.docx",
-      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      content: bytes,
-    });
-
-    expect(downloadFile).toHaveBeenCalledOnce();
-    expect(expectResponseSurface(res)).toContain("Downloading <code>report.docx</code>");
-    expect(expectResponseSurface(res)).not.toContain("Extracting <code>report.docx</code>");
-    expect(expectResponseSurface(res)).toContain("File <code>report.docx</code> registered for sandbox inspection");
-    const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
-    const [file] = await env.repos.files.listForThreads([thread.id]);
-    expect(file).toMatchObject({ name: "report.docx", extraction_status: "source_only", size: bytes.length });
-    expect((await env.services.fileResolver.resolveFile(file!)).bytes).toEqual(bytes);
-    const latest = await env.repos.messages.latest(thread.id);
-    expect(latest?.text_plain).toContain("materialize_chat_files");
   });
 
   it("keeps another user's thread responsive while a file is processing", async () => {

@@ -6,8 +6,6 @@ import { requestCodex, type CodexRequestRuntime } from "./codexRequest.js";
 import { annotateCodexCheckpoint, projectCodexCheckpoint, replayCodexCheckpoint, retainCodexUserMessages, type CodexCheckpoint } from "./codexCheckpoint.js";
 import { projectTurnContext } from "./turnContext.js";
 import { withModelIdentity } from "./modelIdentity.js";
-export { replayCodexCheckpoint } from "./codexCheckpoint.js";
-
 function latestCompaction(entries: readonly SessionEntry[]): CompactionEntry | undefined {
   return entries.findLast((entry): entry is CompactionEntry => entry.type === "compaction");
 }

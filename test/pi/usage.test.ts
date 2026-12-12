@@ -79,41 +79,13 @@ describe("inferenceUsageDelta", () => {
     });
   });
 
-  it("returns null when no prompt tokens were consumed", () => {
-    expect(inferenceUsageDelta(
-      totals(4, 2, 3, 1, 10),
-      totals(4, 7, 3, 1, 15),
-    )).toEqual({
-      inputTokens: 0,
-      outputTokens: 5,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      totalTokens: 5,
-      cacheReadRatio: null,
-    });
-  });
-
-  it("clamps reset or malformed cumulative counters to non-negative deltas", () => {
-    expect(inferenceUsageDelta(
-      totals(10, 20, 30, 40, 100),
-      totals(5, 10, 15, 20, 50),
-    )).toEqual({
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      totalTokens: 0,
-      cacheReadRatio: null,
+  it("clamps counters after a reset and leaves the ratio unknown without prompt tokens", () => {
+    expect(inferenceUsageDelta(totals(10, 2, 30, 40, 82), totals(5, 7, 15, 20, 47))).toEqual({
+      inputTokens: 0, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 5, cacheReadRatio: null,
     });
   });
 });
 
-function totals(
-  input: number,
-  output: number,
-  cacheRead: number,
-  cacheWrite: number,
-  total: number,
-): TokenTotals {
+function totals(input: number, output: number, cacheRead: number, cacheWrite: number, total: number): TokenTotals {
   return { input, output, cacheRead, cacheWrite, total };
 }
