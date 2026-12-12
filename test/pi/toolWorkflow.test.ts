@@ -65,7 +65,8 @@ describe("Pi tool discovery and codemode", () => {
     ]);
     await runtime.session.prompt("Remember my preferences", { expandPromptTemplates: false });
     expect(getCurrentSystemPrompt(contexts[0].messages)).toContain("Your memory is OptMem");
-    expect(JSON.stringify(contexts[0])).toContain("Read your permanent memory before other tools");
+    expect(JSON.stringify(contexts[0])).toContain("Permanent memory was checked and is empty");
+    expect(JSON.stringify(contexts[0])).not.toContain("Read your permanent memory before other tools");
     expect(JSON.stringify(contexts[3])).toContain("Compress memories #0-1");
     expect(runtime.session.getCallableToolNames()).not.toContain("memo");
     const store = new DatabaseMemoryStore(runtime.bridge.buildInput().db.db, user.tg_id);
@@ -91,6 +92,7 @@ describe("Pi tool discovery and codemode", () => {
     const resumed = await reopen();
     expect(resumed.session.getActiveToolNames()).toContain("memo");
     await resumed.session.prompt("What do you remember?", { expandPromptTemplates: false });
+    expect(JSON.stringify(contexts.at(-2))).toContain("Read your permanent memory before other tools");
     expect(JSON.stringify(contexts.at(-1))).toContain("Prefers metric measurements");
     expect(JSON.stringify(contexts.at(-1))).toContain("Lives in Helsinki");
     expect(await store.slice(0, 2)).toEqual(original);
@@ -108,12 +110,14 @@ describe("Pi tool discovery and codemode", () => {
     const staleTool = createMemoTool(runtime.bridge.buildInput());
     await staleTool.execute({ args: ["note", "saved before disabling"] });
     await runtime.session.prompt("First turn", { expandPromptTemplates: false });
+    expect(JSON.stringify(contexts[0])).toContain("Read your permanent memory before other tools");
     await repos.users.setMemoryEnabled(user.tg_id, false);
     await runtime.bridge.beginTurn({ api: {} as never, chatId: user.tg_id, resolveFile: async () => { throw new Error("Unexpected file"); } });
     await runtime.session.prompt("Second turn", { expandPromptTemplates: false });
     expect(getCurrentTools(contexts[1].messages).map(tool => tool.name)).not.toContain("memo");
     expect(getCurrentSystemPrompt(contexts[1].messages)).toContain("Permanent memory is disabled");
     expect(getCurrentSystemPrompt(contexts[1].messages)).not.toContain("Your memory is OptMem");
+    expect(JSON.stringify(contexts[1])).not.toContain("Read your permanent memory before other tools");
     expect(await staleTool.execute({ args: ["note", "must not save"] })).toMatchObject({ exit_code: 1, stderr: expect.stringContaining("disabled") });
     const wakesBefore = runtime.session.messages.filter(message => message.role === "custom" && message.customType === "optmem-wake-context").length;
     await repos.users.setMemoryEnabled(user.tg_id, true);
@@ -179,6 +183,39 @@ describe("Pi tool discovery and codemode", () => {
     expect(resumed.session.getCallableToolNames()).not.toContain("browser_navigate");
     await resumed.session.prompt("Continue working", { expandPromptTemplates: false });
     expect(getCurrentTools(contexts.at(-1)!.messages).map((tool) => tool.name)).toContain("browser_navigate");
+  });
+
+  it("refreshes search, codemode and instructions when a cached thread's providers change", async () => {
+    const { runtime, contexts, pi, repos, thread, user, config } = await setup([
+      { name: "tool_search", arguments: { query: "web_extract", limit: 1 } },
+      { name: "finish_response", arguments: { text: "Extraction discovered" } },
+      { name: "tool_search", arguments: { query: "web_extract", limit: 1 } },
+      { name: "finish_response", arguments: { text: "No extraction available" } },
+      { name: "finish_response", arguments: { text: "Search enabled" } },
+    ]);
+    await runtime.session.prompt("Discover readable pages");
+    expect(runtime.session.getActiveToolNames()).toContain("web_extract");
+    const id = runtime.session.sessionId;
+    config.TAVILY_API_KEY = undefined;
+    const next = async (text: string) => {
+      const current = await pi.runtime(thread, user);
+      expect(current.session.sessionId).toBe(id);
+      await current.bridge.beginTurn({ api: {} as never, chatId: user.tg_id, resolveFile: async () => { throw new Error("Unexpected file"); } });
+      await current.session.prompt(text);
+      expect(current.session.getActiveToolNames()).not.toContain("web_extract");
+      expect(current.session.getCallableToolNames()).not.toContain("web_extract");
+      expect(getCurrentSystemPrompt(contexts.at(-1)!.messages)).not.toContain("web_extract");
+      return current;
+    };
+    const offline = await next("Discover readable pages again");
+    expect(offline.session.getCallableToolNames()).not.toContain("web_search");
+    expect(getCurrentSystemPrompt(contexts.at(-1)!.messages)).not.toContain("web_search");
+    expect(getCurrentTools(contexts.at(-1)!.messages).map(t => t.name)).not.toContain("web_extract");
+    vi.spyOn(pi.providerRouter, "codexConfigured").mockReturnValue(true);
+    const enabled = await next("Use my new Codex login");
+    expect(enabled.session.getCallableToolNames()).toContain("web_search");
+    expect(getCurrentSystemPrompt(contexts.at(-1)!.messages)).toContain("web_search");
+    expect((await repos.threads.get(thread.id))?.pi_session_id).toBe(id);
   });
 
   it("returns structured failures to scripts and enforces the nested tool-call budget", async () => {

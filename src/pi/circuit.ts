@@ -1,8 +1,12 @@
 const THIRTY_MINUTES_MS = 30 * 60_000;
 const RESET_GRACE_MS = 60_000;
+const TRANSIENT_RETRY_MS = 30_000;
+type CodexRoute = "main" | "helper" | "image" | "web_search";
+type CodexFailure = { status?: number; message?: string };
+const ACCOUNT_FAILURE = /rate.?limit|quota|usage limit|refresh token|oauth|unauthori[sz]ed|forbidden/i;
 
 type CodexAttempt =
-  | { allowed: true; probe: boolean; recordSuccess(): void; recordFailure(resetAt?: number): void; release(): void }
+  | { allowed: true; probe: boolean; recordSuccess(): void; recordFailure(resetAt?: number, error?: CodexFailure): void; release(): void }
   | { allowed: false; retryAt: number };
 
 type Cooldown = { blockedUntil: number; nextProbeAt: number };
@@ -11,13 +15,14 @@ type CircuitState =
   | { phase: "open"; cooldown: Cooldown }
   | { phase: "half_open"; cooldown: Cooldown; probeId: number };
 
-export class CodexCircuitBreaker {
+/** One single-flight recovery probe per cooldown. */
+class CooldownGate {
   private circuit: CircuitState = { phase: "closed" };
   private nextAttemptId = 0;
   private lastSettledAttemptId = 0;
   private failureGeneration = 0;
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(private readonly now: () => number, private readonly transient = false) {}
 
   reset(): void {
     // Requests made with the previous login cannot reopen the reset circuit.
@@ -68,6 +73,11 @@ export class CodexCircuitBreaker {
     this.failureGeneration++;
     const now = this.now();
     const knownReset = resetAt !== undefined && Number.isFinite(resetAt) && resetAt > now;
+    if (this.transient) {
+      const retryAt = knownReset ? resetAt : now + TRANSIENT_RETRY_MS;
+      this.circuit = { phase: "open", cooldown: { blockedUntil: retryAt, nextProbeAt: retryAt } };
+      return;
+    }
     const effectiveReset = knownReset ? resetAt : now + THIRTY_MINUTES_MS;
     const blockedUntil = Math.max(this.circuit.phase === "closed" ? 0 : this.circuit.cooldown.blockedUntil, effectiveReset);
     const nextProbeAt = knownReset && effectiveReset - now <= THIRTY_MINUTES_MS
@@ -85,17 +95,68 @@ export class CodexCircuitBreaker {
   }
 }
 
-export function retryableCodexError(input: { status?: number; message?: string }): boolean {
+/** Authentication and quota are shared. A stalled auxiliary request should
+ * only cool down its own route. Explicit overrides still block every route. */
+export class CodexCircuitBreaker {
+  private readonly account: CooldownGate;
+  private readonly routes: Record<CodexRoute, CooldownGate>;
+
+  constructor(now: () => number = Date.now) {
+    this.account = new CooldownGate(now);
+    this.routes = {
+      main: new CooldownGate(now, true), helper: new CooldownGate(now, true),
+      image: new CooldownGate(now, true), web_search: new CooldownGate(now, true),
+    };
+  }
+
+  reset(): void {
+    this.account.reset();
+    for (const gate of Object.values(this.routes)) gate.reset();
+  }
+
+  state(route: CodexRoute = "main") {
+    const shared = this.account.state();
+    return shared.open ? shared : this.routes[route].state();
+  }
+
+  acquire(route: CodexRoute = "main"): CodexAttempt {
+    const shared = this.account.acquire();
+    if (!shared.allowed) return shared;
+    const local = this.routes[route].acquire();
+    if (!local.allowed) {
+      shared.release();
+      return local;
+    }
+    return {
+      allowed: true,
+      probe: shared.probe || local.probe,
+      recordSuccess() { local.recordSuccess(); shared.recordSuccess(); },
+      recordFailure(resetAt, failure) {
+        if (!failure || failure.status === 401 || failure.status === 403 || failure.status === 429
+          || ACCOUNT_FAILURE.test(failure.message ?? "")) {
+          local.release();
+          shared.recordFailure(resetAt);
+        } else {
+          shared.release();
+          local.recordFailure(resetAt);
+        }
+      },
+      release() { local.release(); shared.release(); },
+    };
+  }
+}
+
+export function retryableCodexError(input: CodexFailure): boolean {
   const status = input.status;
   const text = input.message?.toLowerCase() ?? "";
   if (/context|maximum.*tokens|content policy|safety|invalid request|tool.*(error|failed)/i.test(text)) return false;
   if (status === 401 || status === 403 || status === 408 || status === 429) return true;
   if (status === 500 || status === 502 || status === 503 || status === 504) return true;
   if (!text) return false;
-  return /rate.?limit|quota|usage limit|refresh token|oauth|unauthori[sz]ed|forbidden|network|fetch failed|socket|timeout|timed out|econn|enotfound|service unavailable|gateway/i.test(text);
+  return ACCOUNT_FAILURE.test(text) || /network|fetch failed|socket|timeout|timed out|econn|enotfound|service unavailable|gateway/i.test(text);
 }
 
-export function resetAtFromHeaders(headers: Record<string, string> | undefined, now = Date.now()): number | undefined {
+export function resetAtFromHeaders(headers: Record<string, string> | undefined, now = Date.now(), status?: number): number | undefined {
   if (!headers) return undefined;
   const retryAfter = header(headers, "retry-after");
   if (retryAfter) {
@@ -104,6 +165,9 @@ export function resetAtFromHeaders(headers: Record<string, string> | undefined, 
     const date = Date.parse(retryAfter);
     if (Number.isFinite(date)) return date;
   }
+  // A gateway error or an interrupted 200 stream can carry unrelated quota
+  // headers. Only Retry-After is a backoff instruction for these responses.
+  if (status !== undefined && status !== 429 && status !== 403) return undefined;
   for (const name of ["x-ratelimit-reset", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"]) {
     const value = header(headers, name);
     if (!value) continue;

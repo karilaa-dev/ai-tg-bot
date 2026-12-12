@@ -29,6 +29,17 @@ it("isolates simultaneous turns and retains usage for failed calls without sessi
   expect(first.usage().calls).toHaveLength(2);
 });
 
+it("preserves standalone provider usage when the turn has no captured stream", () => {
+  const usage = { input: 40, output: 0, cacheRead: 1024, cacheWrite: 64, totalTokens: 1128,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  expect(inferenceUsageFromEntries([
+    { type: "usage", kind: "cache_warm", provider: "test", model: "helper", usage },
+  ] as SessionEntry[])).toMatchObject({
+    inputTokens: 40, cacheReadTokens: 1024, cacheWriteTokens: 64, totalTokens: 1128,
+    calls: [{ provider: "test", model: "helper", source: "cache_warm" }],
+  });
+});
+
 it("includes tool and compaction usage without assigning them to the reply's model", () => {
   const usage = { input: 100, output: 30, cacheRead: 200, cacheWrite: 20, totalTokens: 350,
     cost: { input: 0.1, output: 0.1, cacheRead: 0.1, cacheWrite: 0.1, total: 0.4 } };

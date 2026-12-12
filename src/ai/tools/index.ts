@@ -10,7 +10,7 @@ import { createWebSearchTool } from "./webSearch.js";
 import { createWebExtractTool } from "./webExtract.js";
 import { createPublishWebsiteTool } from "./publishWebsite.js";
 import { createBrowserTools } from "./browser.js";
-import { isBrowserUseConfigured } from "../../config.js";
+import { availableWebTools, isBrowserUseConfigured } from "../../config.js";
 import { createRenderOfficePreviewTool } from "./renderOfficePreview.js";
 import { createValidateOfficeFileTool } from "./validateOfficeFile.js";
 import { createMaterializeChatFilesTool } from "./materializeChatFiles.js";
@@ -26,6 +26,7 @@ export type {
 } from "./types.js";
 
 export function buildToolRegistry(input: ToolBuildInput): BotToolRegistry {
+  const web = availableWebTools(input.config, Boolean(input.codexWebSearch));
   return {
     memo: createMemoTool(input),
     schedule_chat: createScheduleChatTool(input),
@@ -42,8 +43,8 @@ export function buildToolRegistry(input: ToolBuildInput): BotToolRegistry {
     finish_response: createFinishResponseTool(input),
     publish_website: createPublishWebsiteTool(input),
     bash: createBashTool(input),
-    web_search: createWebSearchTool(input),
-    web_extract: createWebExtractTool(input),
+    ...(web.search ? { web_search: createWebSearchTool(input) } : {}),
+    ...(web.extract ? { web_extract: createWebExtractTool(input) } : {}),
     transcribe_audio: createTranscribeAudioTool(input),
     ...(isBrowserUseConfigured(input.config) && input.browserRuntime ? {
       ...createBrowserTools(input),

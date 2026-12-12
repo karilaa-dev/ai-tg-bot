@@ -394,6 +394,21 @@ describe("ThreadTurnCoordinator", () => {
     await coordinator.shutdown();
   });
 
+  it("keeps the specific execution failure when an interruption notice is delivered", async () => {
+    const { userId, threadId } = await ownership(repos, 804);
+    const coordinator = createCoordinator(db, repos, async input => {
+      await input.onExecutionFailure?.("response_truncated");
+      await input.onAwaitingDelivery?.({ assistantMessageId: 77 });
+      await input.onDeliveryConfirmed?.({ assistantMessageId: 77 });
+    });
+    await coordinator.accept(request(userId, threadId, 4001, "interrupted"));
+    await coordinator.waitForIdle();
+    expect(await repos.turnRuns.listForThread(threadId)).toMatchObject([{
+      status: "failed", delivery_status: "delivered", failure_code: "response_truncated", result_message_id: 77,
+    }]);
+    await coordinator.shutdown();
+  });
+
   it.each(["confirmed", "unknown", "rejected"] as const)("persists %s delivery after a transient bookkeeping failure without replaying the turn", async (outcome) => {
     const { userId, threadId } = await ownership(repos, 804);
     vi.spyOn(repos.turnRuns, outcome === "confirmed" ? "markSucceeded" : "markFailed")

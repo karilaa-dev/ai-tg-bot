@@ -189,9 +189,23 @@ class Command {
       return this.result();
     }
     const lines: string[] = [];
-    for (const [lo, hi] of cover(total, this.sizes.WAKE_LINES)) {
-      if (hi - lo === 1) lines.push(formatted(await this.store.get(lo)));
-      else {
+    // Read adjacent raw notes together, without fetching the contents of summarized blocks.
+    const blocks = cover(total, this.sizes.WAKE_LINES);
+    for (let i = 0; i < blocks.length; i++) {
+      const [lo, hi] = blocks[i]!;
+      if (hi - lo === 1) {
+        let end = hi;
+        while (i + 1 < blocks.length && blocks[i + 1]![0] === end && blocks[i + 1]![1] === end + 1) {
+          i++;
+          end++;
+        }
+        const rows = await this.store.slice(lo, end);
+        for (let id = lo; id < end; id++) {
+          const item = rows[id - lo];
+          if (!item || item[0] !== id) throw new MemoError(`Missing memory #${id}.`);
+          lines.push(formatted(item));
+        }
+      } else {
         let summary = await this.store.summary(lo, hi);
         if (summary === undefined) {
           const nap = await this.nextNap(total);

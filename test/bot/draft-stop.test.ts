@@ -35,8 +35,7 @@ it.each([
       bridge: { beginTurn: async () => undefined, endTurn: async () => undefined, currentTurnBudget: () => undefined,
         attachments: [], publishedWebsites: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
       session: {
-        sessionManager: { getEntries: () => [] },
-        getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }),
+        sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
         subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
         prompt: async () => {
           emit?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Completed answer",

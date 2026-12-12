@@ -89,6 +89,48 @@ describe("Pi retrieval tools backend", () => {
     expect(hits[0]).toMatchObject({ kind: "message", ref_id: message.id });
   });
 
+  it.each(["succeeded", "failed"] as const)("admits confirmed predecessor replies beyond a queued input's cutoff when execution %s", async status => {
+    const user = await repos.users.ensure({ tgId: 320, firstName: "Queued" });
+    const thread = await repos.threads.activeForUserTopic(user.tg_id, null);
+    const accept = (id: number, text: string) => repos.turnRuns.accept({
+      userId: user.tg_id, threadId: thread.id, chatId: user.tg_id, messageThreadId: null, locale: "en",
+      kind: "text", content: { text }, textPlain: text, sources: [{ updateId: id, messageId: id }],
+    });
+    const first = await accept(1, "create a report");
+    const second = await accept(2, "review that report");
+    const future = await accept(3, "reportneedle");
+    const scopeForSecond = () => threadChainScope(repos, thread, second.userMessage.id);
+    const attach = (messageId: number, name: string) => repos.files.insertFile({
+      userId: user.tg_id, threadId: thread.id, messageId, type: "txt", name,
+      size: 1, contentMd: "x", isInline: true,
+    });
+    await attach(future.userMessage.id, "future.txt");
+    await repos.turnRuns.claimRunning(first.turnRun.id);
+    const result = await repos.messages.insert({
+      threadId: thread.id, role: "assistant", content: {}, textPlain: "delivered reportneedle for review",
+    });
+    const report = await attach(result.id, "report.txt");
+    await repos.turnRuns.markAwaitingDelivery(first.turnRun.id, { resultMessageId: result.id });
+    expect((await scopeForSecond()).fileIds).toEqual([]);
+    if (status === "succeeded") await repos.turnRuns.markSucceeded(first.turnRun.id, result.id);
+    else await repos.turnRuns.markFailed(first.turnRun.id, "attachment_preparation_failed", "delivered");
+    await repos.messages.insert({ threadId: thread.id, role: "assistant", content: {}, textPlain: "reportneedle" });
+
+    const scope = await scopeForSecond();
+    expect(scope.messageIds).toEqual([first.userMessage.id, second.userMessage.id, result.id]);
+    expect(scope.fileIds).toEqual([report.id]);
+    expect((await repos.files.listByIds(scope.fileIds, scope.messageScopes))[0]?.name).toBe("report.txt");
+    expect(await db.search.searchMessages(scope.threadIds, "reportneedle", 1, scope.messageScopes))
+      .toMatchObject([{ id: result.id }]);
+    expect((await threadChainScope(repos, thread, first.userMessage.id)).messageIds).toEqual([first.userMessage.id]);
+    expect((await threadChainScope(repos, thread, 0)).messageIds).toEqual([]);
+    const fork = await repos.threads.create({
+      userId: user.tg_id, topicId: 320, title: "Fork", parentThreadId: thread.id,
+      forkPointMessageId: second.userMessage.id,
+    });
+    expect((await threadChainScope(repos, fork, second.userMessage.id)).fileIds).toEqual([]);
+  });
+
   it("keeps message and file retrieval inside a fork boundary", async () => {
     const user = await repos.users.ensure({ tgId: 303, firstName: "Fork" });
     const parent = await repos.threads.activeForUserTopic(user.tg_id, null);

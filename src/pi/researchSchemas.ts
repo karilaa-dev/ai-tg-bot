@@ -15,7 +15,7 @@ const schemas: Record<string, TSchema> = {
     Type.Object({ kind: Type.Literal("message"), message_id: Type.Number(), role: Type.Optional(Type.String()), date_iso: Type.Optional(Type.String()), ...snippet }),
     Type.Object({ kind: Type.Literal("chunk"), ...chunk }),
   ])) }),
-  search_in_file: Type.Object({ results: Type.Array(Type.Object(chunk)) }),
+  search_in_file: Type.Object({ results: Type.Array(Type.Object({ ...chunk, chunk_id: Type.Optional(Type.Number()) })) }),
   read_file_section: Type.Union([
     Type.Object({ content: Type.String() }),
     Type.Object({ outline: Type.Array(Type.Object({ chunk_index: Type.Number(), heading_path: nullableString })) }),

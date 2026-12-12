@@ -643,7 +643,7 @@ export class ThreadTurnCoordinator {
         onDeliveryConfirmed: (result) => finalizer.confirmDelivery(result.assistantMessageId),
         onDeliveryUnknown: (result) => finalizer.unknownDelivery(result.assistantMessageId, result.failureCode),
         onDeliveryFailed: (result) => finalizer.rejectDelivery(result.assistantMessageId, result.failureCode),
-        onExecutionFailure: async () => finalizer.recordExecutionFailure(),
+        onExecutionFailure: async (code) => finalizer.recordExecutionFailure(code),
       }, { run, message });
       const outcome = await finalizer.finishEngine();
       if (outcome.deliveredSuccessfully) {

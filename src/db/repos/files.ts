@@ -177,7 +177,8 @@ export class FilesRepo {
       file => file.message_id === null
         ? file.thread_id === scopes.at(-1)?.threadId
         : scopes.some(scope => scope.threadId === file.thread_id
-          && (scope.maxMessageId === undefined || file.message_id! <= scope.maxMessageId)));
+          && (scope.maxMessageId === undefined || file.message_id! <= scope.maxMessageId
+            || scope.priorResultIds?.includes(file.message_id!))));
   }
 
   private async projectNames(files: FileRow[], visibleMessage: SQL, ownsFile: (file: FileRow) => boolean): Promise<FileRow[]> {
@@ -218,17 +219,14 @@ export class FilesRepo {
     return rows.map((row) => row.id);
   }
 
-  listByIdsWithSource(fileIds: string[], transport: string, connectionKey: string): Promise<FileRow[]> {
-    if (!fileIds.length) return Promise.resolve([]);
-    return this.db.query<FileRow>(sql`
-      select distinct f.*
-      from files f
-      join file_sources s on s.file_id = f.id
-      where f.id in (${valueList(fileIds)})
-        and s.transport = ${transport}
-        and s.connection_key = ${connectionKey}
-      order by f.created_at asc, f.id asc
+  async listIdsWithSources(fileIds: string[], transports: string[], connectionKey: string): Promise<string[]> {
+    if (!fileIds.length || !transports.length) return [];
+    const rows = await this.db.query<{ file_id: string }>(sql`
+      select distinct file_id from file_sources
+      where file_id in (${valueList(fileIds)}) and transport in (${valueList(transports)})
+        and connection_key = ${connectionKey}
     `);
+    return rows.map(row => row.file_id);
   }
 
   async setMessageId(
@@ -464,6 +462,23 @@ export class FilesRepo {
 
   async setOutline(fileId: string, outline: unknown): Promise<void> {
     await this.db.execute(sql`update files set outline_json = ${JSON.stringify(outline)} where id = ${fileId}`);
+  }
+
+  chunkMetadata(ids: number[], fileIds: string[]): Promise<Pick<FileChunkRow, "id" | "idx" | "file_id" | "heading_path">[]> {
+    if (!ids.length || !fileIds.length) return Promise.resolve([]);
+    return this.db.query(sql`
+      select id, idx, file_id, heading_path from file_chunks
+      where id in (${valueList(ids)}) and file_id in (${valueList(fileIds)})
+    `);
+  }
+
+  chunkRange(fileId: string, first: number, count: number): Promise<FileChunkRow[]> {
+    return this.db.query(sql`select * from file_chunks where file_id = ${fileId} and idx >= ${first}
+      and idx < ${first + count} order by idx asc`);
+  }
+
+  chunkOutline(fileId: string): Promise<Pick<FileChunkRow, "idx" | "heading_path">[]> {
+    return this.db.query(sql`select idx, heading_path from file_chunks where file_id = ${fileId} order by idx asc`);
   }
 
   chunks(fileId: string): Promise<FileChunkRow[]> {

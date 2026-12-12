@@ -321,6 +321,17 @@ describe("Pi automatic provider", () => {
     ]);
   });
 
+  it("keeps the main route available during a transient helper cooldown", async () => {
+    const harness = providerHarness({ codexError: "upstream timeout" });
+    await harness.run("helper");
+    await harness.run("helper");
+    expect(harness.calls).toEqual(["codex", "openrouter", "openrouter"]);
+    expect(harness.router.circuit.state("helper").open).toBe(true);
+    expect(harness.router.circuit.state("main").open).toBe(false);
+    await harness.run("main");
+    expect(harness.calls.slice(-2)).toEqual(["codex", "openrouter"]);
+  });
+
   it("falls back before output for quota and OAuth refresh failures", async () => {
     const quota = providerHarness({ codexError: "quota exhausted" });
     expect(textDeltas(await quota.run())).toBe("openrouter answer");

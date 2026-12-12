@@ -279,7 +279,7 @@ async function loadReferences(
   const scope = await (bridge.currentScope?.() ?? threadChainScope(bridge.repos, bridge.thread, bridge.activeMessageId));
   const allowedFiles = new Set([
     ...scope.fileIds,
-    ...bridge.outgoingFiles.items.map((attachment) => attachment.fileId),
+    ...bridge.outgoingFiles.ready.map((attachment) => attachment.fileId),
   ]);
   const rows = await bridge.repos.files.listByIds(referenceIds, scope.messageScopes);
   const byId = new Map(rows.map((row) => [row.id, row]));
@@ -317,7 +317,7 @@ async function generateWithFallback(
   const codexModel = bridge.providerRouter.codexModel("main");
   if (!bridge.modelRegistry.hasConfiguredAuth(codexModel))
     return requestOpenRouterImage(bridge, request);
-  const attempt = bridge.providerRouter.circuit.acquire();
+  const attempt = bridge.providerRouter.circuit.acquire("image");
   if (!attempt.allowed) return requestOpenRouterImage(bridge, request);
   try {
     const auth = await raceWithAbort(
@@ -347,7 +347,7 @@ async function generateWithFallback(
       attempt.recordSuccess();
       throw error;
     }
-    attempt.recordFailure(errorResetAt(error));
+    attempt.recordFailure(errorResetAt(error, status), { status, message });
     bridge.logger?.warn(
       "Codex image generation failed; falling back to OpenRouter",
       { status, error: message },
@@ -815,10 +815,10 @@ function httpStatus(error: unknown): number | undefined {
     : undefined;
 }
 
-function errorResetAt(error: unknown): number | undefined {
+function errorResetAt(error: unknown, status?: number): number | undefined {
   const headers =
     error && typeof error === "object"
       ? (error as { headers?: Record<string, string> }).headers
       : undefined;
-  return resetAtFromHeaders(headers);
+  return resetAtFromHeaders(headers, Date.now(), status);
 }
