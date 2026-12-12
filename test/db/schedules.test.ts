@@ -8,14 +8,11 @@ import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos, type Repos } from "../../src/db/repos/index.js";
 import { MIN_SCHEDULE_INTERVAL_MS as HOUR } from "../../src/scheduling/types.js";
 
-for (const dialect of ["sqlite", "postgres"] as const) {
-describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dialect} durable scheduled chats`, () => {
+describe("durable scheduled chats", () => {
   let db: AppDatabase;
   let contender: AppDatabase;
-  let admin: AppDatabase | undefined;
   let repos: Repos;
   let directory: string;
-  let schema: string;
   let threadId: string;
   let now: number;
   beforeEach(async () => {
@@ -23,15 +20,7 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
     now = Date.UTC(2026, 9, 26, 12);
     vi.setSystemTime(now);
     directory = await mkdtemp(path.join(tmpdir(), "scheduled-chats-"));
-    schema = `schedules_${randomUUID().replaceAll("-", "")}`;
-    let DB_URL = `sqlite:${path.join(directory, "test.db")}`;
-    if (dialect === "postgres") {
-      admin = createDatabase({ DB_URL: process.env.TEST_POSTGRES_URL! });
-      await admin.db.execute(sql.raw(`create schema ${schema}`));
-      const url = new URL(process.env.TEST_POSTGRES_URL!);
-      url.searchParams.set("options", `-c search_path=${schema}`);
-      DB_URL = url.toString();
-    }
+    const DB_URL = `sqlite:${path.join(directory, "test.db")}`;
     db = createDatabase({ DB_URL });
     await db.initialize();
     contender = createDatabase({ DB_URL });
@@ -43,7 +32,6 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
   afterEach(async () => {
     await contender?.destroy();
     await db?.destroy();
-    if (admin) { await admin.db.execute(sql.raw(`drop schema ${schema} cascade`)); await admin.destroy(); admin = undefined; }
     await rm(directory, { recursive: true, force: true });
     vi.useRealTimers();
   });
@@ -127,7 +115,7 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
     await expect(repos.schedules.create(42, input())).rejects.toThrow("archived");
   });
 
-  it.skipIf(dialect !== "sqlite")("rolls back the queued message and turn when schedule advancement fails", async () => {
+  it("rolls back the queued message and turn when schedule advancement fails", async () => {
     const saved = await repos.schedules.create(42, input());
     advance(HOUR);
     await db.db.execute(sql`create trigger fail_schedule_update before update on chat_schedules begin select raise(abort, 'disk failure'); end`);
@@ -139,4 +127,3 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
     expect(await repos.schedules.enqueue(42, saved.id)).not.toBeNull();
   });
 });
-}

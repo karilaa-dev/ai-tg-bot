@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadTestConfig } from "../../src/config.js";
@@ -15,7 +14,7 @@ import { asRecord } from "../../src/util/records.js";
  */
 async function legacyStates(db: SqlExecutor, userId: number, threadIds: string[]): Promise<Map<string, ThreadReadState>> {
   const whitespace = " \t\n\r\v\f";
-  const text = db.dialect === "sqlite" ? sql`trim(m.text_plain, ${whitespace})` : sql`btrim(m.text_plain, ${whitespace})`;
+  const text = sql`trim(m.text_plain, ${whitespace})`;
   const rows = await db.query<{
     id: string; origin: "web" | "telegram"; readMessageId: number | null; lastMessageId: number | null; unread: number;
     pendingId: number | null; priorMessageId: number | null; turnId: number | null; lease: number | null;
@@ -85,21 +84,11 @@ async function legacyStates(db: SqlExecutor, userId: number, threadIds: string[]
   return result;
 }
 
-for (const dialect of ["sqlite", "postgres"] as const) {
-describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dialect} read-state query semantics`, () => {
+describe("read-state query semantics", () => {
   let db: AppDatabase;
   let repos: Repos;
-  let admin: AppDatabase | undefined;
-  let schema: string;
   beforeEach(async () => {
-    schema = `thread_read_query_${randomUUID().replaceAll("-", "")}`;
-    admin = dialect === "postgres" ? createDatabase(loadTestConfig({ DB_URL: process.env.TEST_POSTGRES_URL! })) : undefined;
-    const url = admin ? new URL(process.env.TEST_POSTGRES_URL!) : undefined;
-    if (admin && url) {
-      await admin.db.execute(sql.raw(`create schema ${schema}`));
-      url.searchParams.set("options", `-c search_path=${schema}`);
-    }
-    db = createDatabase(loadTestConfig({ DB_URL: url?.toString() ?? "sqlite::memory:" }));
+    db = createDatabase(loadTestConfig());
     await db.initialize();
     repos = createRepos(db.db, db.search);
     await repos.users.ensure({ tgId: 42 });
@@ -107,10 +96,6 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
   });
   afterEach(async () => {
     await db?.destroy();
-    if (admin) {
-      await admin.db.execute(sql.raw(`drop schema if exists ${schema} cascade`));
-      await admin.destroy();
-    }
   });
 
   let topic = 0;
@@ -264,7 +249,7 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
     expect((await states())).toEqual(new Map());
   });
 
-  it.skipIf(dialect !== "sqlite")("never reads acknowledged history: unread and pending work start at the cursor", async () => {
+  it("never reads acknowledged history: unread and pending work start at the cursor", async () => {
     const root = await thread();
     const child = await thread(root, undefined);
     // A long, fully acknowledged history of replies with text and attachments.
@@ -349,4 +334,3 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
     }
   });
 });
-}
