@@ -52,6 +52,11 @@ try {
   await page.goto(new URL("/chat/", root).href);
   await page.getByRole("button", { name: "Account: Alice Morgan", exact: true }).waitFor();
   const sidebar = page.locator(".chat-sidebar");
+  await page.locator(".chat-recents a").nth(2).waitFor();
+  assert.equal(await page.locator(".chat-recents a").count(), 3);
+  assert.match(await sidebar.locator(".chat-thread-preview").first().innerText(), /route notes/);
+  await page.getByRole("button", { name: "Collapse chats" }).click();
+  await page.getByRole("button", { name: "Open chats", exact: true }).click();
   for (const label of ["Today", "Yesterday", "Previous 7 days", "Last 30 days"]) {
     await sidebar.getByRole("list", { name: label, exact: true }).waitFor();
   }
@@ -95,7 +100,8 @@ try {
   }), "Copy/fork actions render below all reply content");
   await page.getByRole("button", { name: "Chat actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Fork chat", exact: true }).waitFor();
-  assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Fork chat", "Compact context", "Schedule…"]);
+  assert.deepEqual(await page.getByRole("menuitem").evaluateAll(items => items.map(item => item.getAttribute("aria-label"))), ["Fork chat", "Compact context", "Schedule…"]);
+  assert.deepEqual(await page.locator(".chat-commands small").allTextContents(), ["Start a new chat with this history.", "Summarize earlier messages.", "Run a prompt later or on repeat."]);
   await page.keyboard.press("Escape");
   // One chain line with the reply's duration opens reasoning and calls in the order they happened.
   const chain = reply.getByRole("button", { name: "Worked for 32s", exact: true });
@@ -285,7 +291,10 @@ try {
   await page.getByRole("button", { name: "Отправить сообщение", exact: true }).click();
   for (const upload of uploads) await page.locator('article[data-role="user"] .file-card').filter({ hasText: upload.name }).first().waitFor();
   const live = page.locator('article[data-live="true"]');
-  await live.locator("button.chain-trigger").click({ timeout: 6_000 });
+  const liveTrigger = live.locator("button.chain-trigger");
+  await liveTrigger.waitFor({ timeout: 6_000 });
+  assert.equal(await liveTrigger.getAttribute("aria-expanded"), "false", "Live steps start collapsed");
+  await liveTrigger.click();
   const searchCall = live.locator('.tool-call[data-tool="web_search"]');
   await searchCall.locator(".tool-call-name").filter({ hasText: "Поиск в интернете" }).waitFor();
   await searchCall.locator("summary").click();

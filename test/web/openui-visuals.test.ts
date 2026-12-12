@@ -41,7 +41,8 @@ describe("ItemList", () => {
   it("renders recommendation rows with facts, descriptions and safe source links", () => {
     const html = render(openUiVisualExamples.places);
     expect(html).toContain("Broiler Bay Hamburgers");
-    expect(html).toContain(" · Burgers · $$");
+    expect(html).toContain("reply-gallery");
+    expect(html).toContain("Burgers · $$");
     expect(html).toContain("homemade onion rings");
     expect(html).toContain('href="https://www.example.org/broiler-bay"');
     expect(html).toContain('rel="noopener noreferrer nofollow"');

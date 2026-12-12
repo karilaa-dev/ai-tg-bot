@@ -47,6 +47,18 @@ export function acceptFiles(current: File[], incoming: File[], maxBytes: number,
   return { files, problem };
 }
 
+function DraftIcon({ file }: { file: File }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    if (!/^image\/(jpeg|png|webp|gif|avif)$/.test(file.type)) return;
+    const src = URL.createObjectURL(file);
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [file]);
+  if (url) return <img src={url} alt="" onError={() => setUrl(undefined)} />;
+  return file.type.startsWith("image/") ? <IconPhoto size={16} /> : <IconFile size={16} />;
+}
+
 export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, placeholder, stop, disabled = false, autoFocus = false }: {
   draft: Draft;
   onDraftChange: (draft: Draft) => void;
@@ -103,21 +115,21 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, placeho
 
   // Clicking the padding around the text still places the caret in the field.
   return <form className={cn("chat-composer", disabled && "is-disabled")} onSubmit={event => { event.preventDefault(); submit(); }} aria-label={t.composerLabel}
-    onMouseDown={event => { if (event.target === event.currentTarget) { event.preventDefault(); input.current?.focus(); } }}>
+    onMouseDown={event => { if (event.target === event.currentTarget || event.target === input.current?.parentElement) { event.preventDefault(); input.current?.focus(); } }}>
     {draft.files.length > 0 && <ul className="chat-composer-files" aria-label={t.attachedFiles}>
       {draft.files.map((file, index) => <li key={`${file.name}-${file.size}-${file.lastModified}-${index}`} className="chat-file-chip">
-        <span className="chat-file-chip-icon" aria-hidden="true">{file.type.startsWith("image/") ? <IconPhoto size={16} /> : <IconFile size={16} />}</span>
+        <span className="chat-file-chip-icon" aria-hidden="true"><DraftIcon file={file} /></span>
         <span className="chat-file-chip-copy"><span className="chat-file-chip-name">{file.name}</span><span className="chat-muted">{fileSize(language, file.size, 0)}</span></span>
         <Button variant="ghost" size="sm" shape="circle" className="chat-file-chip-remove" aria-label={t.removeFile(file.name)} onClick={() => onDraftChange({ ...draft, files: draft.files.filter((_, i) => i !== index), requestId: null })}><IconX size={14} aria-hidden="true" /></Button>
       </li>)}
     </ul>}
-    <textarea ref={input} className="chat-composer-input" rows={1} value={draft.text} placeholder={placeholder ?? t.messagePlaceholder} aria-label={t.messageLabel} aria-describedby={hintId}
-      disabled={disabled} onKeyDown={keyDown} onPaste={paste} enterKeyHint={coarsePointer() ? "enter" : "send"}
-      onChange={event => onDraftChange({ ...draft, text: event.target.value, requestId: null })} />
     {problem && <p className="chat-composer-problem" role="alert">{fileProblemText(problem, language)}</p>}
     <div className="chat-composer-bar">
       <input ref={picker} type="file" multiple hidden tabIndex={-1} onChange={event => { addFiles([...event.target.files ?? []]); event.target.value = ""; }} />
       <Button variant="ghost" shape="circle" className="chat-composer-tool" aria-label={t.attachFiles} title={t.attachFiles} disabled={disabled || draft.files.length >= MAX_FILES} onClick={() => picker.current?.click()}><IconPaperclip size={18} aria-hidden="true" /></Button>
+      <textarea ref={input} className="chat-composer-input" rows={1} value={draft.text} placeholder={placeholder ?? t.messagePlaceholder} aria-label={t.messageLabel} aria-describedby={hintId}
+        disabled={disabled} onKeyDown={keyDown} onPaste={paste} enterKeyHint={coarsePointer() ? "enter" : "send"}
+        onChange={event => onDraftChange({ ...draft, text: event.target.value, requestId: null })} />
       <span id={hintId} className="sr-only">{t.composerHint}</span>
       <span className="chat-composer-actions">
       {stopping && <Button variant={empty ? "primary" : "secondary"} shape="circle" className="chat-composer-send chat-composer-stop" aria-label={t.stop} title={t.stop} loading={stop!.busy} disabled={stop!.busy} onClick={stop!.onStop}>

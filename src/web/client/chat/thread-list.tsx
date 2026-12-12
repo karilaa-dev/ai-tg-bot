@@ -47,10 +47,13 @@ export function ThreadList({ threads, activeId, scheduled, onSelect }: {
           const timed = scheduled?.has(thread.id) ?? false;
           return <li key={thread.id}>
             <button type="button" className={cn("chat-thread", active && "is-active", isUnread(thread) && "is-unread")} aria-current={active ? "page" : undefined} onClick={() => onSelect(thread)}>
-              <ThreadOrigin thread={thread} />
-              <span className="chat-thread-title">{thread.title}</span>
-              {timed && <span className="chat-thread-scheduled" title={t.scheduled} aria-hidden="true"><IconClock size={14} /></span>}
-              <ThreadDate thread={thread} format={format} now={now} />
+              <span className="chat-thread-line">
+                <ThreadOrigin thread={thread} />
+                <span className="chat-thread-title">{thread.title}</span>
+                {timed && <span className="chat-thread-scheduled" title={t.scheduled} aria-hidden="true"><IconClock size={14} /></span>}
+                <ThreadDate thread={thread} format={format} now={now} />
+              </span>
+              <span className="chat-thread-preview" aria-hidden="true">{thread.preview || (thread.lastMessageId ? t.attachment : t.searchPreviewNoMessages)}</span>
               <span className="sr-only">{t.threadExtras({ origin: thread.origin, fork: thread.parentThreadId !== null, archived: thread.archived, working: isWorking(thread), unread: isUnread(thread), scheduled: timed })}</span>
             </button>
           </li>;

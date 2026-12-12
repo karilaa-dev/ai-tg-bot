@@ -65,3 +65,11 @@ it("keeps image descriptions visible without an authenticated source and never p
   expect(html).not.toContain('src="file:');
   expect(html).not.toContain("<script");
 });
+
+it("shows one primary suggestion and keeps additional actions in a menu", () => {
+  const source = 'root = Stack([Card("Route", [Button("Map", "Show the map")]), Button("Budget", "Estimate costs")])';
+  const html = renderToStaticMarkup(createElement(GenerativeResponse, { source, onAction: () => {} }));
+  expect(html.match(/reply-follow-up/g)).toHaveLength(1);
+  expect(html).toContain("Map");
+  expect(html).toContain("More suggestions");
+});

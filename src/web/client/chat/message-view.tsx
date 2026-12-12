@@ -46,7 +46,7 @@ export function TranscriptMessages({ history, threadId, files, onFork, onAction,
     const newDay = !previous || new Date(previous.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
     const boundary = message.threadId !== previous?.threadId && (message.threadId !== threadId || index > 0);
     return <div key={message.id} className="chat-turn">
-      {newDay && <div className="chat-day" role="separator"><span>{format.day(message.createdAt)}</span></div>}
+      {newDay && (index > 0 || new Date(message.createdAt).toDateString() !== new Date().toDateString()) && <div className="chat-day" role="separator"><span>{format.day(message.createdAt)}</span></div>}
       {boundary && <div className="chat-boundary">{message.threadId === threadId ? t.continuedInFork : t.fromChat(history.chain.find(item => item.id === message.threadId)?.title ?? t.originalChat)}</div>}
       <MessageView message={message} web={web} files={files.files} maxBytes={history.maxFileBytes} autoLoadMaxBytes={history.autoLoadMaxBytes} autoLoad={files.autoLoad} language={language}
         imageSource={files.imageSource} load={files.load} onFork={onFork} onAction={onAction} />
@@ -84,14 +84,14 @@ export const MessageView = memo(function MessageView({ message, web, files, maxB
       durationMs={message.durationMs ?? null} stopped={stopped} />}
     {message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
     {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}
-    {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => <FileAttachment key={file.id} file={file} messageText={message.text} messageAttachments={message.attachments}
+    {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => <FileAttachment chat key={file.id} file={file} messageText={message.text} messageAttachments={message.attachments}
       state={files.get(file.id)} maxBytes={maxBytes}
       autoLoad={attachmentKind(file) === "image" && file.size !== null && file.size <= autoLoadMaxBytes ? autoLoad : undefined} load={(allowSandbox = false) => load(file, allowSandbox)} />)}</div>}
     {message.telegramSyncFailed && <p className="chat-message-meta" role="note">{t.syncFailed}</p>}
     {hasContent && <footer className="chat-message-actions" role="group" aria-label={assistant ? t.responseActions : t.messageActions}>
       <time className="chat-message-time" dateTime={new Date(message.createdAt).toISOString()} title={format.full(message.createdAt)}>{format.time(message.createdAt)}</time>
       {message.text && <CopyButton text={message.text} />}
-      {onFork && <Tooltip content={t.forkFromHere} render={<Button variant="ghost" size="sm" shape="square" className="chat-action-button" aria-label={t.forkFromHere} onClick={() => onFork(message)}><IconGitFork size={16} aria-hidden="true" /></Button>} />}
+      {onFork && <Tooltip content={t.forkFromHere} render={<Button variant="ghost" size="sm" className="chat-action-button" aria-label={t.forkFromHere} onClick={() => onFork(message)}><IconGitFork size={16} aria-hidden="true" />{t.fork}</Button>} />}
     </footer>}
   </article>;
 });
@@ -105,6 +105,6 @@ function CopyButton({ text }: { text: string }) {
     return () => clearTimeout(timer);
   }, [copied]);
   const label = copied ? t.copied : t.copy;
-  return <Tooltip content={label} render={<Button variant="ghost" size="sm" shape="square" className="chat-action-button" aria-label={label}
-    onClick={() => void copyText(text).then(done => setCopied(done))}>{copied ? <IconCheck size={16} aria-hidden="true" /> : <IconCopy size={16} aria-hidden="true" />}</Button>} />;
+  return <Tooltip content={label} render={<Button variant="ghost" size="sm" className="chat-action-button" aria-label={label}
+    onClick={() => void copyText(text).then(done => setCopied(done))}>{copied ? <IconCheck size={16} aria-hidden="true" /> : <IconCopy size={16} aria-hidden="true" />}{label}</Button>} />;
 }

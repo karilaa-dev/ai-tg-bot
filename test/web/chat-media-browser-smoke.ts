@@ -116,6 +116,14 @@ if (process.argv.includes("--preview")) {
     const images = page.locator('.chat-openui img');
     await page.waitForFunction(() => [...document.querySelectorAll('.chat-openui img')].filter(image => image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0).length === 4);
     assert.equal(await images.count(), 4);
+    const tabs = page.getByRole("tablist", { name: "Photos" });
+    assert.equal(await tabs.getByRole("tab").count(), 4);
+    await tabs.getByRole("tab").first().focus();
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await tabs.getByRole("tab").nth(1).getAttribute("aria-selected"), "true");
+    assert.equal(await page.getByRole("tabpanel").locator("img").getAttribute("alt"), `Restaurant ${fileIndices[1]}`);
+    await page.getByRole("button", { name: "Previous photo" }).click();
+    assert.equal(await tabs.getByRole("tab").first().getAttribute("aria-selected"), "true");
     assert.deepEqual(await page.locator(".chat-openui a[download]").evaluateAll(links => links.map(link => link.getAttribute("download"))), fileIndices.map(index => `restaurant-${index}.png`));
     assert.equal(await page.locator('[data-message-id="291"] .chat-attachments').count(), 0, "Images the generated view mounted have no duplicate attachment rows or empty container");
     assert.equal(rejected, 0, "Four images respect the per-user server limit");

@@ -220,7 +220,7 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
             {failed ? <p className="chat-search-status chat-error-text" role="alert">{describeError(failure.error, t.searchFailed, language)}</p> : <>
               <CommandPalette.Results className="chat-search-options">
                 {(thread: ChatThread) => {
-                  const snippet = shown && thread.searchMatch ? matchSnippet(thread.searchMatch.text, shownQuery) : "";
+                  const snippet = shown && thread.searchMatch ? matchSnippet(thread.searchMatch.text, shownQuery) : thread.preview ?? "";
                   return <CommandPalette.Item key={thread.id} value={thread} disabled={pending} onClick={event => activate(thread, event.metaKey || event.ctrlKey)} className="chat-search-item">
                     <span className="chat-search-icon" aria-hidden="true">{thread.origin === "telegram" ? <IconBrandTelegram size={16} /> : <IconMessage size={16} />}</span>
                     <span className="chat-search-main">

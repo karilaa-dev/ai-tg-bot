@@ -6,7 +6,7 @@ import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
 import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
-import { IconAlertCircle, IconArchive, IconArrowDown, IconBrandTelegram, IconCalendarClock, IconClock, IconDots, IconFile, IconFold, IconGitFork, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { IconAlertCircle, IconArchive, IconArrowDown, IconBrandTelegram, IconCalendarClock, IconCornerDownRight, IconDots, IconFile, IconFold, IconGitFork, IconMessage, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { attachmentKind } from "../../media.js";
 import type { WebAttachment } from "../../types.js";
 import { AttachmentLoader, type LoadedAttachment } from "../attachments.js";
@@ -21,7 +21,7 @@ import { MobileNavButton } from "./shell-parts.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 import type { ChatHistory, ChatThread } from "../../chat-types.js";
 import { TranscriptMessages } from "./message-view.js";
-import { ScheduleDialog, scheduleState, type Schedules } from "./schedules.js";
+import { ScheduleDialog, type Schedules } from "./schedules.js";
 import { CoalescedRead } from "../request-state.js";
 
 type ActionKind = "stop" | "fork" | "compact";
@@ -29,8 +29,6 @@ type ConversationDialog =
   | { kind: "closed"; forkMessage: ChatMessage | null }
   | { kind: "fork"; message: ChatMessage | null }
   | { kind: "compact" | "schedule" };
-
-const excerpt = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 140) + (text.length > 140 ? "…" : "");
 
 /** Seen means at least a strip of the message (or all of a short one) is inside the transcript viewport. */
 function newestVisibleMessage(viewport: HTMLElement, cap: number): number | null {
@@ -76,7 +74,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   const [draft, setDraftState] = useState<Draft>(() => drafts.read(threadId));
   const [action, setAction] = useState<{ kind: ActionKind; phase: "pending" } | { kind: ActionKind; phase: "failed"; error: unknown } | null>(null);
   const [dialog, setDialog] = useState<ConversationDialog>({ kind: "closed", forkMessage: null });
-  // Keep the fork excerpt available through the closing animation.
+  // Keep the fork selection available through the closing animation.
   const forkMessage = dialog.kind === "fork" ? dialog.message : dialog.kind === "closed" ? dialog.forkMessage : null;
   const closeDialog = (kind: "fork" | "compact" | "schedule") => setDialog(current => current.kind === kind
     ? { kind: "closed", forkMessage: current.kind === "fork" ? current.message : null } : current);
@@ -304,6 +302,10 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   const transcriptFiles = useMemo(() => ({ files, imageSource, autoLoad: autoLoadFile, load: loadFile }), [files, imageSource, autoLoadFile, loadFile]);
 
   const thread = history?.thread;
+  const count = history?.messages.length ?? 0;
+  const last = history?.messages.at(-1)?.createdAt;
+  const forkCount = forkMessage && history ? history.messages.findIndex(message => message.id === forkMessage.id) + 1 : count;
+  const scheduleLabel = !schedule ? t.scheduleShortcut : schedule.enabled ? t.scheduledMark(format.when(schedule.nextRunAt)) : t.scheduledPausedMark;
   const activity = thread?.activity ?? null;
   const sentAt = pending.find(item => item.status === "sent")?.sentAt ?? null;
   const canStop = Boolean(activity && activity.state !== "interrupted" && activity.state !== "stopping");
@@ -332,23 +334,28 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     <header className="chat-view-header">
       <MobileNavButton />
       <div className="chat-view-title">
-        <h1>{thread?.title ?? (loadError !== null ? t.chatUnavailable : <SkeletonLine minWidth={40} maxWidth={60} />)}</h1>
+        <div className="chat-title-copy">
+          <h1>{thread?.title ?? (loadError !== null ? t.chatUnavailable : <SkeletonLine minWidth={40} maxWidth={60} />)}</h1>
+          {history && <p>{last !== undefined && <>{new Date(last).toDateString() === new Date().toDateString() ? t.groupToday : format.day(last)} · </>}{t.messageCount(count, history.olderCursor !== null)}</p>}
+        </div>
         {thread && <span className="chat-view-marks">
           {!web && <Tooltip content={thread.topicId !== null ? t.telegramTopic : t.telegram} render={<span className="chat-view-mark" tabIndex={0} aria-label={thread.topicId !== null ? t.telegramTopic : t.telegram}><IconBrandTelegram size={16} aria-hidden="true" /></span>} />}
           {thread.parentThreadId !== null && <Tooltip content={t.fork} render={<span className="chat-view-mark" tabIndex={0} aria-label={t.fork}><IconGitFork size={16} aria-hidden="true" /></span>} />}
           {thread.archived && <Badge variant="secondary">{t.archived}</Badge>}
-          {schedule && <Tooltip content={schedule.enabled ? scheduleState(schedule, t, format, Date.now()) : t.scheduledPausedMark} render={<button type="button" className="chat-view-mark chat-view-schedule" data-enabled={schedule.enabled}
-            aria-label={schedule.enabled ? t.scheduledMark(format.when(schedule.nextRunAt)) : t.scheduledPausedMark} onClick={() => setDialog({ kind: "schedule" })}><IconClock size={16} aria-hidden="true" /></button>} />}
         </span>}
         <span className="sr-only" role="status" aria-live="polite">{activity ? activityLabel(activity, language) : ""}</span>
       </div>
       <div className="chat-view-actions">
+        {thread && <Button variant="ghost" className="chat-view-schedule" data-enabled={schedule?.enabled} disabled={!schedule && thread.archived}
+          aria-label={scheduleLabel} title={scheduleLabel} onClick={() => setDialog({ kind: "schedule" })}>
+          <IconCalendarClock size={18} aria-hidden="true" /><span className="chat-schedule-label">{schedule ? t.editSchedule : t.scheduleShortcut}</span>
+        </Button>}
         <DropdownMenu>
           <DropdownMenu.Trigger render={<Button variant="ghost" shape="square" aria-label={t.chatActions} disabled={!thread}><IconDots size={20} aria-hidden="true" /></Button>} />
-          <DropdownMenu.Content align="end" sideOffset={6}>
-            <DropdownMenu.Item icon={<IconGitFork size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "fork", message: null })}>{t.forkChat}</DropdownMenu.Item>
-            <DropdownMenu.Item disabled={compacting || (action?.kind === "compact" && action.phase === "pending")} icon={<IconFold size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "compact" })}>{t.compactContext}</DropdownMenu.Item>
-            <DropdownMenu.Item disabled={!schedule && thread?.archived} icon={<IconCalendarClock size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "schedule" })}>{schedule ? t.editSchedule : t.scheduleChat}</DropdownMenu.Item>
+          <DropdownMenu.Content className="chat-commands" align="end" sideOffset={6}>
+            <DropdownMenu.Item icon={<IconGitFork size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "fork", message: null })} aria-label={t.forkChat} aria-description={t.forkHint}><span>{t.forkChat}<small aria-hidden="true">{t.forkHint}</small></span></DropdownMenu.Item>
+            <DropdownMenu.Item disabled={compacting || (action?.kind === "compact" && action.phase === "pending")} icon={<IconFold size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "compact" })} aria-label={t.compactContext} aria-description={t.compactHint}><span>{t.compactContext}<small aria-hidden="true">{t.compactHint}</small></span></DropdownMenu.Item>
+            <DropdownMenu.Item disabled={!schedule && thread?.archived} icon={<IconCalendarClock size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "schedule" })} aria-label={schedule ? t.editSchedule : t.scheduleChat} aria-description={t.scheduleHint}><span>{schedule ? t.editSchedule : t.scheduleChat}<small aria-hidden="true">{t.scheduleHint}</small></span></DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu>
       </div>
@@ -409,7 +416,11 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
       <Dialog size="lg" className="chat-dialog">
         <Dialog.Title>{t.forkTitle}</Dialog.Title>
         <Dialog.Description>{t.forkDescription(Boolean(forkMessage))}</Dialog.Description>
-        {forkMessage && <blockquote className="chat-dialog-quote">{excerpt(forkMessage.text) || t.attachment}</blockquote>}
+        <div className="chat-branch">
+          <span><IconMessage size={17} aria-hidden="true" /><span>{thread?.title}</span></span>
+          <span><IconCornerDownRight size={18} aria-hidden="true" /><IconGitFork size={17} aria-hidden="true" />{t.newChat}
+            <small>{t.messageCount(forkCount, history?.olderCursor != null)}</small></span>
+        </div>
         {action?.kind === "fork" && actionError && <p className="chat-error-text" role="alert">{actionError}</p>}
         <div className="chat-dialog-actions">
           <Dialog.Close render={<Button variant="secondary">{t.cancel}</Button>} />

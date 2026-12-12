@@ -3,6 +3,7 @@
 @import "./settings.css";
 @import "./usage.css";
 @import "./chat/chat.css";
+@import "./chat/replies.css";
 @source "../../../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
 
 :root {

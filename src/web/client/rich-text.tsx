@@ -10,6 +10,7 @@ function ExternalImage({ alt }: { alt?: string }) {
 const components: Components = {
   img: ({ alt }) => <ExternalImage alt={alt} />,
   a: ({ href, children }) => <a href={href && /^https?:\/\//i.test(href) ? href : undefined} target="_blank" rel="noopener noreferrer">{children}</a>,
+  table: ({ children }) => <div className="markdown-grid"><table>{children}</table></div>,
   pre: ({ children }) => <div className="code-container">{children}</div>,
   code: ({ className, children, node }) => {
     const source = String(children).replace(/\n$/, "");

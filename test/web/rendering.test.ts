@@ -182,3 +182,14 @@ it("renders unknown fenced-code languages as escaped plain text using the real c
     expect(html).not.toContain("<script>");
   }
 });
+
+it("shows the transcript below the compact player in chat without starting playback", () => {
+  const html = renderToStaticMarkup(createElement(FileAttachment, {
+    chat: true, file: { id: fixtureUuid(2), kind: "audio", name: "voice.ogg", mimeType: "audio/ogg", size: 50, caption: null, transcription: "Hello" },
+    state: { status: "ready", url: "blob:test", mime: "audio/ogg" }, maxBytes: 2048, load: () => {},
+  }));
+  expect(html).toContain("voice-player");
+  expect(html).toMatch(/<details[^>]*open/);
+  expect(html).toContain('type="range"');
+  expect(html).not.toMatch(/autoplay/i);
+});

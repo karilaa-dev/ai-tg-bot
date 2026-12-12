@@ -112,14 +112,14 @@ function ItemRow({ title, image, meta, description, links }: z.infer<typeof UiIt
     const parsed = link.typeName === "Link" ? UiLink.props.safeParse(link.props) : undefined;
     return parsed?.success ? [parsed.data] : [];
   });
-  return <article className="flex min-w-0 items-start gap-3 py-3">
-    {image && <div className="size-20 shrink-0 overflow-hidden rounded-lg bg-kumo-tint sm:size-24">
+  return <article className="reply-pick flex min-w-0 items-start gap-3 py-3">
+    {image && <div className="reply-pick-image size-20 shrink-0 overflow-hidden rounded-lg bg-kumo-tint sm:size-24">
       <AuthenticatedImage source={image} alt={title} variant="thumbnail" language={language} />
     </div>}
     <div className="grid min-w-0 flex-1 gap-1">
       <p className="m-0 min-w-0">
         <Text as="span" bold>{title}</Text>
-        {meta.length > 0 && <span className="text-kumo-subtle">{meta.map(fact => ` · ${fact}`).join("")}</span>}
+        {meta.length > 0 && <span className="reply-pick-meta text-kumo-subtle">{meta.join(" · ")}</span>}
       </p>
       {description && <p className="m-0 text-sm">{description}</p>}
       {sources.length > 0 && <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0 pt-1">
@@ -139,7 +139,7 @@ const ItemListComponent = defineComponent({ ...UiItemList, component: ({ props }
   });
   return <section className="grid min-w-0 gap-1" aria-label={props.title}>
     <Text as="h4" bold>{props.title}</Text>
-    <ul className="m-0 grid list-none divide-y divide-kumo-line p-0">
+    <ul className={items.length > 1 && items.some(item => item.image) ? "reply-gallery" : "m-0 grid list-none divide-y divide-kumo-line p-0"}>
       {items.map((item, index) => <li key={index} className="min-w-0"><ItemRow {...item} /></li>)}
     </ul>
   </section>;

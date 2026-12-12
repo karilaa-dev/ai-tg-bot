@@ -1,6 +1,8 @@
 import { useEffect, useState, type ComponentProps, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Button } from "@cloudflare/kumo/components/button";
+import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" with { type: "file" };
+import interCyrillic from "@fontsource-variable/inter/files/inter-cyrillic-wght-normal.woff2" with { type: "file" };
 import { IconRefresh } from "@tabler/icons-react";
 import type { ChatApp } from "./chat/chat-app.js";
 import { ChatGate, probablySignedIn, WorkspaceLoadFailed, WorkspaceLoading } from "./chat/gate.js";
@@ -9,6 +11,13 @@ import { registerChatWorker, useWaitingChatWorker } from "./pwa.js";
 const admin = location.pathname === "/admin" || location.pathname.startsWith("/admin/");
 document.title = admin ? "AI KaRiLaA · Admin" : "AI KaRiLaA";
 const chatWorker = registerChatWorker();
+
+// The CSS bundler inlines font files as data URLs. Serve hashed files under the site's self-only font policy.
+if (!admin && typeof FontFace !== "undefined") {
+  const options = { weight: "100 900", display: "swap" } as const;
+  document.fonts.add(new FontFace("Inter Variable", `url("${interLatin}")`, options));
+  document.fonts.add(new FontFace("Inter Variable", `url("${interCyrillic}")`, { ...options, unicodeRange: "U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116" }));
+}
 
 /**
  * A route loaded on demand. Loading is tracked in state rather than with

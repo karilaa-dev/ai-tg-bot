@@ -34,11 +34,11 @@ export function CodeBlock({ code, language, locale, preserveWhitespace = false }
     timer.current = setTimeout(() => setCopied(false), 1800);
   }
 
-  return <div className="code-block">
-    <div className="code-block-header"><span>{language}</span><Button variant="ghost" size="icon-sm" aria-label={copied ? t.copied : t.copyCode} title={copied ? t.copied : t.copyCode} onClick={() => void copy()}>{copied ? <IconCheck aria-hidden="true" /> : <IconCopy aria-hidden="true" />}</Button></div>
+  return <div className={preserveWhitespace ? "code-block" : "code-block numbered-code"}>
+    <div className="code-block-header"><span>{language}</span><Button variant="ghost" size={preserveWhitespace ? "icon-sm" : "sm"} aria-label={copied ? t.copied : t.copyCode} title={copied ? t.copied : t.copyCode} onClick={() => void copy()}>{copied ? <IconCheck aria-hidden="true" /> : <IconCopy aria-hidden="true" />}{!preserveWhitespace && (copied ? t.copied : t.copyCode)}</Button></div>
     <div className="code-block-viewport" role="region" aria-label={t.codeRegion(language)} tabIndex={0}>
       <Highlight code={source} language={language} theme={theme}>
-        {({ tokens, getLineProps, getTokenProps }) => <pre>{tokens.map((line, index) => <div key={index} {...getLineProps({ line })}>{line.map((token, key) => <span key={key} {...getTokenProps({ token })} />)}</div>)}</pre>}
+        {({ tokens, getLineProps, getTokenProps }) => <pre>{tokens.map((line, index) => <div key={index} {...getLineProps({ line })}>{!preserveWhitespace && <span className="code-line-number" aria-hidden="true">{index + 1}</span>}{line.map((token, key) => <span key={key} {...getTokenProps({ token })} />)}</div>)}</pre>}
       </Highlight>
     </div>
   </div>;

@@ -113,7 +113,7 @@ for (const item of threads) if (!messages.has(item.id)) messages.set(item.id, [
 for (const [id, list] of messages) readCursors.set(id, id === fixtureUuid(2) || id === fixtureUuid(3) ? list.at(-2)?.id ?? 0 : list.at(-1)?.id ?? 0);
 const withRead = (item: ChatThread): ChatThread => {
   const lastMessageId = messages.get(item.id)?.at(-1)?.id ?? null;
-  return { ...item, lastMessageId, unread: lastMessageId !== null && lastMessageId > (readCursors.get(item.id) ?? 0) };
+  return { ...item, preview: messages.get(item.id)?.at(-1)?.text.slice(0, 160), lastMessageId, unread: lastMessageId !== null && lastMessageId > (readCursors.get(item.id) ?? 0) };
 };
 
 const memories = Array.from({ length: 53 }, (_, id) => ({ id, date: `2026-${String(8 + Math.floor(id / 30)).padStart(2, "0")}-${String(1 + id % 28).padStart(2, "0")}`,

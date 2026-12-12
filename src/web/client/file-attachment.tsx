@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { IconDownload, IconFileText, IconMicrophone, IconPhoto } from "@tabler/icons-react";
+import { useEffect, useRef, useState } from "react";
+import { IconDownload, IconFileText, IconMicrophone, IconPhoto, IconPlayerPauseFilled, IconPlayerPlayFilled, IconAdjustmentsHorizontal } from "@tabler/icons-react";
 import type { WebAttachment } from "../types.js";
 import { attachmentKind, isAudioMime, imageMimeTypes } from "../media.js";
 import { useFirstVisible } from "./authenticated-image.js";
@@ -8,8 +8,8 @@ import { fileSize, localizeServerError, useSharedStrings, useUiLanguage } from "
 import { RichText } from "./rich-text.js";
 import { Button, buttonVariants } from "./components/ui/button.js";
 
-export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview = true, messageText = "", messageAttachments = [file] }: {
-  file: WebAttachment; state?: LoadedAttachment; maxBytes: number; load: (allowSandbox?: boolean) => void; messageText?: string; messageAttachments?: WebAttachment[]; autoLoad?: (file: WebAttachment) => void; preview?: boolean;
+export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview = true, chat = false, messageText = "", messageAttachments = [file] }: {
+  file: WebAttachment; state?: LoadedAttachment; maxBytes: number; load: (allowSandbox?: boolean) => void; messageText?: string; messageAttachments?: WebAttachment[]; autoLoad?: (file: WebAttachment) => void; preview?: boolean; chat?: boolean;
 }) {
   const language = useUiLanguage();
   const t = useSharedStrings();
@@ -56,9 +56,10 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
     {audio && <div className="audio-card">
       <div className="audio-heading"><IconMicrophone className="size-4" aria-hidden="true" /><span>{t.audioMessage}</span><small>{size}</small>{action}</div>
       {readyAudio && !mediaError
-        ? <audio key={ready.url} controls preload="auto" src={ready.url} aria-label={t.audioMessage} onError={() => setBroken(ready.url)}>{t.audioUnsupported}</audio>
+        ? chat ? <VoicePlayer key={ready.url} url={ready.url} onError={() => setBroken(ready.url)} />
+          : <audio key={ready.url} controls preload="auto" src={ready.url} aria-label={t.audioMessage} onError={() => setBroken(ready.url)}>{t.audioUnsupported}</audio>
         : <div className="audio-placeholder" role="status" aria-busy={pending}><span className="audio-bars" aria-hidden="true">▂ ▅ ▃ ▇ ▄ ▂ ▆ ▅ ▃ ▇ ▄ ▂</span><span>{placeholder}</span></div>}
-      {file.transcription && <details className="media-details audio-transcription"><summary>{t.transcription}{file.transcriptionTruncated ? t.savedPreview : ""}</summary><p className="transcription-text">{file.transcription}</p></details>}
+      {file.transcription && <details className="media-details audio-transcription" open={chat}><summary>{t.transcription}{file.transcriptionTruncated ? t.savedPreview : ""}</summary><p className="transcription-text">{file.transcription}</p></details>}
     </div>}
     {!image && !audio && <div className="file-card">
       <IconFileText aria-hidden="true" /><div className="file-info"><strong>{file.name}</strong><small>{size}{pending ? t.loadingSuffix : oversized ? t.exceedsLimitShort(fileSize(language, maxBytes)) : ""}</small></div>{action}
@@ -68,5 +69,51 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
     {mediaError && <p role="status" className="file-error">{t.mediaErrorBefore}<button className="underline" onClick={() => load()}>{t.mediaErrorRetry}</button>{t.mediaErrorAfter}</p>}
     {ready?.text !== undefined && !image && !audio && <details className="text-preview" open><summary>{t.textPreview}{file.size !== null && file.size > 65536 ? t.firstKilobytes : ""}</summary><pre>{ready.text}</pre></details>}
     {showCaption && <p className="file-caption">{caption}</p>}
+  </div>;
+}
+
+const audioTime = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+
+/** A compact seek control. Keep native controls available for volume, speed and unknown durations. */
+function VoicePlayer({ url, onError }: { url: string; onError: () => void }) {
+  const t = useSharedStrings();
+  const player = useRef<HTMLAudioElement>(null);
+  const [native, setNative] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const [time, setTime] = useState(0);
+  const toggle = () => {
+    const node = player.current;
+    if (!node) return;
+    if (node.paused) void node.play().catch(() => setNative(true));
+    else node.pause();
+  };
+  const onDuration = () => {
+    const seconds = player.current?.duration;
+    if (seconds && Number.isFinite(seconds)) setDuration(seconds);
+    else setNative(true);
+  };
+  return <div className="voice-player">
+    <audio ref={player} controls hidden={!native} preload="auto" src={url} aria-label={t.audioMessage} onError={onError}
+      onLoadedMetadata={onDuration} onDurationChange={onDuration} onTimeUpdate={event => setTime(event.currentTarget.currentTime)}
+      onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}>{t.audioUnsupported}</audio>
+    {!native && <>
+      <button className="voice-toggle" type="button" onClick={toggle} aria-label={playing ? t.pauseAudio : t.playAudio}>
+        {playing ? <IconPlayerPauseFilled size={16} aria-hidden="true" /> : <IconPlayerPlayFilled size={16} aria-hidden="true" />}
+      </button>
+      <div className="voice-track">
+        <input type="range" min={0} max={duration} step={0.1} value={time} disabled={!duration}
+          aria-label={t.seekAudio} aria-valuetext={audioTime(time)} onChange={event => {
+            if (player.current) player.current.currentTime = event.currentTarget.valueAsNumber;
+          }} />
+        <span aria-hidden="true">{Array.from({ length: 48 }, (_, i) =>
+          <i key={i} className={duration && i / 48 < time / duration ? "played" : undefined}
+            style={{ height: `${16 + 84 * Math.abs(Math.sin(i * .37) * Math.cos(i * 1.13))}%` }} />)}</span>
+      </div>
+      <span>{audioTime(Math.max(0, duration - time))}</span>
+    </>}
+    <button type="button" className="voice-controls" aria-label={t.audioControls} aria-pressed={native} onClick={() => setNative(!native)}>
+      <IconAdjustmentsHorizontal size={17} aria-hidden="true" />
+    </button>
   </div>;
 }

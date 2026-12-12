@@ -305,6 +305,10 @@ export function SchedulesView({ schedules, threads, onOpenThread }: {
           const thread = titles.get(schedule.threadId);
           const chatTitle = thread?.title ?? schedule.title;
           return <li key={schedule.id} className="chat-schedule-row" data-enabled={schedule.enabled}>
+            <time className="chat-run-time" dateTime={new Date(schedule.nextRunAt).toISOString()} title={format.when(schedule.nextRunAt, now)}>
+              {format.time(schedule.nextRunAt)}
+              <small>{new Date(schedule.nextRunAt).toDateString() === new Date(now).toDateString() ? t.groupToday : format.runDate(schedule.nextRunAt)}</small>
+            </time>
             <div className="chat-schedule-copy">
               <span className="chat-setting-label chat-schedule-title">{schedule.title}</span>
               <p className="chat-schedule-prompt">{schedule.prompt}</p>
@@ -319,8 +323,11 @@ export function SchedulesView({ schedules, threads, onOpenThread }: {
               </a>
             </div>
             <div className="chat-schedule-controls">
-              <Switch aria-label={t.scheduleToggle(schedule.title)} checked={schedule.enabled} transitioning={busy.has(schedule.id)} disabled={busy.has(schedule.id)}
-                onCheckedChange={checked => void toggle(schedule, checked)} />
+              <Button variant="ghost" shape="square" role="switch" aria-label={t.scheduleToggle(schedule.title)} aria-checked={schedule.enabled}
+                title={schedule.enabled ? t.schedulePause : t.scheduleResume} loading={busy.has(schedule.id)} disabled={busy.has(schedule.id)}
+                onClick={() => void toggle(schedule, !schedule.enabled)}>
+                {schedule.enabled ? <IconPlayerPause size={17} aria-hidden="true" /> : <IconPlayerPlay size={17} aria-hidden="true" />}
+              </Button>
               <DropdownMenu>
                 <DropdownMenu.Trigger render={<Button variant="ghost" shape="square" size="sm" aria-label={t.scheduleActions(schedule.title)}><IconDots size={18} aria-hidden="true" /></Button>} />
                 <DropdownMenu.Content align="end" sideOffset={6}>

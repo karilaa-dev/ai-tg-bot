@@ -151,9 +151,12 @@ export class ConversationRepository {
       where v.root_id = t.id and (v.max_message_id is null or m.id <= v.max_message_id)
         and m.role in ('user', 'assistant') and ${lower(sql`m.text_plain`)} like ${pattern} escape ${"\\"}
       order by m.id desc limit 1)` : sql`null`;
-    const rows = await this.db.query<ThreadRow & { lastActivity: number; searchMessageId: number | null }>(sql`
+    const rows = await this.db.query<ThreadRow & { lastActivity: number; preview: string | null; searchMessageId: number | null }>(sql`
       ${ancestry}
-      select t.*, ${matchId} as "searchMessageId", coalesce((select max(m.created_at) from messages m where m.thread_id = t.id), t.created_at) as "lastActivity"
+      select t.*, ${matchId} as "searchMessageId",
+        (select substr(m.text_plain, 1, 160) from messages m where m.thread_id = t.id
+          and m.role in ('user', 'assistant') order by m.id desc limit 1) as preview,
+        coalesce((select max(m.created_at) from messages m where m.thread_id = t.id), t.created_at) as "lastActivity"
       from threads t where t.user_id = ${userId} ${matches}
       order by "lastActivity" desc, t.id desc limit ${limit + 1} offset ${offset}
     `);
@@ -172,6 +175,8 @@ export class ConversationRepository {
     const reads = await this.repos.threadReads.states(userId, rows.map(row => row.id));
     return page(rows.map(row => ({ ...threadView(row, activities.get(row.id)),
       origin: row.origin, topicId: row.topic_id,
+      // Saved attachment cards contain internal file references, not conversational text.
+      preview: row.preview?.split("[[chat-file:")[0]?.replace(/\s+/g, " ").trim() ?? "",
       searchMatch: row.searchMessageId === null ? null : matchesById.get(row.searchMessageId) ?? null,
       unread: reads.get(row.id)?.unread ?? false, lastMessageId: reads.get(row.id)?.lastMessageId ?? null,
     })), offset, limit);

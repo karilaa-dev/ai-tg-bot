@@ -27,6 +27,7 @@ export interface ChatSettings {
 export type ChatSettingsPatch = Partial<Omit<ChatSettings, "timezoneOffsetMinutes">>;
 
 export interface ChatThread extends WebThread {
+  preview?: string;
   searchMatch?: { messageId: number; text: string } | null;
   origin: "telegram" | "web";
   topicId: number | null;

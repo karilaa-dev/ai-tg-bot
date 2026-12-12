@@ -1,14 +1,14 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { useSidebar } from "@cloudflare/kumo/components/sidebar";
-import { IconMenu2 } from "@tabler/icons-react";
+import { IconLayoutSidebar, IconMenu2 } from "@tabler/icons-react";
 import { useChatStrings } from "./strings.js";
 
 /** The sidebar is a sheet on narrow screens, so each view header carries its opener. */
 export function MobileNavButton() {
   const t = useChatStrings();
-  const { isMobile, openMobile, setOpenMobile } = useSidebar();
-  if (!isMobile) return null;
+  const { isMobile, openMobile, setOpenMobile, open, toggleSidebar } = useSidebar();
+  if (!isMobile) return open ? null : <Button variant="ghost" shape="square" aria-label={t.openChats} aria-expanded={false} onClick={toggleSidebar}><IconLayoutSidebar size={18} aria-hidden="true" /></Button>;
   return <Button variant="ghost" shape="square" aria-label={t.openChats} aria-expanded={openMobile} className="chat-nav-button" onClick={() => setOpenMobile(true)}><IconMenu2 size={20} aria-hidden="true" /></Button>;
 }
 
