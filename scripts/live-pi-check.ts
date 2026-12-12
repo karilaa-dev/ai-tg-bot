@@ -1,4 +1,4 @@
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { currentTurnAssistantResult } from "../src/ai/currentTurnResult.js";
 import { loadConfig } from "../src/config.js";
 import { createDatabase } from "../src/db/index.js";
 import { createRepos } from "../src/db/repos/index.js";
@@ -39,12 +39,11 @@ try {
   });
   const prompt = process.env.PI_SMOKE_PROMPT?.trim()
     || "Reply with exactly PI_SMOKE_OK and no other text.";
+  const start = runtime.session.messages.length;
   await runtime.session.prompt(prompt, { expandPromptTemplates: false, source: "extension" });
-  const assistant = lastAssistant(runtime.session.messages);
-  const text = assistant?.content
-    .flatMap((part) => part.type === "text" ? [part.text] : [])
-    .join("")
-    .trim();
+  const messages = runtime.session.messages.slice(start);
+  const assistant = messages.findLast(message => message.role === "assistant");
+  const { text } = currentTurnAssistantResult(messages);
   if (!assistant || assistant.stopReason === "error" || !text) {
     throw new Error(assistant?.errorMessage || "Pi returned no assistant text.");
   }
@@ -61,6 +60,7 @@ try {
     codexConfigured: pi.providerRouter.codexConfigured(),
     provider: assistant.provider,
     model: assistant.model,
+    thinkingLevel: runtime.session.thinkingLevel,
     sessionFile: runtime.session.sessionFile,
     text,
   }, null, 2)}\n`);
@@ -68,12 +68,4 @@ try {
   await pi?.dispose();
   await commandRuntime?.dispose();
   await db.destroy();
-}
-
-function lastAssistant(messages: AgentMessage[]) {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message?.role === "assistant") return message;
-  }
-  return undefined;
 }

@@ -24,7 +24,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
   return {
     browser_open: defineBotTool({
       description:
-        "Open a Browser Use Cloud tab for stateful or visual web work using the configured default session duration. Set timeout_minutes only when the task clearly needs longer. If a shorter session is already active, the result sets extension_required instead of silently replacing that session; call browser_extend_session to perform the rollover.",
+        "Open a Browser Use Cloud tab for interactive or visual work. Use the default duration unless more time is needed. If extension_required is set, use browser_extend_session and account for lost form state.",
       inputSchema: z.object({
         url: httpUrlSchema(),
         timeout_minutes: z.number().int().min(5).max(240).optional(),
@@ -38,7 +38,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       },
     }),
     browser_list_tabs: defineBotTool({
-      description: "List Browser Use tabs owned by this Telegram thread. Cookies are shared across this user's threads, but tabs are not.",
+      description: "List tabs owned by this thread. The user’s threads share cookies but have separate tabs.",
       inputSchema: z.object({}),
       execute: async (_args, signal) => {
         try {
@@ -49,7 +49,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       },
     }),
     browser_navigate: defineBotTool({
-      description: "Navigate an existing Browser Use tab to an HTTP(S) URL. Take a new snapshot after navigation because refs reset.",
+      description: "Navigate an existing tab to an HTTP(S) URL. Refresh the snapshot before using refs again.",
       inputSchema: z.object({ tab_id: tabIdSchema, url: httpUrlSchema() }),
       execute: async ({ tab_id, url }, signal) => {
         try {
@@ -61,7 +61,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
     }),
     browser_snapshot: defineBotTool({
       description:
-        "Read a Browser Use tab through a paginated semantic snapshot and fresh interactive refs such as e1. Includes a model-only screenshot by default.",
+        "Read the current page, fresh element refs and a private screenshot. Use offset for more results. Use browser_screenshot for a deliverable.",
       inputSchema: z.object({
         tab_id: tabIdSchema,
         offset: z.number().int().min(0).default(0),
@@ -78,7 +78,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       toToolDetails: ({ output }) => withoutImageData(output),
     }),
     browser_click: defineBotTool({
-      description: "Click a Browser Use page element using a ref from the latest snapshot or a CSS selector.",
+      description: "Click by latest snapshot ref or CSS selector. Check the resulting state before retrying a submission.",
       inputSchema: z.object({
         tab_id: tabIdSchema,
         ...targetShape,
@@ -93,7 +93,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       },
     }),
     browser_type: defineBotTool({
-      description: "Type text into a Browser Use page element using a ref or CSS selector.",
+      description: "Fill a field by current ref or selector. Existing text is replaced by default. Set submit only for an authorized submission.",
       inputSchema: z.object({
         tab_id: tabIdSchema,
         ...targetShape,
@@ -110,7 +110,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       },
     }),
     browser_press: defineBotTool({
-      description: "Press a keyboard key, such as Enter, Escape, or Tab, in a Browser Use tab.",
+      description: "Send a key such as Enter, Escape or Tab to the focused element in this tab.",
       inputSchema: z.object({ tab_id: tabIdSchema, key: z.string().min(1).max(100) }),
       execute: async ({ tab_id, key }, signal) => {
         try {
@@ -121,7 +121,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       },
     }),
     browser_scroll: defineBotTool({
-      description: "Scroll a Browser Use page vertically or horizontally by a bounded pixel amount.",
+      description: "Scroll by pixels to reveal more content. Inspect the resulting view before interacting.",
       inputSchema: z.object({
         tab_id: tabIdSchema,
         direction: z.enum(["up", "down", "left", "right"]),
@@ -137,7 +137,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
     }),
     browser_screenshot: defineBotTool({
       description:
-        "Capture a normal desktop screenshot from Browser Use and attach it directly to Telegram without E2B. Use full_page=true only for an explicit whole-page request and delivery=document only for an explicit file/document request. If the screenshot completes the browser task, call browser_close_session before replying.",
+        "Queue a desktop screenshot as an attachment. Check the preview for the intended content. Use full_page=true only for an explicit whole-page request and delivery=document only for an explicit file request. Close the session when finished.",
       inputSchema: z.object({
         tab_id: tabIdSchema,
         full_page: z.boolean().default(false),
@@ -180,7 +180,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       toToolDetails: ({ output }) => withoutImageData(output),
     }),
     browser_list_downloads: defineBotTool({
-      description: "List completed files downloaded by this Browser Use tab without exposing their private source URLs. Files whose name another tab in the same session also downloaded are listed under ambiguous_downloads and cannot be sent.",
+      description: "List completed downloads for this tab. Use a matching download_index for browser_send_file. Entries in ambiguous_downloads cannot be attached because another tab downloaded the same name.",
       inputSchema: z.object({ tab_id: tabIdSchema }),
       execute: async ({ tab_id }, signal) => {
         try {
@@ -192,7 +192,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
     }),
     browser_send_file: defineBotTool({
       description:
-        "Attach a completed Browser Use download, latest-snapshot link ref, or known public HTTP(S) URL directly to Telegram without E2B. If delivery completes the browser task, call browser_close_session before replying.",
+        "Queue one attachment from a completed download_index, a current snapshot link ref or a public HTTP(S) URL. Verify the returned file metadata. Close the session when finished.",
       inputSchema: z.object({
         tab_id: tabIdSchema,
         download_index: z.number().int().min(0).optional(),
@@ -261,7 +261,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       },
     }),
     browser_close_tab: defineBotTool({
-      description: "Close one Browser Use tab only when the current task still needs other tabs; otherwise close the whole session.",
+      description: "Close a single tab if the task still needs other tabs. Otherwise close the session.",
       inputSchema: z.object({ tab_id: tabIdSchema }),
       execute: async ({ tab_id }, signal) => {
         try {
@@ -273,7 +273,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
     }),
     browser_extend_session: defineBotTool({
       description:
-        "Gracefully replace the current Browser Use session with a longer one using the same persistent user profile. URLs, tab IDs, owners, and scroll positions are restored; transient form and JavaScript state are not.",
+        "Extend by replacing the session with a longer one. The profile, URLs, tab IDs, owners and scroll positions persist. Form and JavaScript state are lost. Refresh the snapshot before continuing.",
       inputSchema: z.object({ timeout_minutes: z.number().int().min(5).max(240) }),
       execute: async ({ timeout_minutes }, signal) => {
         try {
@@ -285,7 +285,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
     }),
     browser_close_session: defineBotTool({
       description:
-        "Default final browser action: immediately stop this user's Browser Use session before replying when the current browser task is finished. This closes all tabs across the user's threads, saves cookies to the persistent profile, and stops billing. Keep it open only when the same active task immediately needs transient page state; do not keep it open merely for possible future requests.",
+        "Close the session as soon as browser work is complete to stop billing and save cookies. This closes all of the user's tabs across threads. Keep it open only for immediate work needing transient state. On session_busy, allow idle cleanup.",
       inputSchema: z.object({}),
       execute: async (_args, signal) => {
         try {

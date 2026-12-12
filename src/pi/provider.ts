@@ -27,6 +27,22 @@ const TELEGRAM_HELPER_MODEL = "helper";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
+// Pi 1.4 predates these releases. Keep the provider-specific transport and
+// reasoning capabilities of each family until Pi supplies its own entries.
+// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+const ASTRA_63_COST = {
+  input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10,
+  tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+};
+const CODEX_FALLBACK_MODELS: Record<string, Model<"openai-codex-responses">> = {
+  "gpt-6.3-astra": { ...OPENAI_CODEX_MODELS["gpt-6-astra"], id: "gpt-6.3-astra", name: "GPT-6.3 Astra", cost: ASTRA_63_COST },
+  "gpt-6.2-sol": { ...OPENAI_CODEX_MODELS["gpt-6.1-sol"], id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+};
+const OPENROUTER_FALLBACK_MODELS: Record<string, Model<"openai-completions">> = {
+  "openai/gpt-6.3-astra": { ...OPENROUTER_MODELS["openai/gpt-6-astra"], id: "openai/gpt-6.3-astra", name: "OpenAI: GPT-6.3 Astra", cost: ASTRA_63_COST },
+  "openai/gpt-6.2-sol": { ...OPENROUTER_MODELS["openai/gpt-6.1-sol"], id: "openai/gpt-6.2-sol", name: "OpenAI: GPT-6.2 Sol" },
+};
+
 export interface PiProviderRouter {
   circuit: CodexCircuitBreaker;
   mainModel: Model<Api>;
@@ -415,9 +431,7 @@ function backendCodexModel(
   contextWindow: number,
 ): Model<"openai-codex-responses"> {
   const id = configuredId.replace(/^openai-codex\//, "");
-  // Pi 1.4 predates Sol 6.2. Its limits, rates and reasoning levels match Sol 6.1.
-  const found = registry.find("openai-codex", id) ?? (id === "gpt-6.2-sol"
-    ? { ...OPENAI_CODEX_MODELS["gpt-6.1-sol"], id, name: "GPT-6.2 Sol" } : undefined);
+  const found = registry.find("openai-codex", id) ?? CODEX_FALLBACK_MODELS[id];
   if (found?.api === "openai-codex-responses") return { ...found, contextWindow } as Model<"openai-codex-responses">;
   return {
     id,
@@ -439,8 +453,7 @@ function backendOpenRouterModel(
   contextWindow: number,
 ): Model<"openai-completions"> {
   const id = configuredId.replace(/^openrouter\//, "");
-  const found = registry.find("openrouter", id) ?? (id === "openai/gpt-6.2-sol"
-    ? { ...OPENROUTER_MODELS["openai/gpt-6.1-sol"], id, name: "OpenAI: GPT-6.2 Sol" } : undefined);
+  const found = registry.find("openrouter", id) ?? OPENROUTER_FALLBACK_MODELS[id];
   if (found?.api === "openai-completions") {
     return {
       ...found,

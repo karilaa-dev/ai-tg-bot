@@ -5,7 +5,7 @@ export function createPublishWebsiteTool(input: ToolBuildInput) {
   return defineBotTool({
     holdsCommandActivity: true,
     description:
-      "Publish an HTTP server already running persistently in this thread's E2B sandbox and bound to 0.0.0.0. Use only for a user's request to create, start, host, or publish a website, and publish only its intended contents; never add private attachments or unrelated workspace data unless the user explicitly requested that material on the public site. Put the site in a dedicated workspace subdirectory, start the server from that exact directory with stdin and output detached (for example: nohup command </dev/null >server.log 2>&1 &), then pass that directory as site_dir. The harness rejects workspace-root and Telegram-file serving and checks the listener process directory. The returned HTTPS URL is public and unauthenticated, so do not publish secrets. The result reports when the sandbox will pause; publishing again explicitly resumes it.",
+      "Publish only a requested website. The HTTPS URL is public without authentication. Serve only intended files in a dedicated workspace subdirectory. Exclude secrets, logs and unrequested private attachments. Start the server from that directory on 0.0.0.0 with detached I/O (nohup command </dev/null >../server.log 2>&1 &). Verify it responds, then pass that directory as site_dir. Share the published URL and pause time. Publishing again resumes a paused site.",
     inputSchema: z.object({
       port: z.number().int().min(1024).max(65_535),
       site_dir: z.string().regex(/^\//, "site_dir must be an absolute virtual path").max(2048),

@@ -11,7 +11,7 @@ const FinishResponseSchema = z.object({
   text: z.string().max(32_000).optional(),
   files: z.array(CreateFileSchema).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
   retain_drafts: z.array(z.string().startsWith("/")).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
-  openui: z.string().max(OPENUI_MAX_SOURCE_CHARS).optional().describe("Use useful visuals proactively: connected Flow explanations, StatGrid evidence, ItemList recommendations with real thumbnails and source links, meaningful comparisons or photo galleries. Optimize the website answer: text supplies the narrative, visuals carry structured detail without duplicating it for Telegram. Complete trusted-library OpenUI only. Pictures use existing attached file:IDs; Links use verified https source pages."),
+  openui: z.string().max(OPENUI_MAX_SOURCE_CHARS).optional().describe("Static OpenUI for useful visuals in web chats. Supply the conclusion in text, use attached file:UUID images and verified HTTPS links, and match openui_language to the answer."),
   openui_language: OpenUiLanguageSchema.optional().describe("Language of this answer and its generated UI, independent of the website/account language. Use en for an English answer or ru for a Russian answer. Set when supplying openui."),
 });
 
@@ -20,7 +20,7 @@ export function createFinishResponseTool(input: ToolBuildInput) {
     ? FinishResponseSchema : FinishResponseSchema.omit({ openui: true, openui_language: true });
   return defineBotTool({
     holdsCommandActivity: true,
-    description: "Finish with final text and workspace files using create_file fields and limits. Call alone after all checks. Existing paths replace queued files; partial successes stay queued. Repair failed paths only. After three unsuccessful Office repair cycles, explain the blocker and put paths in retain_drafts to withhold files without deleting drafts. Keep renderer versions, hashes and review counts out of user text and captions unless requested. Success ends inference; text precedes attachments.",
+    description: "Call alone after verification with final text and/or workspace files using create_file fields and limits. Success ends the turn. Text precedes attachments. Queued files carry over, and submitting the same path replaces it. Repair only failed paths. After three failed Office repairs explain the blocker and use retain_drafts to withhold those paths. Omit internal hashes, renderer versions and review counts unless requested.",
     inputSchema,
     execute: async ({ text, files = [], retain_drafts = [], openui, openui_language }, signal) => {
       try {

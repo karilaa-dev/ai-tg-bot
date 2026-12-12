@@ -15,7 +15,7 @@ const MAX_RELOADED_FILES = 5;
 export function createLoadMessageTool(input: ToolBuildInput) {
   return defineBotTool<{ message_id: number; file_ids?: string[] }, LoadMessageResult>({
     description:
-      "Load one previous chat message and its attachment metadata. Pass file_ids only for image bytes or legacy extracted document context. For source-only files, this selects their metadata without downloading bytes; call materialize_chat_files next.",
+      "Read an earlier message and its attachment metadata by message_id. Check role and truncation before quoting. Supply only the file_ids needed for vision or extracted text. For source-only files this returns metadata. Use materialize_chat_files for original bytes.",
     inputSchema: z.object({
       message_id: z.number().int().positive(),
       file_ids: z.array(z.string().uuid()).max(MAX_RELOADED_FILES).optional(),

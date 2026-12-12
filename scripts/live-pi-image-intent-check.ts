@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { closeOpenAICodexWebSocketSessions } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { loadConfig } from "../src/config.js";
 import { createDatabase } from "../src/db/index.js";
@@ -10,8 +11,7 @@ import { createLogger } from "../src/logger.js";
 import { PiRuntimeManager } from "../src/pi/runtime.js";
 import { ThreadE2BSandboxRuntimeManager } from "../src/e2b/threadRuntimeManager.js";
 
-// Exercise the application's prompts and tool schemas, stopping before any action
-// except reading an approved skill. No images, sandboxes, or Telegram messages.
+// The extension runner receives both top-level calls and nested codemode calls.
 const scenarios = [
   { prompt: "Create collage of 20 arts with kasane teto", generate: false },
   { prompt: "Create a mood board for a coastal bedroom", generate: false },
@@ -46,11 +46,17 @@ try {
       resolveFile: async () => { throw new Error("No attachments"); },
     });
     const agent = runtime.session.agent;
-    const beforeToolCall = agent.beforeToolCall;
+    const runner: AgentSession["extensionRunner"] = runtime.session.extensionRunner;
+    assert(runner.hasHandlers("tool_call"), "Cannot intercept tool execution in this session.");
+    const emitToolCall = runner.emitToolCall.bind(runner);
     let action: string | undefined;
-    agent.beforeToolCall = async (context, signal) => {
-      if (context.toolCall.name === "read") return beforeToolCall?.(context, signal);
-      action ??= context.toolCall.name;
+    runner.emitToolCall = async event => {
+      const { toolName: name, input } = event;
+      if (name === "read" || name === "tool_search" || name === "codemode"
+        || (name === "memo" && Array.isArray(input.args) && input.args[0] === "wake")) {
+        return emitToolCall(event);
+      }
+      action ??= name;
       agent.abort();
       return { block: true, reason: "Intent check ends before tool execution." };
     };
@@ -62,6 +68,7 @@ try {
       });
     } finally {
       clearTimeout(timer);
+      runner.emitToolCall = emitToolCall;
       await runtime.bridge.endTurn();
     }
     const passed = scenario.generate

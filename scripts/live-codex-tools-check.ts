@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { closeOpenAICodexWebSocketSessions } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { loadConfig } from "../src/config.js";
 import { createLogger } from "../src/logger.js";
@@ -80,5 +81,6 @@ try {
 } finally {
   session?.dispose();
   await manager.dispose();
+  closeOpenAICodexWebSocketSessions();
   await fs.rm(directory, { recursive: true, force: true });
 }

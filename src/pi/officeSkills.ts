@@ -9,32 +9,32 @@ export const APPROVED_PI_SKILLS = [
   {
     name: "docx-cli",
     relativePath: "skills/docx-cli/SKILL.md",
-    sha256: "c30e53dfcf5dba8dfa28102aac79290b6adc41cbdca3f23a1c2769aa91cb9acf",
+    sha256: "8c99c84467cf8020679b7a7d32ad1a4215c59993b44f1e7cb2ff5524c4ce7080",
   },
   {
     name: "pptxgenjs",
     relativePath: "skills/pptxgenjs/SKILL.md",
-    sha256: "ee9bfdd5d1d1d7aa55e5b5cd2af40584ac0c6941fb1cea12b2eda89570e922c4",
+    sha256: "fb51fc6c1d5593c9b4385bebcc1c21b5df2216a2fdcfb259bb8020170ecc4126",
   },
   {
     name: "pptx-edit",
     relativePath: "skills/pptx-edit/SKILL.md",
-    sha256: "ede764eb9a1f1d2fddb7e52736f29f165535ba3fa5d90b86f76a1094d0cd349d",
+    sha256: "379eedc917ed45e55a2e40a771f028cc4b4903d06da2faece408a8d2418a5b2b",
   },
   {
     name: "xlsx",
     relativePath: "skills/xlsx/SKILL.md",
-    sha256: "c33eafaaf9d21ba5ebbd6d577f2859377c7fd764dbdf5ec45170a8ec90a41c23",
+    sha256: "cc04b30fe8ba83d53e6e549febbd8028e567964a83aebf3a3d45e5a7f2391488",
   },
   {
     name: "sandbox-files",
     relativePath: "skills/sandbox-files/SKILL.md",
-    sha256: "4540a0535723e4c9cd4c95b145f6ffe984609d56294feea5581acb2864e3f15c",
+    sha256: "ab70dc4669f0b2f9f35a6200a199feaed4b8628b263c3c66336811836729a544",
   },
   {
     name: "openscad",
     relativePath: "skills/openscad/SKILL.md",
-    sha256: "f2248d26a38700b01272a669160174c5c2e7539e7ab76b5c8975e75de9a874ea",
+    sha256: "6d6627a26ccc7e9410e6550bd9736f9a2f65bc85d4f926b78c3967590254e7cc",
   },
 ] as const;
 
@@ -50,7 +50,7 @@ export function createApprovedSkillReadTool(cwd = process.cwd()): ToolDefinition
     name: "read",
     label: "Read skill",
     description:
-      "Read an approved installed Pi skill file by its advertised path. This tool cannot read bot source, credentials, Telegram attachments, or E2B workspace files; use the corresponding chat or sandbox tools for those.",
+      "Read an approved skill by its advertised path. Follow any continuation offset for the remaining instructions. Use chat or sandbox tools for user files.",
     parameters: Type.Object({
       path: Type.String({ minLength: 1, maxLength: 4_096 }),
       offset: Type.Optional(Type.Integer({ minimum: 1 })),

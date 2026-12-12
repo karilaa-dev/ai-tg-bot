@@ -10,7 +10,7 @@ const TAVILY_CLIENT_TIMEOUT_MARGIN_SECONDS = 5;
 export function createWebExtractTool(input: ToolBuildInput) {
   return defineBotTool({
     description:
-      "Perform one stateless Tavily extraction of readable content from known web page URLs. If the task needs screenshots, clicks, forms, login, downloads, scrolling, visual verification, or continued page actions, switch to the browser_* tools instead of chaining extraction as browser automation.",
+      "Read known pages in one stateless Tavily request. Use query for relevant passages. Check failed_results and truncation before drawing conclusions. Use bash for raw endpoints and browser tools, when available, for interaction, login, screenshots or visual checks.",
     inputSchema: z.object({
       urls: z.array(z.string().url()).min(1).max(5),
       query: z.string().optional(),

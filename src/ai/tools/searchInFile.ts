@@ -6,7 +6,7 @@ import { defineBotTool, type ToolBuildInput } from "./types.js";
 export function createSearchInFileTool(input: ToolBuildInput) {
   return defineBotTool({
     description:
-      "Lexically search indexed TXT or CSV attachment chunks by file_id. Source-only files must be inspected with materialize_chat_files plus sandbox tools.",
+      "Find matching passages in an indexed TXT or CSV by file_id and keywords. Verify snippet context with read_file_section. Use materialize_chat_files for source-only attachments.",
     inputSchema: z.object({
       file_id: z.string().uuid(),
       query: z.string(),
