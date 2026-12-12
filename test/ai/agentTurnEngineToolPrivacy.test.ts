@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { Api } from "grammy";
 import { createAssistantMessageEventStream, type AssistantMessage, type JsonObject } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import type { TurnDraft, TurnInput } from "../../src/ai/types.js";
 import { loadTestConfig } from "../../src/config.js";
@@ -12,6 +12,7 @@ import { createRepos } from "../../src/db/repos/index.js";
 import { createLogger } from "../../src/logger.js";
 import { PiRuntimeManager } from "../../src/pi/runtime.js";
 import { messageView } from "../../src/web/message-view.js";
+import { deferred } from "../helpers/async.js";
 import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -66,10 +67,22 @@ describe("website tool privacy through real Pi execution", () => {
     ], { credential, streaming, reasoning: `Checking the workspace with ${credential}` });
     const updates: string[] = [];
     h.input.api.config.use(async (prev, method, payload, signal) => {
-      if (method === (streaming ? "sendRichMessageDraft" : "editMessageText")) updates.push(JSON.stringify(payload));
+      if (method === "editMessageText" || method === "sendRichMessageDraft") updates.push(JSON.stringify(payload));
       return prev(method, payload, signal);
     });
-    await runTurn({ ...h.input, origin: "telegram" });
+    const runtime = await h.input.pi!.runtime(h.input.thread, h.input.user);
+    const hold = deferred<void>();
+    const resume = runtime.session.agent.subscribe(async event => {
+      if (streaming && event.type === "turn_end") await hold.promise;
+    });
+    const execution = runTurn({ ...h.input, origin: "telegram", pi: { runtime: async () => runtime } });
+    try {
+      if (streaming) await vi.waitFor(() => expect(updates.join(" ")).toContain("Running bash"), { timeout: 3500 });
+    } finally {
+      hold.resolve();
+      await execution;
+      resume();
+    }
     expect(updates.join(" ")).toContain("Running bash");
     expect(updates.join(" ")).not.toContain("opaque-provider-credential");
     expect(JSON.stringify(h.drafts)).not.toContain("opaque-provider-credential");

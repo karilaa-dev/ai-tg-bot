@@ -1,11 +1,11 @@
-import type { ThinkingDelivery } from "./types.js";
 import type { TurnInput, TurnRunner } from "./types.js";
-import { sendFinal, sendFinalVisible, refreshFinalThinkingVisible, normalizeTelegramAttachmentDeliveries, sendFinalThinkingVisible, sendPlainWithThreadFallback } from "./responseDelivery.js";
+import { sendFinal, sendFinalVisible, refreshFinalThinkingVisible, normalizeTelegramAttachmentDeliveries, sendPlainWithThreadFallback } from "./responseDelivery.js";
 import { formatMarkdownListItem } from "./turnOutput.js";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { MessageRow, UserRow } from "../db/types.js";
-import { DraftStreamer } from "../telegram/draftStreamer.js";
+import { PreviewQueue } from "../telegram/previewQueue.js";
+import { TurnPreview } from "../telegram/turnPreview.js";
 import { isThreadNotFound } from "../telegram/richApi.js";
 import { MAX_CREATED_FILES_PER_ANSWER } from "../files/limits.js";
 import { StreamShaper } from "./shaper.js";
@@ -78,6 +78,7 @@ export const runTurn: TurnRunner = async (input) => {
   try {
     input.signal?.throwIfAborted();
     if (!input.pi) throw new Error("Pi runtime is not configured.");
+    await input.steering?.open();
     const userMessage = await resolveTurnUserMessage(input);
     const currentFiles = userMessage ? await input.repos.files.listForMessage(userMessage.id) : [];
     const pi: Pick<PiRuntimeService, "runtime"> & Pick<PiRuntimeService, "acquireRuntime"> = input.pi;
@@ -104,24 +105,31 @@ export const runTurn: TurnRunner = async (input) => {
       modelRole: runtime.session.model?.id,
       sessionId: runtime.session.sessionId,
     });
-    streamer?.update({ thinkingMd: "", answerMd: "" });
+    streamer?.start();
+    input.signal?.throwIfAborted();
     const stats = createPiStreamLoop(input, shaper, streamer, status, toolActivity);
     // Pi appends entries even for compaction and context edits. The boundary
     // avoids rebuilding a set and summing the entire session on each turn.
     const startEntry = runtime.session.sessionManager.getEntryCount();
     const usageCollector = new InferenceUsageCollector();
     const unsubscribe = runtime.session.subscribe(stats.onEvent);
+    const stopSteering = bindSteering(input, runtime, stats.resetAnswer);
     try {
       await usageCollector.run(() => runPiPromptWithTimeout(runtime.session, input.text, input.config.PI_TURN_TIMEOUT_MS, input.signal));
     } finally {
+      stopSteering?.();
       unsubscribe();
       const newEntries = runtime.session.sessionManager.getEntries().slice(startEntry);
-      currentTurnMessages = newEntries.flatMap((entry) =>
+      // A successful finish_response before a correction was never delivered.
+      // Only the latest request can supply a reply or its fork checkpoint.
+      const lastUser = newEntries.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
+      const responseEntries = lastUser < 0 ? newEntries : newEntries.slice(lastUser + 1);
+      currentTurnMessages = responseEntries.flatMap((entry) =>
         entry.type === "message" ? [entry.message] : []);
-      const finalAssistant = newEntries.findLast(entry => entry.type === "message" && entry.message.role === "assistant");
+      const finalAssistant = responseEntries.findLast(entry => entry.type === "message" && entry.message.role === "assistant");
       // A terminal tool is the last persisted entry. Fork after its result so
       // the next session retains the final text and a complete tool exchange.
-      completionEntryId = newEntries.findLast((entry) =>
+      completionEntryId = responseEntries.findLast((entry) =>
         entry.type === "message" && entry.message.role === "toolResult"
         && entry.message.toolName === "finish_response" && !entry.message.isError
         && asRecord(entry.message.details)?.completed === true)?.id ?? finalAssistant?.id;
@@ -375,11 +383,65 @@ export const runTurn: TurnRunner = async (input) => {
           err: String(err),
         });
       } finally {
-        stop();
+        await stop();
       }
     }
   }
 };
+
+function bindSteering(
+  input: TurnInput,
+  runtime: PiRuntimeLease["runtime"],
+  resetAnswer: () => void,
+): (() => void) | undefined {
+  const { steering } = input;
+  const { agent } = runtime.session;
+  if (!steering || !agent) return;
+
+  // Agent listeners are awaited before Pi drains its steering queue. Session
+  // listeners are fire-and-forget and would race the final model cycle.
+  const queued = new WeakMap<AgentMessage, number>();
+  const unsubscribe = agent.subscribe(async (event, signal) => {
+    if (event.type === "message_end" && event.message.role === "user") {
+      const id = queued.get(event.message);
+      if (id === undefined) return;
+      // AgentSession's own listener has just persisted this exact message.
+      const entry = runtime.session.sessionManager.getLeafEntry();
+      if (entry?.type !== "message" || entry.message.role !== "user") throw new Error("Missing Pi steering entry.");
+      await steering.applied(id, entry.id);
+      return;
+    }
+    if (event.type !== "agent_start" && event.type !== "turn_end") return;
+    if (signal.aborted || input.signal?.aborted || runtime.bridge.currentTurnBudget()?.snapshot().terminationReason) return;
+    let final = false;
+    if (event.type === "turn_end") {
+      if (event.message.role !== "assistant" || ["error", "aborted"].includes(event.message.stopReason)) return;
+      final = event.toolResults.every(result =>
+        result.toolName === "finish_response" && !result.isError && asRecord(result.details)?.completed === true);
+    }
+    const pending = await steering.pending(final);
+    if (!pending.length || signal.aborted || input.signal?.aborted) return;
+    resetAnswer();
+    const ids = pending.map(item => item.message.id);
+    await runtime.bridge.applySteering(ids);
+    input.userMessageId = ids.at(-1);
+    input.outgoingBuffers = runtime.bridge.outgoingBuffers;
+    if (signal.aborted || input.signal?.aborted) return;
+    agent.steer({
+      role: "custom", customType: "turn-steering", display: false, timestamp: Date.now(),
+      content: "Apply the following updates to the current task. The user has received no final reply yet. The attachment queue was cleared. Include all still-requested files in your final response.",
+    });
+    for (const { run, message } of pending) {
+      const update: AgentMessage = { role: "user", content: [{ type: "text", text: message.text_plain }], timestamp: message.created_at };
+      queued.set(update, run.id);
+      agent.steer(update);
+    }
+  });
+  return () => {
+    unsubscribe();
+    agent.clearSteeringQueue();
+  };
+}
 
 export function appendPublishedWebsiteNotice(
   answer: string,
@@ -458,17 +520,17 @@ function appendBudgetNotice(answer: string, reason: string, locale: UserRow["lan
 }
 
 interface TurnPresenter {
-  streamer: TurnDraftStreamer | undefined;
+  streamer: TurnPreview | undefined;
   status: TurnStatusMessage | undefined;
-  stop: () => void;
+  stop: () => Promise<void>;
 }
 
 function createTurnPresenter(input: TurnInput, startedAt: number): TurnPresenter {
   const streamer = input.user.stream_mode && input.origin !== "web"
-    ? new TurnDraftStreamer(input, startedAt)
+    ? new TurnPreview(input, startedAt)
     : undefined;
   const status = streamer ? undefined : new TurnStatusMessage(input);
-  const onAbort = () => streamer?.stop();
+  const onAbort = () => { void streamer?.stop(); };
   input.signal?.addEventListener("abort", onAbort, { once: true });
   if (input.signal?.aborted) onAbort();
   input.logger.debug("turn response mode selected", {
@@ -494,99 +556,12 @@ function createTurnPresenter(input: TurnInput, startedAt: number): TurnPresenter
   return {
     streamer,
     status,
-    stop: () => {
+    stop: async () => {
       input.signal?.removeEventListener("abort", onAbort);
-      streamer?.stop();
       if (typing) clearInterval(typing);
+      await streamer?.stop();
     },
   };
-}
-
-class TurnDraftStreamer {
-  private readonly thinking: DraftStreamer;
-  private readonly answer: DraftStreamer;
-  private presentation:
-    | { phase: "thinking" }
-    | { phase: "answer"; thinkingDelivery: Promise<number[]> } = { phase: "thinking" };
-  private latestAnswerMd = "";
-  private deliveredThinkingMd = "";
-
-  constructor(
-    private readonly input: TurnInput,
-    private readonly startedAt: number,
-  ) {
-    const common = {
-      api: input.api,
-      chatId: input.chatId,
-      messageThreadId: input.messageThreadId,
-      threadTitle: input.thread.title,
-      startedAt,
-      updateMs: input.config.DRAFT_UPDATE_MS,
-      t: input.t,
-      onStop: input.onCancel,
-    };
-    this.thinking = new DraftStreamer(common);
-    this.answer = new DraftStreamer({ ...common, answerOnly: true });
-  }
-
-  update(frame: { thinkingMd: string; answerMd: string }): void {
-    if (this.presentation.phase === "answer") return;
-    // Text can precede more tool calls. Keep it inside the running draft until
-    // the prompt completes and finish() can publish the final answer.
-    this.thinking.update({
-      thinkingMd: [frame.thinkingMd, frame.answerMd].filter((text) => text.trim()).join("\n\n"),
-      answerMd: "",
-    });
-  }
-
-  async finish(frame?: { thinkingMd: string; answerMd: string }): Promise<ThinkingDelivery | undefined> {
-    if (!frame) {
-      if (this.presentation.phase === "thinking") {
-        await this.thinking.finish();
-        return undefined;
-      }
-      const messageIds = await this.presentation.thinkingDelivery;
-      await this.answer.finish();
-      return { handled: true, messageIds };
-    }
-
-    this.latestAnswerMd = frame.answerMd;
-    if (this.presentation.phase === "thinking") {
-      this.presentation = { phase: "answer", thinkingDelivery: this.startAnswer(frame.thinkingMd) };
-    }
-    let messageIds = await this.presentation.thinkingDelivery;
-    if (frame.thinkingMd !== this.deliveredThinkingMd) {
-      messageIds = await refreshFinalThinkingVisible(
-        this.input,
-        messageIds,
-        frame.thinkingMd,
-        Math.max(0, Date.now() - this.startedAt),
-      );
-      this.deliveredThinkingMd = frame.thinkingMd;
-    }
-    if (frame.answerMd.trim()) {
-      await this.answer.finish({ thinkingMd: "", answerMd: frame.answerMd });
-    } else {
-      this.answer.stop();
-    }
-    return { handled: true, messageIds };
-  }
-
-  stop(): void {
-    this.thinking.stop();
-    this.answer.stop();
-  }
-
-  private async startAnswer(finalThinkingMd: string): Promise<number[]> {
-    this.deliveredThinkingMd = finalThinkingMd;
-    // Keep the old draft's Stop route during the final-thinking send. The turn
-    // remains cancellable until delivery starts, and stop() cleans up the route.
-    this.thinking.stopUpdates();
-    const elapsedMs = Math.max(0, Date.now() - this.startedAt);
-    const messageIds = await sendFinalThinkingVisible(this.input, finalThinkingMd, elapsedMs);
-    if (this.latestAnswerMd.trim()) this.answer.update({ thinkingMd: "", answerMd: this.latestAnswerMd });
-    return messageIds;
-  }
 }
 
 interface TurnStreamStats {
@@ -599,10 +574,10 @@ interface TurnStreamStats {
 function createPiStreamLoop(
   input: TurnInput,
   shaper: StreamShaper,
-  streamer: TurnDraftStreamer | undefined,
+  streamer: TurnPreview | undefined,
   status: TurnStatusMessage | undefined,
   toolActivity: ToolActivityCollector,
-): { counts: TurnStreamStats; onEvent: (event: AgentSessionEvent) => void } {
+): { counts: TurnStreamStats; onEvent: (event: AgentSessionEvent) => void; resetAnswer: () => void } {
   const counts: TurnStreamStats = {
     modelTiming: { modelMs: 0, peakContextTokens: 0 },
     contentEvents: 0,
@@ -629,8 +604,7 @@ function createPiStreamLoop(
     streamer?.update({ thinkingMd: telegramThinking, answerMd: text });
   };
   const updateStatus = () => {
-    void status?.update(buildThinkingStatus(input.t("thinking-placeholder"), shaper.toolStatusMd())).catch((err) =>
-      input.logger.warn("status update failed", { threadId: input.thread.id, err: String(err) }));
+    status?.update(buildThinkingStatus(input.t("thinking-placeholder"), shaper.toolStatusMd()));
   };
   const onEvent = (event: AgentSessionEvent) => {
     if (event.type === "tool_execution_start" || event.type === "tool_execution_update" || event.type === "tool_execution_end") {
@@ -657,12 +631,18 @@ function createPiStreamLoop(
 
     if (event.type === "message_update") {
       const update = event.assistantMessageEvent;
-      if (update.type === "text_delta") {
+      const commentary = update.type === "text_delta" && "phase" in update && update.phase === "commentary";
+      if (update.type === "toolcall_start" && shaper.finalAnswer()) {
+        // Some models emit unlabelled provisional text before a tool call.
+        shaper.resetAnswer();
+      } else if (update.type === "text_delta" && !commentary) {
         shaper.onTextDelta(update.delta);
         counts.contentEvents += 1;
       } else if (update.type === "thinking_start") {
+        shaper.resetAnswer();
         shaper.onReasoningStart();
-      } else if (update.type === "thinking_delta") {
+      } else if (update.type === "thinking_delta" || commentary) {
+        shaper.resetAnswer();
         shaper.onReasoningDelta(update.delta);
         counts.contentEvents += 1;
       } else if (update.type === "thinking_end") {
@@ -672,7 +652,7 @@ function createPiStreamLoop(
         // Provider framing and partial tool JSON never change the visible draft.
         return;
       }
-      updatePresenter(update.type === "text_delta");
+      updatePresenter(update.type === "text_delta" && !commentary);
       return;
     }
     if (event.type === "tool_execution_update") {
@@ -710,7 +690,7 @@ function createPiStreamLoop(
       updateStatus();
     }
   };
-  return { counts, onEvent };
+  return { counts, onEvent, resetAnswer: () => { shaper.resetAnswer(); updatePresenter(); } };
 }
 
 async function resolveTurnUserMessage(input: TurnInput): Promise<MessageRow | undefined> {
@@ -739,7 +719,7 @@ async function resolveTurnUserMessage(input: TurnInput): Promise<MessageRow | un
 
 class TurnStatusMessage {
   private messageId?: number;
-  private lastText = "";
+  private updates?: PreviewQueue;
 
   constructor(private readonly input: TurnInput) {}
 
@@ -750,7 +730,12 @@ class TurnStatusMessage {
       if (this.input.origin === "web" && sent.message_id > 0) {
         this.input.telegramPlaceholder = { messageId: sent.message_id, state: "pending" };
       }
-      this.lastText = text;
+      if (this.input.origin !== "web" && sent.message_id > 0) {
+        const { api, chatId } = this.input;
+        this.updates = PreviewQueue.progress(api, chatId, (text, signal) => api.editMessageText(
+          chatId, sent.message_id, text, { parse_mode: "HTML" }, signal as Parameters<typeof api.editMessageText>[4],
+        ));
+      }
       this.input.logger.debug("thinking status message sent", {
         threadId: this.input.thread.id,
         telegramMessageId: sent.message_id,
@@ -760,19 +745,8 @@ class TurnStatusMessage {
     }
   }
 
-  async update(text: string): Promise<void> {
-    if (this.input.origin === "web") return;
-    if (!this.messageId || text === this.lastText) return;
-    try {
-      await this.input.api.editMessageText(this.input.chatId, this.messageId, text, { parse_mode: "HTML" });
-      this.lastText = text;
-      this.input.logger.debug("thinking status message edited", {
-        threadId: this.input.thread.id,
-        telegramMessageId: this.messageId,
-      });
-    } catch (err) {
-      this.input.logger.warn("failed to edit thinking status message", { err: String(err) });
-    }
+  update(text: string): void {
+    this.updates?.update(text);
   }
 
   async finish(toolStatusMd: string, incomplete = false): Promise<void> {
@@ -780,8 +754,14 @@ class TurnStatusMessage {
       if (this.input.signal?.aborted) await this.closePlaceholder(this.input.user.lang === "ru" ? "🛑 Остановлено." : "🛑 Stopped.");
       return;
     }
-    this.input.logger.debug("thinking status message finishing", { threadId: this.input.thread.id });
-    await this.update(buildThinkingStatus(this.input.t(incomplete ? "thinking-incomplete" : "thinking-done"), toolStatusMd));
+    this.updates?.stop();
+    if (!this.messageId) return;
+    const text = buildThinkingStatus(this.input.t(incomplete ? "thinking-incomplete" : "thinking-done"), toolStatusMd);
+    try {
+      await this.input.api.editMessageText(this.input.chatId, this.messageId, text, { parse_mode: "HTML" });
+    } catch (err) {
+      this.input.logger.warn("failed to finish thinking status message", { err: String(err) });
+    }
   }
 
   async fail(): Promise<void> {

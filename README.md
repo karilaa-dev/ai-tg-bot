@@ -6,7 +6,7 @@
 
 | Part | Behavior |
 | --- | --- |
-| Telegram | Receives messages and files, streams drafts, and sends generated files. |
+| Telegram | Receives messages and files, streams a live preview, and sends generated files. |
 | Pi | Keeps one conversation session per Telegram thread. |
 | Database | Uses SQLite by default. Set `DB_URL` for PostgreSQL. |
 | E2B | Gives each thread one isolated toolbox sandbox with a persistent filesystem and memory. |
@@ -19,7 +19,13 @@ The defaults are `CODEX_MODEL=gpt-6.3-astra`, `OPENROUTER_MAIN_MODEL=openai/gpt-
 
 After the model starts sending text, reasoning or tool arguments, a provider failure ends that attempt. The bot marks a partial answer as incomplete and withholds pending attachments on interruption, truncation or a turn limit. Only a successful `finish_response` can deliver files without text. A failed replacement blocks the older copy until the new export succeeds. Other ready files can still accompany a clean text reply.
 
-Streaming drafts show Telegram's native Stop button. Pressing it cancels the task that produced that draft, stops further draft updates, and posts a localized acknowledgement in the same topic. If the reply has already finished or started sending, the bot explains that it can no longer cancel it. `/stop` also cancels the active task when streaming is disabled.
+Send another message in the same Telegram topic or web chat while the assistant is generating to steer the reply. The assistant reads updates in order after the current model call and any tools finish, then sends one revised answer. Messages sent after generation closes or behind a queued turn or manual compaction wait for a separate reply.
+
+With `/stream` enabled, Telegram shows a temporary message with a **Stop** button while the assistant thinks or uses tools. You can keep typing and sending corrections. The bot edits progress at most once every two seconds across topics in the same chat, skips unchanged content and respects Telegram’s `retry_after` delay.
+
+Answer text then streams as an animated Telegram draft. Telegram can temporarily replace Send with Stop during this phase. If another tool or correction supersedes an answer, the bot returns to editable progress. The final answer appears below your follow-ups. **Stop** cancels that reply and its pending corrections. `/stop` also works with streaming disabled.
+
+`DRAFT_UPDATE_MS` controls the minimum interval between answer draft updates (default 250 ms). Idle drafts expire naturally. Answers supplied by `finish_response` appear once the tool has succeeded and the response has passed validation.
 
 Accepted messages receive a 👀 reaction until their response finishes, fails, or is cancelled. Topic titles show ⏳ while that topic has queued or running work. Skill reads show the skill name in the tool status, for example `Loading skill pptxgenjs`. Indicator calls run in the background. Pending synchronization is stored in the database and retried after failures or restarts; unavailable or deleted Telegram messages are skipped. Indicator updates use the [Telegram Bot API](https://core.telegram.org/bots/api#setmessagereaction) and are best effort when Telegram rejects them.
 
@@ -237,7 +243,7 @@ Run `bun run live:pi-tools-check` to verify parallel research, specialist discov
 
 - `/lang`: change language
 - `/timezone`: set the timezone
-- `/stream`: toggle draft streaming
+- `/stream`: toggle live previews
 - `/stop`: cancel the active Pi turn
 - `/fork`: branch the current Pi session into a Telegram topic
 - `/compact`: compact Pi history

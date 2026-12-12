@@ -19,16 +19,9 @@ interface RenderThinkingInput {
   t: RenderT;
 }
 
-interface RenderDraftInput {
-  thinkingMd: string;
-  answerMd: string;
-  elapsedMs: number;
-  t: RenderT;
-}
-
 export function renderFinalThinking(input: RenderThinkingInput): InputRichMessage[] {
   const thinkingLog = capFinalThinking(input.thinkingLog);
-  const thinking = renderThinkingDetails(thinkingLog, thinkingTitle(input.t, "final", input.elapsedMs), true);
+  const thinking = renderThinkingDetails(thinkingLog, input.t("thinking-summary-final", { time: formatElapsed(input.elapsedMs) }), true);
   return thinking ? splitRich(thinking.trimEnd()).map((markdown) => ({ markdown: sanitize(markdown) })) : [];
 }
 
@@ -42,14 +35,9 @@ export function renderAnswerDraft(answerMd: string): InputRichMessage {
   return { markdown: sanitize(splitRich(answer).at(-1) ?? "") };
 }
 
-export function renderDraft(input: RenderDraftInput): InputRichMessage {
-  if (!input.thinkingMd.trim() && !input.answerMd.trim()) {
-    return { markdown: sanitize(input.t("thinking-placeholder")) };
-  }
-  const title = draftThinkingTitle(input.t, input.thinkingMd, input.elapsedMs);
-  const thinking = renderThinkingDetails(capFinalThinking(input.thinkingMd), title);
-  const answer = input.answerMd.trim() ? `${thinking ? "" : "\n\n"}${input.answerMd}` : "";
-  return { markdown: sanitize(`${thinking || title}${answer}`) };
+export function renderProgress(thinkingMd: string, t: RenderT): InputRichMessage {
+  const title = t(isGeneratingImageThinking(thinkingMd) ? "thinking-summary-generating-image" : "thinking-placeholder");
+  return { markdown: sanitize(renderThinkingDetails(capFinalThinking(thinkingMd), title) || title) };
 }
 
 export function variantsForRichRetry(markdown: string): InputRichMessage[] {
@@ -293,17 +281,6 @@ function estimateRichMedia(md: string): number {
   const markdownMedia = md.match(/!\[[^\]]*\]\([^)\n]+\)/g)?.length ?? 0;
   const htmlMedia = md.match(/<(?:img|video|audio)\b/gi)?.length ?? 0;
   return markdownMedia + htmlMedia;
-}
-
-function thinkingTitle(t: RenderT, state: "running" | "final", elapsedMs: number): string {
-  return t(state === "running" ? "thinking-summary-running" : "thinking-summary-final", {
-    time: formatElapsed(elapsedMs),
-  });
-}
-
-function draftThinkingTitle(t: RenderT, thinkingMd: string, elapsedMs: number): string {
-  const key = isGeneratingImageThinking(thinkingMd) ? "thinking-summary-generating-image" : "thinking-summary-running";
-  return t(key, { time: formatElapsed(elapsedMs) });
 }
 
 function isGeneratingImageThinking(thinkingMd: string): boolean {

@@ -2,6 +2,7 @@ import { type Api } from "grammy";
 import type { AppConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import type { Repos } from "../db/repos/index.js";
+import type { TurnRunMessage } from "../db/repos/turnRuns.js";
 import type { MessageKind, MessageRow, ThreadRow, TurnRunRow, UserRow } from "../db/types.js";
 import type { Logger } from "../logger.js";
 import type { FileRow } from "../db/types.js";
@@ -45,6 +46,12 @@ export interface TurnInput {
   turnRunId?: number;
   origin?: TurnRunRow["origin"];
   signal?: AbortSignal;
+  steering?: {
+    open(): Promise<void>;
+    /** Close intake if this is the final model cycle and there are no pending messages. */
+    pending(final: boolean): Promise<TurnRunMessage[]>;
+    applied(runId: number, entryId: string): Promise<void>;
+  };
   /** Request cancellation of this exact turn, even if a later turn has started. */
   onCancel?: () => Promise<boolean>;
   onDraft?: (draft: TurnDraft) => void;

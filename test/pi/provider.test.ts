@@ -23,6 +23,25 @@ import { CodexCircuitBreaker } from "../../src/pi/circuit.js";
 import { InferenceUsageCollector, inferenceUsageFromMessages } from "../../src/pi/usage.js";
 
 describe("Pi automatic provider", () => {
+  it("identifies Codex commentary before the final answer through the streaming SDK", async () => {
+    const events = ["commentary", "final_answer"].flatMap((phase, output_index) => {
+      const item = { type: "message", id: "msg" + output_index, role: "assistant", phase };
+      return [
+        { type: "response.output_item.added", output_index, item },
+        { type: "response.output_text.delta", output_index, delta: phase },
+        { type: "response.output_item.done", output_index, item: { ...item, content: [{ type: "output_text", text: phase }] } },
+      ];
+    });
+    const transport = interceptedSdkTransport({ events });
+    const harness = providerHarness({ streams: { codex: streamCodex, openRouter: streamOpenRouter }, apiKey: testCodexToken(),
+      options: { transport: "sse", fetch: transport.fetch } });
+    const deltas = (await harness.run()).filter(event => event.type === "text_delta");
+    expect(deltas).toHaveLength(2);
+    expect(deltas[0]).toMatchObject({ delta: "commentary", phase: "commentary" });
+    expect(deltas[1]).toMatchObject({ delta: "final_answer" });
+    expect(deltas[1]).not.toHaveProperty("phase", "commentary");
+  });
+
   it.each([undefined, 0, 250])("preserves provider-reported cached tokens through the real Codex SDK, writes=%s", async (writes) => {
     const transport = interceptedSdkTransport({ codexResponse: {
       service_tier: "default",
@@ -527,7 +546,7 @@ function testCodexToken(): string {
   return `${encode({ alg: "none" })}.${encode({ "https://api.openai.com/auth": { chatgpt_account_id: "test-account" } })}.signature`;
 }
 
-function interceptedSdkTransport(input: { codexFailure?: boolean; codexResponse?: Record<string, unknown>; codexEventType?: string; openRouterUsage?: Record<string, unknown> } = {}) {
+function interceptedSdkTransport(input: { events?: unknown[]; codexFailure?: boolean; codexResponse?: Record<string, unknown>; codexEventType?: string; openRouterUsage?: Record<string, unknown> } = {}) {
   const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetch: NonNullable<SimpleStreamOptions["fetch"]> = Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(url, init);
@@ -536,7 +555,8 @@ function interceptedSdkTransport(input: { codexFailure?: boolean; codexResponse?
     requests.push({ url: request.url, body: JSON.parse(decoded.toString("utf8")) });
     if (request.url === "https://chatgpt.com/backend-api/codex/responses") {
       if (input.codexFailure) return Response.json({ error: { message: "quota exhausted" } }, { status: 429 });
-      return new Response(`data: ${JSON.stringify({
+      const prefix = (input.events ?? []).map(event => `data: ${JSON.stringify(event)}\n\n`).join("");
+      return new Response(`${prefix}data: ${JSON.stringify({
         type: input.codexEventType ?? "response.completed", response: { id: "test-response", status: "completed", output: [], ...input.codexResponse },
       })}\n\n`, { headers: { "content-type": "text/event-stream" } });
     }

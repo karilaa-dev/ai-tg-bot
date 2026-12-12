@@ -16,10 +16,10 @@ describe("DraftStreamer", () => {
     const api = { raw: { sendRichMessageDraft } };
     const onStop = vi.fn(async () => true);
     const streamer = new DraftStreamer({ api, chatId: 1, messageThreadId: 42,
-      startedAt: Date.now(), updateMs: 1000, t: testT, onStop });
+      updateMs: 1000, onStop });
     try {
-      streamer.update({ thinkingMd: "", answerMd: "first" });
-      streamer.update({ thinkingMd: "", answerMd: "queued" });
+      streamer.update("first");
+      streamer.update("queued");
       const payload = sendRichMessageDraft.mock.calls[0]![0] as { draft_id: number; can_stop: boolean };
       expect(payload.can_stop).toBe(true);
       const stopped: MessageGenerationStopped = {
@@ -40,7 +40,7 @@ describe("DraftStreamer", () => {
       first.reject(floodWaitError(2));
       await flushPromises();
       await vi.advanceTimersByTimeAsync(30_000);
-      await streamer.finish({ thinkingMd: "", answerMd: "late final frame" });
+      await streamer.finish("late final frame");
       expect(sendRichMessageDraft).toHaveBeenCalledOnce();
     } finally { streamer.stop(); }
   });
@@ -56,9 +56,9 @@ describe("DraftStreamer", () => {
     } } };
     const onStop = vi.fn(async () => true);
     const streamer = new DraftStreamer({ api, chatId: 1, messageThreadId: 42,
-      startedAt: Date.now(), updateMs: 0, t: testT, onStop });
+      updateMs: 0, onStop });
     try {
-      streamer.update({ thinkingMd: "", answerMd: "draft" });
+      streamer.update("draft");
       await streamer.finish();
       expect(payloads).toHaveLength(2);
       expect(payloads[1]).toMatchObject({ can_stop: true, message_thread_id: undefined });
@@ -69,57 +69,22 @@ describe("DraftStreamer", () => {
     } finally { streamer.stop(); }
   });
 
-  it("uses a placeholder, keeps the timer across answer edits and switches to image progress", async () => {
+  it("only streams changed answer text, with no elapsed-time or idle refreshes", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-06-12T12:00:00Z"));
-    const startedAt = Date.now();
-    const payloads: unknown[] = [];
-    const streamer = new DraftStreamer({
-      api: {
-        raw: {
-          sendRichMessageDraft: async (payload: unknown) => {
-            payloads.push(payload);
-            return true;
-          },
-        },
-      },
-      chatId: 1,
-      startedAt,
-      updateMs: 0,
-      t: testT,
-    });
-
-    streamer.update({ thinkingMd: "", answerMd: "" });
-    await flushPromises();
-    expect(markdownOf(payloads.at(-1))).toBe("💭 Thinking...");
-
-    await vi.advanceTimersByTimeAsync(3_000);
-    streamer.update({ thinkingMd: "", answerMd: "Partial answer." });
-    await flushPromises();
-    expect(markdownOf(payloads.at(-1))).toContain("🧠 Thinking for 0s");
-    expect(markdownOf(payloads.at(-1))).toContain("Partial answer.");
-
-    await vi.advanceTimersByTimeAsync(2_000);
-    streamer.update({ thinkingMd: "🔎 Searching web <code>alpha</code> (5 results)", answerMd: "Partial answer." });
-    await flushPromises();
-    expect(markdownOf(payloads.at(-1))).toContain("<details>\n<summary>🧠 Thinking for 5s</summary>");
-    expect(markdownOf(payloads.at(-1))).toContain("🔎 Searching web <code>alpha</code> (5 results)");
-    expect(markdownOf(payloads.at(-1))).not.toContain("<tg-thinking>");
-
-    await vi.advanceTimersByTimeAsync(3_000);
-    streamer.update({ thinkingMd: "🔎 Searching web <code>alpha</code> (5 results)", answerMd: "Longer partial answer." });
-    await flushPromises();
-    expect(markdownOf(payloads.at(-1))).toContain("<summary>🧠 Thinking for 5s</summary>");
-    expect(markdownOf(payloads.at(-1))).toContain("Longer partial answer.");
-
-    await vi.advanceTimersByTimeAsync(7_000);
-    await flushPromises();
-    expect(markdownOf(payloads.at(-1))).toContain("<summary>🧠 Thinking for 15s</summary>");
-
-    streamer.update({ thinkingMd: "🎨 Generating image <code>blue square</code>", answerMd: "" });
-    await flushPromises();
-    expect(markdownOf(payloads.at(-1))).toContain("<summary>🎨 Generating image for 15s</summary>");
-
+    const sendRichMessageDraft = vi.fn(async (_payload: unknown) => true);
+    const streamer = new DraftStreamer({ api: { raw: { sendRichMessageDraft } }, chatId: 1, updateMs: 0 });
+    streamer.update("");
+    expect(sendRichMessageDraft).not.toHaveBeenCalled();
+    streamer.update("One");
+    await vi.advanceTimersByTimeAsync(45_000);
+    streamer.update("One");
+    expect(sendRichMessageDraft).toHaveBeenCalledOnce();
+    expect(markdownOf(sendRichMessageDraft.mock.calls[0]![0])).toBe("One");
+    streamer.update("One two");
+    await streamer.finish("One two");
+    expect(sendRichMessageDraft).toHaveBeenCalledTimes(2);
+    expect(markdownOf(sendRichMessageDraft.mock.calls[1]![0])).toBe("One two");
+    expect(vi.getTimerCount()).toBe(0);
     streamer.stop();
   });
 
@@ -139,17 +104,15 @@ describe("DraftStreamer", () => {
         },
       },
       chatId: 1,
-      startedAt: Date.now(),
       updateMs: 0,
-      t: testT,
     });
 
-    streamer.update({ thinkingMd: "", answerMd: "first" });
+    streamer.update("first");
     await flushPromises();
     expect(payloads).toHaveLength(1);
 
-    streamer.update({ thinkingMd: "", answerMd: "second" });
-    streamer.update({ thinkingMd: "", answerMd: "third" });
+    streamer.update("second");
+    streamer.update("third");
     await flushPromises();
     expect(payloads).toHaveLength(1);
 
@@ -179,16 +142,14 @@ describe("DraftStreamer", () => {
         },
       },
       chatId: 1,
-      startedAt: Date.now(),
       updateMs: 0,
-      t: testT,
     });
 
-    streamer.update({ thinkingMd: "", answerMd: "old frame" });
+    streamer.update("old frame");
     await flushPromises();
     expect(payloads).toHaveLength(1);
 
-    streamer.update({ thinkingMd: "", answerMd: "new frame" });
+    streamer.update("new frame");
     await vi.advanceTimersByTimeAsync(2_000);
     await flushPromises();
     expect(payloads).toHaveLength(1);
@@ -219,12 +180,10 @@ describe("DraftStreamer", () => {
       chatId: 1,
       messageThreadId: 42,
       threadTitle: "Topic 42",
-      startedAt: Date.now(),
       updateMs: 1000,
-      t: testT,
     });
 
-    streamer.update({ thinkingMd: "thinking", answerMd: "answer" });
+    streamer.update("answer");
     await flushPromises();
 
     expect(payloads).toHaveLength(2);
@@ -232,7 +191,7 @@ describe("DraftStreamer", () => {
     expect(payloads[1]?.message_thread_id).toBeUndefined();
     expect(JSON.stringify(payloads[1]?.rich_message)).toContain("Topic 42");
 
-    streamer.update({ thinkingMd: "thinking", answerMd: "answer two" });
+    streamer.update("answer two");
     await vi.runOnlyPendingTimersAsync();
     await flushPromises();
     expect(payloads.at(-1)?.message_thread_id).toBeUndefined();
@@ -260,17 +219,9 @@ function floodWaitError(retryAfter: number): GrammyError {
 }
 
 async function flushPromises(): Promise<void> {
-  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
 }
 
 function markdownOf(payload: unknown): string {
   return ((payload as Record<string, Record<string, string>>).rich_message).markdown ?? "";
-}
-
-function testT(key: string, params?: Record<string, string | number>): string {
-  if (key === "thinking-placeholder") return "💭 Thinking...";
-  if (key === "thinking-summary-running") return `🧠 Thinking for ${params?.time}`;
-  if (key === "thinking-summary-generating-image") return `🎨 Generating image for ${params?.time}`;
-  if (key === "thinking-summary-final") return `🧠 Thought for ${params?.time}`;
-  return key;
 }

@@ -61,6 +61,8 @@ interface TurnRunsTable {
   id: number;
   origin: "telegram" | "web";
   web_request_id: string | null;
+  steering_open: number;
+  steer_into_id: number | null;
   user_id: number;
   thread_id: string;
   user_message_id: number;

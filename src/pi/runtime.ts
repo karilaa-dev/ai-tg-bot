@@ -296,6 +296,7 @@ export class PiRuntimeManager implements PiRuntimeService {
     settingsManager.applyOverrides({
       compaction: { enabled: true },
       retry: { enabled: false },
+      steeringMode: "all",
       defaultThinkingLevel: normalizeThinkingLevel(this.input.config.PI_THINKING_LEVEL),
     });
     const loadedSkills = resourceLoader.getSkills();

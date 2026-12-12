@@ -9,7 +9,7 @@ import { deferred } from "../helpers/async.js";
 import { DraftStreamer } from "../../src/telegram/draftStreamer.js";
 
 describe("turn streaming", () => {
-  it("honors Stop for the thinking draft while its final summary is being sent", async () => {
+  it("honors Stop for the answer draft while its final summary is being sent", async () => {
     const controller = new AbortController();
     const summaryStarted = deferred<void>();
     const releaseSummary = deferred<void>();
@@ -136,6 +136,7 @@ describe("turn streaming", () => {
   it("stops drafts immediately while the cancelled model is still settling", async () => {
     const controller = new AbortController();
     const prompt = deferred<void>();
+    let emit: ((event: AgentSessionEvent) => void) | undefined;
     const abort = vi.fn(async () => undefined);
     const sendRichMessageDraft = vi.fn(async (_payload: unknown) => true);
     const sendRichMessage = vi.fn(async () => ({ message_id: 1 }));
@@ -152,7 +153,13 @@ describe("turn streaming", () => {
         bridge: { beginTurn: async () => undefined, endTurn: async () => undefined },
         session: {
           sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
-          subscribe: () => () => undefined, prompt: () => prompt.promise, abort,
+          subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
+          prompt: () => {
+            emit?.({ type: "message_update", assistantMessageEvent: {
+              type: "text_delta", delta: "Partial", contentIndex: 0, partial: { content: [] },
+            } } as unknown as AgentSessionEvent);
+            return prompt.promise;
+          }, abort,
         },
       }) },
     } as unknown as TurnInput);
@@ -218,7 +225,6 @@ describe("turn streaming", () => {
       onDeliveryConfirmed,
       onDraft,
       t: (key: string, params?: Record<string, string | number>) => {
-        if (key === "thinking-summary-running") return `Thinking for ${params?.time}`;
         if (key === "thinking-summary-final") return `Thought for ${params?.time}`;
         return key;
       },
@@ -246,6 +252,12 @@ describe("turn streaming", () => {
         assistantMessageEvent: { type, delta, contentIndex: 0, partial: { content: [{ type: "text", text: delta }] } },
       } as AgentSessionEvent);
       update("thinking_delta", "**Refining the wall offset**");
+      emit!({ type: "message_update", assistantMessageEvent: {
+        type: "text_delta", phase: "commentary", delta: " Checking geometry.", contentIndex: 1, partial: { content: [] },
+      } } as unknown as AgentSessionEvent);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(drafts).toEqual([]);
+      expect(onDraft.mock.calls.at(-1)?.[0]?.thinking).toContain("Checking geometry.");
       const redact = vi.spyOn(ToolActivityCollector.prototype, "sanitizeText");
       try {
         update("text_delta", "I'll use ");
@@ -256,15 +268,15 @@ describe("turn streaming", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect([...sent]).toEqual([]);
-      expect(drafts.at(-1)).toContain("Thinking for");
+      expect(drafts.at(-1)).not.toContain("Thinking");
       expect(drafts.at(-1)).toContain("I'll use 3");
-      expect(drafts.at(-1)?.trim()).toMatch(/<\/details>$/);
+      expect(drafts.at(-1)).not.toContain("Refining the wall offset");
+      const count = drafts.length;
 
       emit!({ type: "tool_execution_start", toolCallId: "build", toolName: "bash", args: { command: "build" } });
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(drafts.at(-1)).toContain("Running bash");
-      expect(drafts.at(-1)).toContain("Thinking for");
-      expect(drafts.at(-1)).not.toContain("I'll use 3");
+      expect(drafts).toHaveLength(count);
+      expect(drafts.join(" ")).not.toContain("Running bash");
       expect(sent).toEqual([]);
       expect(onDraft.mock.calls.at(-1)?.[0]?.toolActivity.calls[0]).toMatchObject({ name: "bash", status: "running" });
       emit!({ type: "tool_execution_update", toolCallId: "build", toolName: "bash", args: { command: "build" },
@@ -286,7 +298,7 @@ describe("turn streaming", () => {
       update("text_delta", "Created and validated the STL.");
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect([...sent]).toEqual([]);
-      expect(drafts.at(-1)).toContain("Thinking for");
+      expect(drafts.at(-1)).not.toContain("Thinking");
       expect(drafts.at(-1)).toContain("Created and validated the STL.");
       expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ text: "Created and validated the STL.", thinking: expect.any(String),
         toolActivity: expect.objectContaining({ calls: [expect.objectContaining({ name: "bash", status: "succeeded" })] }) }));

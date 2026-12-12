@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { AppConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import type { Repos } from "../db/repos/index.js";
-import type { AcceptedTurnRun, DurableTurnAttachment, TelegramTurnSource } from "../db/repos/turnRuns.js";
+import { turnMessageContent, type AcceptedTurnRun, type DurableTurnAttachment, type TelegramTurnSource } from "../db/repos/turnRuns.js";
 import type { Locale, MessageKind, TurnRunRow } from "../db/types.js";
 import type { FileResolver } from "../files/resolver.js";
 import type { Logger } from "../logger.js";
@@ -89,7 +89,9 @@ export class ThreadTurnCoordinator {
     await this.recovery;
     input.signal?.throwIfAborted();
     if (!this.accepting) throw new Error("Turn coordinator is shutting down.");
-    const accepted = await this.input.repos.turnRuns.accept(input);
+    const accepted = await this.input.repos.turnRuns.accept({
+      ...input, waitForCompaction: this.reservations.has(input.threadId),
+    });
     if (accepted.created) this.activity.schedule(accepted.turnRun.id, accepted.turnRun.thread_id);
     if (input.signal?.aborted && accepted.created) {
       await this.input.repos.turnRuns.requestCancellation(input.threadId, accepted.turnRun.id);
@@ -102,6 +104,7 @@ export class ThreadTurnCoordinator {
         userMessageId: accepted.userMessage.id,
         sourceCount: input.sources.length,
         queuedBehind: accepted.queuedBehind,
+        steerInto: accepted.turnRun.steer_into_id ?? undefined,
       });
     } else {
       this.input.logger.info("duplicate Telegram update resolved to existing turn", {
@@ -589,6 +592,7 @@ export class ThreadTurnCoordinator {
     cancellationTimer.unref();
     const queueWaitMs = Math.max(0, (run.started_at ?? Date.now()) - run.accepted_at);
     const startedAt = Date.now();
+    const steeringIds: number[] = [];
     this.input.logger.info("queued turn execution starting", {
       turnRunId: run.id,
       threadId: run.thread_id,
@@ -603,12 +607,6 @@ export class ThreadTurnCoordinator {
         this.input.repos.messages.get(run.user_message_id),
       ]);
       if (!user || !thread || !message) throw new Error("Durable turn ownership records are incomplete.");
-      let content: unknown = { text: message.text_plain };
-      try {
-        content = JSON.parse(message.content_json) as unknown;
-      } catch {
-        // Keep the plain-text fallback; malformed historical JSON must not strand FIFO.
-      }
       await this.input.frontend.run({
         config: this.input.config,
         db: this.input.db,
@@ -618,11 +616,25 @@ export class ThreadTurnCoordinator {
         thread,
         text: message.text_plain,
         userMessageKind: message.kind,
-        userMessageContent: content,
+        userMessageContent: turnMessageContent(message),
         userMessageId: message.id,
         turnRunId: run.id,
         origin: run.origin,
         signal: controller.signal,
+        steering: {
+          open: () => this.input.repos.turnRuns.openSteering(run, this.ownerId),
+          pending: async final => {
+            const cutoffs = this.reservations.get(thread.id);
+            const pending = await this.input.repos.turnRuns.pendingSteering(run, this.ownerId, final,
+              cutoffs?.length ? Math.min(...cutoffs) : undefined);
+            for (const child of pending) await this.input.repos.turnRuns.indexMessageForRun(child.run);
+            return pending;
+          },
+          applied: async (id, entryId) => {
+            await this.input.repos.turnRuns.markSteered(run, this.ownerId, id, entryId);
+            steeringIds.push(id);
+          },
+        },
         onCancel: () => this.cancelActive(thread.id, run.id),
         onDraft: (draft) => {
           if (!controller.signal.aborted) this.drafts.set(thread.id, {
@@ -664,6 +676,9 @@ export class ThreadTurnCoordinator {
       clearInterval(cancellationTimer);
       this.active.delete(run.thread_id);
       this.activity.schedule(run.id, run.thread_id);
+      // Stop may also have cancelled corrections that Pi had yet to read.
+      const updates = finalizer.cancelRequested ? await this.input.repos.turnActivity.steeringIds(run.id) : steeringIds;
+      for (const id of updates) this.activity.schedule(id, run.thread_id);
       this.input.logger.info("queued turn execution finished", {
         turnRunId: run.id,
         threadId: run.thread_id,

@@ -4,6 +4,16 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { currentTurnAssistantResult } from "../../src/ai/currentTurnResult.js";
 
 describe("currentTurnAssistantResult", () => {
+  it("omits labelled commentary from a mixed assistant message", () => {
+    const message = assistantMessage("", "stop", "");
+    if (message.role !== "assistant") throw new Error("Expected assistant message");
+    message.content = [
+      { type: "text", text: "Checking…", textSignature: JSON.stringify({ v: 1, id: "a", phase: "commentary" }) },
+      { type: "text", text: "Complete", textSignature: JSON.stringify({ v: 1, id: "b", phase: "final_answer" }) },
+    ];
+    expect(currentTurnAssistantResult([message]).text).toBe("Complete");
+  });
+
   it("preserves terminal caption-only completion instead of reviving provisional text", () => {
     const result: AgentMessage = {
       role: "toolResult", toolCallId: "finish", toolName: "finish_response", isError: false,
