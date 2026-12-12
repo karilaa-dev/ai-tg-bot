@@ -1,12 +1,13 @@
 import type { ComponentProps } from "react";
 import { routeChunk, useRoute } from "./route-chunk.js";
 import { createRoot, type Root } from "react-dom/client";
+import { Loader } from "@cloudflare/kumo/components/loader";
 import { Button } from "@cloudflare/kumo/components/button";
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" with { type: "file" };
 import interCyrillic from "@fontsource-variable/inter/files/inter-cyrillic-wght-normal.woff2" with { type: "file" };
 import { IconRefresh } from "@tabler/icons-react";
 import type { ChatApp } from "./chat/chat-app.js";
-import { ChatGate, probablySignedIn, WorkspaceLoadFailed, WorkspaceLoading } from "./chat/gate.js";
+import { AdminAccessFrame, ChatGate, probablySignedIn, WorkspaceLoadFailed, WorkspaceLoading } from "./chat/gate.js";
 import { registerChatWorker, useWaitingChatWorker } from "./pwa.js";
 
 const admin = location.pathname === "/admin" || location.pathname.startsWith("/admin/");
@@ -14,7 +15,7 @@ document.title = admin ? "AI KaRiLaA · Admin" : "AI KaRiLaA";
 const chatWorker = registerChatWorker();
 
 // The CSS bundler inlines font files as data URLs. Serve hashed files under the site's self-only font policy.
-if (!admin && typeof FontFace !== "undefined") {
+if (typeof FontFace !== "undefined") {
   const options = { weight: "100 900", display: "swap" } as const;
   document.fonts.add(new FontFace("Inter Variable", `url("${interLatin}")`, options));
   document.fonts.add(new FontFace("Inter Variable", `url("${interCyrillic}")`, { ...options, unicodeRange: "U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116" }));
@@ -35,15 +36,12 @@ function ChatRoute(props: Omit<ComponentProps<typeof ChatApp>, "updateReady">) {
 
 function AdminRoute() {
   const [state, retry] = useRoute(adminRoute);
-  if (state.kind === "loading") return null;
-  if (state.kind === "failed") return <main className="chat-access">
-    <section className="chat-access-panel" aria-labelledby="admin-load-title">
-      <h1 id="admin-load-title">Admin dashboard</h1>
-      <p className="chat-access-note is-error" role="alert">Could not load the admin dashboard. Check your connection and try again.</p>
-      <Button size="lg" variant="secondary" className="chat-access-button" icon={<IconRefresh size={18} aria-hidden="true" />} onClick={retry}>Try again</Button>
-      <Button size="lg" variant="ghost" className="chat-access-button" onClick={() => location.reload()}>Reload page</Button>
-    </section>
-  </main>;
+  if (state.kind === "loading") return <AdminAccessFrame busy><p className="chat-access-status" role="status"><Loader size="sm" /> Loading dashboard…</p></AdminAccessFrame>;
+  if (state.kind === "failed") return <AdminAccessFrame busy={false}>
+    <p className="chat-access-note is-error" role="alert">Could not load the admin dashboard. Check your connection and try again.</p>
+    <Button size="lg" variant="secondary" className="chat-access-button" icon={<IconRefresh size={18} aria-hidden="true" />} onClick={retry}>Try again</Button>
+    <Button size="lg" variant="ghost" className="chat-access-button" onClick={() => location.reload()}>Reload page</Button>
+  </AdminAccessFrame>;
   const Admin = state.component;
   return <Admin />;
 }

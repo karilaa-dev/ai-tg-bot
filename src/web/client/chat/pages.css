@@ -31,7 +31,7 @@
 .chat-zone-offset { flex-shrink: 0; color: var(--chat-subtle); font-size: var(--chat-caption-size); font-variant-numeric: tabular-nums; }
 .chat-memories .chat-page-title { margin-bottom: 24px; }
 .chat-memories .memory-content { width: 100%; max-width: 44rem; margin-inline: auto; padding: 16px 24px 48px; }
-.chat-memories .memory-header > .button:last-child { color: var(--chat-subtle); }
+.chat-memories .chat-view-actions > .button { color: var(--chat-subtle); }
 .chat-memories .memory-delete.button { width: 28px; min-height: 28px; color: var(--chat-subtle); }
 .chat-memories .memory-delete.button:hover { color: var(--text-color-kumo-danger); }
 @media (hover: hover) {

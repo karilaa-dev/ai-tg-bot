@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
-import { IconArrowLeft, IconBrain, IconChartBar, IconLoader2, IconRefresh } from "@tabler/icons-react";
+import { Button } from "@cloudflare/kumo/components/button";
+import { LayerCard } from "@cloudflare/kumo/components/layer-card";
+import { IconBrain, IconChartBar, IconLoader2 } from "@tabler/icons-react";
+import { AdminPage } from "./admin-page.js";
 import { apiJson } from "./api.js";
-import { Button } from "./components/ui/button.js";
 import { userLabel, type WebUserProfile } from "../types.js";
 
 const dateTime = (value: number) => new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -45,24 +47,20 @@ export function UserProfile({ userId, back, openThread, openMemories, openUsage 
   const settings = data?.settings;
   const stats = data?.stats;
   const now = Date.now();
-  return <>
-    <header className="pane-header settings-header profile-header">
-      <Button className="mobile-back" variant="ghost" size="icon-sm" aria-label="Back to conversations" onClick={back}><IconArrowLeft aria-hidden="true" /></Button>
-      <div><h2>{data ? userLabel(data.user) : "Profile"}</h2><p>Telegram ID {userId}</p></div>
-      <Button variant="outline" size="sm" disabled={loading} onClick={() => setRevision(value => value + 1)}><IconRefresh aria-hidden="true" /> Refresh</Button>
-    </header>
-    <div className="settings-scroll" aria-busy={loading}><div className="profile-page">
-      {error && <div className="failure" role="alert">{error}<Button variant="outline" size="sm" onClick={() => setRevision(value => value + 1)}>Retry</Button></div>}
-      {!data && loading && <div className="loading inline-loading" role="status"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> Loading profile…</div>}
-      {data && settings && stats && <>
-        <section className="profile-card" aria-labelledby="profile-account">
-          <div className="profile-card-heading">
-            <h3 id="profile-account">Account</h3>
-            <div className="profile-badges">
-              {data.admin && <Badge className="settings-badge" variant="primary">Admin</Badge>}
-              <Badge className="settings-badge" variant={data.allowed ? "success" : "error"} appearance="dot">{data.allowed ? "Bot access" : "No bot access"}</Badge>
-            </div>
+  return <AdminPage title="Profile" description={data ? `${userLabel(data.user)} · Telegram ID ${userId}` : `Telegram ID ${userId}`}
+    back={back} refresh={() => setRevision(value => value + 1)} busy={loading}>
+    {error && <div className="failure" role="alert">{error}<Button variant="secondary" size="sm" onClick={() => setRevision(value => value + 1)}>Retry</Button></div>}
+    {!data && loading && <div className="loading inline-loading" role="status"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> Loading profile…</div>}
+    {data && settings && stats && <>
+      <section className="chat-settings-section" aria-labelledby="profile-account">
+        <div className="profile-card-heading">
+          <h2 id="profile-account">Account</h2>
+          <div className="profile-badges">
+            {data.admin && <Badge className="settings-badge" variant="primary">Admin</Badge>}
+            <Badge className="settings-badge" variant={data.allowed ? "success" : "error"} appearance="dot">{data.allowed ? "Bot access" : "No bot access"}</Badge>
           </div>
+        </div>
+        <LayerCard className="chat-settings-card profile-card">
           <dl className="profile-fields">
             <dt>Name</dt><dd>{data.user.name || <span className="profile-empty">Not shared</span>}</dd>
             <dt>Username</dt><dd>{data.user.username ? <a href={`https://t.me/${encodeURIComponent(data.user.username)}`} target="_blank" rel="noreferrer noopener">@{data.user.username}</a> : <span className="profile-empty">None</span>}</dd>
@@ -70,10 +68,11 @@ export function UserProfile({ userId, back, openThread, openMemories, openUsage 
             <dt>Registered</dt><dd><time dateTime={new Date(data.registeredAt).toISOString()}>{dateTime(data.registeredAt)}</time></dd>
             <dt>Last active</dt><dd><time dateTime={new Date(data.lastActivity).toISOString()}>{dateTime(data.lastActivity)}</time></dd>
           </dl>
-        </section>
-
-        <section className="profile-card" aria-labelledby="profile-settings">
-          <div className="profile-card-heading"><h3 id="profile-settings">Settings</h3></div>
+        </LayerCard>
+      </section>
+      <section className="chat-settings-section" aria-labelledby="profile-settings">
+        <h2 id="profile-settings">Settings</h2>
+        <LayerCard className="chat-settings-card profile-card">
           <dl className="profile-fields">
             <dt>Language</dt><dd>{settings.language === "ru" ? "Russian" : "English"}</dd>
             <dt>Time zone</dt><dd>{settings.timeZone ?? (settings.timezoneOffsetMinutes === null ? <span className="profile-empty">Not set</span> : "Fixed offset")}
@@ -81,16 +80,17 @@ export function UserProfile({ userId, back, openThread, openMemories, openUsage 
             <dt>Streaming replies</dt><dd><Badge className="settings-badge" variant={settings.streaming ? "success" : "neutral"} appearance="dot">{settings.streaming ? "On" : "Off"}</Badge></dd>
             <dt>Memory</dt><dd><Badge className="settings-badge" variant={settings.memoryEnabled ? "success" : "neutral"} appearance="dot">{settings.memoryEnabled ? "On" : "Off"}</Badge></dd>
           </dl>
-        </section>
-
-        <section className="profile-card" aria-labelledby="profile-activity">
-          <div className="profile-card-heading">
-            <h3 id="profile-activity">Activity</h3>
-            <div className="profile-badges">
-              <Button variant="ghost" size="sm" onClick={openMemories}><IconBrain aria-hidden="true" /> Memories</Button>
-              <Button variant="ghost" size="sm" onClick={openUsage}><IconChartBar aria-hidden="true" /> Usage</Button>
-            </div>
+        </LayerCard>
+      </section>
+      <section className="chat-settings-section" aria-labelledby="profile-activity">
+        <div className="profile-card-heading">
+          <h2 id="profile-activity">Activity</h2>
+          <div className="profile-badges">
+            <Button variant="ghost" size="sm" onClick={openMemories}><IconBrain size={16} aria-hidden="true" /> Memories</Button>
+            <Button variant="ghost" size="sm" onClick={openUsage}><IconChartBar size={16} aria-hidden="true" /> Usage</Button>
           </div>
+        </div>
+        <LayerCard className="chat-settings-card profile-card">
           <dl className="profile-stats">
             <div><dt>Conversations</dt><dd>{stats.threads.toLocaleString()}</dd><p>{stats.webThreads.toLocaleString()} web · {stats.archivedThreads.toLocaleString()} archived</p></div>
             <div><dt>Messages</dt><dd>{stats.messages.toLocaleString()}</dd></div>
@@ -98,10 +98,11 @@ export function UserProfile({ userId, back, openThread, openMemories, openUsage 
             <div><dt>Saved memories</dt><dd>{stats.memories.toLocaleString()}</dd></div>
             <div><dt>Passkeys</dt><dd>{stats.passkeys.toLocaleString()}</dd></div>
           </dl>
-        </section>
-
-        <section className="profile-card" aria-labelledby="profile-schedules">
-          <div className="profile-card-heading"><h3 id="profile-schedules">Scheduled chats</h3><span className="profile-secondary">{count(data.schedules.length, "schedule")}</span></div>
+        </LayerCard>
+      </section>
+      <section className="chat-settings-section" aria-labelledby="profile-schedules">
+        <div className="profile-card-heading"><h2 id="profile-schedules">Scheduled chats</h2><span className="profile-secondary">{count(data.schedules.length, "schedule")}</span></div>
+        <LayerCard className="chat-settings-card profile-card">
           {data.schedules.length ? <ul className="profile-schedules">{data.schedules.map(schedule => <li key={schedule.id}>
             <div className="profile-schedule-copy">
               <strong>{schedule.title}</strong>
@@ -110,10 +111,10 @@ export function UserProfile({ userId, back, openThread, openMemories, openUsage 
                 : schedule.nextRunAt <= now ? "Overdue" : `Next ${dateTime(schedule.nextRunAt)}`}</span>
               <p>{schedule.prompt}</p>
             </div>
-            <Button variant="outline" size="sm" onClick={() => openThread(schedule.threadId)}>Open chat</Button>
+            <Button variant="secondary" size="sm" onClick={() => openThread(schedule.threadId)}>Open chat</Button>
           </li>)}</ul> : <p className="profile-empty">No scheduled chats.</p>}
-        </section>
-      </>}
-    </div></div>
-  </>;
+        </LayerCard>
+      </section>
+    </>}
+  </AdminPage>;
 }

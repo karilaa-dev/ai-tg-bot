@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
-import { IconAlertCircle, IconArrowUpRight, IconCheck, IconChecks, IconCopy, IconKey, IconLoader2, IconRefresh, IconShieldCheck, IconX } from "@tabler/icons-react";
+import { Button, LinkButton } from "@cloudflare/kumo/components/button";
+import { LayerCard } from "@cloudflare/kumo/components/layer-card";
+import { IconAlertCircle, IconArrowUpRight, IconCheck, IconChecks, IconCopy, IconKey, IconLoader2, IconShieldCheck, IconX } from "@tabler/icons-react";
 import type { CodexStatus } from "../admin-types.js";
 import type { RequestState } from "./request-state.js";
 import { apiJson } from "./api.js";
-import { Button, buttonVariants } from "./components/ui/button.js";
+import { AdminPage } from "./admin-page.js";
 
 /** Device authorization never sends the admin to a URL supplied by an arbitrary host. */
 export function trustedVerificationUri(value?: string): string | null {
@@ -83,26 +85,28 @@ export function CodexConnection() {
   const waiting = pending && !expired;
   const statusLabel = available ? "Credentials saved" : data?.credentialStatus === "invalid" ? "Sign-in needed" : "Not connected";
 
-  return <>
-    <header className="pane-header settings-header"><div><h2>Codex connection</h2></div><Button variant="outline" size="sm" aria-label="Refresh Codex status" onClick={() => setRevision(value => value + 1)} disabled={busy}><IconRefresh aria-hidden="true" /> Refresh</Button></header>
-    <div className="settings-scroll"><div className="connection-page" data-pending={waiting || undefined}>
-      {error && <div className="failure" role="alert">{error}<Button onClick={() => setRevision(value => value + 1)}>Retry</Button></div>}
-      {!data ? !error && <p className="loading inline-loading" role="status"><IconLoader2 aria-hidden="true" className="activity-spinner" size={16} /> Checking Codex credentials…</p> : <>
-        <section className="connection-status" aria-label="Current Codex connection"><div className="connection-symbol"><IconKey size={20} aria-hidden="true" /></div><div className="connection-account"><h2>ChatGPT account</h2></div><Badge className="settings-badge" variant={available ? "success" : data.credentialStatus === "invalid" ? "warning" : "neutral"} appearance="dot">{statusLabel}</Badge></section>
-        {login?.status === "success" && <div className="connection-success" role="status"><IconChecks aria-hidden="true" size={19} /><div><strong>Codex is ready</strong></div></div>}
-        {waiting ? <section className="device-login" aria-labelledby="device-heading">
-          <div className="device-heading"><span className="device-waiting"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> Waiting for approval</span><Button variant="ghost" size="sm" onClick={() => void changeLogin("DELETE")} disabled={busy}><IconX aria-hidden="true" /> Cancel</Button></div>
+  return <AdminPage title="Codex connection" refresh={() => setRevision(value => value + 1)} busy={busy}>
+    {error && <div className="failure" role="alert">{error}<Button variant="secondary" size="sm" onClick={() => setRevision(value => value + 1)}>Retry</Button></div>}
+    {!data ? !error && <p className="loading inline-loading" role="status"><IconLoader2 aria-hidden="true" className="activity-spinner" size={16} /> Checking Codex credentials…</p> : <>
+      <LayerCard className="chat-settings-card">
+        <section className="chat-setting connection-status" aria-label="Current Codex connection"><IconKey size={18} aria-hidden="true" /><div className="chat-setting-copy"><h2 className="chat-setting-label">ChatGPT account</h2></div><Badge className="settings-badge" variant={available ? "success" : data.credentialStatus === "invalid" ? "warning" : "neutral"} appearance="dot">{statusLabel}</Badge></section>
+        {login?.status === "success" && <div className="chat-setting connection-success" role="status"><IconChecks aria-hidden="true" size={19} /><div><strong>Codex is ready</strong></div></div>}
+        {waiting ? <section className="chat-setting device-login" aria-labelledby="device-heading">
+          <div className="device-heading"><span className="device-waiting"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> Waiting for approval</span><Button variant="ghost" size="sm" onClick={() => void changeLogin("DELETE")} disabled={busy}><IconX size={16} aria-hidden="true" /> Cancel</Button></div>
           <h2 id="device-heading">Approve your Codex sign-in</h2><p>Open the OpenAI sign-in page and enter this one-time code.</p>
           {code && verificationUri ? <>
-            <div className="device-code"><span className="utility-label">One-time code</span><div><code aria-label="One-time sign-in code" tabIndex={0}>{code}</code><Button variant="ghost" size="icon-sm" aria-label={copied ? "Code copied" : "Copy sign-in code"} onClick={() => void copy()}>{copied ? <IconCheck aria-hidden="true" /> : <IconCopy aria-hidden="true" />}</Button></div><span className="code-copy-feedback" role="status">{copyFailed ? "Select the code and copy it manually." : (copied ? "Copied to clipboard" : "Only enter this code on the OpenAI sign-in page.")}</span></div>
-            <div className="device-actions"><a className={buttonVariants({ variant: "primary" })} href={verificationUri} target="_blank" rel="noopener noreferrer">Continue to OpenAI <IconArrowUpRight aria-hidden="true" /></a><span className="device-expiry">{seconds !== null ? `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "Keep this page open or return after approval."}</span></div>
+            <div className="device-code"><span className="chat-muted">One-time code</span><div><code aria-label="One-time sign-in code" tabIndex={0}>{code}</code><Button variant="ghost" shape="square" aria-label={copied ? "Code copied" : "Copy sign-in code"} onClick={() => void copy()}>{copied ? <IconCheck size={16} aria-hidden="true" /> : <IconCopy size={16} aria-hidden="true" />}</Button></div><span className="code-copy-feedback" role="status">{copyFailed ? "Select the code and copy it manually." : (copied ? "Copied to clipboard" : "Only enter this code on the OpenAI sign-in page.")}</span></div>
+            <div className="device-actions"><LinkButton variant="primary" href={verificationUri} target="_blank" rel="noopener noreferrer">Continue to OpenAI <IconArrowUpRight size={16} aria-hidden="true" /></LinkButton><span className="device-expiry">{seconds !== null ? `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "Keep this page open or return after approval."}</span></div>
           </> : <p className="inline-loading" role="status"><IconLoader2 aria-hidden="true" className="activity-spinner" size={16} /> Preparing your sign-in code…</p>}
-        </section> : <section className="connection-action" aria-label={available ? "Sign in again" : "Connect your account"}>
+        </section> : <section className="chat-setting connection-action" aria-label={available ? "Sign in again" : "Connect your account"}>
           {(expired || login?.status === "error" || login?.status === "cancelled") && <div className={login?.status === "cancelled" ? "connection-note" : "failure"} role="status"><IconAlertCircle aria-hidden="true" size={17} /><p>{expired ? "This sign-in code expired. Start again to get a new code." : login?.status === "cancelled" ? "Sign-in cancelled. You can start again whenever you are ready." : (login?.status === "error" && login.error) || "Codex sign-in did not finish. Try again."}</p></div>}
-          <div><p>{available ? "Refresh your access or switch to another ChatGPT account." : "Get a one-time code, then approve access with OpenAI."}</p></div><Button variant="primary" onClick={() => void changeLogin("POST")} disabled={busy}>{busy ? <><IconLoader2 aria-hidden="true" className="activity-spinner" /> Starting sign-in…</> : <>{available ? "Sign in again" : "Connect Codex"}<IconArrowUpRight aria-hidden="true" /></>}</Button>
+          <div><p>{available ? "Refresh your access or switch to another ChatGPT account." : "Get a one-time code, then approve access with OpenAI."}</p></div>
+          <Button variant="primary" onClick={() => void changeLogin("POST")} loading={busy}>
+            {busy ? "Starting sign-in…" : available ? "Sign in again" : "Connect Codex"}<IconArrowUpRight size={16} aria-hidden="true" />
+          </Button>
         </section>}
-        <aside className="connection-help"><IconShieldCheck size={18} aria-hidden="true" /><div><h3>Before you sign in</h3><p>Enable device code login in your ChatGPT security settings.</p><a href="https://chatgpt.com/#settings/Security" target="_blank" rel="noopener noreferrer">Open ChatGPT settings <IconArrowUpRight aria-hidden="true" size={13} /></a></div></aside>
-      </>}
-    </div></div>
-  </>;
+      </LayerCard>
+      <aside className="connection-help"><IconShieldCheck size={18} aria-hidden="true" /><div><h3>Before you sign in</h3><p>Enable device code login in your ChatGPT security settings.</p><a href="https://chatgpt.com/#settings/Security" target="_blank" rel="noopener noreferrer">Open ChatGPT settings <IconArrowUpRight aria-hidden="true" size={13} /></a></div></aside>
+    </>}
+  </AdminPage>;
 }

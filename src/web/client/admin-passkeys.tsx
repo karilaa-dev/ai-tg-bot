@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { ChatPasskeys, ChatPasskeyPrompt } from "../chat-types.js";
 import { ApiError, apiJson } from "./api.js";
+import { AdminPage } from "./admin-page.js";
 import { useAdminAccount } from "./auth.js";
 import { ChatApiError } from "./chat/api.js";
 import { PasskeyPrompt, usePasskeyOffer, type PasskeyOffer } from "./chat/passkey-prompt.js";
@@ -40,17 +41,17 @@ export function useAdminPasskeys(): AdminPasskeys {
   return { available: passkeyAvailable, api, offer };
 }
 
-/** Floats over the dashboard, so the offer is visible wherever it was claimed. */
+/** Keep the offer above the current page, like the chat workspace. */
 export function AdminPasskeyOffer({ offer }: { offer: PasskeyOffer }) {
   if (offer.phase.kind === "hidden") return null;
-  return <div className="admin-passkey-offer"><PasskeyPrompt offer={offer} /></div>;
+  return <div className="chat-workspace-notice"><PasskeyPrompt offer={offer} /></div>;
 }
 
 export function AdminSignIn({ passkeys }: { passkeys: AdminPasskeys }) {
-  return <>
-    <header className="pane-header settings-header"><div><h2>Sign-in</h2></div></header>
-    <div className="settings-scroll"><div className="allowed-users-page">
-      <PasskeySettings api={passkeys.api} onAdded={passkeys.offer.answered} revision={passkeys.offer.created} />
-    </div></div>
-  </>;
+  const { userId } = useAdminAccount();
+  return <AdminPage title="Account settings" description={`Telegram ID ${userId}`}>
+    {passkeys.available
+      ? <PasskeySettings api={passkeys.api} onAdded={passkeys.offer.answered} revision={passkeys.offer.created} />
+      : <p className="chat-muted">Passkeys are unavailable on this website.</p>}
+  </AdminPage>;
 }

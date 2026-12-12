@@ -86,10 +86,70 @@ try {
   await signIn.click();
   await page.waitForURL(new URL("/admin", url).href);
   const navigation = page.getByRole("navigation", { name: "Main navigation" });
-  await navigation.waitFor();
+  const openNavigation = page.getByRole("button", { name: "Open navigation" });
+  const main = page.getByRole("main");
+  const search = main.getByRole("searchbox", { name: "Find a person" });
+  await search.waitFor();
+  assert.equal(await navigation.count(), 0, "The closed mobile drawer is out of the accessibility tree");
+  await openNavigation.click();
   assert.equal(await navigation.getByRole("link", { name: "Back to chat", exact: true }).getAttribute("href"), "/");
+  await page.keyboard.press("Escape");
+  await navigation.waitFor({ state: "hidden" });
+  await openNavigation.click();
+  await navigation.getByRole("button", { name: "Close navigation" }).click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Open navigation");
+  await main.getByText("Sam Rivera").waitFor();
+  await search.fill("@alice_m");
+  await main.getByText("Sam Rivera").waitFor({ state: "hidden" });
+  await main.getByRole("button", { name: /Alice Morgan/ }).click();
+  await main.getByRole("button", { name: "Profile" }).click();
+  await main.getByRole("heading", { name: "Account", exact: true }).waitFor();
+  await main.getByRole("button", { name: "Memories" }).click();
+  await main.getByText("Oldest first").waitFor();
+  assert.equal(await main.getByRole("button", { name: /Delete/ }).count(), 0);
+  await main.getByRole("button", { name: "Next", exact: true }).click();
+  await main.getByText(/Travel note 50:/).waitFor();
+  await main.getByRole("button", { name: "Back to conversations" }).click();
+  await main.getByRole("button", { name: /Planning the autumn trip/ }).waitFor();
+  await main.getByRole("button", { name: "Usage" }).click();
+  await main.getByRole("button", { name: "All usage" }).waitFor();
+  const period = main.getByRole("combobox", { name: "Period" });
+  await period.click();
+  const filteredUsage = page.waitForResponse(response => {
+    const { pathname, searchParams } = new URL(response.url());
+    return pathname === "/api/usage" && searchParams.get("user") === "1001" && searchParams.get("days") === "7";
+  });
+  await page.getByRole("option", { name: "Last 7 days" }).click();
+  assert.equal((await filteredUsage).status(), 200);
+  await page.keyboard.press("Control+k");
+  await page.waitForFunction(() => document.activeElement?.id === "user-search");
+  assert.equal(await search.inputValue(), "@alice_m", "Returning to people keeps the search");
+
+  await openNavigation.click();
+  await navigation.getByRole("button", { name: "Allowed users" }).click();
+  await navigation.waitFor({ state: "hidden" });
+  const telegramId = main.getByRole("textbox", { name: "Telegram ID" });
+  await telegramId.fill("7654321");
+  await main.getByRole("button", { name: "Add user" }).click();
+  await main.getByText("Awaiting /start").waitFor();
+  await main.getByRole("button", { name: "Remove Telegram ID 7654321 from allowed users" }).click();
+  await main.getByText("Awaiting /start").waitFor({ state: "detached" });
+  await page.setViewportSize({ width: 768, height: 844 });
+  await navigation.getByRole("button", { name: "Codex" }).click();
+  await main.getByRole("button", { name: "Connect Codex" }).click();
+  const code = main.getByText("DEMO-CODE");
+  await code.waitFor();
+  assert(await code.evaluate(node => node.clientHeight <= 2 * parseFloat(getComputedStyle(node).fontSize)), "The device code fits on one line beside the sidebar");
+  assert(await main.locator(".chat-page-scroll").evaluate(node => node.scrollWidth <= node.clientWidth));
+  await main.getByRole("button", { name: "Cancel" }).click();
+  await main.getByText(/Sign-in cancelled/).waitFor();
+  await navigation.getByRole("button", { name: "Collapse navigation" }).click();
+  await openNavigation.click();
+  await navigation.getByRole("button", { name: "Switch to dark theme" }).click();
+  await navigation.getByRole("button", { name: "Switch to light theme" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(url);
-  await navigation.waitFor();
+  await main.getByRole("heading", { name: "Planning the autumn trip" }).waitFor();
 
   const thinking = page.getByRole("button", { name: "3 tool calls", exact: true });
   await thinking.waitFor();
@@ -123,6 +183,8 @@ try {
   await thinking.click();
   await toolDetails.waitFor({ state: "hidden" });
 
+  await reply.locator(".file-block").filter({ hasText: "packing-list.txt" }).scrollIntoViewIfNeeded();
+  await reply.locator(".text-preview").getByText(/Walking shoes/).waitFor();
   // Let the visible preview finish its single download slot before testing HTTP revalidation.
   await page.locator(".image-attachment").first().scrollIntoViewIfNeeded();
   await page.locator(".image-attachment").first().locator("img").waitFor();
@@ -154,7 +216,7 @@ try {
   assert.deepEqual(await readFile(await download.path()), await readFile("test/fixtures/video/pattern.webm"));
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Attachments fit on narrow screens");
   await page.setViewportSize({ width: 1440, height: 844 });
-  await page.getByRole("button", { name: "Usage", exact: true }).first().click();
+  await navigation.getByRole("button", { name: "Usage", exact: true }).click();
   await page.getByRole("img", { name: "Daily stacked token counts", exact: false }).waitFor();
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
@@ -332,7 +394,7 @@ try {
     await checkPwaUpdate(browser);
   }
   assert.deepEqual(errors, []);
-  console.log("Browser smoke passed: Telegram admin sign-in, compact tool and usage details, keyboard disclosures, responsive charts, and keyboard day selection");
+  console.log("Browser smoke passed: admin sign-in, mobile and desktop navigation, people, access, Codex, tool and usage details, responsive charts, and keyboard day selection");
 } finally {
   server.kill("SIGTERM");
   await stopped;

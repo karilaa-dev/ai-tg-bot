@@ -6,6 +6,7 @@ import { IconArrowLeft, IconArrowRight, IconBrain, IconCheck, IconLoader2, IconR
 import { userLabel, type WebMemories } from "../types.js";
 import { Button } from "./components/ui/button.js";
 import { useChatStrings, type ChatStrings } from "./chat/strings.js";
+import { PageHeader, PageTitle } from "./chat/shell-parts.js";
 import { useSharedStrings } from "./i18n.js";
 
 const PAGE_SIZE = 50;
@@ -18,10 +19,10 @@ const topicWords: [keyof ChatStrings["topics"], RegExp][] = [
   ["work", /(?:^|[^\p{L}])(?:work|project|team|colleague|meeting|code|programming|работ|проект|коллег|программир|команд)/iu],
   ["personal", /(?:^|[^\p{L}])(?:family|my name|birthday|live[sd]? in|hobby|семь|зовут|жив[уё]|день рождения|хобби)/iu],
 ];
-function groupMemories(items: SavedMemory[], page: boolean) {
+function groupMemories(items: SavedMemory[], byTopic: boolean) {
   const groups = new Map<keyof ChatStrings["topics"], SavedMemory[]>();
   for (const note of items) {
-    const topic = page ? topicWords.find(([, pattern]) => pattern.test(note.text))?.[0] ?? "other" : "other";
+    const topic = byTopic ? topicWords.find(([, pattern]) => pattern.test(note.text))?.[0] ?? "other" : "other";
     const group = groups.get(topic);
     if (group) group.push(note);
     else groups.set(topic, [note]);
@@ -38,15 +39,14 @@ type Removal =
 
 /**
  * `load` is scoped by the caller: admins read any person's notes, chat users only their own.
- * Only the chat passes `onDelete`, bound to the signed-in person's notes. With `page`, the
- * title opens the content column and the header keeps only navigation and refresh.
+ * Only the chat passes `onDelete`, bound to the signed-in person's notes. Admins keep the
+ * chronological list so they can follow each person's saved notes across pages.
  */
-export function Memories({ load, back, subtitle, leading, page = false, onDelete, describeError = plainError }: {
+export function Memories({ load, subtitle, leading, byTopic = false, onDelete, describeError = plainError }: {
   load: (offset: number, signal: AbortSignal) => Promise<WebMemories>;
-  back?: () => void;
   subtitle?: string;
   leading?: ReactNode;
-  page?: boolean;
+  byTopic?: boolean;
   onDelete?: (memoryId: number) => Promise<void>;
   describeError?: (error: unknown, fallback: string) => string;
 }) {
@@ -103,25 +103,21 @@ export function Memories({ load, back, subtitle, leading, page = false, onDelete
   };
 
   return <>
-    <header className={page ? "chat-view-header memory-header" : "pane-header memory-header"}>
-      {leading}{back && <Button variant="ghost" size="icon-sm" aria-label={t.backToConversations} onClick={back}><IconArrowLeft aria-hidden="true" /></Button>}
-      {page ? <span className="chat-view-spacer" /> : <div><h2>{t.memories}</h2><p>{subtitle ?? (data ? userLabel(data.user) : t.loading)}</p></div>}
-      <Button variant={page ? "ghost" : "outline"} size="sm" disabled={loading} onClick={() => setRevision(value => value + 1)}><IconRefresh aria-hidden="true" /> {t.refresh}</Button>
-    </header>
-    <div className="pane-scroll memory-content" aria-busy={loading}>
-      {page && <div className="chat-page-title"><h1>{t.memories}</h1>{subtitle && <p className="chat-muted">{subtitle}</p>}</div>}
+    <PageHeader leading={leading} actions={<Button variant="ghost" size="sm" disabled={loading} onClick={() => setRevision(value => value + 1)}><IconRefresh aria-hidden="true" /> {t.refresh}</Button>} />
+    <div className="chat-page-scroll memory-content" aria-busy={loading}>
+      <PageTitle title={t.memories} description={subtitle ?? (data ? userLabel(data.user) : t.loading)} />
       {error !== null && <div className="failure" role="alert">{describeError(error, t.memoriesFailed)}<Button variant="outline" size="sm" onClick={() => setRevision(value => value + 1)}>{t.retry}</Button></div>}
       {loading ? <div className="loading inline-loading" role="status"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> {t.loadingMemories}</div> : error === null && data && <>
         <div className="memory-toolbar">
           <p className="memory-status">{t.savedNotes(data.total)}</p>
           <Badge className="settings-badge" variant={data.enabled ? "success" : "neutral"} appearance="dot">{data.enabled ? t.memoryOn : t.memoryOff}</Badge>
           <span className="memory-notice" role="status" aria-live="polite">{deleted && <><IconCheck size={14} aria-hidden="true" />{t.memoryDeleted}</>}</span>
-          <span className="memory-sort">{page ? chat.byTopic : t.oldestFirst}</span>
+          <span className="memory-sort">{byTopic ? chat.byTopic : t.oldestFirst}</span>
         </div>
         {!data.enabled && <p className="memory-disabled">{t.memoryDisabled}</p>}
-        {data.items.length ? groupMemories(data.items, page).map(([topic, notes]) => <section className="memory-group" key={topic}>
-          {page && <h2>{chat.topics[topic]}</h2>}
-          <ol className="memory-list" aria-label={page ? chat.topics[topic] : t.savedMemories}>{notes.map(memory => <li key={memory.id}>
+        {data.items.length ? groupMemories(data.items, byTopic).map(([topic, notes]) => <section className="memory-group" key={topic}>
+          {byTopic && <h2>{chat.topics[topic]}</h2>}
+          <ol className="memory-list" aria-label={byTopic ? chat.topics[topic] : t.savedMemories}>{notes.map(memory => <li key={memory.id}>
           <p>{memory.text}</p>
           <div className="memory-meta"><span>{t.note(memory.id)} · {memory.date}</span>
             {onDelete && <Button className="memory-delete" variant="ghost" size="icon-sm" aria-label={t.deleteNote(memory.id)} title={t.deleteNote(memory.id)}

@@ -1,11 +1,13 @@
 import { startPoll, type PollState } from "./request-state.js";
 import { useEffect, useId, useRef, useState } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
-import { Select } from "@base-ui/react/select";
-import { IconArrowLeft, IconArrowUpRight, IconCheck, IconChevronDown, IconRefresh } from "@tabler/icons-react";
+import { Select } from "@cloudflare/kumo/components/select";
+import { AdminNavigation } from "./admin-page.js";
+import { PageHeader, PageTitle } from "./chat/shell-parts.js";
+import { IconArrowUpRight, IconChevronDown, IconRefresh } from "@tabler/icons-react";
 import type { WebMessageUsage, WebModelUsage, WebUsageReport, WebUsageTotals } from "../types.js";
 import { userLabel } from "../types.js";
-import { Button } from "./components/ui/button.js";
+import { Button } from "@cloudflare/kumo/components/button";
 import { apiJson } from "./api.js";
 import type { InferenceUsageCall } from "../../pi/usage.js";
 
@@ -181,26 +183,14 @@ export function UsageDashboard({ userId, title, back, all, openThread }: {
   const { report, error, busy, retry } = useUsageReport(userId, null, days);
   const displayTitle = userId && report?.user?.id === userId ? userLabel(report.user) : title;
   return <>
-    <header className="pane-header usage-header"><Button variant="ghost" size="icon-sm" onClick={back} aria-label="Back to conversations"><IconArrowLeft aria-hidden="true" /></Button><div><h2>Usage & estimated cost</h2><p>{displayTitle}</p></div>
-      <Button variant="ghost" size="icon-sm" onClick={retry} disabled={busy} aria-label="Refresh usage"><IconRefresh aria-hidden="true" /></Button>
-    </header>
-    <div className="usage-scroll"><div className="usage-dashboard">
+    <PageHeader leading={<AdminNavigation back={back} />} actions={<Button variant="ghost" icon={<IconRefresh size={16} aria-hidden="true" />}
+      onClick={retry} disabled={busy} aria-label="Refresh usage">Refresh</Button>} />
+    <div className="chat-page-scroll usage-scroll"><div className="usage-dashboard">
       <div className="usage-controls">
-        <div>{userId && <Button variant="outline" onClick={all}>All usage</Button>}<span>Daily totals in UTC</span></div>
+        <PageTitle title="Usage & estimated cost" description={`${displayTitle} · Daily totals in UTC`} />
         <div className="usage-period">
-          <Select.Root items={periods} value={days} onValueChange={value => { if (value !== null) setDays(value); }}>
-            <Select.Label>Period</Select.Label>
-            <Select.Trigger className="usage-select-trigger"><Select.Value /><Select.Icon><IconChevronDown aria-hidden="true" size={16} /></Select.Icon></Select.Trigger>
-            <Select.Portal>
-              <Select.Positioner className="usage-select-positioner" align="end" sideOffset={6} alignItemWithTrigger={false}>
-                <Select.Popup className="usage-select-popup">
-                  <Select.List>{periods.map(period => <Select.Item key={period.value} value={period.value} className="usage-select-item">
-                    <Select.ItemText>{period.label}</Select.ItemText><Select.ItemIndicator><IconCheck aria-hidden="true" size={16} /></Select.ItemIndicator>
-                  </Select.Item>)}</Select.List>
-                </Select.Popup>
-              </Select.Positioner>
-            </Select.Portal>
-          </Select.Root>
+          {userId && <Button variant="secondary" onClick={all}>All usage</Button>}
+          <Select<number> aria-label="Period" items={periods} value={days} onValueChange={value => { if (value !== null) setDays(value); }} />
         </div>
       </div>
       {error && <div role="alert" className="failure">{error}<Button onClick={retry}>Retry</Button></div>}

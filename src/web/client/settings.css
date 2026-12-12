@@ -1,52 +1,18 @@
-.access-page { display: grid; place-items: center; min-height: 100dvh; padding: 32px 20px 12vh; background: var(--card); font-size: 14px; }
-.access-panel { display: grid; justify-items: center; width: min(100%, 340px); text-align: center; }
-.access-logo { width: 56px; height: 56px; border-radius: 16px; object-fit: cover; box-shadow: 0 0 0 1px var(--border), 0 8px 24px -10px var(--color-kumo-shadow-drop); }
-.access-panel h1 { margin: 20px 0 0; font-size: 22px; font-weight: 600; line-height: 1.25; letter-spacing: -0.01em; }
-.access-lede { margin: 6px 0 0; color: var(--muted-foreground); font-size: 15px; line-height: 1.5; text-wrap: balance; }
-.access-slot { display: grid; gap: 16px; width: 100%; min-height: 44px; margin-top: 28px; }
-.access-slot > .access-check { justify-content: center; min-height: 44px; padding-block: 0; }
-.access-note { margin: 0; color: var(--muted-foreground); line-height: 1.5; text-wrap: pretty; }
-.access-note strong { color: var(--foreground); font-weight: 500; }
-.access-note.is-error { color: var(--destructive); }
-.connection-symbol {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--foreground);
-  background: var(--background);
-}
-
-.access-submit { width: 100%; height: 44px; border-radius: 12px; justify-content: center; font-size: 15px; font-weight: 500; }
-.access-check, .inline-loading { display: flex; align-items: center; gap: 8px; padding-block: 16px; color: var(--muted-foreground); font-size: 14px; }
-
-.settings-header > .button { margin-left: auto; }
-.settings-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-.connection-page { display: flex; flex-direction: column; gap: 20px; max-width: 920px; margin: 0 auto; padding: 32px 36px 48px; font-size: 14px; }
-.connection-status, .connection-action, .device-login { padding: 20px 24px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
-.connection-status { display: flex; align-items: center; gap: 14px; }
-.connection-account { flex: 1; min-width: 0; }
-.connection-status h2, .connection-action h2, .device-login h2 { margin: 0; font-size: 16px; font-weight: 600; }
-.connection-status p, .connection-action > div > p { margin: 5px 0 0; color: var(--muted-foreground); line-height: 1.6; }
+.inline-loading { display: flex; align-items: center; gap: 8px; padding-block: 16px; color: var(--chat-subtle); }
 .settings-badge { font-size: 14px; font-weight: 400; }
-.connection-action { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 20px; }
-.connection-action > div:not(.failure, .connection-note) { flex: 1; min-width: 220px; }
+
+.chat-setting.connection-action { justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+.connection-action > div:not(.failure, .connection-note) { flex: 1 1 220px; color: var(--chat-subtle); line-height: 1.5; }
 .connection-action .failure, .connection-note { display: flex; align-items: flex-start; gap: 10px; flex: 0 0 100%; margin: 0; }
-.connection-note { color: var(--muted-foreground); line-height: 1.6; }
-.connection-note svg, .connection-action .failure svg { flex-shrink: 0; margin-top: 3px; }
-.connection-action .connection-note p, .connection-action .failure p { margin: 0; }
-.connection-success { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; color: var(--success); background: var(--card); }
-.connection-success svg { flex-shrink: 0; margin-top: 1px; }
-.connection-success strong { font-weight: 500; }
-.connection-success p { margin: 4px 0 0; color: var(--muted-foreground); line-height: 1.6; }
+.connection-note { color: var(--chat-subtle); }
+.connection-note svg, .connection-action .failure svg { margin-top: 3px; }
+.connection-success, .chat-setting.connection-success > svg { color: var(--success); }
+.chat-setting.device-login { display: block; }
+.device-login h2 { font-size: 16px; }
 .device-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
 .device-waiting { display: inline-flex; align-items: center; gap: 8px; color: var(--primary); }
 .device-login > p { margin: 6px 0 0; color: var(--muted-foreground); line-height: 1.6; }
-.device-code { margin: 20px 0; padding: 16px 20px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
-.device-code > .utility-label { color: var(--muted-foreground); }
+.device-code { margin: 20px 0; padding: 16px 20px; border-radius: 12px; background: var(--chat-hover); }
 .device-code > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 0; }
 .device-code code { font-family: var(--font-utility); font-size: 14px; font-weight: 500; line-height: 1.6; user-select: all; overflow-wrap: anywhere; }
 .code-copy-feedback { color: var(--muted-foreground); line-height: 1.5; }
@@ -58,8 +24,6 @@
 .connection-help p { margin: 6px 0 0; line-height: 1.6; }
 .connection-help a { display: inline-flex; align-items: center; gap: 4px; margin-top: 10px; color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
 
-.memory-header > .button:last-child { margin-left: auto; }
-.memory-content { padding: 28px 32px 40px; font-size: 14px; }
 .memory-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 12px; padding-inline: 4px; }
 .memory-status { margin: 0; font-weight: 500; }
 .memory-sort { margin-left: auto; color: var(--muted-foreground); }
@@ -71,25 +35,14 @@
 .memory-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 28px; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
 .memory-pagination { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 20px; color: var(--muted-foreground); }
 
-@media (max-width: 760px) {
-  .connection-page { padding: 24px 20px 36px; }
-  .connection-status { display: grid; grid-template-columns: 40px minmax(0, 1fr); }
-  .connection-status > .settings-badge { grid-column: 2; justify-self: start; margin-left: 0; }
-  .connection-status, .connection-action, .device-login { padding: 18px; }
-  .memory-content { padding: 24px 20px; }
-  .memory-header > div { min-width: 0; }
-  .memory-header > div p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-}
-
 @media (max-width: 480px) {
-  .connection-page { padding-inline: 16px; }
-  .connection-action > .button { width: 100%; }
+  .chat-setting.connection-status { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; }
+  .connection-status > .settings-badge { grid-column: 2; justify-self: start; }
+  .connection-action > button { width: 100%; }
   .device-heading { align-items: flex-start; }
   .device-waiting { padding-top: 6px; }
   .device-code { padding: 12px; }
   .device-actions { align-items: flex-start; flex-direction: column; }
-  .device-actions > .button { width: 100%; }
-  .memory-content { padding-inline: 16px; }
-  .memory-list li { padding: 16px; }
+  .device-actions > a { width: 100%; }
   .memory-pagination > span { order: -1; width: 100%; text-align: center; }
 }
