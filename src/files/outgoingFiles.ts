@@ -18,7 +18,10 @@ import { LocalFileStore } from "./localStore.js";
 import { attachmentMayHaveBeenSent, type CreatedFileAttachment, type CreatedFileDeliveryPreference } from "./types.js";
 
 type FileOptions = { name?: string; mime?: string; caption?: string; delivery?: CreatedFileDeliveryPreference };
-type DirectFile = FileOptions & { bytes: Buffer; name: string; summary?: string; origin?: "created_file" | "generated_image" };
+type DirectFile = Omit<FileOptions, "delivery"> & {
+  bytes: Buffer; name: string; summary?: string; origin?: "created_file" | "generated_image";
+  delivery?: CreatedFileDeliveryPreference | "voice";
+};
 type Input = {
   config: AppConfig;
   repos: Repos;
@@ -226,6 +229,7 @@ export class OutgoingFiles {
     const name = normalizeCreatedFileName(file.name);
     const type = classifyFile(name, file.mime ?? "", file.bytes);
     const preference = file.delivery ?? "auto";
+    if (preference === "voice" && type !== "audio") throw new Error("Voice delivery requires an audio file.");
     if ((preference === "photo" || preference === "photo_only") && type !== "image") throw new Error(`delivery photo requires an image file: ${name}`);
     if (preference === "photo_only" && file.bytes.length > TG_PHOTO_MAX_BYTES) throw new Error(`delivery photo_only requires an image no larger than ${TG_PHOTO_MAX_BYTES} bytes: ${name}`);
     let stored: FileRow | undefined;
@@ -257,7 +261,7 @@ export class OutgoingFiles {
       caption: file.caption?.trim() || null, inline: Boolean(stored.is_inline),
       card: file.origin === "generated_image" ? `${chatFileMarker(stored.id)} [Generated image #${stored.id}: ${file.summary}]`
         : card ?? cardForFile(stored),
-      delivery: preference === "document" || stored.type !== "image" ? "document" : "photo",
+      delivery: preference === "voice" ? "voice" : preference === "document" || stored.type !== "image" ? "document" : "photo",
       ...(preference === "photo_only" ? { photoFallback: "none" as const } : {}),
       origin: file.origin ?? "created_file",
     };

@@ -930,6 +930,19 @@ describe("Telegram bot with grammy-emulate", () => {
     ]);
   });
 
+  it("accepts Telegram video notes as MP4 sources", async () => {
+    await startBot();
+    const video = env.bot.server.fileState.storeVideo(320, 320, 3, { content: Buffer.from("round video bytes") });
+    await env.bot.handleUpdate({ update_id: 99002, message: {
+      message_id: 99002, date: Math.floor(Date.now() / 1000), from: env.user, chat: env.chat,
+      video_note: { file_id: video.file_id, file_unique_id: "round-clip", length: 320, duration: 3, file_size: video.file_size },
+    } });
+    const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
+    expect(await env.repos.files.listForThreads([thread.id])).toMatchObject([
+      { name: "round-clip.mp4", type: "other", extraction_status: "source_only", mime_type: "video/mp4" },
+    ]);
+  });
+
   it("saves native animation as an opaque attachment with its original media type", async () => {
     await startBot();
     const bytes = Buffer.from("GIF89a original animation");

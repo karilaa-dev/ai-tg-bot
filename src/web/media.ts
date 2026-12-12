@@ -14,7 +14,7 @@ export function attachmentKind(file: WebAttachment): "image" | "audio" | "file" 
   if (isAudioMime(mime) || mime === "application/ogg") return "audio";
   if (!mime || mime === "application/octet-stream") {
     if (/\.(png|jpe?g|gif|webp|avif)$/i.test(file.name)) return "image";
-    if (/\.(ogg|oga|opus|mp3|m4a|wav|flac|aac|webm)$/i.test(file.name)) return "audio";
+    if (/\.(ogg|oga|opus|mp3|m4a|wav|flac|aac)$/i.test(file.name)) return "audio";
   }
   return "file";
 }

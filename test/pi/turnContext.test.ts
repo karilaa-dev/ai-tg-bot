@@ -387,7 +387,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
     } finally { await db.destroy(); }
   });
 
-  it("keeps audio as metadata without downloading it again for model context", async () => {
+  it("keeps audio and video as metadata without downloading them again for model context", async () => {
     const config = loadTestConfig();
     const db = createDatabase(config);
     await db.initialize();
@@ -403,13 +403,22 @@ describe("ThreadBridge turn prompt lifecycle", () => {
         direction: "inbound", mediaKind: "voice", telegramMessageId: 5,
         refs: [{ fileId: "voice-source", size: 100, primary: true }],
       });
+      const video = await repos.files.insertFile({
+        userId: user.tg_id, threadId: thread.id, type: "other", extractionStatus: "source_only",
+        mimeType: "video/mp4", name: "movie.mp4", size: 100, isInline: false,
+      });
+      await repos.files.rememberTelegramObservation(video.id, telegramFileSource({ fileId: "video-source" }), {
+        direction: "inbound", mediaKind: "document", telegramMessageId: 6,
+        refs: [{ fileId: "video-source", size: 100, primary: true }],
+      });
       const bridge = new ThreadBridge({ config, db, repos, logger: createLogger(config), user, thread, modelRegistry: {} as never, providerRouter: {} as never });
-      await bridge.beginTurn({ ...turnTransport(), currentFileIds: [file.id] });
+      await bridge.beginTurn({ ...turnTransport(), currentFileIds: [file.id, video.id] });
       const resolve = vi.spyOn(bridge, "resolveFile");
       const handlers = await inlineExtensionHandlers(createChatFileContextExtension(bridge));
-      const messages: AgentMessage[] = [{ role: "user", content: `Help me plan tomorrow. [[chat-file:${file.id}]]`, timestamp: 1 }];
+      const messages: AgentMessage[] = [{ role: "user", content: `Help me plan tomorrow. [[chat-file:${file.id}]] [[chat-file:${video.id}]]`, timestamp: 1 }];
       const result = await handlers.context({ messages });
       expect(JSON.stringify(result.messages)).toContain("Reuse the transcript");
+      expect(JSON.stringify(result.messages)).toContain(`Video attachment #${video.id}. Use video_view`);
       expect(JSON.stringify(result.messages)).toContain(JSON.stringify(`file_id: "${file.id}"`).slice(1, -1));
       expect(JSON.stringify(result.messages)).not.toContain("docx");
       expect(resolve).not.toHaveBeenCalled();

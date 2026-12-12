@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import type { ThreadRow, UserRow } from "../db/types.js";
 import { describeUserTimeZone, userOffsetMinutes } from "../bot/timezone.js";
 import type { Repos } from "../db/repos/index.js";
+import { isVideoFile } from "../files/mediaType.js";
 import { threadChainScope } from "../memory/retrieval.js";
 import type { MessageSearchScope } from "../db/search.js";
 import { availableWebTools, isBrowserUseConfigured, type AppConfig } from "../config.js";
@@ -42,17 +43,20 @@ export async function renderThreadSessionContext(input: {
   const ids = input.fileIds ?? scope.fileIds;
   const recent = ids.slice(-MAX_SYSTEM_PROMPT_FILES);
   const files = await input.repos.files.listByIds(recent, scope.messageScopes);
-  const promptFiles: PromptFileContext[] = files.map((file) => ({
-    id: file.id,
-    name: file.name,
-    type: file.type,
-    mode: file.type === "image" || file.type === "audio"
-      ? "chat reference"
-      : file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only"
-      ? "sandbox source"
-      : file.is_inline ? "inline" : "searchable",
-    summary: file.summary,
-  }));
+  const promptFiles: PromptFileContext[] = files.map((file) => {
+    const video = file.type === "other" && isVideoFile(file.name, file.mime_type);
+    return {
+      id: file.id,
+      name: file.name,
+      type: video ? "video" : file.type,
+      mode: video || file.type === "image" || file.type === "audio"
+        ? "chat reference"
+        : file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only"
+        ? "sandbox source"
+        : file.is_inline ? "inline" : "searchable",
+      summary: video ? null : file.summary,
+    };
+  });
   return renderSessionContext({ ...input, files: promptFiles, omittedFileCount: ids.length - recent.length });
 }
 

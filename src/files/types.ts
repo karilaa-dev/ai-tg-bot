@@ -11,7 +11,7 @@ export interface CreatedFileAttachment {
   caption?: string | null;
   inline: boolean;
   card: string;
-  delivery?: "document" | "photo";
+  delivery?: "document" | "photo" | "voice";
   photoFallback?: "document" | "none";
   origin?: "created_file" | "generated_image";
   telegramDeliveryUnknown?: boolean;

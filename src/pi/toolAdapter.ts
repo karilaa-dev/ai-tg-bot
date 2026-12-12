@@ -26,6 +26,9 @@ const BASE_BOT_TOOL_NAMES = [
   "publish_website",
   "bash",
   "transcribe_audio",
+  "inspect_media",
+  "video_view",
+  "generate_speech",
 ] as const;
 
 const OPTIONAL_TOOL_NAMES = [
@@ -75,6 +78,9 @@ export function createPiToolAdapters(bridge: PiToolBridge): ToolDefinition[] {
         || name === "render_pdf_pages"
         || name === "inspect_workspace_images"
         || name === "transcribe_audio"
+        || name === "inspect_media"
+        || name === "video_view"
+        || name === "generate_speech"
         || name === "create_file"
         || name === "finish_response"
         || name === "publish_website"

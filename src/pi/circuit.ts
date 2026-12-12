@@ -1,7 +1,7 @@
 const THIRTY_MINUTES_MS = 30 * 60_000;
 const RESET_GRACE_MS = 60_000;
 const TRANSIENT_RETRY_MS = 30_000;
-type CodexRoute = "main" | "helper" | "image" | "web_search";
+type CodexRoute = "main" | "helper" | "image" | "web_search" | "audio" | "video";
 type CodexFailure = { status?: number; message?: string };
 const ACCOUNT_FAILURE = /rate.?limit|quota|usage limit|refresh token|oauth|unauthori[sz]ed|forbidden/i;
 
@@ -106,6 +106,7 @@ export class CodexCircuitBreaker {
     this.routes = {
       main: new CooldownGate(now, true), helper: new CooldownGate(now, true),
       image: new CooldownGate(now, true), web_search: new CooldownGate(now, true),
+      audio: new CooldownGate(now, true), video: new CooldownGate(now, true),
     };
   }
 

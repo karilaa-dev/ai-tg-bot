@@ -26,6 +26,14 @@ describe("OpenRouter transcription", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("does not forward WebM video to the transcription provider", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const bytes = Buffer.concat([audioFixture("webm"), Buffer.from("V_VP9")]);
+    await expect(transcribeAudio(loadTestConfig(), { bytes, format: "webm" })).rejects.toThrow("audio-only WebM");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("sends base64 audio to the STT endpoint with the default model and returns text and usage", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({
       text: "  Please help me plan tomorrow.  ", usage: { seconds: 4.2, cost: 0.001 },

@@ -129,6 +129,19 @@ describe("Telegram audio prompts", () => {
     expect(result).toMatchObject({ text: "Help me plan tomorrow." });
   });
 
+  it("retains non-speech audio for native listening without automatically requesting analysis", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ text: "" }));
+    const audio = env.bot.server.fileState.storeAudio(4, {
+      fileName: "music.mp3", mimeType: "audio/mpeg", content: audioFixture("mp3"),
+    });
+    await processUpdate(env.bot.server.updateFactory.createAudioMessage(env.user, env.chat, audio, { caption: "What instrument is this?" }));
+    const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
+    const [message] = await env.repos.messages.listThread(thread.id);
+    expect(message!.text_plain).toContain("What instrument is this?");
+    expect(await env.repos.files.listForMessage(message!.id)).toMatchObject([{ type: "audio", extraction_status: "source_only" }]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("preserves an audio message's caption and detected format", async () => {
     const audio = env.bot.server.fileState.storeAudio(4, {
       fileName: "memo.m4a", mimeType: "audio/mp4", content: audioFixture("m4a"),

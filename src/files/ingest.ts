@@ -10,6 +10,7 @@ import { MAX_FILE_BYTES, MAX_INDEXED_TEXT_BYTES } from "./limits.js";
 import { chatFileMarker } from "./contextMarker.js";
 import { sha256Hex } from "./hash.js";
 import { audioFormat } from "../audio/transcription.js";
+import { isVideoFile } from "./mediaType.js";
 
 const APPROX_CHARS_PER_TOKEN = 4;
 const FILE_SUMMARY_MAX_CHARS = 180;
@@ -28,6 +29,7 @@ export function classifyFile(name: string, mime = "", bytes?: Uint8Array): Accep
   if (/\.pdf$/i.test(name) || mime === "application/pdf") return "pdf";
   if (/\.docx$/i.test(name) || mime.includes("wordprocessingml.document")) return "docx";
   if (/\.(jpe?g|png|webp)$/i.test(name) || /^image\/(jpeg|png|webp)$/.test(mime)) return "image";
+  if (isVideoFile(name, mime, bytes)) return "other";
   if (audioFormat(name, mime)) return "audio";
   const textType = /\.csv$/i.test(name) || mime === "text/csv" ? "csv"
     : /\.txt$/i.test(name) || /^text\//.test(mime) ? "txt" : undefined;
@@ -399,7 +401,7 @@ export function sourceFileSummary(type: AcceptedFileType, reason: SourceOnlyReas
   if (type === "txt" || type === "csv") return "File exceeds automatic indexing limits; inspect the original in the sandbox.";
   if (type === "other") return "Original file available through materialize_chat_files in the sandbox.";
   if (type === "image") return "Use materialize_chat_files, then resize the original in the workspace for vision or reference_paths.";
-  if (type === "audio") return "Original audio available for transcribe_audio.";
+  if (type === "audio") return "Use transcribe_audio for speech or inspect_media for sound.";
   return type === "pdf"
     ? "Original PDF available for PDF Inspector or model vision in the sandbox."
     : "Original DOCX available for docx-cli in the sandbox.";
