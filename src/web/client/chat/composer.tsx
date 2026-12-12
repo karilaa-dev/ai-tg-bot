@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { cn } from "@cloudflare/kumo/utils";
 import { IconArrowUp, IconFile, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconX } from "@tabler/icons-react";
@@ -58,6 +58,44 @@ function DraftIcon({ file }: { file: File }) {
   return file.type.startsWith("image/") ? <IconPhoto size={16} /> : <IconFile size={16} />;
 }
 
+/** The mounted composer owns drops across the workspace, including the sidebar. */
+function useFileDrop(disabled: boolean, addFiles: (files: File[]) => void) {
+  const [dragging, setDragging] = useState(false);
+  const attach = useEffectEvent(addFiles);
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true };
+    let depth = 0;
+    const reset = () => { depth = 0; setDragging(false); };
+    const over = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = disabled ? "none" : "copy";
+      if (event.type === "dragenter") {
+        // A cancelled external drag can end without dragend or dragleave.
+        if (!depth) window.addEventListener("pointermove", reset, { ...options, once: true });
+        depth++;
+      }
+      if (!disabled) setDragging(true);
+    };
+    const leave = () => { if (--depth <= 0) reset(); };
+    const drop = (event: DragEvent) => {
+      reset();
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      if (!disabled) attach([...event.dataTransfer.files]);
+    };
+    window.addEventListener("dragenter", over, options);
+    window.addEventListener("dragover", over, options);
+    window.addEventListener("dragleave", leave, options);
+    window.addEventListener("dragend", reset, options);
+    window.addEventListener("drop", drop, options);
+    window.addEventListener("blur", reset, options);
+    return () => controller.abort();
+  }, [disabled]);
+  return dragging && !disabled;
+}
+
 export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, placeholder, stop, disabled = false, autoFocus = false }: {
   draft: Draft;
   onDraftChange: (draft: Draft) => void;
@@ -93,6 +131,10 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, placeho
     setProblem(result.problem);
     onDraftChange({ ...draft, files: result.files, requestId: null });
   };
+  const dragging = useFileDrop(disabled, files => {
+    addFiles(files);
+    input.current?.focus({ preventScroll: true });
+  });
   const submit = () => {
     if (disabled || empty) return;
     setProblem(null);
@@ -116,6 +158,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, placeho
   // Clicking the padding around the text still places the caret in the field.
   return <form className={cn("chat-composer", disabled && "is-disabled")} onSubmit={event => { event.preventDefault(); submit(); }} aria-label={t.composerLabel}
     onMouseDown={event => { if (event.target === event.currentTarget || event.target === input.current?.parentElement) { event.preventDefault(); input.current?.focus(); } }}>
+    {dragging && <div className="chat-drop" aria-hidden="true"><IconFile size={28} /><span>{t.dropFiles}</span></div>}
     {draft.files.length > 0 && <ul className="chat-composer-files" aria-label={t.attachedFiles}>
       {draft.files.map((file, index) => <li key={`${file.name}-${file.size}-${file.lastModified}-${index}`} className="chat-file-chip">
         <span className="chat-file-chip-icon" aria-hidden="true"><DraftIcon file={file} /></span>

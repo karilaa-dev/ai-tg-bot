@@ -1,3 +1,5 @@
+import type { Nodes } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import type { ChatThread } from "../../chat-types.js";
 import type { ChatStrings, chatFormat } from "./strings.js";
 
@@ -69,10 +71,27 @@ export function groupLabel(group: RecencyGroup, t: ChatStrings, format: ReturnTy
   }
 }
 
-/** Compact text for recent chats. Avoid parsing a Markdown document for every sidebar row. */
+interface PreviewPart { text: string; bold?: boolean; italic?: boolean; code?: boolean }
+
+/** A single line inside a button or link. Keep emphasis, never embed links, images or HTML. */
+export function threadPreviewParts(text = ""): PreviewPart[] {
+  const line = text.replace(/\s+/g, " ").trim();
+  if (!line) return [];
+  if (!/[*_`[<#\\]/.test(line)) return [{ text: line }];
+  const parts: PreviewPart[] = [];
+  function visit(node: Nodes, bold = false, italic = false) {
+    if ("children" in node) {
+      for (const child of node.children) visit(child, bold || node.type === "strong", italic || node.type === "emphasis");
+    } else if (node.type === "text" || node.type === "inlineCode" || node.type === "code") {
+      parts.push({ text: node.value, bold, italic, code: node.type !== "text" });
+    } else if (node.type === "image" && node.alt) {
+      parts.push({ text: node.alt, bold, italic });
+    }
+  }
+  visit(fromMarkdown(line));
+  return parts;
+}
+
 export function threadPreview(text = ""): string {
-  return text.replace(/^#{1,6}\s+/, "")
-    .replace(/!?\[([^\]]+)\]\(https?:\/\/[^)]+\)/gi, "$1")
-    .replace(/(\*\*|__|`)(.+?)\1/g, "$2")
-    .replace(/\s+/g, " ").trim();
+  return threadPreviewParts(text).map(part => part.text).join("");
 }

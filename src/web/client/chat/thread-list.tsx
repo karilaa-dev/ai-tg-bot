@@ -1,4 +1,4 @@
-import { useId, useMemo } from "react";
+import { Fragment, memo, useId, useMemo } from "react";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { cn } from "@cloudflare/kumo/utils";
 import { Sidebar } from "@cloudflare/kumo/components/sidebar";
@@ -6,7 +6,17 @@ import { IconBrandTelegram, IconClock } from "@tabler/icons-react";
 import type { ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { chatFormat, useChatStrings } from "./strings.js";
-import { groupLabel, groupThreads, threadPreview } from "./thread-groups.js";
+import { groupLabel, groupThreads, threadPreviewParts } from "./thread-groups.js";
+
+export const ThreadPreview = memo(function ThreadPreview({ text, fallback }: { text?: string; fallback?: string }) {
+  const parts = threadPreviewParts(text);
+  if (!parts.length) return fallback;
+  return parts.map(({ text, bold, italic, code }, index) => {
+    const content = code ? <code>{text}</code> : text;
+    const styled = italic ? <em>{content}</em> : content;
+    return bold ? <strong key={index}>{styled}</strong> : <Fragment key={index}>{styled}</Fragment>;
+  });
+});
 
 export const isWorking = (thread: ChatThread) => thread.activity !== null && thread.activity.state !== "interrupted";
 /** Read state is tracked only for chats that started on the web; Telegram keeps its own. */
@@ -53,7 +63,7 @@ export function ThreadList({ threads, activeId, scheduled, onSelect }: {
                 {timed && <span className="chat-thread-scheduled" title={t.scheduled} aria-hidden="true"><IconClock size={14} /></span>}
                 <ThreadDate thread={thread} format={format} now={now} />
               </span>
-              <span className="chat-thread-preview" aria-hidden="true">{threadPreview(thread.preview) || (thread.lastMessageId ? t.attachment : t.searchPreviewNoMessages)}</span>
+              <span className="chat-thread-preview" aria-hidden="true"><ThreadPreview text={thread.preview} fallback={thread.lastMessageId ? t.attachment : t.searchPreviewNoMessages} /></span>
               <span className="sr-only">{t.threadExtras({ origin: thread.origin, fork: thread.parentThreadId !== null, archived: thread.archived, working: isWorking(thread), unread: isUnread(thread), scheduled: timed })}</span>
             </button>
           </li>;

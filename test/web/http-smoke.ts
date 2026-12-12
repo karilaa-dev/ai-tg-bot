@@ -92,6 +92,17 @@ if (preview) {
   await repos.files.rememberSource(voiceFile.id, { transport: "fixture", connectionKey: "default", remoteKey: String(voiceFile.id), locator: {}, mimeType: "audio/ogg" });
   await db.db.execute(sql`update messages set text_plain = ${`Let's take the lakeside route tomorrow.\n\n[[chat-file:${voiceFile.id}]] [Audio message transcribed above]`} where id = ${audioMessage.id}`);
 
+  const album = await repos.messages.insert({ threadId: thread.id, role: "assistant", textPlain: "Route photos and a short clip.", content: {} });
+  // One second of the FFmpeg testsrc2 pattern, encoded as VP8 at 64x48, 4 fps.
+  const video = Buffer.from(await Bun.file("test/fixtures/video/pattern.webm").arrayBuffer());
+  for (const name of ["trail.png", "hut.png", "ridge.png", "lake.png", "valley.png", "route.webm"]) {
+    const image = name.endsWith(".png");
+    const bytes = image ? picture : video;
+    const item = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, messageId: album.id, type: image ? "image" : "other",
+      name, mimeType: image ? "image/png" : "application/octet-stream", size: bytes.length, contentSha256: sha256Hex(bytes), isInline: false });
+    payloads.set(item.id, bytes);
+    await repos.files.rememberSource(item.id, { transport: "fixture", connectionKey: "default", remoteKey: item.id, locator: {} });
+  }
 }
 const pricing = new UsagePricing(async () => Response.json({ "gpt-6-astra": {
   input_cost_per_token: 10 / 1e6, output_cost_per_token: 50 / 1e6, cache_read_input_token_cost: 1 / 1e6,

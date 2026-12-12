@@ -158,12 +158,25 @@ if (process.argv.includes("--preview")) {
     source = `root = Stack([Text("An ordinary reply")])\nunused = Image("file:${fixtureUuid(168)}", "Unused", "")`;
     await open("Other conversation"); await open("Bellevue gallery");
     await page.getByText("Latest conversation message.", { exact: true }).waitFor(); await top();
-    await page.waitForFunction(() => document.querySelectorAll('.chat-attachments img').length === 4);
+    const ordinary = page.locator(".chat-attachments .file-gallery");
+    const thumbnails = ordinary.getByRole("tab");
+    await ordinary.locator('[role="tab"] img').nth(3).waitFor();
+    assert.equal(await thumbnails.count(), 4);
+    assert.equal(await ordinary.locator(".image-frame").count(), 1, "Ordinary photos share a single viewer");
+    assert.equal(await ordinary.locator(".attachment-image").evaluate(image => getComputedStyle(image).objectFit), "contain");
+    await thumbnails.nth(2).click();
+    const selectedFile = ordinary.locator("a[download]");
+    assert.equal(await selectedFile.getAttribute("download"), "restaurant-170.png");
+    assert.equal(await selectedFile.getAttribute("href"), originalUrls[2]);
+    await ordinary.getByRole("button", { name: "Next photo" }).click();
+    assert.equal(await selectedFile.getAttribute("download"), "restaurant-171.png");
+    await thumbnails.last().press("Home");
+    assert.equal(await selectedFile.getAttribute("download"), "restaurant-168.png");
     assert.equal(await images.count(), 0);
     source = 'root = Stack([Image("https://invalid.example/pixel", "Unsafe", "")])';
     await open("Other conversation"); await open("Bellevue gallery");
     await page.getByText("Latest conversation message.", { exact: true }).waitFor(); await top();
-    await page.waitForFunction(() => document.querySelectorAll('.chat-attachments img').length === 4);
+    await ordinary.locator('[role="tab"] img').nth(3).waitFor();
     assert.equal(await page.getByLabel("Interactive response").count(), 0, "Invalid UI preserves ordinary image fallback");
     assert.equal(requests.length, 5);
 
@@ -179,7 +192,7 @@ if (process.argv.includes("--preview")) {
     });
     await open("Bellevue gallery");
     await page.getByText("Latest conversation message.", { exact: true }).waitFor(); await top();
-    await page.waitForFunction(() => document.querySelectorAll('.chat-attachments img').length === 4);
+    await ordinary.locator('[role="tab"] img').nth(3).waitFor();
     assert.equal(await page.getByLabel("Interactive response").count(), 0, "Runtime UI errors restore ordinary image fallback");
     await page.evaluate(() => Reflect.get(window, "restoreCreateElement")());
 

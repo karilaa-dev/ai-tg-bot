@@ -1,5 +1,6 @@
 import { fixtureUuid } from "./uuid-fixtures.js";
 import assert from "node:assert/strict";
+import path from "node:path";
 import { chromium, type Route } from "playwright-core";
 import type { ChatHistory, ChatSettings } from "../../src/web/chat-types.js";
 import { deferred } from "../helpers/async.js";
@@ -59,6 +60,41 @@ try {
   await page.locator(".chat-recents a").nth(2).waitFor();
   assert.equal(await page.locator(".chat-recents a").count(), 3);
   assert.match(await sidebar.locator(".chat-thread-preview").first().innerText(), /route notes/);
+  for (const list of [sidebar, page.locator(".chat-recents")]) {
+    const preview = list.locator(".chat-thread-preview").first();
+    assert.equal(await preview.locator("strong").textContent(), "14 km");
+    assert.equal(await preview.locator("em").textContent(), "second day");
+    assert.equal(await preview.locator("a, img, p").count(), 0);
+  }
+  await homeInput.fill("Keep this draft");
+  // Drag an actual disk file across page elements, out of the window, then back in.
+  const session = await page.context().newCDPSession(page);
+  const drag = (type: "dragEnter" | "dragOver" | "dragCancel" | "drop", x: number) => session.send("Input.dispatchDragEvent", {
+    type, x, y: 200, data: { items: [], files: [path.resolve("test/fixtures/video/pattern.webm")], dragOperationsMask: 1 },
+  });
+  await drag("dragEnter", 700);
+  await drag("dragOver", 80);
+  await page.locator(".chat-drop").waitFor();
+  await drag("dragOver", -50);
+  await page.locator(".chat-drop").waitFor({ state: "detached" });
+  await drag("dragEnter", 700);
+  await page.locator(".chat-drop").waitFor();
+  await drag("dragCancel", 700);
+  await page.mouse.move(710, 201);
+  await page.locator(".chat-drop").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".chat-file-chip").count(), 0);
+  await drag("dragEnter", 700);
+  await drag("dragOver", 700);
+  await drag("drop", 700);
+  await session.detach();
+  await sidebar.locator(".chat-thread").first().drop({ files: { name: "second.txt", mimeType: "text/plain", buffer: Buffer.from("From the desktop") } });
+  assert.deepEqual(await page.locator(".chat-file-chip-name").allTextContents(), ["pattern.webm", "second.txt"]);
+  assert.equal(await homeInput.inputValue(), "Keep this draft");
+  assert.equal(await page.locator(".chat-drop").count(), 0);
+  assert.equal(requests.some(item => item.path === "/api/chat/threads" && item.method === "POST"), false);
+  await page.getByRole("button", { name: "Remove pattern.webm" }).click();
+  await page.getByRole("button", { name: "Remove second.txt" }).click();
+  await homeInput.fill("");
   await page.getByRole("button", { name: "Collapse chats" }).click();
   await page.getByRole("button", { name: "Open chats", exact: true }).click();
   for (const label of ["Today", "Yesterday", "Previous 7 days", "Last 30 days"]) {
@@ -307,9 +343,11 @@ try {
     { name: "report.doc", mimeType: "application/msword", buffer: Buffer.from("\u00d0\u00cf\u0011\u00e0") },
     { name: "notes", mimeType: "", buffer: Buffer.from("plain") },
   ];
-  await page.locator('input[type="file"]').setInputFiles(uploads);
+  await page.locator('input[type="file"]').setInputFiles(uploads.slice(0, 2));
+  await page.locator(".chat-viewport").drop({ files: uploads.slice(2) });
   assert.equal(await page.locator('input[type="file"]').getAttribute("accept"), null);
   for (const upload of uploads) await page.locator(".chat-file-chip").filter({ hasText: upload.name }).waitFor();
+  assert.equal(await page.locator(".chat-file-chip").count(), uploads.length);
   assert.equal(await page.locator(".chat-composer-problem").count(), 0);
   await composer.fill("Проверь эти файлы");
   await page.getByRole("button", { name: "Отправить сообщение", exact: true }).click();

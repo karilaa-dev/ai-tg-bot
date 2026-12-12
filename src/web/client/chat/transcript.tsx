@@ -8,7 +8,7 @@ import type { LiveChainState } from "../tool-details.js";
 import type { TranscriptBody } from "./message-view.js";
 import { useChatStrings } from "./strings.js";
 
-// Markdown, syntax highlighting and OpenUI are needed only inside a conversation.
+// Rich message rendering, syntax highlighting and OpenUI are needed only inside a conversation.
 const transcript = routeChunk(() => import("./message-view.js").then(module => module.TranscriptBody));
 
 export function TranscriptSkeleton() {

@@ -23,8 +23,7 @@ import { ChatSearch } from "./search.js";
 import { ChatSettingsView } from "./settings.js";
 import { MobileNavButton } from "./shell-parts.js";
 import { useChatStrings } from "./strings.js";
-import { threadPreview } from "./thread-groups.js";
-import { ThreadList } from "./thread-list.js";
+import { ThreadList, ThreadPreview } from "./thread-list.js";
 import { TimeZonePrompt } from "./time-zone-prompt.js";
 import { PasskeyPrompt, usePasskeyOffer } from "./passkey-prompt.js";
 import { useThreads } from "./use-threads.js";
@@ -228,7 +227,7 @@ function Home({ recent, scheduled, name, drafts, maxFileBytes, onStarted, onSear
           }}>
             <Icon size={20} aria-hidden="true" />
             <span><span className="chat-thread-title">{thread.title}</span>
-              {thread.preview && <span className="chat-thread-preview">{threadPreview(thread.preview)}</span>}</span>
+              {thread.preview && <span className="chat-thread-preview"><ThreadPreview text={thread.preview} /></span>}</span>
             <IconArrowUpRight size={17} aria-hidden="true" />
           </a>;
         })}

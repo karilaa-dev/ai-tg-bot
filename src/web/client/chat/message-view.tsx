@@ -7,7 +7,8 @@ import { attachmentKind } from "../../media.js";
 import type { WebAttachment } from "../../types.js";
 import type { ChatHistory } from "../../chat-types.js";
 import { AttachmentLoader, type AttachmentSource, type LoadedAttachment } from "../attachments.js";
-import { FileAttachment } from "../file-attachment.js";
+import { FileAttachment, FileThumbnail } from "../file-attachment.js";
+import { PhotoGallery } from "../components/ui/panorama.js";
 import { useUiLanguage, type UiLanguage } from "../i18n.js";
 import { CopyButton } from "../components/ui/copy-button.js";
 import { GenerativeResponse } from "../openui-response.js";
@@ -23,6 +24,11 @@ interface TranscriptFiles {
   imageSource: { threadId: string; source: AttachmentSource };
   autoLoad: (file: WebAttachment) => void;
   load: (file: WebAttachment, sandbox: boolean) => void;
+}
+
+function loadsWhenVisible(file: WebAttachment) {
+  const kind = attachmentKind(file);
+  return kind === "image" || kind === "video";
 }
 
 interface MessagesProps {
@@ -51,7 +57,7 @@ export function TranscriptBody({ history, threadId, source, live, children, ...a
   const { messages, autoLoadMaxBytes } = history;
   useEffect(() => {
     for (const message of messages) for (const file of message.attachments) {
-      if (attachmentKind(file) === "image") loader.observe(file);
+      if (loadsWhenVisible(file)) loader.observe(file);
       else if (autoLoadMaxBytes > 0 && file.size !== null && file.size <= autoLoadMaxBytes) autoLoad(file);
     }
   }, [messages, autoLoadMaxBytes, loader, autoLoad]);
@@ -108,15 +114,24 @@ const MessageView = memo(function MessageView({ message, web, format, files, max
   // An image the generated view actually mounted already has its own preview and save action there.
   const represented = openui && renderedImages?.source === openui ? renderedImages.ids : null;
   const attachments = represented ? message.attachments.filter(file => !(attachmentKind(file) === "image" && represented.has(file.id))) : message.attachments;
+  const photos = attachments.filter(file => attachmentKind(file) === "image");
+  const visibleLoader = (file: WebAttachment) => loadsWhenVisible(file) && autoLoadMaxBytes > 0 && file.size !== null && file.size <= autoLoadMaxBytes ? autoLoad : undefined;
+  const renderFile = (file: WebAttachment, photoPosition?: string) => <FileAttachment chat key={file.id} file={file} photoPosition={photoPosition} messageText={message.text} messageAttachments={message.attachments}
+    state={files?.get(file.id)} maxBytes={maxBytes} autoLoad={visibleLoader(file)} load={(allowSandbox = false) => load(file, allowSandbox)} />;
   const stopped = assistant && !hasContent && Boolean(message.toolActivity?.calls.some(call => call.status === "cancelled"));
   return <article className="chat-message" data-role={message.role} data-message-id={message.id}>
     {assistant && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
       durationMs={message.durationMs ?? null} stopped={stopped} />}
     {message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
     {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}
-    {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => <FileAttachment chat key={file.id} file={file} messageText={message.text} messageAttachments={message.attachments}
-      state={files?.get(file.id)} maxBytes={maxBytes}
-      autoLoad={attachmentKind(file) === "image" && file.size !== null && file.size <= autoLoadMaxBytes ? autoLoad : undefined} load={(allowSandbox = false) => load(file, allowSandbox)} />)}</div>}
+    {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => {
+      if (photos.length < 2 || attachmentKind(file) !== "image") return renderFile(file);
+      if (file !== photos[0]) return null;
+      return <PhotoGallery key="photos" thumbnails language={language} slides={photos.map((photo, i) => ({
+        key: photo.id, title: photo.caption || photo.name, panel: renderFile(photo, `${i + 1} / ${photos.length}`),
+        tab: <FileThumbnail file={photo} state={files?.get(photo.id)} autoLoad={visibleLoader(photo)} />,
+      }))} />;
+    })}</div>}
     {message.telegramSyncFailed && <p className="chat-message-meta" role="note">{t.syncFailed}</p>}
     {hasContent && <footer className="chat-message-actions" role="group" aria-label={assistant ? t.responseActions : t.messageActions}>
       <time className="chat-message-time" dateTime={new Date(message.createdAt).toISOString()} title={format.full(message.createdAt)}>{format.time(message.createdAt)}</time>

@@ -96,7 +96,7 @@ const messages = new Map<string, WebMessage[]>([
     }),
     message(fixtureUuid(1), "user", "Great. Also attach the route preview please.", now - 6 * minute, { attachments: [{ id: fixtureUuid(501), name: "route-notes.txt", size: 812, mimeType: "text/plain", caption: null, kind: "file" }] }),
     message(fixtureUuid(1), "assistant", "", now - 5 * minute, { toolActivity: cancelled, durationMs: 26_000 }),
-    message(fixtureUuid(1), "assistant", "Done — I've added the route notes and a preview of the map. The second day is the longest, about **14 km** with 600 m of climbing.", now - 4 * minute, {
+    message(fixtureUuid(1), "assistant", "Done — I've added the route notes and a preview of the map. The *second day* is the longest, about **14 km** with 600 m of climbing.", now - 4 * minute, {
       durationMs: 74_000, thinking: "**Reading the route notes**\n\nThe notes list two days; the second is longer and climbs 600 m.",
       attachments: [{ id: fixtureUuid(502), name: "route-map.png", size: picture.length, mimeType: "image/png", caption: "Route overview", kind: "image" }],
       openui: `root = Stack([picture])\npicture = Image("file:${fixtureUuid(502)}", "Map of the two-day lakeside route", "Day 2 is the longest stretch")`,
