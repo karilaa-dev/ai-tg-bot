@@ -2,29 +2,39 @@ import type { ToolBuildInput } from "../ai/tools/types.js";
 import { threadChainScope } from "../memory/retrieval.js";
 import type { SandboxThreadFile } from "../sandbox/types.js";
 
+type FileScopeInput = Pick<ToolBuildInput, "repos" | "thread" | "maxMessageId" | "currentScope" | "outgoingFiles">;
+
 export async function resolveThreadFileDescriptors(
-  input: Pick<ToolBuildInput, "repos" | "thread" | "maxMessageId" | "currentScope">,
-  _signal?: AbortSignal,
+  input: FileScopeInput,
+  signal?: AbortSignal,
   selectedFileIds?: string[],
 ): Promise<SandboxThreadFile[]> {
+  return (await resolveThreadFiles(input, signal, selectedFileIds)).descriptors;
+}
+
+export async function resolveThreadFiles(input: FileScopeInput, signal?: AbortSignal, selectedFileIds?: string[]) {
+  signal?.throwIfAborted();
   const scope = await (input.currentScope?.() ?? threadChainScope(input.repos, input.thread, input.maxMessageId));
+  const visible = new Set(scope.fileIds);
+  for (const file of input.outgoingFiles?.ready ?? []) visible.add(file.fileId);
   const selected = selectedFileIds
-    ? [...new Set(selectedFileIds)].filter((fileId) => scope.fileIds.includes(fileId))
-    : scope.fileIds;
-  const [files, refs, webFiles, localFiles] = await Promise.all([
+    ? [...new Set(selectedFileIds)].filter(fileId => visible.has(fileId))
+    : [...visible];
+  signal?.throwIfAborted();
+  const [files, refs, sourceIds] = await Promise.all([
     input.repos.files.listByIds(selected, scope.messageScopes),
     input.repos.files.listTelegramFileRefs(selected),
-    input.repos.files.listByIdsWithSource(selected, "web", "default"),
-    input.repos.files.listByIdsWithSource(selected, "local", "default"),
+    input.repos.files.listIdsWithSources(selected, ["web", "local"], "default"),
   ]);
-  const webFileIds = new Set([...webFiles, ...localFiles].map((file) => file.id));
+  signal?.throwIfAborted();
+  const storedIds = new Set(sourceIds);
   const refsByFile = new Map<string, typeof refs>();
   for (const ref of refs) {
     const list = refsByFile.get(ref.file_id) ?? [];
     list.push(ref);
     refsByFile.set(ref.file_id, list);
   }
-  return files.map((file) => ({
+  const descriptors = files.map((file) => ({
     fileId: file.id,
     messageId: file.message_id,
     name: file.name,
@@ -42,5 +52,6 @@ export async function resolveThreadFileDescriptors(
       isPrimary: ref.is_primary === 1,
       lastSeenAt: ref.last_seen_at,
     })),
-  })).filter((file) => webFileIds.has(file.fileId) || file.telegramRefs.some((ref) => ref.isPrimary));
+  })).filter((file) => storedIds.has(file.fileId) || file.telegramRefs.some((ref) => ref.isPrimary));
+  return { files, descriptors };
 }

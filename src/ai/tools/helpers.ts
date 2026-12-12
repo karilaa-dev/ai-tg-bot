@@ -17,7 +17,7 @@ export function toToolError(
 
 export async function getScopedFile(input: ToolBuildInput, fileId: string): Promise<FileRow | undefined> {
   const scope = await (input.currentScope?.() ?? threadChainScope(input.repos, input.thread, input.maxMessageId));
-  const isCurrentTurnAttachment = input.outgoingFiles?.items.some((attachment) => attachment.fileId === fileId) ?? false;
+  const isCurrentTurnAttachment = input.outgoingFiles?.ready.some((attachment) => attachment.fileId === fileId) ?? false;
   if (!scope.fileIds.includes(fileId) && !isCurrentTurnAttachment) return undefined;
   return input.repos.files.get(fileId, scope.messageScopes);
 }
@@ -115,37 +115,39 @@ export async function enrichThreadHits(
   fileIds: string[],
   hits: Array<{ kind: "message" | "chunk"; ref_id: number; snippet: string; score: number }>,
 ): Promise<unknown[]> {
-  const chunks = fileIds.length ? await repos.files.chunksForFiles(fileIds) : [];
-  const chunksById = new Map(chunks.map((chunk) => [chunk.id, chunk]));
-  return Promise.all(
-    hits.map(async (hit) => {
-      if (hit.kind === "message") {
-        const message = await repos.messages.get(hit.ref_id);
-        return {
-          kind: "message",
-          message_id: hit.ref_id,
-          role: message?.role,
-          date_iso: message ? new Date(message.created_at).toISOString() : undefined,
-          snippet: hit.snippet,
-          score: hit.score,
-        };
-      }
-      if (hit.kind === "chunk") {
-        const chunk = chunksById.get(hit.ref_id);
-        if (!chunk) return undefined;
-        return {
-          kind: "chunk",
-          file_id: chunk.file_id,
-          chunk_id: hit.ref_id,
-          chunk_index: chunk?.idx,
-          heading_path: chunk?.heading_path,
-          snippet: hit.snippet,
-          score: hit.score,
-        };
-      }
-      return undefined;
-    }),
-  ).then((items) => items.filter((item) => item !== undefined));
+  const messageIds = hits.filter(hit => hit.kind === "message").map(hit => hit.ref_id);
+  const chunkIds = hits.filter(hit => hit.kind === "chunk").map(hit => hit.ref_id);
+  const [messages, chunks] = await Promise.all([
+    repos.messages.searchMetadata(messageIds),
+    repos.files.chunkMetadata(chunkIds, fileIds),
+  ]);
+  const messagesById = new Map(messages.map(message => [message.id, message]));
+  const chunksById = new Map(chunks.map(chunk => [chunk.id, chunk]));
+  return hits.map(hit => {
+    if (hit.kind === "message") {
+      const message = messagesById.get(hit.ref_id);
+      if (!message) return undefined;
+      return {
+        kind: "message",
+        message_id: message.id,
+        role: message.role,
+        date_iso: new Date(message.created_at).toISOString(),
+        snippet: hit.snippet,
+        score: hit.score,
+      };
+    }
+    const chunk = chunksById.get(hit.ref_id);
+    if (!chunk) return undefined;
+    return {
+      kind: "chunk",
+      file_id: chunk.file_id,
+      chunk_id: chunk.id,
+      chunk_index: chunk.idx,
+      heading_path: chunk.heading_path,
+      snippet: hit.snippet,
+      score: hit.score,
+    };
+  }).filter(item => item !== undefined);
 }
 
 export function normalizeTavilyExtractResponse(value: unknown, maxCharsPerUrl: number): {

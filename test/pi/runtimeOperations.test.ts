@@ -195,7 +195,7 @@ describe("Pi runtime barrier operations", () => {
       const resumed = await first.runtime(staleThread, user);
       await resumed.session.prompt("Worker A again");
       await resumed.session.prompt("Same worker continues");
-      const wake = expect.stringContaining('call memo with {"args":["wake"]}');
+      const wake = expect.stringContaining("Permanent memory was checked and is empty");
       expect(requests).toEqual([
         ["Worker A", wake],
         ["Worker A", wake, "Worker B", wake],

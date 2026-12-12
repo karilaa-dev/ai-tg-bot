@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { AgentSession } from "@earendil-works/pi-coding-agent";
+import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadTestConfig } from "../../src/config.js";
 import { createDatabase } from "../../src/db/index.js";
@@ -50,6 +50,111 @@ async function harness() {
 }
 
 describe("Pi runtime cache ownership", () => {
+  it("skips unchanged transcript reads and detects a replacement retaining the same entry IDs", async () => {
+    const h = await harness();
+    const target = await h.thread();
+    const runtime = await h.manager.runtime(target, h.user);
+    persist(runtime);
+    const file = runtime.session.sessionFile!;
+    const open = vi.spyOn(SessionManager, "open");
+    try {
+      expect(await h.manager.runtime(target, h.user)).toBe(runtime);
+      expect(open).toHaveBeenCalledOnce();
+      expect(await h.manager.runtime(target, h.user)).toBe(runtime);
+      expect(open).toHaveBeenCalledOnce();
+      const rewritten = (await fs.readFile(file, "utf8")).replace("Persist this transcript", "Replace this transcript");
+      await fs.writeFile(file + ".new", rewritten);
+      await fs.rename(file + ".new", file);
+      const reloaded = await h.manager.runtime(target, h.user);
+      expect(reloaded).not.toBe(runtime);
+      expect(reloaded.session.sessionId).toBe(runtime.session.sessionId);
+      expect(JSON.stringify(reloaded.session.messages)).toContain("Replace this transcript");
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally { open.mockRestore(); }
+  });
+
+  it("checks the entire prefix before reusing an appended large transcript", async () => {
+    const h = await harness();
+    const target = await h.thread();
+    const runtime = await h.manager.runtime(target, h.user);
+    persist(runtime);
+    const manager = runtime.session.sessionManager;
+    manager.appendMessage({ role: "user", content: "x".repeat(1024 * 1024), timestamp: 2 });
+    expect(await h.manager.runtime(target, h.user)).toBe(runtime);
+    const open = vi.spyOn(SessionManager, "open");
+    try {
+      for (const timestamp of [3, 4]) {
+        manager.appendMessage({ role: "user", content: `local follow-up ${timestamp}`, timestamp });
+        expect(await h.manager.runtime(target, h.user)).toBe(runtime);
+      }
+      expect(open).not.toHaveBeenCalled();
+      const file = runtime.session.sessionFile!;
+      const original = await fs.readFile(file, "utf8");
+      await fs.writeFile(file, original.replace("Persist this transcript", "Replace this transcript"));
+      manager.appendMessage({ role: "user", content: "expected tail", timestamp: 5 });
+      const reloaded = await h.manager.runtime(target, h.user);
+      expect(open).toHaveBeenCalledOnce();
+      expect(reloaded).not.toBe(runtime);
+      const messages = reloaded.session.messages.filter(message => message.role === "user");
+      expect(messages[0]?.content).toBe("Replace this transcript");
+      expect(messages.at(-1)?.content).toBe("expected tail");
+    } finally { open.mockRestore(); }
+  });
+
+  it.each(["missing", "empty", "malformed", "different session"] as const)(
+    "preserves established history and its pointer when the file is %s", async mode => {
+      const h = await harness();
+      const target = await h.thread();
+      const runtime = await h.manager.runtime(target, h.user);
+      persist(runtime);
+      const file = runtime.session.sessionFile!;
+      const original = await fs.readFile(file, "utf8");
+      const id = runtime.session.sessionId;
+      await h.repos.messages.insert({ threadId: target.id, role: "user", content: {}, textPlain: "Saved",
+        piEntryId: runtime.session.sessionManager.getLeafId() });
+      await h.manager.runtime(target, h.user);
+      if (mode === "missing") await fs.unlink(file);
+      else await fs.writeFile(file, mode === "empty" ? "" : mode === "malformed" ? "bad header\n" : original.replace(id, "wrong"));
+      await expect(h.manager.runtime(target, h.user)).rejects.toThrow(/session/i);
+      expect(owners(h.cache().get(target.id))).toBe(0);
+      expect(await h.repos.threads.get(target.id)).toMatchObject({ pi_session_file: file, pi_session_id: id });
+      if (mode === "empty") expect((await fs.stat(file)).size).toBe(0);
+      await fs.writeFile(file, original);
+      expect(await h.manager.runtime(target, h.user)).toBe(runtime);
+    },
+  );
+
+  it("rejects a missing recorded session even when there is no local runtime", async () => {
+    const h = await harness();
+    const target = await h.thread();
+    await h.repos.threads.setPiSession(target.id, path.join(os.tmpdir(), target.id + ".jsonl"), "existing");
+    await h.repos.messages.insert({ threadId: target.id, role: "assistant", content: {}, textPlain: "Saved", piEntryId: "prior" });
+    await expect(h.manager.runtime(target, h.user)).rejects.toThrow(/session file is missing/i);
+    expect((await h.repos.threads.get(target.id))?.pi_session_id).toBe("existing");
+  });
+
+  it("rejects a truncated entry after a valid session header on a cold reload", async () => {
+    const h = await harness();
+    const target = await h.thread();
+    const runtime = await h.manager.runtime(target, h.user);
+    persist(runtime);
+    const file = runtime.session.sessionFile!;
+    const id = runtime.session.sessionId;
+    const entryId = runtime.session.sessionManager.getLeafId()!;
+    await h.repos.messages.insert({ threadId: target.id, role: "user", content: {}, textPlain: "Saved", piEntryId: entryId });
+    await h.manager.dispose();
+    const original = await fs.readFile(file, "utf8");
+    const damaged = original.trimEnd().slice(0, -5) + "\n";
+    await fs.writeFile(file, damaged);
+    await expect(h.manager.runtime(target, h.user)).rejects.toThrow(/missing conversation entries/);
+    expect(await fs.readFile(file, "utf8")).toBe(damaged);
+    expect((await h.repos.threads.get(target.id))?.pi_session_id).toBe(id);
+    await fs.writeFile(file, original);
+    const recovered = await h.manager.runtime(target, h.user);
+    expect(recovered.session.sessionId).toBe(id);
+    expect(recovered.session.sessionManager.getEntry(entryId)).toBeDefined();
+  });
+
   it("keeps a compacting runtime alive under cache pressure and evicts it once compaction finishes", async () => {
     const h = await harness();
     const target = await h.thread();

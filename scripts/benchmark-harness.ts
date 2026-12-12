@@ -9,6 +9,7 @@ import type { FileRow } from "../src/db/types.js";
 import type { Logger } from "../src/logger.js";
 import type { CreatedFileAttachment } from "../src/files/types.js";
 import type { InputFile } from "grammy";
+import { assertEmptyBenchmarkMemory, resetBenchmarkConversation } from "./benchmarkState.js";
 
 const { values } = parseArgs({ options: {
   repo: { type: "string", default: process.cwd() },
@@ -44,6 +45,7 @@ try {
   for (let pair = 1; pair <= runs; pair++) {
     const config = { ...base, DB_URL: "sqlite::memory:", E2B_DEPLOYMENT_ID: `${namespace}-${pair}`, E2B_TEMPLATE: `ai-tg-bot-tools:v${version}`,
       PI_CODING_AGENT_DIR: path.join(directory, String(pair)),
+      FILE_STORAGE_PATH: path.join(directory, String(pair), "files"),
     };
     const db = createDatabase(config);
     await db.initialize();
@@ -52,17 +54,31 @@ try {
     const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Isolated CAD benchmark" });
     const commandRuntime = new ThreadE2BSandboxRuntimeManager({ config, repos, logger });
     const adapter = new E2BFileSourceAdapter(config, commandRuntime);
+    let cold: { sessionId: string; sandboxId: string; model: string; effort: string } | undefined;
     try {
       for (const temperature of ["cold", "warm"] as const) {
         if (temperature === "warm") {
-          // Keep sandbox/toolbox warmth. Clear artifacts, start a fresh Pi session, and exclude all DB messages with boundary 0.
-          for (const file of await repos.files.listForThreads([thread.id])) await repos.files.deleteFile(file.id);
-          await commandRuntime.execute({ userId: user.tg_id, threadId: thread.id, command: "bash", args: ["-c", "find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"], env: {}, stdin: "", workingDir: "/home/user/workspace", timeoutMs: 30_000, maxOutputChars: 1000 });
+          if (!cold) break;
+          await resetBenchmarkConversation(db, repos, thread.id, user.tg_id);
+          const cleanup = await commandRuntime.execute({ userId: user.tg_id, threadId: thread.id, command: "bash",
+            args: ["-ec", 'find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; test -z "$(find . -mindepth 1 -print -quit)"'],
+            env: {}, stdin: "", workingDir: "/home/user/workspace", timeoutMs: 30_000, maxOutputChars: 1000 });
+          if (cleanup.error || cleanup.timedOut || cleanup.exitCode !== 0) throw new Error("Benchmark workspace cleanup failed.");
+          if ((await repos.threadSandboxes.get(config.E2B_DEPLOYMENT_ID, thread.id))?.sandbox_id !== cold.sandboxId) {
+            throw new Error("Benchmark sandbox changed before the warm run.");
+          }
         }
-        const pi = new PiRuntimeManager({ config: { ...config, PI_CODING_AGENT_DIR: path.join(config.PI_CODING_AGENT_DIR, temperature) }, db, repos, logger, commandRuntime });
+        const sampleConfig = {
+          ...config,
+          PI_CODING_AGENT_DIR: path.join(config.PI_CODING_AGENT_DIR, temperature),
+          FILE_STORAGE_PATH: path.join(config.FILE_STORAGE_PATH, temperature),
+        };
+        const pi = new PiRuntimeManager({ config: sampleConfig, db, repos, logger, commandRuntime });
         const started = Date.now();
         const tools: Array<{ name: string; ms: number; error: boolean; inspections?: string[] }> = [];
-        const models: Array<{ provider: string; model: string; ms: number; context: number; input: number; cached: number; output: number }> = [];
+        const models: Array<{ provider: string; model: string; ms: number; context: number; input: number; cached: number;
+          cacheWrite: number; cacheReadReported?: boolean; cacheWriteReported?: boolean; output: number }> = [];
+        let effort: string | undefined;
         const toolStarts = new Map<string, number>();
         let modelStarted = started;
         const deliveries: Array<{ kind: string; name?: string; ms: number }> = [];
@@ -93,12 +109,22 @@ try {
             const attempt = pi.providerRouter.circuit.acquire();
             if (attempt.allowed) attempt.recordFailure(Date.now() + 30 * 60_000);
           } else if (!pi.providerRouter.codexConfigured()) throw new Error("Codex credentials are unavailable.");
-          const runtime = await pi.runtime({ ...thread, pi_session_file: null, pi_session_id: null }, user);
+          const runtime = await pi.runtime(thread, user);
+          effort = runtime.session.thinkingLevel;
+          if (runtime.session.sessionId === cold?.sessionId || runtime.session.messages.some(m => m.role === "user" || m.role === "assistant")) {
+            throw new Error("Benchmark session contains a previous conversation.");
+          }
+          if (cold && cold.effort !== effort) throw new Error("Reasoning effort changed between samples.");
+          await assertEmptyBenchmarkMemory(db, user.tg_id);
+          const startEntry = runtime.session.sessionManager.getEntryCount();
           const unsubscribe = runtime.session.subscribe((event: AgentSessionEvent) => {
             if (event.type === "turn_start") modelStarted = Date.now();
             if (event.type === "message_end" && event.message.role === "assistant") {
-              const message = event.message;
-              models.push({ provider: message.provider, model: message.model, ms: Date.now() - modelStarted, context: message.usage.input + message.usage.cacheRead + message.usage.cacheWrite, input: message.usage.input, cached: message.usage.cacheRead, output: message.usage.output });
+              const message = event.message as typeof event.message & { cacheReadReported?: boolean; cacheWriteReported?: boolean };
+              models.push({ provider: message.provider, model: message.responseModel ?? message.model, ms: Date.now() - modelStarted,
+                context: message.usage.input + message.usage.cacheRead + message.usage.cacheWrite, input: message.usage.input,
+                cached: message.usage.cacheRead, cacheWrite: message.usage.cacheWrite, cacheReadReported: message.cacheReadReported,
+                cacheWriteReported: message.cacheWriteReported, output: message.usage.output });
             }
             if (event.type === "tool_execution_start") toolStarts.set(event.toolCallId, Date.now());
             if (event.type === "tool_execution_end") {
@@ -112,20 +138,47 @@ try {
           try { await runtime.session.prompt(prompt, { expandPromptTemplates: false, source: "extension" }); }
           finally { unsubscribe(); }
           attachments = runtime.bridge.attachments;
-          const result = currentTurnAssistantResult(runtime.session.messages);
+          const entries = runtime.session.sessionManager.getEntries().slice(startEntry);
+          const result = currentTurnAssistantResult(entries.flatMap(entry => entry.type === "message" ? [entry.message] : []));
           if (result.error) throw new Error(result.error);
-          budget = runtime.bridge.currentTurnBudget()?.snapshot();
+          const snapshot = runtime.bridge.currentTurnBudget()?.snapshot();
+          budget = snapshot;
+          if (!result.completed || snapshot?.terminationReason || runtime.bridge.outgoingFiles.unresolved.length) {
+            throw new Error("The benchmark turn did not finish with verified attachments.");
+          }
           const inspections = tools.flatMap((tool) => tool.inspections ?? []);
           if (!["model.preview.png", "model.final.png"].every((name) => inspections.some((file) => file.endsWith(`/${name}`)))) throw new Error("Both CAD visual inspections must complete.");
-          if (models.some((model) => model.provider !== requestedProvider)) throw new Error("The requested provider fell back; this sample does not represent that provider.");
-          await sendFinal({ api: api as never, chatId: user.tg_id, config, db, repos, logger, user, thread, text: prompt, resolveFile, outgoingBuffers: runtime.bridge.outgoingBuffers, t: (key) => key }, "", result.text, Date.now() - started, attachments);
+          const model = cold?.model ?? models[0]?.model;
+          if (!model || !models.length || models.some(call => call.provider !== requestedProvider || call.model !== model)) {
+            throw new Error("Benchmark requests must use the same requested provider and model throughout the pair.");
+          }
+          const sandboxId = (await repos.threadSandboxes.get(config.E2B_DEPLOYMENT_ID, thread.id))?.sandbox_id;
+          if (!sandboxId || (cold && cold.sandboxId !== sandboxId)) throw new Error("Benchmark sandbox was lost or replaced.");
+          await sendFinal({ api: api as never, chatId: user.tg_id, config: sampleConfig, db, repos, logger, user, thread, text: prompt, resolveFile, outgoingBuffers: runtime.bridge.outgoingBuffers, t: (key) => key }, "", result.text, Date.now() - started, attachments);
           peakBufferedBytes = runtime.bridge.outgoingBuffers?.snapshot().peakBufferedBytes;
           if (attachments.filter((file) => file.name.endsWith(".stl")).length !== 1 || attachments.filter((file) => file.delivery === "photo").length !== 1 || attachments.length !== 2) throw new Error("Expected one STL and one final photo.");
           if (!attachments.some((file) => file.delivery === "photo" && file.sourceVirtualPath?.endsWith("/model.final.png"))) throw new Error("The photo must be the exact final render.");
           if (attachments.some((file) => !file.telegramDelivery)) throw new Error("Mock delivery did not complete.");
+          if (temperature === "cold") cold = { sessionId: runtime.session.sessionId, sandboxId, model, effort };
         } catch (caught) { error = String(caught); failed = true; }
         finally {
-          const record = { version, requestedProvider, pair, temperature, wallMs: Date.now() - started, modelCycles: models.length, modelMs: models.reduce((sum, model) => sum + model.ms, 0), toolMs: tools.reduce((sum, tool) => sum + tool.ms, 0), peakContextTokens: Math.max(0, ...models.map((model) => model.context)), inputTokens: models.reduce((sum, model) => sum + model.input, 0), cachedTokens: models.reduce((sum, model) => sum + model.cached, 0), outputTokens: models.reduce((sum, model) => sum + model.output, 0), tools, models, deliveries, firstTextMs: deliveries.find((item) => item.kind === "text")?.ms ?? null, firstFileMs: deliveries.find((item) => item.kind !== "text")?.ms ?? null, lastFileMs: deliveries.filter((item) => item.kind !== "text").at(-1)?.ms ?? null, fileReloads, budget, peakBufferedBytes, files: attachments.map(({ name, size, delivery }) => ({ name, size, delivery })), error };
+          const record = {
+            version, requestedProvider, pair, temperature, effort, wallMs: Date.now() - started,
+            modelCycles: models.length,
+            modelMs: models.reduce((sum, model) => sum + model.ms, 0),
+            toolMs: tools.reduce((sum, tool) => sum + tool.ms, 0),
+            peakContextTokens: Math.max(0, ...models.map((model) => model.context)),
+            inputTokens: models.reduce((sum, model) => sum + model.input, 0),
+            cachedTokens: models.reduce((sum, model) => sum + model.cached, 0),
+            cacheWriteTokens: models.reduce((sum, model) => sum + model.cacheWrite, 0),
+            outputTokens: models.reduce((sum, model) => sum + model.output, 0),
+            tools, models, deliveries,
+            firstTextMs: deliveries.find((item) => item.kind === "text")?.ms ?? null,
+            firstFileMs: deliveries.find((item) => item.kind !== "text")?.ms ?? null,
+            lastFileMs: deliveries.findLast((item) => item.kind !== "text")?.ms ?? null,
+            fileReloads, budget, peakBufferedBytes,
+            files: attachments.map(({ name, size, delivery }) => ({ name, size, delivery })), error,
+          };
           await fs.appendFile(output, `${JSON.stringify(record)}\n`);
           process.stdout.write(`${JSON.stringify({ version, provider: requestedProvider, pair, temperature, wallMs: record.wallMs, cycles: record.modelCycles, error })}\n`);
           await pi.dispose();

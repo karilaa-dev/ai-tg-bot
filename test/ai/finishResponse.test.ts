@@ -19,6 +19,7 @@ import type { SandboxCommandRequest } from "../../src/sandbox/types.js";
 import { createFinishResponseTool } from "../../src/ai/tools/finishResponse.js";
 import { messageView } from "../../src/web/message-view.js";
 import { validateOpenUi } from "../../src/openui/validate.js";
+import { threadChainScope } from "../../src/memory/retrieval.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -111,6 +112,8 @@ describe("finish_response", () => {
     expect((await finish(input, { files: [{ path: "/new.stl" }] })).details).toMatchObject({ completed: false, error: expect.stringContaining("limit") });
     expect(read).not.toHaveBeenCalled();
     expect((await finish(input, { files: [{ path: "/0.stl" }, { path: "/home/user/workspace/0.stl" }] })).details).toMatchObject({ completed: false, error: expect.stringContaining("unique") });
+    expect(input.outgoingFiles!.ready).toHaveLength(24);
+    expect(input.outgoingFiles!.unresolved).toMatchObject([{ path: "/0.stl" }]);
     expect(read).not.toHaveBeenCalled();
     expect((await finish(input, { files: [{ path: "/0.stl" }] })).terminate).toBe(true);
     expect(input.outgoingFiles!.items).toHaveLength(25);
@@ -143,9 +146,54 @@ describe("finish_response", () => {
     read.mockRejectedValueOnce(new Error("replacement not ready"));
     await finish(input, { files: [{ path: "/a.stl" }] });
     expect(input.outgoingFiles!.items[0]!.fileId).toBe(oldId);
+    expect(input.outgoingFiles!.ready).toEqual([]);
+    expect((await threadChainScope(input.repos, input.thread)).fileIds).not.toContain(oldId);
     expect((await finish(input, { text: "Done" })).details).toMatchObject({ completed: false, errors: [{ path: "/a.stl" }] });
     expect((await finish(input, { files: [{ path: "/a.stl" }] })).terminate).toBe(true);
+    expect(input.outgoingFiles!.ready).toHaveLength(1);
     expect(await input.repos.files.get(oldId)).toBeUndefined();
+  });
+
+  it("keeps explicit text and web visuals in details without echoing them into model history", async () => {
+    const { input } = await setup("web");
+    const openui = 'root = Stack([Text("Plan")])';
+    const result = await finish(input, { text: "A useful plan", openui, files: [{ path: "/report.stl" }] });
+    const ids = input.outgoingFiles!.ready.map(file => file.fileId);
+    expect(result.details).toMatchObject({ completed: true, text: "A useful plan", openui, file_ids: ids });
+    expect(result.content).toEqual([{ type: "text", text: JSON.stringify({ completed: true, file_ids: ids }) }]);
+    const inherited = await finish(input, {});
+    expect(JSON.stringify(inherited.content)).toContain("A useful plan");
+  });
+
+  it.each(["stop", "empty", "budget", "error", "length"] as const)("protects queued files on a %s exit", async reason => {
+    const replacement = reason === "stop" || reason === "budget";
+    const { input, read, runtime } = await setupPi([
+      [{ name: "tool_search", arguments: { query: "create_file", limit: 1 } }],
+      [{ name: "create_file", arguments: { path: "/report.stl" } }],
+      ...(replacement ? [[{ name: "finish_response", arguments: { files: [{ path: "/report.stl" }] } }]] : []),
+      { text: reason === "empty" ? "" : "Partial report", stopReason: reason === "budget" || reason === "empty" ? "stop" : reason },
+    ]);
+    if (replacement) read.mockImplementationOnce(read.getMockImplementation()!).mockRejectedValueOnce(new Error("stale export"));
+    if (reason === "budget") input.config.PI_MAX_CONSECUTIVE_TOOL_FAILURES = 1;
+    const sendDocument = vi.fn();
+    const failed = vi.fn(async (_code: string) => undefined);
+    const confirmed = vi.fn(async () => undefined);
+    await runTurn({
+      ...input, user: { ...input.user, stream_mode: 0 }, logger: input.logger!,
+      api: { sendDocument, raw: { sendRichMessage: async () => ({ message_id: 7 }) } } as never,
+      chatId: input.user.tg_id, text: "Revise it", pi: { runtime: async () => runtime }, t: key => key,
+      onExecutionFailure: failed, onDeliveryConfirmed: confirmed,
+    });
+    const reply = (await input.repos.messages.listThread(input.thread.id)).at(-1)!;
+    expect(failed).toHaveBeenCalledWith({
+      stop: "attachment_preparation_failed", budget: "consecutive_tool_failures",
+      error: "response_interrupted", length: "response_truncated", empty: "empty_answer",
+    }[reason]);
+    expect(confirmed).toHaveBeenCalledOnce();
+    expect(sendDocument).not.toHaveBeenCalled();
+    expect(await input.repos.files.listForMessage(reply.id)).toEqual([]);
+    expect(reply.text_plain).toContain("files-withheld");
+    if (reason === "error" || reason === "length") expect(reply.text_plain).toContain("answer-incomplete\n\nPartial report");
   });
 
   it.each([
@@ -400,22 +448,29 @@ async function setup(origin: "telegram" | "web" = "telegram") {
   return { input, read, execute };
 }
 
-async function setupPi(cycles: Array<Array<{ name: string; arguments: JsonObject }>>, origin: "telegram" | "web" = "telegram") {
+type ScriptedCycle = Array<{ name: string; arguments: JsonObject }> | { text: string; stopReason: "stop" | "error" | "length" };
+
+async function setupPi(cycles: ScriptedCycle[], origin: "telegram" | "web" = "telegram") {
   const { input, read, execute } = await setup(origin);
   const contexts: TranscriptContext[] = [];
   let call = 0;
   const pi = new PiRuntimeManager({ config: input.config, db: input.db, repos: input.repos, logger: input.logger!, commandRuntime: input.commandRuntime,
     providerStreams: { openRouter: (model, context) => {
       contexts.push({ ...context, messages: structuredClone(context.messages) });
-      const tools = cycles[call++];
-      if (!tools) throw new Error("Unexpected extra model cycle");
+      const cycle = cycles[call++];
+      if (!cycle) throw new Error("Unexpected extra model cycle");
+      const reason = Array.isArray(cycle) ? "toolUse" : cycle.stopReason;
       const message: AssistantMessage = {
-        role: "assistant", provider: model.provider, api: model.api, model: model.id, timestamp: Date.now(), stopReason: "toolUse",
-        content: tools.map((tool, index) => ({ type: "toolCall", id: `call-${call}-${index}`, ...tool })),
+        role: "assistant", provider: model.provider, api: model.api, model: model.id, timestamp: Date.now(), stopReason: reason,
+        content: Array.isArray(cycle)
+          ? cycle.map((tool, index) => ({ type: "toolCall", id: `call-${call}-${index}`, ...tool }))
+          : [{ type: "text", text: cycle.text }],
+        ...(reason === "error" ? { errorMessage: "invalid request" } : {}),
         usage: { input: 10, output: 5, cacheRead: 10, cacheWrite: 0, totalTokens: 25, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
       };
       const stream = createAssistantMessageEventStream();
-      stream.push({ type: "done", reason: "toolUse", message });
+      if (reason === "error") stream.push({ type: "error", reason, error: message });
+      else stream.push({ type: "done", reason, message });
       return stream;
     } },
   });

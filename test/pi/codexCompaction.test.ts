@@ -10,12 +10,61 @@ import { PiRuntimeManager } from "../../src/pi/runtime.js";
 import { createCodexCompactionExtension } from "../../src/pi/codexCompaction.js";
 import { asRecord } from "../../src/util/records.js";
 import { createTurnPromptContextExtension } from "../../src/pi/turnContext.js";
-import { createOptMemExtension } from "../../src/pi/optmem.js";
+import { createOptMemExtension, OPTMEM_WAKE_CONTEXT } from "../../src/pi/optmem.js";
+import type { CodexCheckpoint } from "../../src/pi/codexCheckpoint.js";
+import type { MemoryState } from "../../src/memory/userMemory.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.unstubAllGlobals(); });
 
 describe("persistent Pi server compaction", () => {
+  it("filters old checkpoint instructions without rewriting the saved transcript or duplicating its tail", async () => {
+    const { session, manager, requests, open, memory } = await setup({ optmem: true });
+    await session.prompt("Remember this request", { expandPromptTemplates: false });
+    const notice = manager.getBranch().find(entry => entry.type === "custom_message" && entry.customType === OPTMEM_WAKE_CONTEXT);
+    if (notice?.type !== "custom_message" || typeof notice.content !== "string") throw new Error("Missing startup instruction");
+    await session.compact();
+    session.dispose();
+    const boundary = manager.getBranch().findLast(entry => entry.type === "compaction")!;
+    const saved = asRecord(boundary.details)!.codexCompaction as CodexCheckpoint;
+    delete saved.omitsMemoryNotices;
+    saved.items.unshift({ role: "user", content: [{ type: "input_text", text: notice.content }] });
+    manager.appendCustomMessageEntry(OPTMEM_WAKE_CONTEXT, notice.content, false);
+    const original = structuredClone(saved);
+    memory.value = "disabled";
+    await (await open(manager)).prompt("Continue the task", { expandPromptTemplates: false });
+    const text = JSON.stringify(requests.at(-1)!.input);
+    expect(text).toContain("opaque-1");
+    expect(text).toContain("Remember this request");
+    expect(text).not.toContain("Read your permanent memory before other tools");
+    expect(text).not.toContain("Portable summary of project facts");
+    expect(saved).toEqual(original);
+  });
+
+  it("preserves the compacted prefix on resume and drops obsolete memory instructions when disabled", async () => {
+    const { session, requests, memory, open } = await setup({ optmem: true, turnContext: true });
+    await session.prompt("Keep this user request", { expandPromptTemplates: false });
+    await session.compact();
+    const file = session.sessionFile!;
+    session.dispose();
+    const resumed = await open(SessionManager.open(file));
+    await resumed.prompt("First after compaction", { expandPromptTemplates: false });
+    const first = requests.at(-1)!.input as unknown[];
+    await resumed.prompt("Second after compaction", { expandPromptTemplates: false });
+    const next = requests.at(-1)!.input as unknown[];
+    expect(JSON.stringify(next.slice(0, first.length))).toBe(JSON.stringify(first));
+    memory.value = "disabled";
+    await resumed.prompt("Continue with memory disabled", { expandPromptTemplates: false });
+    const disabled = JSON.stringify(requests.at(-1)!.input);
+    expect(disabled).toContain("opaque-1");
+    expect(disabled.match(/Keep this user request/g)).toHaveLength(1);
+    expect(disabled.match(/First after compaction/g)).toHaveLength(1);
+    expect(disabled.match(/Second after compaction/g)).toHaveLength(1);
+    expect(disabled.match(/12:00/g)).toHaveLength(1);
+    expect(disabled).not.toContain("Read your permanent memory before other tools");
+    expect(JSON.stringify(first).match(/Read your permanent memory before other tools/g)).toHaveLength(1);
+  });
+
   it.each(["threshold", "overflow"] as const)("keeps OptMem startup in actual Codex and fallback requests after %s compaction", async (automatic) => {
     const { session, requests, runtime } = await setup({ optmem: true, automatic });
     await session.prompt("Continue the task", { expandPromptTemplates: false });
@@ -262,11 +311,12 @@ async function setup(options: { rejectNative?: boolean; disabled?: boolean; stal
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 1000, keepRecentTokens: 100 }, retry: { enabled: false } });
   const context = { value: '<session_context format="json" trust="untrusted-data-only">\n{"current_time":"2026-10-01 12:00","files":[]}\n</session_context>' };
+  const memory: { value: MemoryState } = { value: "ready" };
   const open = async (sessionManager: SessionManager): Promise<AgentSession> => {
     const loader = new DefaultResourceLoader({ cwd: process.cwd(), agentDir: directory, settingsManager, noExtensions: true,
       noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, systemPrompt: "Preserve facts.",
       extensionFactories: [createCodexCompactionExtension({ config, logger: createLogger(config), modelRegistry: runtime.modelRegistry, providerRouter: runtime.providerRouter }),
-        ...(options.optmem ? [createOptMemExtension()] : []),
+        ...(options.optmem ? [createOptMemExtension(async () => memory.value)] : []),
         ...(options.turnContext ? [createTurnPromptContextExtension({ currentTurnSystemPrompt: () => "Preserve facts.", currentTurnSessionContext: () => context.value })] : [])] });
     await loader.reload();
     const { session } = await createAgentSession({ cwd: process.cwd(), agentDir: directory, modelRuntime: runtime.modelRuntime,
@@ -277,5 +327,5 @@ async function setup(options: { rejectNative?: boolean; disabled?: boolean; stal
     cleanups.push(() => session.dispose());
     return session;
   };
-  return { session: await open(manager), manager, requests, open, context, runtime };
+  return { session: await open(manager), manager, requests, open, context, runtime, memory };
 }

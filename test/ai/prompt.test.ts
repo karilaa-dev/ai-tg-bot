@@ -1,5 +1,5 @@
 import { fixtureUuid } from "./uuid.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   MAX_PROMPT_FILE_NAME_CHARS,
   MAX_PROMPT_FILE_SUMMARY_CHARS,
@@ -190,6 +190,36 @@ describe("renderSystemPrompt", () => {
       files.slice(-MAX_SYSTEM_PROMPT_FILES).map(file => file.id),
     );
     expect(context.omitted_file_count).toBe(15);
+  });
+
+  it("loads only the displayed inventory rows and preserves attachment aliases and omitted counts", async () => {
+    const database = (await import("../../src/db/index.js")).createDatabase(loadTestConfig());
+    await database.initialize();
+    try {
+      const repos = (await import("../../src/db/repos/index.js")).createRepos(database.db, database.search);
+      const user = await repos.users.ensure({ tgId: 902, firstName: "Files", lang: "en" });
+      const thread = await repos.threads.activeForUserTopic(user.tg_id, null);
+      const message = await repos.messages.insert({ threadId: thread.id, role: "user", content: {}, textPlain: "Attached" });
+      const ids: string[] = [];
+      for (let i = 0; i < 32; i++) {
+        const file = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, messageId: message.id,
+          name: `original-${i}.txt`, type: "txt", size: 1, contentMd: "x", isInline: true });
+        ids.push(file.id);
+      }
+      const ordered = await repos.files.listRecoverableIds(ids);
+      await repos.files.attachToMessage(message.id, ordered.at(-1)!, { displayName: "visible-name.txt" });
+      const load = vi.spyOn(repos.files, "listByIds");
+      const context = parseSessionContext(await renderThreadSessionContext({ repos, user, thread })) as {
+        files: Array<{ id: string; name: string }>; omitted_file_count: number;
+      };
+      expect(load).toHaveBeenCalledOnce();
+      expect(load.mock.calls[0]![0]).toEqual(ordered.slice(-25));
+      expect(context.files.map(file => file.id)).toEqual(ordered.slice(-25));
+      expect(context.files.at(-1)!.name).toBe("visible-name.txt");
+      expect(context.omitted_file_count).toBe(7);
+    } finally {
+      await database.destroy();
+    }
   });
 
   it("labels source-only documents as sandbox sources", async () => {

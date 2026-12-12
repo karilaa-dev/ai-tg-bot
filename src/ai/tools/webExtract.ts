@@ -80,7 +80,8 @@ export function createWebExtractTool(input: ToolBuildInput) {
           results: normalized.results.length,
           failedResults: normalized.failed_results.length,
         });
-        return { provider: "tavily" as const, ...normalized };
+        return { provider: "tavily" as const, ...normalized,
+          ...(!normalized.results.length ? { error: "No requested page could be extracted." } : {}) };
       } catch (err) {
         if (signal?.aborted) throw signal.reason ?? err;
         return toToolError(input, "web_extract", err, { urls: urls.length });

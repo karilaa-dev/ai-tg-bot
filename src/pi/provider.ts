@@ -165,16 +165,16 @@ async function* routeStream(input: {
 }): AsyncGenerator<AssistantMessageEvent> {
   if (!input.registry.hasConfiguredAuth(input.codex)) {
     input.logger?.debug("Pi provider routing directly to OpenRouter; Codex is not configured", {
-      model: input.openRouter.id,
+      source: input.source, codexModel: input.codex.id, model: input.openRouter.id,
     });
     yield* openRouterEvents(input);
     return;
   }
 
-  const attempt = input.circuit.acquire();
+  const attempt = input.circuit.acquire(input.source === "helper" ? "helper" : "main");
   if (!attempt.allowed) {
     input.logger?.debug("Pi provider routing to OpenRouter; Codex circuit is open", {
-      model: input.openRouter.id,
+      source: input.source, codexModel: input.codex.id, model: input.openRouter.id,
       retryAt: attempt.retryAt,
     });
     yield* openRouterEvents(input);
@@ -224,7 +224,7 @@ async function* routeStream(input: {
         },
         onResponse: async (response, model) => {
           status = response.status;
-          resetAt = resetAtFromHeaders(response.headers);
+          resetAt = resetAtFromHeaders(response.headers, Date.now(), status);
           await input.options?.onResponse?.(response, model);
         },
       }),
@@ -239,8 +239,9 @@ async function* routeStream(input: {
       if (phase === "buffering" && event.type === "error") {
         const message = event.error.errorMessage;
         if (retryableCodexError({ status, message })) {
-          attempt.recordFailure(resetAt);
+          attempt.recordFailure(resetAt, { status, message });
           input.logger?.warn("Codex provider failed before output; falling back to OpenRouter", {
+            source: input.source, codexModel: input.codex.id,
             status,
             error: message,
             openRouterModel: input.openRouter.id,
@@ -256,7 +257,7 @@ async function* routeStream(input: {
       }
       if (phase === "streaming" && event.type === "error") {
         const message = event.error.errorMessage;
-        if (retryableCodexError({ status, message })) attempt.recordFailure(resetAt);
+        if (retryableCodexError({ status, message })) attempt.recordFailure(resetAt, { status, message });
         else attempt.recordSuccess();
       }
       if (phase === "buffering" && !isMeaningful(event)) {
@@ -278,11 +279,12 @@ async function* routeStream(input: {
     const message = error instanceof Error ? error.message : String(error);
     const retryable = !input.options?.signal?.aborted && retryableCodexError({ status, message });
     if (!input.options?.signal?.aborted) {
-      if (retryable) attempt.recordFailure(resetAt);
+      if (retryable) attempt.recordFailure(resetAt, { status, message });
       else attempt.recordSuccess();
     }
     if (phase === "buffering" && retryable) {
       input.logger?.warn("Codex provider setup failed; falling back to OpenRouter", {
+        source: input.source, codexModel: input.codex.id,
         status,
         error: message,
         openRouterModel: input.openRouter.id,

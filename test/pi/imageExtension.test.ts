@@ -170,7 +170,8 @@ describe("Pi generate_image extension", () => {
     } else {
       expect((await result).details).toMatchObject({ provider: "openrouter" });
       expect(fetch).toHaveBeenCalledOnce();
-      expect(bridge.providerRouter.circuit.state().open).toBe(true);
+      expect(bridge.providerRouter.circuit.state("image").open).toBe(true);
+      expect(bridge.providerRouter.circuit.state("main").open).toBe(false);
     }
   });
 
@@ -461,7 +462,8 @@ describe("Pi generate_image extension", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(result.details).toMatchObject({ provider: "openrouter" });
     expect(bridge.commandRuntime!.writeWorkspaceFile).toHaveBeenCalledWith(expect.objectContaining({bytes:fallback}));
-    expect(router.circuit.state().open).toBe(true);
+    expect(router.circuit.state("image").open).toBe(true);
+    expect(router.circuit.state("main").open).toBe(false);
   });
 
   it("falls back from retryable Codex image failures through the shared circuit", async () => {

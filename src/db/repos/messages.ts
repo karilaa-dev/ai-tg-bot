@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { insertReturning, queryOne, type SqlExecutor } from "../sql.js";
+import { insertReturning, queryOne, valueList, type SqlExecutor } from "../sql.js";
 import { createTextSearch, messageScopePredicate, type MessageSearchScope } from "../search.js";
 import type { MessageKind, MessageRole, MessageRow, ThreadRow } from "../types.js";
 import { lockThreadTransaction } from "../threadLock.js";
@@ -48,6 +48,14 @@ export class MessagesRepo {
 
   async setPiEntryId(messageId: number, entryId: string): Promise<void> {
     await this.db.execute(sql`update messages set pi_entry_id = ${entryId} where id = ${messageId}`);
+  }
+
+  async latestPiEntryId(threadId: string): Promise<string | undefined> {
+    const row = await queryOne<{ pi_entry_id: string }>(this.db, sql`
+      select pi_entry_id from messages where thread_id = ${threadId} and pi_entry_id is not null
+      order by id desc limit 1
+    `);
+    return row?.pi_entry_id;
   }
 
   async setDeliveryContent(input: {
@@ -107,6 +115,11 @@ export class MessagesRepo {
 
   get(id: number): Promise<MessageRow | undefined> {
     return queryOne<MessageRow>(this.db, sql`select * from messages where id = ${id}`);
+  }
+
+  searchMetadata(ids: number[]): Promise<Pick<MessageRow, "id" | "role" | "created_at">[]> {
+    if (!ids.length) return Promise.resolve([]);
+    return this.db.query(sql`select id, role, created_at from messages where id in (${valueList(ids)})`);
   }
 }
 

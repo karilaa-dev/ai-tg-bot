@@ -34,6 +34,21 @@ export function createSearchInFileTool(input: ToolBuildInput) {
           message: "This file is source-only. Call materialize_chat_files, then inspect it with the recommended sandbox tools.",
         };
       }
+      if (file.is_inline && file.content_md !== null) {
+        // Inline text has no file_chunks row. Expose one readable section
+        // without manufacturing a database chunk ID.
+        const text = file.content_md.toLowerCase();
+        let first = -1;
+        for (const term of query.toLowerCase().split(/\s+/u)) {
+          if (!term) continue;
+          const offset = text.indexOf(term);
+          if (offset >= 0 && (first < 0 || offset < first)) first = offset;
+          if (first === 0) break;
+        }
+        if (first < 0) return { results: [] };
+        const start = Math.max(0, first - 120);
+        return { results: [{ file_id, chunk_index: 0, heading_path: null, snippet: file.content_md.slice(start, start + 500), score: 1 }] };
+      }
       const hits = await hybridSearch({
         search: input.db.search,
         repos: input.repos,
@@ -45,19 +60,14 @@ export function createSearchInFileTool(input: ToolBuildInput) {
         logger: input.logger,
         signal,
       });
-      const chunks = await input.repos.files.chunks(file_id);
-      const indexById = new Map(chunks.map((chunk) => [chunk.id, chunk.idx]));
-      const headingById = new Map(chunks.map((chunk) => [chunk.id, chunk.heading_path]));
-      const results = hits
-          .filter((hit) => hit.kind === "chunk")
-          .map((hit) => ({
-            file_id,
-            chunk_id: hit.ref_id,
-            chunk_index: indexById.get(hit.ref_id),
-            heading_path: headingById.get(hit.ref_id),
-            snippet: hit.snippet,
-            score: hit.score,
-          }));
+      const hitIds = hits.filter(hit => hit.kind === "chunk").map(hit => hit.ref_id);
+      const chunks = await input.repos.files.chunkMetadata(hitIds, [file_id]);
+      const byId = new Map(chunks.map(chunk => [chunk.id, chunk]));
+      const results = hits.flatMap(hit => {
+        const chunk = hit.kind === "chunk" && byId.get(hit.ref_id);
+        return chunk ? [{ file_id, chunk_id: chunk.id, chunk_index: chunk.idx, heading_path: chunk.heading_path,
+          snippet: hit.snippet, score: hit.score }] : [];
+      });
       input.logger?.info("tool search_in_file complete", {
         threadId: input.thread.id,
         fileId: file_id,

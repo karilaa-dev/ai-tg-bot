@@ -1,0 +1,328 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { zstdDecompressSync } from "node:zlib";
+import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { closeOpenAICodexWebSocketSessions, streamSimple as streamCodex } from "@earendil-works/pi-ai/api/openai-codex-responses";
+import { streamSimple as streamOpenRouter } from "@earendil-works/pi-ai/api/openai-completions";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadTestConfig } from "../../src/config.js";
+import { createDatabase } from "../../src/db/index.js";
+import { createRepos } from "../../src/db/repos/index.js";
+import { createLogger } from "../../src/logger.js";
+import { PiRuntimeManager } from "../../src/pi/runtime.js";
+import { InferenceUsageCollector } from "../../src/pi/usage.js";
+import { assertEmptyBenchmarkMemory, resetBenchmarkConversation } from "../../scripts/benchmarkState.js";
+import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+interface WireRequest {
+  id: string | null;
+  key?: string;
+  instructions?: string;
+  tools: unknown[];
+  messages: unknown[];
+}
+
+type FirstTool = "wake" | "discover" | undefined;
+
+function responseEvents(codex: boolean, cycle: number, firstTool: FirstTool) {
+  const call = firstTool === "wake" ? { name: "memo", arguments: JSON.stringify({ args: ["wake"] }) }
+    : firstTool === "discover" ? { name: "tool_search", arguments: JSON.stringify({ query: "search_in_file", limit: 1 }) }
+    : { name: "finish_response", arguments: JSON.stringify({ text: `unique-answer-${cycle}` }) };
+  const id = `call_${cycle}`;
+  const item = { type: "function_call", id: `fc_${cycle}`, call_id: id, ...call };
+  // Simulate both a reported miss and a hit through the SDK's actual stream parser.
+  const cached = cycle === 1 ? 0 : 1024;
+  return codex ? [
+    { type: "response.output_item.added", item, output_index: 0 },
+    { type: "response.output_item.done", item, output_index: 0 },
+    { type: "response.completed", response: { id, status: "completed", output: [item],
+      usage: { input_tokens: 2048, input_tokens_details: { cached_tokens: cached }, output_tokens: 12, total_tokens: 2060 } } },
+  ] : [
+    { id, object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant",
+      tool_calls: [{ index: 0, id, type: "function", function: call }] }, finish_reason: "tool_calls" }] },
+    { id, object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: 2048,
+      prompt_tokens_details: { cached_tokens: cached, cache_write_tokens: 128 }, completion_tokens: 12, total_tokens: 2060 } },
+  ];
+}
+
+async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean, options: { firstTool?: FirstTool; websocket?: boolean } = {}) {
+  const firstTool = options.firstTool ?? (memory ? "wake" : undefined);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-prompt-cache-"));
+  cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
+  const config = loadTestConfig({ PI_CODING_AGENT_DIR: directory, CODEX_AUTH_FILE: path.join(directory, "missing.json") });
+  const db = createDatabase(config);
+  await db.initialize();
+  cleanups.push(() => db.destroy());
+  const repos = createRepos(db.db, db.search);
+  const { tg_id } = await repos.users.ensure({ tgId: 15602, firstName: "Cache", lang: "en" });
+  await repos.users.setMemoryEnabled(tg_id, memory);
+  const user = (await repos.users.get(tg_id))!;
+  const createThread = (title: string) => repos.threads.create({ userId: tg_id, topicId: null, title, origin });
+  const thread = await createThread("Initial title");
+  const requests: WireRequest[] = [];
+  const fetch: NonNullable<SimpleStreamOptions["fetch"]> = Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(url, init);
+    const bytes = Buffer.from(await request.arrayBuffer());
+    const body = JSON.parse((request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes).toString());
+    const isCodex = Array.isArray(body.input);
+    // Codex can declare tools inline in the transcript, including additions
+    // after tool_search. OpenRouter also has a top-level tools array.
+    const tools = [...(body.tools ?? []), ...(body.input ?? []).flatMap((item: { tools?: unknown[] }) => item.tools ?? [])];
+    requests.push({ id: request.headers.get(isCodex ? "session-id" : "x-session-id"), key: body.prompt_cache_key,
+      instructions: body.instructions, tools, messages: body.input ?? body.messages });
+    if (requests.length > 6) throw new Error("Unexpected extra model cycle");
+    const events = responseEvents(isCodex, requests.length, requests.length === 1 ? firstTool : undefined);
+    return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + (isCodex ? "" : "data: [DONE]\n\n"),
+      { headers: { "content-type": "text/event-stream" } });
+  }, { preconnect: vi.fn() });
+  const open = async () => {
+    const pi = new PiRuntimeManager({ config, db, repos, logger: createLogger(config), providerStreams: {
+      codex: (model, context, stream) => streamCodex(model, context, {
+        // A per-test environment keeps Bun's SDK from reusing a previous mock
+        // WebSocket constructor and ignores any developer proxy settings.
+        ...stream, env: {}, transport: options.websocket ? stream?.transport : "sse", fetch,
+      }),
+      openRouter: (model, context, options) => streamOpenRouter(model, context, { ...options, fetch }),
+    } });
+    cleanups.push(() => pi.dispose());
+    await pi.initialize();
+    if (codex) {
+      const token = `e30.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fake" } })).toString("base64url")}.signature`;
+      await pi.modelRuntime.setRuntimeApiKey("openai-codex", token);
+      vi.spyOn(pi.modelRegistry, "hasConfiguredAuth").mockReturnValue(true);
+      vi.spyOn(pi.modelRegistry, "getApiKeyAndHeaders").mockResolvedValue({ ok: true, apiKey: token, headers: {} });
+    }
+    return pi;
+  };
+  const prompt = async (pi: PiRuntimeManager, text: string, target = thread) => {
+    const { session, bridge } = await pi.runtime(target, user);
+    expect(session.settingsManager.getRetrySettings().enabled).toBe(false);
+    await bridge.beginTurn({ api: {} as never, chatId: tg_id, resolveFile: async () => { throw new Error("Unexpected file"); } });
+    try { await session.prompt(text, { expandPromptTemplates: false, source: "extension" }); }
+    finally { await bridge.endTurn(); }
+    return session.sessionId;
+  };
+  return { open, prompt, createThread, requests, repos, thread, user, db };
+}
+
+function mockCodexSocket(options: { wake?: boolean; expireFrame?: number } = {}) {
+  const frames: Array<{ session: string | null; prompt_cache_key: string; previous_response_id?: string; input: unknown[] }> = [];
+  vi.stubGlobal("WebSocket", class extends EventTarget {
+    readyState = 1;
+    readonly session: string | null;
+    constructor(_url: string, init: { headers: HeadersInit }) {
+      super();
+      this.session = new Headers(init.headers).get("session-id");
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+    send(raw: string) {
+      frames.push({ session: this.session, ...JSON.parse(raw) });
+      const events = frames.length === options.expireFrame
+        ? [{ type: "error", code: "previous_response_not_found", message: "Expired continuation" }]
+        : responseEvents(true, frames.length, options.wake && frames.length === 1 ? "wake" : undefined);
+      setImmediate(() => {
+        for (const event of events) this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+      });
+    }
+    close() { this.readyState = 3; }
+  });
+  cleanups.push(async () => {
+    for (const id of new Set(frames.map(frame => frame.prompt_cache_key))) closeOpenAICodexWebSocketSessions(id);
+    vi.unstubAllGlobals();
+  });
+  return frames;
+}
+
+it("resends the full context once if a Codex WebSocket continuation has expired", async () => {
+  const frames = mockCodexSocket({ expireFrame: 2 });
+  const { open, prompt, requests } = await setup(true, "telegram", false, { websocket: true });
+  const pi = await open();
+  const id = await prompt(pi, "Start here");
+  const collector = new InferenceUsageCollector();
+  await collector.run(() => prompt(pi, "After expiry"));
+  expect(collector.usage().calls).toHaveLength(1);
+  await prompt(pi, "After recovery");
+  expect(requests).toHaveLength(0);
+  expect(frames.map(frame => frame.previous_response_id)).toEqual([undefined, "call_1", undefined, "call_3"]);
+  expect(frames.every(frame => frame.prompt_cache_key === id)).toBe(true);
+  const replay = JSON.stringify(frames[2]!.input);
+  expect(replay).toContain("Start here");
+  expect(replay).toContain("After expiry");
+  expect(replay.split("unique-answer-1")).toHaveLength(2);
+});
+
+it("uses Codex WebSocket continuation only for an exact prefix on the same connection and thread", async () => {
+  const frames = mockCodexSocket({ wake: true });
+  const { open, prompt, repos, user, db, requests, createThread } = await setup(true, "telegram", true, { websocket: true });
+  const store = new DatabaseMemoryStore(db.db, user.tg_id);
+  await store.initialize();
+  await store.append([["2026-01-01", "Prefer concise replies"]]);
+  const pi = await open();
+  const id = await prompt(pi, "First request");
+  await prompt(pi, "Second request");
+  expect(requests).toHaveLength(0);
+  expect(frames.map(frame => frame.previous_response_id)).toEqual([undefined, "call_1", "call_2"]);
+  expect(JSON.stringify(frames[1]!.input)).toContain("Prefer concise replies");
+  const delta = JSON.stringify(frames[2]!.input);
+  expect(delta).toContain("Second request");
+  expect(delta).not.toContain("First request");
+  expect(delta).not.toContain("unique-answer-2");
+  await repos.users.setMemoryEnabled(user.tg_id, false);
+  await prompt(pi, "Modified permissions");
+  expect(frames[3]!.previous_response_id).toBeUndefined();
+  expect(JSON.stringify(frames[3]!.input)).not.toContain("Read your permanent memory before other tools");
+  closeOpenAICodexWebSocketSessions(id);
+  await prompt(pi, "Reconnect");
+  expect(frames[4]!.previous_response_id).toBeUndefined();
+  expect(JSON.stringify(frames[4]!.input)).toContain("First request");
+  expect(frames.every(frame => frame.session === id && frame.prompt_cache_key === id)).toBe(true);
+  const other = await prompt(pi, "Separate request", await createThread("Other chat"));
+  expect(other).not.toBe(id);
+  expect(frames[5]!.session).toBe(other);
+  expect(frames[5]!.previous_response_id).toBeUndefined();
+  expect(JSON.stringify(frames[5]!.input)).not.toContain("First request");
+});
+
+it("preserves session affinity and the original Codex prefix across OpenRouter fallback and recovery", async () => {
+  const { open, prompt, requests } = await setup(true, "telegram", false);
+  const pi = await open();
+  const id = await prompt(pi, "Start on Codex");
+  const attempt = pi.providerRouter.circuit.acquire();
+  if (!attempt.allowed) throw new Error("Expected an available Codex circuit");
+  attempt.recordFailure();
+  expect(await prompt(pi, "Continue on OpenRouter")).toBe(id);
+  pi.providerRouter.circuit.reset();
+  expect(await prompt(pi, "Return to Codex")).toBe(id);
+  expect(requests.map(request => request.id)).toEqual([id, id, id]);
+  expect(requests.map(request => request.key)).toEqual([id, undefined, id]);
+  const first = requests[0]!, last = requests[2]!;
+  expect(last.instructions).toBe(first.instructions);
+  expect(JSON.stringify(last.tools)).toBe(JSON.stringify(first.tools));
+  expect(JSON.stringify(last.messages.slice(0, first.messages.length))).toBe(JSON.stringify(first.messages));
+  const history = JSON.stringify(last.messages);
+  expect(history.split("unique-answer-1")).toHaveLength(2);
+  expect(history.split("unique-answer-2")).toHaveLength(2);
+});
+
+it("refuses to reset a persistent database or a thread owned by another user", async () => {
+  const { db, repos, thread, user } = await setup(true, "telegram", false);
+  await repos.messages.insert({ threadId: thread.id, role: "user", content: {}, textPlain: "Keep this" });
+  await expect(resetBenchmarkConversation(db, repos, thread.id, user.tg_id + 1)).rejects.toThrow("owner mismatch");
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-benchmark-guard-"));
+  cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
+  const persistent = createDatabase({ DB_URL: `sqlite:${path.join(directory, "test.db")}` });
+  cleanups.push(() => persistent.destroy());
+  await persistent.initialize();
+  const stored = createRepos(persistent.db, persistent.search);
+  await expect(resetBenchmarkConversation(persistent, stored, thread.id, user.tg_id)).rejects.toThrow("in-memory");
+  expect(await repos.messages.listThread(thread.id)).toHaveLength(1);
+});
+
+it("starts the warm benchmark with fresh history, memory and affinity but keeps its sandbox", async () => {
+  const { db, repos, thread, user, open, prompt, requests } = await setup(true, "telegram", true);
+  const cold = await open();
+  const coldId = await prompt(cold, "cold-only marker");
+  await cold.dispose();
+  const store = new DatabaseMemoryStore(db.db, user.tg_id);
+  await store.open();
+  await store.append([["2026-01-01", "cold-only memory"]]);
+  await expect(assertEmptyBenchmarkMemory(db, user.tg_id)).rejects.toThrow("not empty");
+  await repos.threadSandboxes.insertIfAbsent({ userId: user.tg_id, threadId: thread.id, deploymentId: "test", sandboxId: "sandbox" });
+  await repos.messages.insert({ threadId: thread.id, role: "assistant", content: {}, textPlain: "cold-only answer" });
+  await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, type: "txt", name: "cold-only.txt",
+    size: 1, contentMd: "x", isInline: true });
+  await resetBenchmarkConversation(db, repos, thread.id, user.tg_id);
+  expect(await repos.messages.listThread(thread.id)).toEqual([]);
+  expect(await repos.files.listForThreads([thread.id])).toEqual([]);
+  expect((await repos.threadSandboxes.get("test", thread.id))?.sandbox_id).toBe("sandbox");
+  const warmId = await prompt(await open(), "warm question");
+  expect(warmId).not.toBe(coldId);
+  expect(requests.at(-1)?.key).toBe(warmId);
+  expect(JSON.stringify(requests.at(-1))).not.toContain("cold-only");
+  await assertEmptyBenchmarkMemory(db, user.tg_id);
+});
+
+describe.each(["Codex", "OpenRouter"])("%s prompt caching", provider => {
+  it("restores the exact expanded tool list and prompt after a discovery and restart", async () => {
+    const { open, prompt, requests } = await setup(provider === "Codex", "web", false, { firstTool: "discover" });
+    const pi = await open();
+    const id = await prompt(pi, "Find text in a file");
+    expect(requests).toHaveLength(2);
+    const expanded = requests[1]!;
+    expect(JSON.stringify(expanded.tools)).toContain("search_in_file");
+    expect(expanded.tools).not.toEqual(requests[0]!.tools);
+    await pi.dispose();
+    expect(await prompt(await open(), "Continue searching")).toBe(id);
+    const resumed = requests[2]!;
+    expect(resumed.instructions).toBe(expanded.instructions);
+    expect(JSON.stringify(resumed.tools)).toBe(JSON.stringify(expanded.tools));
+    expect(JSON.stringify(resumed.messages.slice(0, expanded.messages.length))).toBe(JSON.stringify(expanded.messages));
+  });
+
+  it("records each cache report once and separates fresh, read and written prompt tokens", async () => {
+    const codex = provider === "Codex";
+    const { open, prompt } = await setup(codex, "telegram", false);
+    const pi = await open();
+    const collector = new InferenceUsageCollector();
+    await collector.run(async () => {
+      await prompt(pi, "First prompt");
+      await prompt(pi, "Follow-up");
+    });
+    const writes = codex ? 0 : 128;
+    expect(collector.usage()).toMatchObject({
+      inputTokens: 3072 - 2 * writes, cacheReadTokens: 1024, cacheWriteTokens: 2 * writes, outputTokens: 24,
+      totalTokens: 4120, cacheReadRatio: 0.25,
+      calls: [0, 1024].map(cacheReadTokens => ({
+        cacheReadTokens, cacheReadReported: true, cacheWriteTokens: writes, cacheWriteReported: !codex,
+        inputTokens: 2048 - cacheReadTokens - writes,
+      })),
+    });
+  });
+
+  it.each([
+    { origin: "web", memory: true }, { origin: "web", memory: false },
+    { origin: "telegram", memory: true }, { origin: "telegram", memory: false },
+  ] as const)("keeps the wire prefix across follow-ups and restarts, $origin memory=$memory", async ({ origin, memory }) => {
+    const codex = provider === "Codex";
+    const { open, prompt, createThread, requests, repos, thread, user, db } = await setup(codex, origin, memory);
+    if (memory) {
+      const store = new DatabaseMemoryStore(db.db, user.tg_id);
+      await store.initialize();
+      await store.append([["2026-01-01", "Prefers the metric system"]]);
+    }
+    const pi = await open();
+    const id = await prompt(pi, "First question");
+    const initialCycles = memory ? 2 : 1;
+    expect(requests).toHaveLength(initialCycles);
+    await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, type: "txt", name: "metadata-change.txt",
+      size: 1, contentMd: "x", isInline: true });
+    expect(await prompt(pi, "Second question")).toBe(id);
+    await pi.dispose();
+    const resumed = await open();
+    expect(await prompt(resumed, "Third question")).toBe(id);
+    expect(requests).toHaveLength(initialCycles + 2);
+    expect(JSON.stringify(requests.at(-1)!.messages)).toContain("metadata-change.txt");
+    for (const [index, request] of requests.entries()) {
+      expect(request.id).toBe(id);
+      expect(request.tools.length).toBeGreaterThan(0);
+      if (codex) expect(request.key).toBe(id);
+      expect(request.instructions).toBe(requests[0]!.instructions);
+      expect(JSON.stringify(request.tools)).toBe(JSON.stringify(requests[0]!.tools));
+      if (index === 0) continue;
+      const previous = requests[index - 1]!.messages;
+      expect(JSON.stringify(request.messages.slice(0, previous.length))).toBe(JSON.stringify(previous));
+    }
+    const history = JSON.stringify(requests.at(-1)!.messages);
+    if (memory) expect(history).toContain("Prefers the metric system");
+    expect(history.split(`unique-answer-${initialCycles}`)).toHaveLength(2);
+    const otherId = await prompt(resumed, "Independent question", await createThread("Another chat"));
+    expect(otherId).not.toBe(id);
+    expect(requests.at(-1)!.id).toBe(otherId);
+    if (codex) expect(requests.at(-1)!.key).toBe(otherId);
+    expect(JSON.stringify(requests.at(-1)!.messages)).not.toContain("unique-answer-");
+  });
+});

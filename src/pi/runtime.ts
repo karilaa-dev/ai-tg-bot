@@ -1,11 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage, type OAuthCredential, type TextContent } from "@earendil-works/pi-ai";
 import { ThreadBridge, createChatFileContextExtension } from "./threadBridge.js";
+import { TranscriptCache } from "./transcriptCache.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRegistry, ModelRuntime, readStoredCredential, SessionManager, SettingsManager, type AgentSession } from "@earendil-works/pi-coding-agent";
-import type { AppConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import type { Repos } from "../db/repos/index.js";
 import type { ThreadRow, UserRow } from "../db/types.js";
@@ -20,7 +20,7 @@ import {
   THREAD_TITLE_SYSTEM_PROMPT,
   type ThreadTitlePromptInput,
 } from "./threadTitle.js";
-import { isBrowserUseConfigured } from "../config.js";
+import { availableWebTools, isBrowserUseConfigured, type AppConfig } from "../config.js";
 import { BrowserUseRuntimeManager } from "../browserUse/runtime.js";
 import {
   APPROVED_PI_SKILLS,
@@ -38,7 +38,7 @@ import {
 import { createTurnBudgetExtension } from "./turnBudget.js";
 import { createBotToolSearchExtension, INITIAL_ACTIVE_TOOL_NAMES } from "./toolPolicy.js";
 import { createOptMemExtension } from "./optmem.js";
-import { initializeUserMemory } from "../memory/userMemory.js";
+import { initializeUserMemory, userMemoryState } from "../memory/userMemory.js";
 import { createContextPruningExtension } from "./contextPruning.js";
 import { createCodexCompactionExtension } from "./codexCompaction.js";
 import { raceWithAbort } from "../files/cancel.js";
@@ -56,6 +56,7 @@ interface PiThreadRuntime {
 interface CachedRuntime extends PiThreadRuntime {
   owners: number;
   phase: "cached" | "retired" | "disposed";
+  transcript: TranscriptCache;
 }
 
 /**
@@ -221,10 +222,10 @@ export class PiRuntimeManager implements PiRuntimeService {
       // A barrier caller may have captured its row before another worker created
       // the transcript. Always use the current persisted session pointer.
       thread = await this.input.repos.threads.get(thread.id) ?? thread;
-      persistedSession = await this.openSessionManager(thread);
-      if (persistedSession.getSessionFile() === cached.session.sessionFile
-        && persistedSession.getSessionId() === cached.session.sessionId
-        && persistedSession.getLeafId() === cached.session.sessionManager.getLeafId()) {
+      const webTools = availableWebTools(this.input.config, this.providerRouter.codexConfigured("helper"));
+      const sameTools = cached.bridge.webTools?.search === webTools.search && cached.bridge.webTools.extract === webTools.extract;
+      persistedSession = await this.openSessionManager(thread, cached, sameTools);
+      if (persistedSession === cached.session.sessionManager) {
         cached.bridge.user = user;
         cached.bridge.thread = thread;
         cached.lastUsedAt = Date.now();
@@ -234,8 +235,8 @@ export class PiRuntimeManager implements PiRuntimeService {
       await lease.release();
       throw error;
     }
-    // Another owner appended or compacted this session while our cache was
-    // idle. Rebuild Pi's agent state and active tools from that transcript.
+    // Another owner changed the transcript or the available tools changed.
+    // Give the new runtime its own manager even if the previous one is pinned.
     this.retire(thread.id, cached);
     return this.createRuntime(thread, user, { stale: lease, persistedSession });
   }
@@ -250,25 +251,23 @@ export class PiRuntimeManager implements PiRuntimeService {
     const persistedSession = previous?.persistedSession;
     user = await this.input.repos.users.get(user.tg_id) ?? user;
     if (user.memory_enabled) await initializeUserMemory(this.input.db.db, user.tg_id);
+    const webTools = availableWebTools(this.input.config, this.providerRouter.codexConfigured("helper"));
     const systemPrompt = await renderSystemPrompt({
       user,
       thread,
       config: this.input.config,
+      webTools,
     });
     const bridge = new ThreadBridge({
       ...this.input,
       browserRuntime: this.browserRuntime,
+      webTools,
       user,
       thread,
       modelRegistry: this.modelRegistry,
       providerRouter: this.providerRouter,
     });
     const settingsManager = SettingsManager.create(process.cwd(), this.agentDir, { projectTrusted: true });
-    settingsManager.applyOverrides({
-      compaction: { enabled: true },
-      retry: { enabled: false },
-      defaultThinkingLevel: normalizeThinkingLevel(this.input.config.PI_THINKING_LEVEL),
-    });
     const resourceLoader = new DefaultResourceLoader({
       cwd: process.cwd(),
       agentDir: this.agentDir,
@@ -278,12 +277,7 @@ export class PiRuntimeManager implements PiRuntimeService {
         createFinishResponseGuard(),
         createTurnBudgetExtension(bridge),
         createTurnPromptContextExtension(bridge),
-        createOptMemExtension(async () => {
-          const current = await this.input.repos.users.get(user.tg_id);
-          if (!current?.memory_enabled) return false;
-          await initializeUserMemory(this.input.db.db, user.tg_id);
-          return true;
-        }),
+        createOptMemExtension(() => userMemoryState(this.input.db.db, user.tg_id)),
         createChatFileContextExtension(bridge),
         createCodemodeExtension({ mode: "on", inlineBudget: 0, models: false }),
         createBotToolSearchExtension(),
@@ -297,6 +291,13 @@ export class PiRuntimeManager implements PiRuntimeService {
       systemPrompt,
     });
     await resourceLoader.reload();
+    // Reload reconstructs Pi settings from disk, discarding in-memory overrides.
+    // Only our provider router can tell whether replay is still safe.
+    settingsManager.applyOverrides({
+      compaction: { enabled: true },
+      retry: { enabled: false },
+      defaultThinkingLevel: normalizeThinkingLevel(this.input.config.PI_THINKING_LEVEL),
+    });
     const loadedSkills = resourceLoader.getSkills();
     if (loadedSkills.diagnostics.length) {
       throw new Error(`Approved Pi skill loading failed: ${JSON.stringify(loadedSkills.diagnostics)}`);
@@ -336,7 +337,10 @@ export class PiRuntimeManager implements PiRuntimeService {
     const sessionFile = session.sessionFile;
     if (!sessionFile) throw new Error("Pi persistent session did not return a session file.");
     await this.input.repos.threads.setPiSession(thread.id, sessionFile, session.sessionId);
-    const runtime: CachedRuntime = { session, bridge, lastUsedAt: Date.now(), owners: 0, phase: "cached" };
+    const runtime: CachedRuntime = {
+      session, bridge, transcript: new TranscriptCache(session.sessionManager),
+      lastUsedAt: Date.now(), owners: 0, phase: "cached",
+    };
     // The creator owns the runtime from the moment it becomes visible to eviction.
     const lease = this.pin(runtime);
     this.runtimes.set(thread.id, runtime);
@@ -531,17 +535,39 @@ export class PiRuntimeManager implements PiRuntimeService {
     }
   }
 
-  private async openSessionManager(thread: ThreadRow): Promise<SessionManager> {
-    if (thread.pi_session_file) {
-      try {
-        await fs.access(thread.pi_session_file);
-        return SessionManager.open(thread.pi_session_file, path.dirname(thread.pi_session_file), process.cwd());
-      } catch (error) {
-        this.input.logger.warn("Pi session file is missing; starting a fresh session", {
-          threadId: thread.id,
-          sessionFile: thread.pi_session_file,
-          error: String(error),
-        });
+  private async openSessionManager(thread: ThreadRow, cached?: CachedRuntime, reuseCached = true): Promise<SessionManager> {
+    const file = thread.pi_session_file;
+    if (file) {
+      const local = cached?.session.sessionManager;
+      const sameSession = local && local.getSessionFile() === file && local.getSessionId() === thread.pi_session_id;
+      const stat = await fs.stat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (stat) {
+        // Pi would initialize an empty file in place. Preserve the original on a
+        // truncated transcript, a mismatched pointer or any other read failure.
+        if (!stat.isFile() || !stat.size) throw new Error("Pi session file is empty or invalid.");
+        const saved = reuseCached && sameSession && cached
+          ? await cached.transcript.revalidate(file, stat)
+          : SessionManager.open(file, path.dirname(file), process.cwd());
+        if (saved === local) return local;
+        if (thread.pi_session_id && saved.getSessionId() !== thread.pi_session_id) {
+          throw new Error("Pi session ID does not match the saved thread.");
+        }
+        // Pi skips malformed JSONL lines. A surviving header alone cannot
+        // establish that the last recorded conversation entry was restored.
+        const recorded = await this.input.repos.messages.latestPiEntryId(thread.id);
+        if ((recorded && !saved.getEntry(recorded)) || (sameSession && saved.getEntryCount() < local.getEntryCount())) {
+          throw new Error("Pi session file is missing conversation entries.");
+        }
+        return saved;
+      }
+      // Pi allocates the filename before writing its first conversation entry.
+      // A fork or a thread with recorded entries has already passed that point.
+      if (thread.parent_thread_id || (sameSession && cached?.transcript.hasConversation())
+        || await this.input.repos.messages.latestPiEntryId(thread.id)) {
+        throw new Error("Pi session file is missing for an existing conversation.");
       }
     }
     const sessionDir = path.join(this.agentDir, "sessions", "telegram");

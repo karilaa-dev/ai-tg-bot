@@ -5,6 +5,7 @@ import { asRecord } from "../util/records.js";
 import { requestCodex, type CodexRequestRuntime } from "./codexRequest.js";
 import { annotateCodexCheckpoint, projectCodexCheckpoint, replayCodexCheckpoint, retainCodexUserMessages, type CodexCheckpoint } from "./codexCheckpoint.js";
 import { projectTurnContext } from "./turnContext.js";
+import { isOptMemNotice } from "./optmem.js";
 import { withModelIdentity } from "./modelIdentity.js";
 function latestCompaction(entries: readonly SessionEntry[]): CompactionEntry | undefined {
   return entries.findLast((entry): entry is CompactionEntry => entry.type === "compaction");
@@ -27,11 +28,18 @@ export function createCodexCompactionExtension(runtime: CodexRequestRuntime & { 
           || runtime.providerRouter.circuit.state().open) return;
         const model = runtime.providerRouter.mainModel;
         const signal = AbortSignal.any([event.signal, AbortSignal.timeout(runtime.config.PI_REQUEST_TIMEOUT_MS)]);
-        const preparation = event.preparation;
+        // Startup notices are regenerated from live permissions. Once converted
+        // to provider messages they are indistinguishable from user requests.
+        const preparation = {
+          ...event.preparation,
+          messagesToSummarize: event.preparation.messagesToSummarize.filter(message => !isOptMemNotice(message)),
+          turnPrefixMessages: event.preparation.turnPrefixMessages.filter(message => !isOptMemNotice(message)),
+        };
         const thinkingLevel = pi.getThinkingLevel();
         const previous = latestCompaction(event.branchEntries);
         const codexModel = runtime.providerRouter.codexModel("main");
-        const messages = projectTurnContext(ctx.sessionManager.buildSessionProjection().messages.filter(message => message.role !== "system"), event.branchEntries);
+        const messages = projectTurnContext(ctx.sessionManager.buildSessionProjection().messages
+          .filter(message => message.role !== "system" && !isOptMemNotice(message)), event.branchEntries);
         const context = normalizeContext({ systemPrompt: ctx.getSystemPrompt(),
           messages: convertToLlm(annotateCodexCheckpoint(messages, ctx.sessionManager)),
           tools: pi.getAllTools().filter(tool => pi.getActiveTools().includes(tool.name)) });
@@ -67,7 +75,9 @@ export function createCodexCompactionExtension(runtime: CodexRequestRuntime & { 
           runtime.logger?.warn("Codex server compaction unavailable; using the portable summary", { error: String(native.reason) });
           return { compaction: portable.value };
         }
-        const checkpoint: CodexCheckpoint = { version: 2, model: codexModel.id, items: [...retained, ...native.value.items] };
+        const checkpoint: CodexCheckpoint = {
+          version: 2, model: codexModel.id, items: [...retained, ...native.value.items], omitsMemoryNotices: true,
+        };
         return { compaction: {
           ...portable.value,
           usage: addUsage(portable.value.usage, native.value.usage),

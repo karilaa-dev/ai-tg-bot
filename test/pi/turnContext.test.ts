@@ -15,6 +15,7 @@ import { createLoadMessageTool } from "../../src/ai/tools/loadMessage.js";
 import { createReadFileSectionTool } from "../../src/ai/tools/readFileSection.js";
 import { createSearchInFileTool } from "../../src/ai/tools/searchInFile.js";
 import { deferred } from "../helpers/async.js";
+import { OutgoingFiles } from "../../src/files/outgoingFiles.js";
 import {
   createTurnPromptContextExtension,
   projectTurnContext,
@@ -202,6 +203,54 @@ describe("ThreadBridge turn prompt lifecycle", () => {
       vi.spyOn(repos.files, "listRecoverableIds").mockResolvedValue([]);
       expect((await bridge.currentScope()).fileIds).not.toContain(file.id);
       expect(chain).toHaveBeenCalledOnce();
+      await bridge.endTurn();
+    } finally { await db.destroy(); }
+  });
+
+  it("keeps file bytes within one turn and rejects late, stale and cancelled reads", async () => {
+    const config = loadTestConfig();
+    const db = createDatabase(config);
+    await db.initialize();
+    try {
+      const repos = createRepos(db.db, db.search);
+      const user = await repos.users.ensure({ tgId: 987_700, firstName: "Files" });
+      const thread = await repos.threads.activeForUserTopic(user.tg_id, null);
+      const file = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, name: "file.txt",
+        type: "txt", size: 4, isInline: true, contentMd: "body", contentSha256: "first" });
+      const bridge = new ThreadBridge({ config, db, repos, user, thread, logger: createLogger(config),
+        modelRegistry: {} as never, providerRouter: {} as never });
+      const value = (text: string) => ({ bytes: Buffer.from(text), size: text.length, mimeType: "text/plain", contentSha256: text,
+        source: { transport: "test", connectionKey: "test", remoteKey: file.id, locator: {} } });
+      const slow = deferred<ReturnType<typeof value>>();
+      const read = vi.fn(async () => value("first")).mockReturnValueOnce(slow.promise);
+      await bridge.beginTurn({ ...turnTransport(), resolveFile: read });
+      const scope = vi.spyOn(bridge, "currentScope");
+      const handlers = await inlineExtensionHandlers(createChatFileContextExtension(bridge));
+      await handlers.context({ messages: conversation() });
+      expect(scope).not.toHaveBeenCalled();
+      const late = bridge.resolveFile(file);
+      await bridge.endTurn();
+      await bridge.beginTurn({ ...turnTransport(), resolveFile: read });
+      slow.resolve(value("old"));
+      await expect(late).rejects.toMatchObject({ name: "AbortError" });
+      expect((await bridge.resolveFile(file)).contentSha256).toBe("first");
+      expect((await bridge.resolveFile(file)).contentSha256).toBe("first");
+      expect(read).toHaveBeenCalledTimes(2);
+      await expect(bridge.resolveFile(file, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+      read.mockResolvedValueOnce(value("changed"));
+      expect((await bridge.resolveFile({ ...file, content_sha256: "changed" })).contentSha256).toBe("changed");
+      expect(read).toHaveBeenCalledTimes(3);
+
+      const gate = deferred<ReturnType<typeof value>>();
+      const controller = new AbortController();
+      const blocked = vi.fn(() => gate.promise);
+      await bridge.beginTurn({ ...turnTransport(), resolveFile: blocked, currentFileIds: [file.id] });
+      const extension = await inlineExtensionHandlers(createChatFileContextExtension(bridge), undefined, controller.signal);
+      const injecting = extension.context({ messages: [{ role: "user", content: `[[chat-file:${file.id}]]`, timestamp: 1 }] });
+      await vi.waitFor(() => expect(blocked).toHaveBeenCalledWith(expect.objectContaining({ id: file.id }), controller.signal));
+      controller.abort();
+      await expect(injecting).resolves.toBeUndefined();
+      gate.resolve(value("ignored"));
       await bridge.endTurn();
     } finally { await db.destroy(); }
   });
@@ -397,7 +446,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
         providerRouter: {} as never,
       });
       await bridge.beginTurn(turnTransport());
-      bridge.attachments.push({
+      bridge.outgoingFiles = new OutgoingFiles({ config, repos, user, thread }, [{
         fileId: file.id,
         type: "image",
         name: file.name,
@@ -406,7 +455,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
         size: bytes.length,
         inline: false,
         card: `[[chat-file:${file.id}]]`,
-      });
+      }]);
       bridge.selectContextFiles([file.id]);
       const handlers = await inlineExtensionHandlers(createChatFileContextExtension(bridge));
       const messages: AgentMessage[] = [{
@@ -450,12 +499,12 @@ async function extensionHandlers(source: TurnPromptContextSource, manager = Sess
   return inlineExtensionHandlers(createTurnPromptContextExtension(source), manager);
 }
 
-async function inlineExtensionHandlers(extension: InlineExtension, manager = SessionManager.inMemory()): Promise<Record<string, (event: any) => Promise<any>>> {
+async function inlineExtensionHandlers(extension: InlineExtension, manager = SessionManager.inMemory(), signal?: AbortSignal): Promise<Record<string, (event: any) => Promise<any>>> {
   const handlers: Record<string, (event: any) => Promise<any>> = {};
   const factory = typeof extension === "function" ? extension : extension.factory;
   await factory({
     on: (name: string, handler: (event: any, ctx: any) => Promise<any>) => {
-      handlers[name] = event => handler(event, { sessionManager: manager });
+      handlers[name] = event => handler(event, { sessionManager: manager, signal });
     },
   } as never);
   return handlers;

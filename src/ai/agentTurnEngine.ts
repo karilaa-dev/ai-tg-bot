@@ -14,7 +14,6 @@ import type { PiRuntimeLease, PiRuntimeService } from "../pi/runtime.js";
 import { asRecord, safeJson } from "../util/records.js";
 import { escapeHtml } from "../util/text.js";
 import {
-  inferenceUsageDelta,
   inferenceUsageFromEntries,
   InferenceUsageCollector,
   type InferenceUsageDelta,
@@ -54,8 +53,8 @@ export const runTurn: TurnRunner = async (input) => {
     textChars: input.text.length,
     streamMode: input.user.stream_mode,
   });
-  const shaper = new StreamShaper();
   const toolActivity = new ToolActivityCollector(input.config);
+  const shaper = new StreamShaper(text => toolActivity.sanitizeText(text));
   const { streamer, status, stop } = createTurnPresenter(input, startedAt);
   let inferenceUsage: InferenceUsageDelta | undefined;
   let inferenceBackend: { inferenceProvider: string; inferenceModel: string } | undefined;
@@ -76,7 +75,6 @@ export const runTurn: TurnRunner = async (input) => {
     }));
   };
 
-  const piEntries: Array<{ id: string; role: "user" | "assistant" }> = [];
   try {
     input.signal?.throwIfAborted();
     if (!input.pi) throw new Error("Pi runtime is not configured.");
@@ -108,44 +106,30 @@ export const runTurn: TurnRunner = async (input) => {
     });
     streamer?.update({ thinkingMd: "", answerMd: "" });
     const stats = createPiStreamLoop(input, shaper, streamer, status, toolActivity);
-    const existingEntryIds = new Set(runtime.session.sessionManager.getEntries().map((entry) => entry.id));
-    const usageBefore = runtime.session.getSessionStats().tokens;
+    // Pi appends entries even for compaction and context edits. The boundary
+    // avoids rebuilding a set and summing the entire session on each turn.
+    const startEntry = runtime.session.sessionManager.getEntryCount();
     const usageCollector = new InferenceUsageCollector();
     const unsubscribe = runtime.session.subscribe(stats.onEvent);
     try {
       await usageCollector.run(() => runPiPromptWithTimeout(runtime.session, input.text, input.config.PI_TURN_TIMEOUT_MS, input.signal));
     } finally {
       unsubscribe();
-      const newEntries = runtime.session.sessionManager.getEntries().filter(
-        (entry) => !existingEntryIds.has(entry.id),
-      );
+      const newEntries = runtime.session.sessionManager.getEntries().slice(startEntry);
       currentTurnMessages = newEntries.flatMap((entry) =>
         entry.type === "message" ? [entry.message] : []);
+      const finalAssistant = newEntries.findLast(entry => entry.type === "message" && entry.message.role === "assistant");
       // A terminal tool is the last persisted entry. Fork after its result so
       // the next session retains the final text and a complete tool exchange.
-      completionEntryId = [...newEntries].reverse().find((entry) =>
+      completionEntryId = newEntries.findLast((entry) =>
         entry.type === "message" && entry.message.role === "toolResult"
         && entry.message.toolName === "finish_response" && !entry.message.isError
-        && asRecord(entry.message.details)?.completed === true)?.id;
-      piEntries.push(...newEntries.flatMap((entry) => {
-        if (entry.type !== "message") return [];
-        const role = entry.message.role;
-        return role === "user" || role === "assistant" ? [{ id: entry.id, role }] : [];
-      }));
-      inferenceUsage = inferenceUsageDelta(
-        usageBefore,
-        runtime.session.getSessionStats().tokens,
-      );
-      const entryUsage = inferenceUsageFromEntries(newEntries);
-      if (entryUsage.calls?.length) inferenceUsage = entryUsage;
+        && asRecord(entry.message.details)?.completed === true)?.id ?? finalAssistant?.id;
       // All bot provider transports record into this turn's collector. It also
       // retains failed attempts and helper calls absent from the session log.
       // Entries are only a fallback: adding them would count the same calls twice.
       const capturedUsage = usageCollector.usage();
-      if (capturedUsage.calls?.length) inferenceUsage = capturedUsage;
-      const finalAssistant = [...newEntries].reverse().find(
-        (entry) => entry.type === "message" && entry.message.role === "assistant",
-      );
+      inferenceUsage = capturedUsage.calls?.length ? capturedUsage : inferenceUsageFromEntries(newEntries);
       if (finalAssistant?.type === "message" && finalAssistant.message.role === "assistant") {
         inferenceBackend = {
           inferenceProvider: finalAssistant.message.provider,
@@ -160,7 +144,7 @@ export const runTurn: TurnRunner = async (input) => {
       }).catch(error => input.logger.warn("failed to persist inference usage", {
         turnRunId: input.turnRunId, error: String(error),
       }));
-      const userEntry = piEntries.find((entry) => entry.role === "user");
+      const userEntry = newEntries.find(entry => entry.type === "message" && entry.message.role === "user");
       if (userMessage && userEntry) {
         await input.repos.messages.setPiEntryId(userMessage.id, userEntry.id).catch((err) => {
           input.logger.warn("failed to persist Pi entry id for user message", {
@@ -194,20 +178,36 @@ export const runTurn: TurnRunner = async (input) => {
       });
       return;
     }
-    if (budgetReason) answer = appendBudgetNotice(answer, budgetReasonText(budgetReason, input.user.lang), input.user.lang);
-    const assistantError = assistantResult.error;
-    if (assistantError && !answer.trim()) throw new Error(assistantError);
-    await runtime.bridge.outgoingFiles.verifyOfficeAttachments(input.signal);
+    // Only the final cycle decides completion. Pi may have already recovered
+    // from truncated tool arguments in an earlier cycle.
+    let failureCode: string | undefined = budgetReason;
+    if (budgetReason) {
+      answer = appendBudgetNotice(answer, budgetReasonText(budgetReason, input.user.lang), input.user.lang);
+    } else if (assistantResult.error || assistantResult.stopReason !== "stop") {
+      if (assistantResult.error && !answer.trim()) throw new Error(assistantResult.error);
+      failureCode = assistantResult.stopReason === "length" ? "response_truncated" : "response_interrupted";
+      if (answer.trim()) answer = `${input.t("answer-incomplete")}\n\n${answer}`;
+    } else if (!assistantResult.completed && !answer.trim()) {
+      // Only a successful finish_response may explicitly complete with files alone.
+      failureCode = "empty_answer";
+    }
+    const canPublish = !failureCode;
+    if (canPublish) await runtime.bridge.outgoingFiles.verifyOfficeAttachments(input.signal);
     const pendingFileErrors = runtime.bridge.outgoingFiles.unresolved;
-    if (pendingFileErrors.length) answer += `\n\nFiles withheld; workspace drafts retained:\n${pendingFileErrors.map(item => `${item.path}: ${item.error}`).join("\n")}`;
-    const createdFiles = runtime.bridge.attachments;
+    const ready = runtime.bridge.attachments;
+    const createdFiles = canPublish ? ready : [];
+    if (pendingFileErrors.length || (!canPublish && ready.length)) {
+      failureCode ??= "attachment_preparation_failed";
+      answer = [answer, input.t("files-withheld")].filter(Boolean).join("\n\n");
+    }
     normalizeTelegramAttachmentDeliveries(createdFiles);
-    const finalText = { answer };
     const resolvedAnswer = resolveTurnAnswer({
-      answer: finalText.answer,
+      answer,
       attachmentCount: createdFiles.length,
       emptyAnswer: input.t("empty-answer"),
     });
+    if (resolvedAnswer.usedEmptyFallback) failureCode ??= "empty_answer";
+    if (failureCode) await input.onExecutionFailure?.(failureCode);
     let finalAnswer = resolvedAnswer.answer;
     if (resolvedAnswer.usedEmptyFallback) {
       input.logger.warn("turn produced empty final answer", {
@@ -232,20 +232,19 @@ export const runTurn: TurnRunner = async (input) => {
     input.signal?.throwIfAborted();
     const thinkingDelivery = await streamer?.finish({ thinkingMd: finalThinking, answerMd: finalAnswer });
     input.signal?.throwIfAborted();
-    const assistantEntry = [...piEntries].reverse().find((entry) => entry.role === "assistant");
     const finalDelivery = await sendFinalVisible(
       input,
       finalThinking,
       finalAnswer,
       Date.now() - startedAt,
       createdFiles,
-      completionEntryId ?? assistantEntry?.id,
+      completionEntryId,
       thinkingDelivery,
       {
         provider: inferenceBackend?.inferenceProvider,
         model: inferenceBackend?.inferenceModel,
         usage: inferenceUsage,
-        openui: threadAllowsOpenUi(input.thread) ? assistantResult.openui : undefined,
+        openui: !failureCode && threadAllowsOpenUi(input.thread) ? assistantResult.openui : undefined,
         openuiLanguage: threadAllowsOpenUi(input.thread) ? assistantResult.openuiLanguage : undefined,
         toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries),
       },
@@ -290,7 +289,7 @@ export const runTurn: TurnRunner = async (input) => {
         });
       });
     }
-    await status?.finish(shaper.toolStatusMd());
+    await status?.finish(shaper.toolStatusMd(), !!failureCode);
     input.logger.info("turn complete", {
       turnRunId: input.turnRunId,
       threadId: input.thread.id,
@@ -302,6 +301,7 @@ export const runTurn: TurnRunner = async (input) => {
       modelCycles: budgetSnapshot?.modelCycles,
       toolCalls: budgetSnapshot?.toolCalls,
       budgetTerminationReason: budgetReason,
+      failureCode,
       ...stats.counts.modelTiming,
       ...input.deliveryTiming,
       ...input.outgoingBuffers?.snapshot(),
@@ -320,6 +320,9 @@ export const runTurn: TurnRunner = async (input) => {
     }
     const budgetReason = activeBridge?.currentTurnBudget()?.snapshot().terminationReason;
     if (budgetReason && !deliveryStarted) {
+      await input.onExecutionFailure?.(budgetReason);
+      await status?.finish(shaper.toolStatusMd(), true);
+      await streamer?.finish();
       const partial = appendBudgetNotice(shaper.finalAnswer(), budgetReasonText(budgetReason, input.user.lang), input.user.lang);
       await sendFinal(input, "", partial, 0, [], {
         toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries, "cancelled"),
@@ -340,7 +343,7 @@ export const runTurn: TurnRunner = async (input) => {
       ...inferenceUsage,
     });
     await input.onExecutionFailure?.("agent_execution_failed");
-    await status?.finish(shaper.toolStatusMd());
+    await status?.finish(shaper.toolStatusMd(), true);
     await streamer?.finish();
     if (deliveryStarted) {
       await status?.fail();
@@ -610,17 +613,20 @@ function createPiStreamLoop(
   let cycle = 0;
   const toolStartedAt = new Map<string, number>();
   let liveActivity: ToolActivity | undefined;
+  let draftThinking = "", telegramThinking = "";
   const refreshActivity = () => { liveActivity = toolActivity.snapshot(shaper.runSummary().reasoningSummaries, "running"); };
-  const updatePresenter = () => {
-    const thinking = shaper.streamingThinkingMd();
+  const updatePresenter = (textOnly = false) => {
+    // Text deltas change only the answer. Refresh both views on any reasoning
+    // or tool event, which may also introduce new values to redact.
+    if (!textOnly) {
+      if (input.onDraft && input.user.stream_mode) draftThinking = shaper.runSummary().reasoningSummaries.join("\n\n");
+      if (streamer) telegramThinking = shaper.streamingThinkingMd();
+    }
     const text = shaper.finalAnswer();
     input.onDraft?.({ text: input.user.stream_mode ? text : "",
-      thinking: input.user.stream_mode ? toolActivity.sanitizeText(shaper.runSummary().reasoningSummaries.join("\n\n")) : "",
+      thinking: draftThinking,
       ...(liveActivity ? { toolActivity: liveActivity } : {}) });
-    streamer?.update({
-      thinkingMd: thinking,
-      answerMd: text,
-    });
+    streamer?.update({ thinkingMd: telegramThinking, answerMd: text });
   };
   const updateStatus = () => {
     void status?.update(buildThinkingStatus(input.t("thinking-placeholder"), shaper.toolStatusMd())).catch((err) =>
@@ -662,8 +668,11 @@ function createPiStreamLoop(
       } else if (update.type === "thinking_end") {
         shaper.onReasoningEnd();
         refreshActivity();
+      } else {
+        // Provider framing and partial tool JSON never change the visible draft.
+        return;
       }
-      updatePresenter();
+      updatePresenter(update.type === "text_delta");
       return;
     }
     if (event.type === "tool_execution_update") {
@@ -672,7 +681,9 @@ function createPiStreamLoop(
     }
     if (event.type === "tool_execution_start") {
       toolStartedAt.set(event.toolCallId, Date.now());
-      shaper.onToolCall(event.toolName, event.args);
+      // Telegram status is visible before completion. Keep arbitrary argument
+      // text in the redacted activity view only.
+      shaper.onToolCall(event.toolName);
       counts.toolCalls += 1;
       input.logger.info("Pi tool call started", {
         threadId: input.thread.id,
@@ -764,13 +775,13 @@ class TurnStatusMessage {
     }
   }
 
-  async finish(toolStatusMd: string): Promise<void> {
+  async finish(toolStatusMd: string, incomplete = false): Promise<void> {
     if (this.input.origin === "web") {
       if (this.input.signal?.aborted) await this.closePlaceholder(this.input.user.lang === "ru" ? "🛑 Остановлено." : "🛑 Stopped.");
       return;
     }
     this.input.logger.debug("thinking status message finishing", { threadId: this.input.thread.id });
-    await this.update(buildThinkingStatus(this.input.t("thinking-done"), toolStatusMd));
+    await this.update(buildThinkingStatus(this.input.t(incomplete ? "thinking-incomplete" : "thinking-done"), toolStatusMd));
   }
 
   async fail(): Promise<void> {
@@ -779,7 +790,7 @@ class TurnStatusMessage {
 
   async cancel(toolStatusMd: string): Promise<void> {
     if (this.input.origin === "web") await this.closePlaceholder(this.input.user.lang === "ru" ? "🛑 Остановлено." : "🛑 Stopped.");
-    else await this.finish(toolStatusMd);
+    else await this.finish(toolStatusMd, true);
   }
 
   private async closePlaceholder(text: string): Promise<void> {

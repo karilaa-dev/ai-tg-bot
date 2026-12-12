@@ -37,10 +37,11 @@ export function createFinishResponseTool(input: ToolBuildInput) {
         const prepared = result.prepared.map(({ attachment }) => ({ file_id: attachment.fileId, path: attachment.sourceVirtualPath! }));
         const errors = input.outgoingFiles.unresolved;
         if (errors.length) return { completed: false, error: "Some files could not be prepared. Repair only failed paths, then finish_response again.", prepared, errors };
+        const attachments = input.outgoingFiles.ready;
         if (ui) await retainOpenUiImages({ repos: input.repos, thread: input.thread, maxMessageId: input.maxMessageId,
           source: ui, fileResolver: input.outgoingFiles.fileResolver, resolveFile: input.resolveFile,
-          attachments: input.outgoingFiles.items, signal });
-        return { completed: true, text: input.responseDraft.text, file_ids: input.outgoingFiles.items.map((file) => file.fileId), ...(ui ? {
+          attachments, signal });
+        return { completed: true, text: input.responseDraft.text, file_ids: attachments.map((file) => file.fileId), ...(ui ? {
           openui: ui, openuiLanguage: resolveOpenUiLanguage(input.responseDraft.text, openui_language),
         } : {}) };
       } catch (error) {
@@ -48,5 +49,13 @@ export function createFinishResponseTool(input: ToolBuildInput) {
         return { completed: false, ...toToolError(input, "finish_response", error, { threadId: input.thread.id }) };
       }
     },
+    // Full results remain in details for delivery and forks. For explicit text, the
+    // model already has the answer and visual source in its own call arguments.
+    toModelOutput: ({ input: args, output }) => ({
+      type: "json",
+      value: output.completed && args.text !== undefined && "file_ids" in output
+        ? { completed: true, file_ids: output.file_ids }
+        : output,
+    }),
   });
 }

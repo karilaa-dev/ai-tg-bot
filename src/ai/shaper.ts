@@ -36,6 +36,8 @@ type ToolCallRecord = {
 };
 
 export class StreamShaper {
+  constructor(private readonly sanitizeThinking: (text: string) => string = text => text) {}
+
   private thinking: ThinkingItem[] = [];
   private text = "";
   private startsNewReasoningBlock = false;
@@ -109,7 +111,7 @@ export class StreamShaper {
     return this.thinking
       .map((item) => {
         if (item.kind === "tool") return formatToolLine(item.label, item.summary);
-        return cleanReasoningMarkdown(item.text);
+        return cleanReasoningMarkdown(this.sanitizeThinking(item.text));
       })
       .filter(Boolean)
       .join("\n\n");
@@ -123,7 +125,7 @@ export class StreamShaper {
     return {
       reasoningSummaries: this.thinking.flatMap((item) => {
         if (item.kind !== "reasoning") return [];
-        const summary = cleanReasoningMarkdown(item.text);
+        const summary = cleanReasoningMarkdown(this.sanitizeThinking(item.text));
         return summary ? [summary] : [];
       }),
       toolCallCount: this.toolCalls.filter((tool) => tool.called).length,

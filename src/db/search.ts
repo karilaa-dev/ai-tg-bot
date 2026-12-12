@@ -24,6 +24,7 @@ export interface TextSearch {
 export interface MessageSearchScope {
   threadId: string;
   maxMessageId?: number;
+  priorResultIds?: number[];
 }
 
 interface SearchTarget {
@@ -203,9 +204,15 @@ export function messageScopePredicate(
   const allowedThreadIds = new Set(scopeIds);
   const effectiveScopes = scopes.filter((scope) => allowedThreadIds.has(scope.threadId));
   if (!effectiveScopes.length) return sql`1 = 0`;
-  return sql`(${sql.join(effectiveScopes.map((scope) => scope.maxMessageId === undefined
-    ? sql`(${scopeColumn} = ${scope.threadId})`
-    : sql`(${scopeColumn} = ${scope.threadId} and ${idColumn} <= ${scope.maxMessageId})`), sql` or `)})`;
+  const predicates = effectiveScopes.map(scope => {
+    if (scope.maxMessageId === undefined) return sql`(${scopeColumn} = ${scope.threadId})`;
+    const beforeCutoff = sql`${idColumn} <= ${scope.maxMessageId}`;
+    const visible = scope.priorResultIds?.length
+      ? sql`(${beforeCutoff} or ${idColumn} in (${valueList(scope.priorResultIds)}))`
+      : beforeCutoff;
+    return sql`(${scopeColumn} = ${scope.threadId} and ${visible})`;
+  });
+  return sql`(${sql.join(predicates, sql` or `)})`;
 }
 
 // Both engines search literal whitespace-separated terms with OR semantics.

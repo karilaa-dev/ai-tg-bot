@@ -8,6 +8,38 @@ function acquire(circuit: CodexCircuitBreaker) {
 }
 
 describe("CodexCircuitBreaker", () => {
+  it("isolates transient route failures, permits one local probe and respects credential resets", () => {
+    let now = 1_000;
+    const circuit = new CodexCircuitBreaker(() => now);
+    const caption = circuit.acquire("helper");
+    if (!caption.allowed) throw new Error("Expected caption attempt");
+    caption.recordFailure(undefined, { message: "network timeout" });
+    expect(circuit.acquire("helper")).toEqual({ allowed: false, retryAt: now + 30_000 });
+    expect(circuit.state("main").open).toBe(false);
+    expect(circuit.state("web_search").open).toBe(false);
+    acquire(circuit).recordSuccess();
+    now += 30_000;
+    const probe = circuit.acquire("helper");
+    if (!probe.allowed) throw new Error("Expected helper recovery probe");
+    expect(probe.probe).toBe(true);
+    expect(circuit.acquire("helper").allowed).toBe(false);
+    expect(circuit.acquire("main").allowed).toBe(true);
+    circuit.reset();
+    probe.recordFailure(undefined, { status: 503 });
+    expect(circuit.state("helper").open).toBe(false);
+  });
+
+  it.each([{ status: 429 }, { status: 401 }, { message: "quota exhausted" }, { message: "OAuth refresh token failed" }])(
+    "shares account failures across all routes for %j", failure => {
+      const circuit = new CodexCircuitBreaker();
+      const attempt = circuit.acquire("web_search");
+      if (!attempt.allowed) throw new Error("Expected search attempt");
+      attempt.recordFailure(undefined, failure);
+      for (const route of ["main", "helper", "web_search", "image"] as const) {
+        expect(circuit.acquire(route).allowed).toBe(false);
+      }
+    });
+
   it("waits until a near reset plus one minute and permits one probe", () => {
     let now = 1_000_000;
     const circuit = new CodexCircuitBreaker(() => now);
@@ -122,5 +154,9 @@ describe("Codex fallback classification", () => {
   it("parses reset and retry headers", () => {
     expect(resetAtFromHeaders({ "retry-after": "5" }, 1_000)).toBe(6_000);
     expect(resetAtFromHeaders({ "x-ratelimit-reset": "2m" }, 1_000)).toBe(121_000);
+    expect(resetAtFromHeaders({ "x-ratelimit-reset": "2m" }, 1_000, 429)).toBe(121_000);
+    expect(resetAtFromHeaders({ "x-ratelimit-reset": "4h" }, 1_000, 200)).toBeUndefined();
+    expect(resetAtFromHeaders({ "x-ratelimit-reset": "4h" }, 1_000, 503)).toBeUndefined();
+    expect(resetAtFromHeaders({ "retry-after": "60", "x-ratelimit-reset": "4h" }, 1_000, 503)).toBe(61_000);
   });
 });

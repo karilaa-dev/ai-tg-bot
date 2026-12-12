@@ -8,7 +8,7 @@ import { userOffsetMinutes } from "../../bot/timezone.js";
 
 export function createMemoTool(input: ToolBuildInput) {
   return defineBotTool({
-    description: 'Private cross-chat memory. Start with {"args":["wake"]}. Follow paging and compression prompts from the tool only. Use note <line>, nap [block summary [revision]], recall <regex> or zoom <block>. Copy any supplied revision into nap. Forget removes summaries only. Config is read-only. Use this tool for all memo commands.',
+    description: 'Private cross-chat memory. Load existing notes with {"args":["wake"]}. Follow paging and compression prompts from the tool only. Use note <line>, nap [block summary [revision]], recall <regex> or zoom <block>. Copy any supplied revision into nap. Forget removes summaries only. Config is read-only. Use this tool for all memo commands.',
     inputSchema: z.object({ args: z.tuple([z.enum(["wake", "note", "nap", "recall", "zoom", "forget", "config"])]).rest(z.string()) }),
     execute: async ({ args }, signal) => {
       signal?.throwIfAborted();

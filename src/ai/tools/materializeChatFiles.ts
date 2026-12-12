@@ -1,8 +1,7 @@
 import { MAX_FILE_BYTES } from "../../files/limits.js";
 import { z } from "zod";
-import { resolveThreadFileDescriptors } from "../../e2b/threadFiles.js";
+import { resolveThreadFiles } from "../../e2b/threadFiles.js";
 import type { FileRow } from "../../db/types.js";
-import { getScopedFile } from "./helpers.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
 const MAX_FILES_PER_CALL = 5;
@@ -19,9 +18,7 @@ export function createMaterializeChatFilesTool(input: ToolBuildInput) {
       const startedAt = Date.now();
       if (!input.commandRuntime) return { error: "E2B command runtime is unavailable." };
       const requestedIds = [...new Set(file_ids)];
-      const scoped = await Promise.all(requestedIds.map((fileId) => getScopedFile(input, fileId)));
-      const scopedFiles = scoped.filter((file): file is FileRow => Boolean(file));
-      const descriptors = await resolveThreadFileDescriptors(input, signal, scopedFiles.map((file) => file.id));
+      const { files: scopedFiles, descriptors } = await resolveThreadFiles(input, signal, requestedIds);
       const sync = descriptors.length
         ? await input.commandRuntime.materializeFiles({
             userId: input.user.tg_id,
@@ -58,14 +55,15 @@ export function createMaterializeChatFilesTool(input: ToolBuildInput) {
             : materialized ? {} : { error_code: "restorable_source_missing" }),
         };
       });
+      const available = files.filter(file => file.status === "available").length;
       input.logger?.info("tool materialize_chat_files complete", {
         threadId: input.thread.id,
         requested: requestedIds.length,
-        available: files.filter((file) => file.status === "available").length,
+        available,
         latencyMs: Date.now() - startedAt,
         statuses: files.map((file) => ({ fileId: file.file_id, status: file.status })),
       });
-      return { directory: sync.directory, files };
+      return { directory: sync.directory, files, ...(!available ? { error: "No requested file could be restored." } : {}) };
     },
   });
 }

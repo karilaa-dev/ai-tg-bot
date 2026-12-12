@@ -1,6 +1,7 @@
 import { fixtureUuid } from "./uuid.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWebExtractTool } from "../../src/ai/tools/webExtract.js";
+import { toolResultFailed } from "../../src/pi/toolOutcome.js";
 import { loadTestConfig } from "../../src/config.js";
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -62,6 +63,16 @@ describe("web_extract", () => {
       signal: expect.any(AbortSignal),
     }));
     expect(timeoutSpy).toHaveBeenCalledWith(35_000);
+  });
+
+  it.each([false, true])("reports a wholly unsuccessful batch while preserving partial results, partial=%s", async partial => {
+    const failed = { url: "https://example.com/failed", error: "not found" };
+    const results = partial ? [{ url: "https://example.com/success", raw_content: "usable" }] : [];
+    fetchMock.mockResolvedValue(Response.json({ results, failed_results: [failed] }));
+    const tool = createWebExtractTool({ config: loadTestConfig({ TAVILY_API_KEY: "test" }) } as never);
+    const output = await tool.execute(tool.inputSchema.parse({ urls: [failed.url, ...results.map(row => row.url)] }));
+    expect(output).toMatchObject({ failed_results: [failed] });
+    expect(toolResultFailed(output)).toBe(!partial);
   });
 
   it("keeps a client-side response margin beyond Tavily's extraction budget", async () => {

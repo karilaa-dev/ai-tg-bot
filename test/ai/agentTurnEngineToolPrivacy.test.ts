@@ -58,6 +58,26 @@ describe("website tool privacy through real Pi execution", () => {
     expect(messageView(assistant, []).toolActivity?.calls[0]?.status).toBe("error");
   });
 
+  it.each([false, true])("keeps tool arguments out of Telegram statuses and drafts (stream=%s)", async streaming => {
+    const credential = "opaque-provider-credential&value";
+    const h = await setup([
+      { name: "bash", arguments: { script: `printf ${credential}` } },
+      { name: "finish_response", arguments: { text: "Done" } },
+    ], { credential, streaming, reasoning: `Checking the workspace with ${credential}` });
+    const updates: string[] = [];
+    h.input.api.config.use(async (prev, method, payload, signal) => {
+      if (method === (streaming ? "sendRichMessageDraft" : "editMessageText")) updates.push(JSON.stringify(payload));
+      return prev(method, payload, signal);
+    });
+    await runTurn({ ...h.input, origin: "telegram" });
+    expect(updates.join(" ")).toContain("Running bash");
+    expect(updates.join(" ")).not.toContain("opaque-provider-credential");
+    expect(JSON.stringify(h.drafts)).not.toContain("opaque-provider-credential");
+    const assistant = await h.assistant();
+    expect(assistant.thinking).not.toContain("opaque-provider-credential");
+    if (streaming) expect(h.drafts.some(draft => draft.thinking.includes("Checking the workspace"))).toBe(true);
+  });
+
   it("sanitizes skill names in the website projection of persisted thinking", async () => {
     const credential = "opaque-provider-credential&value";
     const h = await setup([
@@ -75,7 +95,7 @@ describe("website tool privacy through real Pi execution", () => {
 
 async function setup(
   calls: Array<{ name: string; arguments: JsonObject }>,
-  options: { credential?: string; streaming: boolean },
+  options: { credential?: string; streaming: boolean; reasoning?: string },
 ) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-tool-privacy-"));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
@@ -107,6 +127,12 @@ async function setup(
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
       };
       const stream = createAssistantMessageEventStream();
+      if (cycle === 1 && options.reasoning) {
+        stream.push({ type: "start", partial: { ...message, content: [] } });
+        stream.push({ type: "thinking_start", contentIndex: 0, partial: message });
+        stream.push({ type: "thinking_delta", contentIndex: 0, delta: options.reasoning, partial: message });
+        stream.push({ type: "thinking_end", contentIndex: 0, content: options.reasoning, partial: message });
+      }
       stream.push({ type: "done", reason: "toolUse", message });
       return stream;
     } },

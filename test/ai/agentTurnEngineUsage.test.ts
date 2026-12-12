@@ -23,8 +23,7 @@ it("saves usage from dropped attempts without double-counting the persisted repl
       bridge: { beginTurn: async () => undefined, endTurn: async () => undefined,
         currentTurnBudget: () => undefined, attachments: [], publishedWebsites: [] },
       session: {
-        sessionManager: { getEntries: () => entries },
-        getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }),
+        sessionManager: { getEntryCount: () => entries.length, getEntries: () => entries },
         subscribe: () => () => undefined,
         prompt: async () => {
           recordInferenceUsage(source(900), { fastMode: true, source: "compaction" });
