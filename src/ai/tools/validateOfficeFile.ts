@@ -5,7 +5,7 @@ export function createValidateOfficeFileTool(input: ToolBuildInput) {
   return defineBotTool({
     holdsCommandActivity: true,
     description:
-      "Validate a saved DOCX, PPTX, or XLSX file and return named check results, actual-file page count, and visual review coverage. First validate, then render_office_preview every page. Record your explicit visual_reviews with the returned source_sha256 after inspecting the images. Only previously rendered pages can pass. Any edit requires fresh validation and review. Failed, missing, or stale checks block delivery. After three unsuccessful repair cycles explain the blocker without sending the draft.",
+      "Check a saved DOCX, PPTX or XLSX. Use the returned page count to inspect every page with render_office_preview, then submit visual_reviews with this source_sha256. Report actual issues on failed pages. Only inspected pages can pass. Edits invalidate review. Deliver only when approved is true. Withhold the draft after three unsuccessful repairs.",
     inputSchema: z.object({
       path: z.string().startsWith("/"),
       source_sha256: z

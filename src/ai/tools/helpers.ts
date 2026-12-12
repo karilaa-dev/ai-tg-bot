@@ -35,7 +35,7 @@ export function bashModelHint(result: Record<string, unknown>, input?: unknown):
   const combined = [stringField(result, "error"), stringField(result, "stderr"), stringField(result, "stdout")]
     .filter(Boolean)
     .join("\n");
-  if (timedOut) return "The E2B command timed out; retry with a smaller bounded command.";
+  if (timedOut) return "The E2B command timed out. Check for partial results before retrying a smaller step.";
   if (/E2B.*(?:not configured|unavailable)|command runtime is unavailable/i.test(combined)) {
     return "The E2B command runtime is unavailable. Continue with online-only tools when possible, or report that sandbox command execution is unavailable.";
   }
@@ -43,7 +43,7 @@ export function bashModelHint(result: Record<string, unknown>, input?: unknown):
     return "The configured sandbox may have run out of memory. Retry with a smaller input or a less memory-intensive command.";
   }
   if (/permission denied|read-only file system/i.test(combined) && /apt|sudo|npm.*-g|pip.*system/i.test(`${script}\n${combined}`)) {
-    return "The configured sandbox user cannot modify that system location. Install packages into user-writable locations or use an image with the required system tools preinstalled.";
+    return "This system location is read-only. Use an installed alternative or work in the workspace. Install packages only if requested.";
   }
   const missingCommand = commandNotFoundName(combined);
   if (missingCommand) {
@@ -56,7 +56,7 @@ export function bashModelHint(result: Record<string, unknown>, input?: unknown):
     return "curl exit status 22 means an HTTP response was treated as a failure. Inspect the status and bounded response body, use --location and --fail-with-body where appropriate, and retry only transient 429 or 5xx responses with bounded timeouts.";
   }
   if (exitCode === 1) {
-    return "The command exited with status 1. Inspect the reported stderr and stdout, correct that specific validation or command failure, and do not retry unchanged.";
+    return "Check stdout, stderr and what status 1 means for this command. A search may simply have no matches. Address the cause before retrying.";
   }
   if (/could not resolve|name or service not known|failed to connect|connection (?:refused|timed out)|network is unreachable|no route to host|private|loopback|link-local|metadata/i.test(combined)) {
     return "The destination was unreachable. Verify its address, service state, routing, and task relevance before retrying.";

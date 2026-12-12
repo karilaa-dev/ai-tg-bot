@@ -38,6 +38,21 @@ describe("Pi tool discovery and codemode", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("uses low reasoning for new and resumed chats even when the transcript used medium", async () => {
+    const { runtime, reopen, requests } = await setup([
+      { name: "finish_response", arguments: { text: "First answer" } },
+      { name: "finish_response", arguments: { text: "Second answer" } },
+    ]);
+    await runtime.session.prompt("First request", { expandPromptTemplates: false });
+    runtime.session.setThinkingLevel("medium");
+    const resumed = await reopen();
+    await resumed.session.prompt("Second request", { expandPromptTemplates: false });
+    expect(requests).toEqual([
+      { model: "openai/gpt-6.3-astra", reasoning: "low" },
+      { model: "openai/gpt-6.3-astra", reasoning: "low" },
+    ]);
+  });
+
   it("runs OptMem through the real session, restores it after restart, and shares only within one user", async () => {
     const { runtime, contexts, reopen, pi, repos, user, thread } = await setup([
       { name: "memo", arguments: { args: ["wake"] } },
@@ -261,9 +276,11 @@ async function setup(calls: Array<{ name: string; arguments: JsonObject }>, brow
   const user = await repos.users.ensure({ tgId: 99881, firstName: "Test", lang: "en" });
   const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Tool workflow" });
   const contexts: TranscriptContext[] = [];
+  const requests: Array<{ model: string; reasoning?: string }> = [];
   let cycle = 0;
   const input: ConstructorParameters<typeof PiRuntimeManager>[0] = { config, db, repos, logger: createLogger(config), providerStreams: {
-    openRouter: (model, context) => {
+    openRouter: (model, context, options) => {
+      requests.push({ model: model.id, reasoning: options?.reasoning });
       contexts.push(structuredClone(context));
       const call = calls[cycle++];
       if (!call) throw new Error("Unexpected extra model cycle");
@@ -281,7 +298,7 @@ async function setup(calls: Array<{ name: string; arguments: JsonObject }>, brow
   cleanups.push(() => pi.dispose());
   const runtime = await pi.runtime(thread, user);
   await runtime.bridge.beginTurn({ api: {} as never, chatId: user.tg_id, resolveFile: async () => { throw new Error("Unexpected file reload"); } });
-  return { runtime, contexts, pi, repos, user, config, thread, reopen: async () => {
+  return { runtime, contexts, requests, pi, repos, user, config, thread, reopen: async () => {
     await pi.dispose();
     const savedThread = await repos.threads.get(thread.id);
     if (!savedThread) throw new Error("Missing persistent thread");

@@ -6,7 +6,7 @@ import { defineBotTool, type ToolBuildInput } from "./types.js";
 export function createReadFileSectionTool(input: ToolBuildInput) {
   return defineBotTool({
     description:
-      "Read one or more chunks from an attached file by file_id and chunk_index. Use after search_in_file identifies a chunk, or use chunk_index -1 to inspect the file outline.",
+      "Read consecutive indexed chunks by file_id. Start at a search hit’s chunk_index, or use -1 for the outline. Check neighboring chunks when a passage crosses a boundary.",
     inputSchema: z.object({
       file_id: z.string().uuid(),
       chunk_index: z.number().int().min(-1),

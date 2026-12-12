@@ -312,7 +312,7 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
               injectedIds.add(file.id);
               additions.push({
                 type: "text",
-                text: `\n\n[Audio attachment #${file.id}. Reuse the transcript in the message when present, following its continuation instructions for long recordings; otherwise call transcribe_audio with file_id: "${file.id}".]`,
+                text: `\n\n[Audio attachment #${file.id}. Reuse the transcript already supplied. For a preview, read missing sections with transcribe_audio using its transcript_id and next offset. If no transcript exists, use file_id: "${file.id}".]`,
               });
               continue;
             }
@@ -405,13 +405,13 @@ function durableDocumentContext(file: FileRow): TextContent {
   }
   return {
     type: "text",
-    text: `\n\n[Attachment #${file.id} ${file.name} is indexed. ${file.summary ?? ""} Use search_in_file or read_file_section for its full extracted content.]`,
+    text: `\n\n[Indexed attachment #${file.id}. Find matches with search_in_file and verify the relevant passages with read_file_section. Metadata: ${JSON.stringify({ name: file.name, summary: file.summary })}]`,
   };
 }
 
 function sandboxDocumentContext(file: FileRow): TextContent {
   const next = file.type === "pdf"
-    ? "Call materialize_chat_files, then use pdf-inspector for native text or render_pdf_pages for vision."
+    ? "Call materialize_chat_files and classify with pdf-inspector. Verify scanned pages and layout with render_pdf_pages."
     : file.type === "docx"
     ? "Call materialize_chat_files, read the docx-cli skill, and inspect it with docx."
     : "Call materialize_chat_files, then inspect the original file with suitable sandbox commands.";
@@ -420,7 +420,7 @@ function sandboxDocumentContext(file: FileRow): TextContent {
     : "";
   return {
     type: "text",
-    text: `\n\n[Attachment #${file.id} ${file.name} should be inspected in the sandbox. ${next}${fallback}]`,
+    text: `\n\n[Sandbox attachment #${file.id}. ${next}${fallback} Filename: ${JSON.stringify(file.name)}]`,
   };
 }
 

@@ -368,6 +368,8 @@ describe("Pi generate_image extension", () => {
     else expect(requestBody).not.toHaveProperty("service_tier");
     expect(requestBody).toMatchObject({
       model: "codex-test",
+      reasoning: { effort: "low" },
+      instructions: expect.stringContaining("reference images"),
       parallel_tool_calls: false,
       store: false,
       stream: true,

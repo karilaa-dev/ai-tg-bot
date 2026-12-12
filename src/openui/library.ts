@@ -1,4 +1,4 @@
-import { createLibrary, defineComponent, generateSystemPrompt, type PromptOptions } from "@openuidev/lang-core";
+import { createLibrary, defineComponent } from "@openuidev/lang-core";
 import { z } from "zod/v4";
 import { isUuid } from "../utils/uuid.js";
 
@@ -13,7 +13,7 @@ export const UiText = defineComponent({
   props: z.object({ content: z.string().min(1).max(8_000) }), component: null,
 });
 export const UiButton = defineComponent({
-  name: "Button", description: "Offer at most one useful follow-up per response. Send the action text as a normal user chat message when clicked. No navigation or automatic actions.",
+  name: "Button", description: "Offer at most one specific follow-up. A click sends the message to chat.",
   props: z.object({ label: z.string().trim().min(1).max(120), message: OpenUiActionText }), component: null,
 });
 export const UiTable = defineComponent({
@@ -25,7 +25,7 @@ export const UiTable = defineComponent({
   }), component: null,
 });
 export const UiImage = defineComponent({
-  name: "Image", description: "A picture from an existing chat file, using file:UUID (not a URL or path). Supply meaningful alt text and a caption; the viewer loads it privately through the authenticated attachment endpoint.",
+  name: "Image", description: "An existing chat image with descriptive alt text and a caption.",
   props: z.object({ source: OpenUiImageSource, alt: z.string().trim().min(1).max(1_000), caption: z.string().max(1_000) }), component: null,
 });
 export const UiMetric = defineComponent({
@@ -86,7 +86,7 @@ export const UiCard = defineComponent({
   }), component: null,
 });
 export const UiGrid = defineComponent({
-  name: "Grid", description: "Responsive cards or metrics. A grid of pictures becomes a tabbed gallery. For daily itineraries, start each picture’s alt text with “Day 1 · ” or its localized equivalent. Only place directly inside Stack; never nest grids.",
+  name: "Grid", description: "Responsive cards or metrics. A grid of pictures becomes a tabbed gallery. For daily itineraries, start each picture’s alt text with “Day 1 · ” or its localized equivalent. Place directly inside Stack.",
   props: z.object({ children: z.array(z.union([UiCard.ref, UiImage.ref, UiMetric.ref])).min(1).max(6) }), component: null,
 });
 export const UiStack = defineComponent({
@@ -109,34 +109,31 @@ export const openUiLibrary = createLibrary({
 });
 
 export const openUiExamples = [
-  'root = Stack([chain, evidence])\nchain = Flow("How one expired certificate caused an outage", [FlowStep("Certificate expires", "The automatic renewal failed, leaving the service with an expired certificate.", "issue"), FlowStep("Clients reject the connection", "The certificate check fails before clients can send a request.", "warning"), FlowStep("Renewal restores access", "A valid certificate lets the same clients connect again.", "success")], "The failed renewal caused the outage; the application itself was still running.")\nevidence = StatGrid("Observed impact", [Stat("12 min", "Connection failures", "issue"), Stat("0", "Lost records", "default")], "Use only measurements established by the investigation.")',
-  'root = Stack([picks, next])\npicks = ItemList("Two different evenings", [Item("Example dumpling kitchen", "file:00000000-0000-4000-8000-000000000123", ["Dumplings", "Casual", "Near the station"], "A good fit for a quick shared meal; the photograph shows the dining room.", [Link("Restaurant website", "https://example.com/dumplings")]), Item("Example garden restaurant", "file:00000000-0000-4000-8000-000000000124", ["Seasonal menu", "Reservations"], "A quieter option for a longer dinner; the photograph shows its garden terrace.", [Link("Restaurant website", "https://example.org/garden")])])\nnext = Button("Compare vegetarian options", "Compare the vegetarian options at these restaurants.")',
+  'root = Stack([chain, impact])\nchain = Flow("Why the line stopped", [FlowStep("Belt slips", "The rollers lose traction.", "issue"), FlowStep("Feed stops", "No material reaches the cutter.", "default"), FlowStep("Tension restored", "The rollers grip again and feed resumes.", "success")], "")\nimpact = StatGrid("Impact", [Stat("12 min", "Downtime", "issue"), Stat("0", "Damaged parts", "default")], "")',
+  'root = Stack([picks])\npicks = ItemList("Dinner", [Item("Dumpling kitchen", "file:00000000-0000-4000-8000-000000000123", ["Near the station"], "Shared plates suit a group with little time before the train.", [Link("Menu", "https://example.com/dumplings")]), Item("Garden terrace", "", ["Reservations"], "A quiet spot for a longer meal.", [])])',
   'root = Stack([chart, next])\nchart = BarChart("Walking distance", ["Valley", "Ridge"], ["9", "14"], "km")\nnext = Button("Compare the climbs", "Compare the elevation gain of these routes.")',
 ];
 
-export const openUiPromptOptions = {
-  preamble: "The following OpenUI language and output rules apply ONLY to the string in finish_response.openui, never to ordinary assistant text or the normal tool workflow.",
-  toolCalls: false, bindings: false, builtinFunctions: false, editMode: false, inlineMode: false,
-  additionalRules: [
-    "Use one complete assignment per line, with root = Stack([...]). Use JSON double-quoted strings, static arrays, components, and named references only; all arguments are required, in the documented order.",
-    "No expressions, reactive variables, functions, Query, Mutation, Action, HTML, CSS, SVG markup, executable URL actions or scripts. Despite the general language reference below, only strings, static arrays, named component references and component calls are accepted; no number/boolean/null literals or objects. Buttons only submit plain chat messages when clicked. Link is the sole navigation component: use a verified public https source or place page, never invent a URL or include credentials or private tokens.",
-    "No markdown fences. At most 64 statements, 12 root items, 12 items per card, 6 grid items, 12 images including Item thumbnails, 8 table columns and 40 rows. FlowStep belongs only inside Flow, Stat only inside StatGrid, Item only inside ItemList, and Link only inside Item. Every named statement must be reachable from root; no cycles.",
-    "Image source and nonempty Item image MUST be file: followed by a real file UUID already returned by tools or listed in this thread's context. Never invent file IDs, copy example IDs unless they actually exist, or use remote URLs, API paths, data URLs or sandbox paths. Reuse relevant existing images when available. For retrieved or generated pictures saved in the workspace, call create_file BEFORE finish_response and use its returned file_id; keep the image attached. generate_image saves paths, not chat file IDs, and still requires the user's explicit synthesis/editing intent under the normal image rules. For web-sourced pictures, retrieve a suitable real image, inspect it and attach it first. An Item without a verified suitable picture uses image \"\". Never show the same photo in both an Image gallery and an Item thumbnail in one answer.",
-    "BarChart values are quoted non-negative decimal strings (up to 12 integer and 6 fractional digits), with exactly one value per label. Steps titles and descriptions must have equal lengths. Table rows must match columns. Include units and avoid invented quantities; use a table when a bar chart would mislead.",
-    "Compose text and UI as one website answer. Use text for the introduction, conclusions and essential qualifications; let the visualization carry structured detail, source links and image descriptions without repeating them as a second prose list. Do not duplicate visual content merely for Telegram compatibility. Keep a short meaningful answer in text so the conclusion remains readable if the visualization cannot render. All labels, captions and button messages must follow the language of the AI response, not the account or website language. Set finish_response.openui_language to en or ru to match the answer. The UI is rendered only after successful finish_response, never while streaming. Examples below are fictional syntax demonstrations, not factual evidence; use the actual facts, links and files from the current task.",
-  ],
-  examples: openUiExamples,
-} satisfies PromptOptions;
-
-const generatedInstructions = generateSystemPrompt({ library: openUiLibrary.toSpec(), promptOptions: openUiPromptOptions });
+// The SDK's full language prompt advertises expressions and streaming that
+// this static renderer rejects. Derive only the signatures from the schema.
+const componentGuide = Object.values(openUiLibrary.toSpec().components)
+  .map(component => `${component.signature} — ${component.description}`)
+  .join("\n");
 
 export function openUiInstructions(): string {
   return [
-    "This thread was created on the website; its creation origin is immutable, even when a later message arrives through Telegram. Proactively compose useful OpenUI when the answer benefits from a visual explanation or visual choices. Do not wait for the user to request a visualization. Before choosing components, identify what the reader should SEE: a causal connection, a meaningful magnitude, a comparison, or the appearance of an option. A numbered list restyled as Steps is not a visualization. Omit OpenUI for ordinary lists, acknowledgments and short factual answers when it adds no information or useful interaction.",
-    "For explanations of how or why something happened, use Flow to connect causes to consequences. Put the causal mechanism in each step, and mark the actual failure point with tone issue and any evidenced missed warning with warning. Use StatGrid to reveal significant real values together, with a note explaining what their pattern or scale means. Do not convert every paragraph or numbered heading into a card or FlowStep. Use BarChart for quantities on a meaningful common scale and Table for precise multi-attribute comparisons. Combine only complementary visuals; do not restate the same data in several components.",
-    "For restaurant, travel, product and other recommendations, prefer ItemList rows with recognizable photographs, concise distinguishing facts in meta, why each option fits, and verified official/source links. Proactively find, inspect and attach a small set of relevant real photos when they materially help the choice; do not wait for a separate request for pictures. Prefer genuine location-specific photos over brand or stock photos; label uncertainty, source and age where relevant. Include a verified place/map link when useful, without inventing addresses, coordinates, ratings, prices, opening hours or availability. If photos cannot be verified, omit thumbnails and still present useful choices. For a direct request for pictures, use a captioned Image grid. Follow-up buttons should offer a specific useful next question, not generic filler.",
-    "Prioritize the website experience in this web-created thread. UI must ONLY be sent in the openui string argument of finish_response, with accompanying narrative in text. Telegram is a secondary record: it receives the text, important attached images/files and a placeholder linking to the website visualization. Do not flatten or duplicate a rich website answer to make it look complete in Telegram. Never emit UI source in ordinary assistant text, reasoning, captions or files. Keep referenced photos attached for durable storage; the website displays them in the visualization without extra file rows below it.",
-    generatedInstructions,
-    "Finish by calling finish_response with text and optional openui plus openui_language. The UI syntax rules above do not replace the normal tool workflow. Answer in the conversation's requested language even when the account settings use another language.",
+    "# Website answers",
+    "This thread’s web creation origin is immutable, including when the user returns via Telegram. Prioritize the website experience. Proactively compose useful OpenUI for visual explanations, comparisons and choices. Do not wait for the user to request a visualization. A numbered list restyled as Steps is not a visualization. Skip UI for simple answers or when the user requests plain text.",
+    "Put the conclusion and essential qualifications in finish_response.text so the answer stands alone. Let visuals carry the details. Telegram receives text, attachments and a link to the visualization. Do not duplicate visual content merely for Telegram compatibility. Match all labels, captions and button messages to the language of the AI response, not the account or website language. Set finish_response.openui_language to en or ru accordingly.",
+    "Choose the clearest view for the question. Use Flow for causes and consequences, marking the actual failure with issue and evidenced missed warnings with warning. Use StatGrid to show what measured values mean together. Compare quantities on a common scale with BarChart or use Table for exact values. Combine complementary views only.",
+    "For recommendations, use ItemList with distinguishing facts, why each option fits and verified official or map links. When appearance matters, find, inspect and attach real photos of the specific options. Disclose uncertain location or age. Omit unverified details and use an empty image string if a suitable photo is unavailable. For picture requests, use a Grid of captioned Images. Show each photo once.",
+    "For images use file:UUID from this chat. For a workspace image, first call create_file and use its returned file_id. Keep the file attached. A generated path is not a file_id. The usual permission rules for generation apply. Use only verified public HTTPS links without credentials or tokens.",
+    "## Static syntax for finish_response.openui only",
+    "Send UI source only in that argument, without code fences. Start with root = Stack([...]). Define one component per assignment line. Use all positional arguments in signature order. Only JSON double-quoted strings, static arrays, component calls and named component references are allowed. No expressions, reactive variables, functions, actions, markup, objects or unquoted literals. All names must be unique, reachable from root and acyclic.",
+    "Limits are 64 statements, 12 root or card children, 6 grid children, 12 images including thumbnails, 8 table columns and 40 rows. Nest FlowStep in Flow, Stat in StatGrid, Item in ItemList and Link in Item. Match table widths and paired array lengths. Use one quoted nonnegative decimal per bar label, up to 12 integer and 6 fractional digits. Verify values and units against the evidence.",
+    componentGuide,
+    "## Fictional syntax examples",
+    "Replace example facts, links and file IDs with evidence from the task.",
+    ...openUiExamples,
   ].join("\n\n");
 }

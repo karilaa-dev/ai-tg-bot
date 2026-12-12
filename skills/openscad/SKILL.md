@@ -11,7 +11,7 @@ description: Create or edit parametric OpenSCAD models and deliver a print-ready
 
 Create or update `model.scad`. Use millimeters, expose important dimensions as named variables, and keep the model self-contained. Do not introduce BOSL2 or other libraries. For expensive curves, `$preview` may select a lower facet count while the final render uses the full value.
 
-Use four model cycles for a successful first pass: read this skill → build and inspect preview → build and inspect final → finish_response. Keep both visual inspections.
+Check the dimensions in the source against the request, including inner versus outer diameters, wall thicknesses and mating clearances. State any fit assumptions that affect use. A render alone cannot prove physical fit. Keep both visual inspections.
 
 Create the SCAD file and run the fast internal preview in one Bash call with `inspect_images: ["/model.preview.png"]`:
 
@@ -33,11 +33,11 @@ This produces and validates a binary `model.stl` and `model.final.png` together.
 
 ## Delivery gate
 
-Do not call `finish_response` until the final build and final inspection have both succeeded. Call `finish_response` as the sole tool with exactly two files, once each:
+After the exact build and visual inspection succeed, call `finish_response` alone. Include these two files once each by default.
 
 1. `/model.stl` with `delivery: "document"`
 2. `/model.final.png` with `mime: "image/png"` and `delivery: "photo_only"`
 
-Include a concise final explanation in `text` or the PNG caption. A successful `finish_response` ends inference and sends text before the ordered files; partial failures retain successes, so repair only failed paths.
+Include a concise final explanation in `text` or the PNG caption. Partial failures retain successful attachments. Repair only failed paths.
 
-Queue `/model.scad` with `delivery: "document"` only when the user explicitly asks for the SCAD or editable source. Do not generate or deliver 3MF. Never deliver `model.preview.png`, attach draft revisions, or send the final PNG as a document. If any build, inspection, or attachment step fails, report the failure instead of claiming the model is complete.
+Queue `/model.scad` with `delivery: "document"` only when the user explicitly asks for the SCAD or editable source. Do not generate or deliver 3MF. Never deliver `model.preview.png`, attach draft revisions, or send the final PNG as a document. If a build or inspection fails, address the reported cause and retry the affected step. Explain any remaining blocker without claiming completion.

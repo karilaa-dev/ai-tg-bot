@@ -4,7 +4,7 @@ export function createRenderOfficePreviewTool(input: ToolBuildInput) {
   return defineBotTool({
     holdsCommandActivity: true,
     description:
-      "Render saved DOCX, PPTX or XLSX through LibreOffice to model-only page images, up to four per call. Check content, clipping, contrast and spacing, especially under wrapped headings. For presentations also judge meaningful imagery, focal points and composition variety; mechanically clean slides can still need redesign. Record visual review through validate_office_file with source_sha256. Previews are never sent to Telegram.",
+      "Inspect up to four pages or slides of the saved DOCX, PPTX or XLSX as model-only LibreOffice renders. Use page or pages. Check content, clipping, contrast and spacing around wrapped text. In decks also assess image relevance and visual hierarchy. Record findings via validate_office_file for this source_sha256.",
     inputSchema: z
       .object({
         path: z.string().startsWith("/"),

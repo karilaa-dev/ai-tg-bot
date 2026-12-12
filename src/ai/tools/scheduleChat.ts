@@ -12,7 +12,7 @@ const schema = z.discriminatedUnion("action", [
 
 export function createScheduleChatTool(input: ToolBuildInput) {
   return defineBotTool({
-    description: "Create, list, edit, pause, resume or delete this user's scheduled chat checks. Create schedules in the current conversation (one per chat). Only schedule when the user asks. nextRunAt is a future Unix timestamp in milliseconds; intervalMinutes is null for once, otherwise 60–525600. Repeats use elapsed minutes, not local calendar/DST rules. Results are posted in the same chat even when the user is offline. List first to find an existing schedule before editing it. Pausing uses update patch enabled:false. Resuming an overdue schedule needs a future nextRunAt. Never promise a schedule before this tool succeeds.",
+    description: "Manage this user's scheduled checks only on request. Create one per current chat. Write a self-contained prompt with the task, relevant constraints and expected result for each run. Results go to the same chat. nextRunAt is a future Unix timestamp in milliseconds. Use intervalMinutes null for once or 60–525600 for elapsed minutes, which can drift across DST. List to find the right id before editing. Pause via update with enabled:false. Resume overdue schedules with a future nextRunAt. Confirm only a successful change.",
     inputSchema: z.object({ request: schema }).strict(),
     execute: async ({ request: args }, signal) => {
       signal?.throwIfAborted();

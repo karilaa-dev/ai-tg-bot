@@ -37,7 +37,7 @@ export function createInspectWorkspaceImagesTool(input: Pick<ToolBuildInput, "co
   return defineBotTool({
     holdsCommandActivity: true,
     description:
-      `Inspect up to ${MAX_IMAGES_PER_CALL} images from this thread's E2B workspace as model-only vision input. Use this to inspect every final collage or edited raster image before create_file. Check sharpness, accidental blur, crop, distortion, seams, borders, layout, and whether the result matches the request. These previews are never sent to Telegram.`,
+      `Inspect up to ${MAX_IMAGES_PER_CALL} workspace images privately. Check the final crop, sharpness, aspect ratio, seams, text and layout against the request. Correct defects and inspect the changed output before attaching it.`,
     inputSchema: z.object({ paths: ImagePathsSchema }),
     execute: async ({ paths }, signal): Promise<InspectWorkspaceImagesResult> => {
       if (!input.commandRuntime) {

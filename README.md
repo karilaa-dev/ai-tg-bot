@@ -13,7 +13,9 @@
 | Browser Use Cloud | Adds optional interactive browsing, screenshots, and downloads. |
 | Web search | Codex hosted search through the existing Codex login. Optional Tavily fallback, image discovery, and stateless `web_extract`. |
 
-Main conversations default to GPT-6.2 Sol on both Codex and OpenRouter. Pi uses Codex OAuth when valid credentials are available. If Codex is not configured, or if a retryable Codex request fails before producing output, the bot uses OpenRouter. OpenRouter is still required for fallback inference, image generation, and audio transcription.
+Main conversations use [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) with low reasoning by default. Pi uses Codex OAuth when available. If Codex is unconfigured or a retryable request fails before producing output, the bot uses [the same model on OpenRouter](https://openrouter.ai/openai/gpt-6.3-astra). OpenRouter is still required for fallback inference, image generation, and audio transcription.
+
+The defaults are `CODEX_MODEL=gpt-6.3-astra`, `OPENROUTER_MAIN_MODEL=openai/gpt-6.3-astra`, and `PI_THINKING_LEVEL=low`. Explicit environment settings take precedence. Remove older overrides or update them before restarting. Thread titles, image descriptions, and Codex web searches use the separate GPT-6 Luna helper by default.
 
 Streaming drafts show Telegram's native Stop button. Pressing it cancels the task that produced that draft, stops further draft updates, and posts a localized acknowledgement in the same topic. If the reply has already finished or started sending, the bot explains that it can no longer cancel it. `/stop` also cancels the active task when streaming is disabled.
 
@@ -237,7 +239,7 @@ bun run live:pi-check
 bun run live:pi-fallback
 ```
 
-`bun run live:pi-image-intent-check` checks the model's first action for retrieval and synthesis requests using the current prompts and tool schemas. It allows skill reads, then stops before executing the selected action. It makes live model calls without generating images, creating sandboxes, or sending Telegram messages. It does not check later tool choices or finished deliverables.
+`bun run live:pi-image-intent-check` checks the model's first action for retrieval and synthesis requests using the current prompts and tool schemas. It allows memory startup, skill reads and tool discovery, then intercepts the first action, including research calls inside codemode. It makes live model calls without generating images, creating E2B sandboxes or sending Telegram messages. It does not check later tool choices or finished deliverables.
 
 `bun scripts/live-pi-presentation-check.ts` exercises a plain Russian request for a Tokyo presentation, without adding instructions about imagery or tools. It saves the PPTX, PDF, rendered slides, and trace to a temporary directory (or `PRESENTATION_OUTPUT_DIR`), checks substantial imagery on at least two slides, and verifies delivery approval without a technical caption. This live check uses the configured model, search, and E2B accounts and sends no Telegram messages. Review its rendered slides separately; image counts do not measure design quality.
 

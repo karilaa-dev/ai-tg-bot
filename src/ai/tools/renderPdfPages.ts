@@ -28,7 +28,7 @@ export function createRenderPdfPagesTool(input: ToolBuildInput) {
   return defineBotTool({
     holdsCommandActivity: true,
     description:
-      `Render selected pages of an attached PDF as model-only vision images. Use after PDF Inspector classifies a PDF as scanned, image-based, mixed, or reports unreadable text. Accepts at most ${MAX_PAGES_PER_CALL} pages per call. The images are returned to the model and are not sent to Telegram.`,
+      `Inspect up to ${MAX_PAGES_PER_CALL} PDF pages per call as model-only images. Use for scanned, mixed or unreadable pages and to verify tables or layout against extracted text. Pass one-based page numbers. Flag illegible details.`,
     inputSchema: z.object({
       file_id: z.string().uuid(),
       pages: z.array(z.number().int().positive()).min(1).max(MAX_PAGES_PER_CALL).default([1]),

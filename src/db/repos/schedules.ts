@@ -94,7 +94,12 @@ export class SchedulesRepo {
           and (status in (${unfinishedTurnStatuses})
             or (schedule_id is not null and coalesce(started_at, accepted_at) > ${now - MIN_SCHEDULE_INTERVAL_MS})) limit 1`);
         if (busy) return null;
-        const text = `[Scheduled check: ${row.title}]\nRun the following saved task now. This is an existing schedule occurrence; do not create or change schedules unless the saved task explicitly requests it.\n\n${row.prompt}`;
+        const text = [
+          `[Scheduled check: ${JSON.stringify(row.title)}]`,
+          "Run this saved task now. Check time-sensitive facts for this run. Complete the parts you can verify and report any gaps. Only change schedules if the saved task explicitly requests it.",
+          "",
+          row.prompt,
+        ].join("\n");
         const turns = new TurnRunsRepo(tx, createTextSearch(tx, tx.dialect));
         const accepted = await turns.accept({
           userId, threadId: thread.id, chatId: userId, messageThreadId: thread.topic_id, locale: user.lang,

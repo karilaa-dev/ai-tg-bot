@@ -8,7 +8,7 @@ import { defineBotTool, type ToolBuildInput } from "./types.js";
 export function createTranscribeAudioTool(input: ToolBuildInput) {
   return defineBotTool({
     holdsCommandActivity: true,
-    description: "Transcribe speech from a chat audio file or an absolute workspace path using OpenRouter. Supply exactly one of file_id, path, or transcript_id. Supports WAV, MP3, FLAC, M4A, OGG/Opus, WebM, and AAC up to 20 MB. Returns original-language text in bounded pages. New transcriptions default to one line per segment with timestamps and speaker labels, such as [1:05-1:12] Speaker 2: text; speaker_labels and timestamps in the result report what the provider returned. Set speaker_labels or timestamps to false when they are not useful, for example a single speaker or text to quote. When next_offset is non-null, read more with transcript_id and offset=next_offset; this reads the saved transcript without another provider request. Read only sections needed for the task. Telegram voice/audio prompts already contain a transcript or a preview with continuation instructions; reuse those unless asked to transcribe again.",
+    description: "Reuse an existing transcript or preview unless asked to transcribe again. Supply exactly one of file_id, absolute workspace path or transcript_id. For saved pages use transcript_id and offset=next_offset until you have the needed passage. This avoids another provider request. New OpenRouter transcriptions accept WAV, MP3, FLAC, M4A, OGG/Opus, WebM and AAC up to 20 MB. Use returned timestamps and speaker labels only when present. Preserve original wording in quotes.",
     inputSchema: z.object({
       file_id: z.string().uuid().optional(),
       path: z.string().startsWith("/").optional(),

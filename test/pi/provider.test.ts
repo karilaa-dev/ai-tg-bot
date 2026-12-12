@@ -96,17 +96,17 @@ describe("Pi automatic provider", () => {
     expect(transport.requests[1]!.body).not.toHaveProperty("service_tier");
     expect(transport.requests[2]!.body).not.toHaveProperty("service_tier");
     expect(transport.requests.map(request => request.body.model)).toEqual([
-      "gpt-6.2-sol", "openai/gpt-6.2-sol", harness.router.openRouterModel("helper").id,
+      "gpt-6.3-astra", "openai/gpt-6.3-astra", harness.router.openRouterModel("helper").id,
     ]);
     expect(harness.router.circuit.state().open).toBe(true);
   });
 
-  it("preserves Sol reasoning, transcript order, output capacity and rates across fallback", async () => {
+  it.each(["low", "max"] as const)("preserves Astra %s reasoning, transcript order, output capacity and rates across fallback", async (effort) => {
     const transport = interceptedSdkTransport({ codexFailure: true });
     const harness = providerHarness({
       streams: { codex: streamCodex, openRouter: streamOpenRouter },
       apiKey: testCodexToken(),
-      options: { reasoning: "max", transport: "sse", fetch: transport.fetch },
+      options: { reasoning: effort, transport: "sse", fetch: transport.fetch },
       context: normalizeContext({ messages: [
         { role: "system", content: "Core", timestamp: 0 },
         { role: "user", content: "First turn", timestamp: 1 },
@@ -117,12 +117,24 @@ describe("Pi automatic provider", () => {
     expect(textDeltas(await harness.run())).toBe("openrouter answer");
     const [codex, fallback] = transport.requests.map(request => request.body);
     for (const body of [codex!, fallback!]) {
-      expect(body.reasoning).toMatchObject({ effort: "max" });
+      expect(body.reasoning).toMatchObject({ effort });
       const transcript = JSON.stringify(body.input ?? body.messages);
       expect(transcript).toMatch(/First turn.*Updated instructions.*Next turn/);
     }
     expect(Number(fallback!.max_tokens ?? fallback!.max_completion_tokens)).toBeGreaterThan(100_000);
     for (const model of [harness.router.codexModel("main"), harness.router.openRouterModel("main")]) {
+      expect(model.maxTokens).toBe(128_000);
+      expect(model.cost).toMatchObject({
+        input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10,
+        tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+      });
+    }
+  });
+
+  it("keeps the previous Sol catalog settings for explicit overrides", () => {
+    const harness = providerHarness({ models: { CODEX_MODEL: "openai-codex/gpt-6.2-sol", OPENROUTER_MAIN_MODEL: "openrouter/openai/gpt-6.2-sol" } });
+    for (const model of [harness.router.codexModel("main"), harness.router.openRouterModel("main")]) {
+      expect(model.id).toMatch(/gpt-6\.2-sol$/);
       expect(model.cost).toMatchObject({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 });
     }
   });
@@ -236,7 +248,7 @@ describe("Pi automatic provider", () => {
     await harness.run("main");
     await harness.run("helper");
     expect(harness.contexts.map((context) => getCurrentSystemPrompt(context.messages))).toEqual([
-      "Core\n\nModel: GPT-6.2 Sol", "Core\n\nModel: GPT-6.2 Sol", "Core\n\nModel: GPT-6 Luna",
+      "Core\n\nModel: GPT-6.3 Astra", "Core\n\nModel: GPT-6.3 Astra", "Core\n\nModel: GPT-6 Luna",
     ]);
     expect(harness.context).toEqual(normalizeContext({ systemPrompt: "Core", messages: [] }));
   });
@@ -271,7 +283,7 @@ describe("Pi automatic provider", () => {
 
     expect(harness.contexts).toHaveLength(2);
     for (const request of harness.contexts) {
-      expect(getCurrentSystemPrompt(request.messages)).toBe("Core\n\nModel: GPT-6.2 Sol\n\nUpdated instructions\n\nCurrent policy");
+      expect(getCurrentSystemPrompt(request.messages)).toBe("Core\n\nModel: GPT-6.3 Astra\n\nUpdated instructions\n\nCurrent policy");
       expect(getCurrentTools(request.messages)).toEqual([currentTool]);
       expect(request.messages.slice(1)).toEqual(original.messages.slice(1));
     }
