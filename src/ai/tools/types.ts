@@ -14,7 +14,7 @@ import type { ThreadScope } from "../../memory/retrieval.js";
 import type { OfficeValidation } from "../../office/validation.js";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { searchCodexWeb } from "../../pi/codexWebSearch.js";
-import type { inspectCodexAudio, NativeAudio } from "../../pi/media.js";
+import type { inspectCodexMedia, CodexMedia } from "../../pi/media.js";
 
 export interface ToolBuildInput {
   config: AppConfig;
@@ -29,7 +29,7 @@ export interface ToolBuildInput {
   responseDraft?: { text: string };
   logger?: Logger;
   codexWebSearch?: (query: string, maxResults: number, signal?: AbortSignal) => ReturnType<typeof searchCodexWeb>;
-  inspectCodexAudio?: (audio: NativeAudio, signal?: AbortSignal) => ReturnType<typeof inspectCodexAudio>;
+  inspectCodexMedia?: (media: CodexMedia, signal?: AbortSignal) => ReturnType<typeof inspectCodexMedia>;
   commandRuntime?: CommandRuntime;
   browserRuntime?: BrowserUseToolRuntime;
   resolveFile?: (file: FileRow, signal?: AbortSignal) => Promise<ResolvedChatFile>;
@@ -67,7 +67,7 @@ interface LoadMessageFileEntry {
   inline: boolean;
   bash_input_file_id: string;
   source_only: boolean;
-  recommended_tool: "materialize_chat_files" | "load_message" | "transcribe_audio";
+  recommended_tool: "materialize_chat_files" | "load_message" | "transcribe_audio" | "video_view";
 }
 
 interface LoadMessageImageEntry {

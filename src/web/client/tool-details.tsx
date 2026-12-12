@@ -53,6 +53,7 @@ const toolNames: Record<string, Record<Language, string>> = {
   publish_website: { en: "Publish a website", ru: "Публикация сайта" },
   transcribe_audio: { en: "Transcribe audio", ru: "Расшифровка аудио" },
   inspect_media: { en: "Analyze audio", ru: "Анализ аудио" },
+  video_view: { en: "View video", ru: "Просмотр видео" },
   generate_speech: { en: "Generate speech", ru: "Озвучка текста" },
   generate_image: { en: "Generate an image", ru: "Создание изображения" },
   browser_open: { en: "Open a browser tab", ru: "Открытие вкладки браузера" },
@@ -84,7 +85,7 @@ const toolIcons: Record<string, Icon> = {
   write: IconFilePlus, create_file: IconFilePlus, edit: IconPencil, memo: IconBrain, search_thread: IconMessageSearch, load_message: IconMessageSearch,
   search_in_file: IconFileSearch, materialize_chat_files: IconPaperclip, render_pdf_pages: IconFileDescription, render_office_preview: IconFileDescription,
   validate_office_file: IconFileCheck, inspect_workspace_images: IconPhoto, generate_image: IconPhoto, publish_website: IconWorldUpload,
-  transcribe_audio: IconMicrophone, inspect_media: IconMicrophone, generate_speech: IconMicrophone,
+  transcribe_audio: IconMicrophone, inspect_media: IconMicrophone, generate_speech: IconMicrophone, video_view: IconCamera,
   browser_click: IconClick, browser_type: IconKeyboard, browser_press: IconKeyboard, browser_screenshot: IconCamera,
   browser_scroll: IconArrowsVertical, browser_list_downloads: IconDownload, browser_send_file: IconDownload,
 };

@@ -27,7 +27,7 @@ import { TurnBudget, type TurnBudgetSource } from "./turnBudget.js";
 import { OutgoingFiles } from "../files/outgoingFiles.js";
 import { OfficeValidation } from "../office/validation.js";
 import { searchCodexWeb } from "./codexWebSearch.js";
-import { inspectCodexAudio } from "./media.js";
+import { inspectCodexMedia } from "./media.js";
 import type { FileResolver } from "../files/resolver.js";
 import { raceWithAbort } from "../files/cancel.js";
 
@@ -202,8 +202,8 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
       responseDraft: this.responseDraft,
       logger: this.logger,
       commandRuntime: this.commandRuntime,
-      inspectCodexAudio: this.providerRouter.codexConfigured("main")
-        ? (audio, signal) => inspectCodexAudio(this, audio, signal) : undefined,
+      inspectCodexMedia: this.providerRouter.codexConfigured("main")
+        ? (media, signal) => inspectCodexMedia(this, media, signal) : undefined,
       codexWebSearch: this.providerRouter.codexConfigured("helper")
         ? (query, maxResults, signal) => searchCodexWeb(this, query, maxResults, signal) : undefined,
       browserRuntime: this.browserRuntime?.forThread(this.user.tg_id, this.thread.id),
@@ -331,7 +331,7 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
             }
             if (file.type === "other" && isVideoFile(file.name, file.mime_type)) {
               injectedIds.add(file.id);
-              additions.push({ type: "text", text: `\n\n[Video attachment #${file.id}. Native video inspection is unavailable through Codex.]` });
+              additions.push({ type: "text", text: `\n\n[Video attachment #${file.id}. Use video_view with this file_id only if needed. Request audio explicitly for sound.]` });
               continue;
             }
             if (file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only") {

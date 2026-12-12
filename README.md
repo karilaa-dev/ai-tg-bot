@@ -29,7 +29,10 @@ Audio and video stay out of the conversation context by default. Telegram voice 
 
 - `transcribe_audio` reads spoken words, including audio attached as a document (WAV, MP3, FLAC, M4A, OGG/Opus, WebM or AAC). Set `OPENROUTER_TRANSCRIPTION_MODEL` or `TRANSCRIPTION_TIMEOUT_MS` to override the defaults.
 - `inspect_media` uses [native audio input](https://developers.openai.com/api/docs/guides/audio-understanding) with GPT-6.3 Astra through Codex OAuth only. It answers a focused question about one chat `file_id` or workspace `path`. Only the text findings enter chat history. If Codex is unavailable, the tool returns an error without trying another provider. Inline WAV, MP3, M4A, OGG/Opus and WebM audio must fit a 50 MiB data URL (under 37.5 MiB before encoding) and the 20-minute provider limit.
-- Telegram videos and round video notes remain available as attachments. The Codex endpoint currently rejects [`video_read`](https://developers.openai.com/api/docs/guides/tools-video-understanding), so native video inspection is disabled. The bot never uploads video to a separate analysis API.
+- `video_view` inspects one Telegram video, round video note or workspace file (MP4, MOV or WebM up to 4K, 20 MiB for Telegram downloads or 50 MiB for local files). Use `modalities: []` for local metadata only. By default FFmpeg samples about ten frames without sound. Select a time range with `start` and `end` in seconds, raise `fps` for detail, or request `["frames", "audio"]` or `["audio"]` when sound matters. Frame times are approximate. Each page contains at most 12 frames and 120 seconds of requested audio. Pass `next_cursor` as `cursor` to continue.
+
+  Video analysis sends only the selected images and sound to Astra in a separate Codex OAuth request. Chat history receives the metadata and text findings. If Codex fails, the tool stops without sending media to another provider. The temporary local copy is deleted after sampling.
+
 - `generate_speech` uses [Fish Audio S3 Pro on OpenRouter](https://openrouter.ai/fish-audio/s3-pro:free) for requested speech. It accepts up to 4,000 characters per call, inline directions such as `[whispering]`, and an optional Fish voice ID. By default the MP3 is queued for a Telegram voice reply and plays in the web chat. Use `delivery: "document"` to queue a file or `delivery: "workspace"` for an intermediate asset. Set `OPENROUTER_SPEECH_MODEL` to override the Fish model and `SPEECH_TIMEOUT_MS` to change the two-minute timeout.
 
 ## Requirements
@@ -38,6 +41,7 @@ Audio and video stay out of the conversation context by default. Telegram voice 
 - A Telegram BotFather token
 - E2B and OpenRouter API keys. Web search needs Codex login or an optional Tavily key.
 - Optional Codex CLI OAuth credentials for primary inference
+- `ffmpeg` and `ffprobe` on the bot host for `video_view`. The Railpack deployment installs the `ffmpeg` package via `railpack.json`.
 - Optional Browser Use Cloud API key
 - An E2B API key that can build the versioned toolbox template
 
@@ -223,7 +227,7 @@ On a reused Codex WebSocket, Pi can send just the new input when the prefix matc
 
 An idle runtime checks the saved session pointer and file revision before reuse. For large transcripts the bot verifies local appends against the entire file in chunks. A changed transcript from another worker is reloaded. If an established session is missing, unreadable, has the wrong ID or has lost its last recorded message, the bot keeps the original pointer and fails the turn. Restore the matching session file before retrying. Attachment bytes loaded for model context are cached only for the current turn.
 
-The router can retry a request through OpenRouter only before model output begins. Codex authentication and quota failures affect all routes. Temporary failures have separate cooldowns for main inference, helpers, images, audio and web search, with one recovery probe per cooldown.
+The router can retry a request through OpenRouter only before model output begins. Codex authentication and quota failures affect all routes. Temporary failures have separate cooldowns for main inference, helpers, images, audio, video and web search, with one recovery probe per cooldown.
 
 Agent turns have no tool-call, model-cycle, repeated-failure, or total-duration limit by default. Set `PI_MAX_TOOL_CALLS`, `PI_MAX_MODEL_CYCLES`, `PI_MAX_CONSECUTIVE_TOOL_FAILURES`, `PI_MAX_IDENTICAL_TOOL_FAILURES`, or `PI_TURN_TIMEOUT_MS` to a positive integer to enable that limit; `0` disables it. Counts include nested codemode calls. `/stop` cancels an active turn even when these limits are disabled. Each provider request, including its streamed response, has a separate 15-minute deadline controlled by the positive integer `PI_REQUEST_TIMEOUT_MS` in milliseconds. Individual tool and network request timeouts remain separately configurable.
 

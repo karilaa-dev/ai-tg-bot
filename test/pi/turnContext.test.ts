@@ -418,7 +418,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
       const messages: AgentMessage[] = [{ role: "user", content: `Help me plan tomorrow. [[chat-file:${file.id}]] [[chat-file:${video.id}]]`, timestamp: 1 }];
       const result = await handlers.context({ messages });
       expect(JSON.stringify(result.messages)).toContain("Reuse the transcript");
-      expect(JSON.stringify(result.messages)).toContain(`Video attachment #${video.id}. Native video inspection is unavailable through Codex`);
+      expect(JSON.stringify(result.messages)).toContain(`Video attachment #${video.id}. Use video_view`);
       expect(JSON.stringify(result.messages)).toContain(JSON.stringify(`file_id: "${file.id}"`).slice(1, -1));
       expect(JSON.stringify(result.messages)).not.toContain("docx");
       expect(resolve).not.toHaveBeenCalled();

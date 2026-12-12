@@ -220,6 +220,8 @@ function toolLabel(name: string): string {
       return "🎙️ Transcribing audio";
     case "inspect_media":
       return "🎧 Analyzing audio";
+    case "video_view":
+      return "🎬 Viewing video";
     case "generate_speech":
       return "🎙️ Generating speech";
     case "publish_website":

@@ -19,6 +19,7 @@ import { createInspectWorkspaceImagesTool } from "./inspectWorkspaceImages.js";
 import type { BotToolRegistry, ToolBuildInput } from "./types.js";
 import { createTranscribeAudioTool } from "./transcribeAudio.js";
 import { createInspectMediaTool } from "./inspectMedia.js";
+import { createVideoViewTool } from "./videoView.js";
 import { createGenerateSpeechTool } from "./generateSpeech.js";
 import { createMemoTool } from "./memo.js";
 
@@ -49,6 +50,7 @@ export function buildToolRegistry(input: ToolBuildInput): BotToolRegistry {
     ...(web.extract ? { web_extract: createWebExtractTool(input) } : {}),
     transcribe_audio: createTranscribeAudioTool(input),
     inspect_media: createInspectMediaTool(input),
+    video_view: createVideoViewTool(input),
     generate_speech: createGenerateSpeechTool(input),
     ...(isBrowserUseConfigured(input.config) && input.browserRuntime ? {
       ...createBrowserTools(input),

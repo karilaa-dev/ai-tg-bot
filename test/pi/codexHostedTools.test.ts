@@ -5,7 +5,7 @@ import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-respo
 import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { loadTestConfig } from "../../src/config.js";
 import { searchCodexWeb } from "../../src/pi/codexWebSearch.js";
-import { inspectCodexAudio } from "../../src/pi/media.js";
+import { inspectCodexMedia } from "../../src/pi/media.js";
 import { requestCodex, type CodexRequestRuntime } from "../../src/pi/codexRequest.js";
 import { replayCodexCheckpoint } from "../../src/pi/codexCheckpoint.js";
 import { CodexCircuitBreaker } from "../../src/pi/circuit.js";
@@ -43,9 +43,9 @@ function transport(output: Record<string, unknown>[], completed = true) {
   return requests;
 }
 
-describe("Codex native audio transport", () => {
+describe("Codex media transport", () => {
   const audio = { format: "ogg" as const, data: "T2dnUw==", question: "What sound is audible?" };
-  function audioRuntime() {
+  function mediaRuntime() {
     const input = runtime();
     input.providerRouter.codexConfigured = () => true;
     input.providerRouter.codexModel = () => ({ ...model, id: "gpt-6.3-astra" });
@@ -56,7 +56,7 @@ describe("Codex native audio transport", () => {
     const requests = transport([{ type: "message", role: "assistant", id: "msg_1", status: "completed",
       content: [{ type: "output_text", text: "A bell.", annotations: [] }] }]);
     const capture = new InferenceUsageCollector();
-    const result = await capture.run(() => inspectCodexAudio(audioRuntime(), audio, new AbortController().signal));
+    const result = await capture.run(() => inspectCodexMedia(mediaRuntime(), audio, new AbortController().signal));
     expect(requests[0]!.body).toMatchObject({ model: "gpt-6.3-astra", store: false, input: [{ role: "user", content: [
       { type: "input_audio", audio_url: "data:audio/ogg;base64,T2dnUw==" },
       { type: "input_text", text: audio.question },
@@ -65,30 +65,66 @@ describe("Codex native audio transport", () => {
     expect(capture.usage()).toMatchObject({ totalTokens: 37, calls: [{ source: "inspect_media" }] });
   });
 
+  it("sends a timestamped video page as images and audio in one isolated Codex request", async () => {
+    const requests = transport([{ type: "message", role: "assistant", id: "msg_v", status: "completed",
+      content: [{ type: "output_text", text: "Two shots and a bell.", annotations: [] }] }]);
+    const capture = new InferenceUsageCollector();
+    const result = await capture.run(() => inspectCodexMedia(mediaRuntime(), {
+      question: "What changed?", samples: {
+        window: [3, 4], frames: [{ seconds: 3, jpeg: Buffer.from("a") }, { seconds: 3.5, jpeg: Buffer.from("b") }],
+        audio: Buffer.from("c"),
+      },
+    }));
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body).toMatchObject({ store: false, input: [{ role: "user", content: [
+      { type: "input_text", text: expect.stringContaining("[3, 4)") },
+      { type: "input_text", text: "Frame at 3s" },
+      { type: "input_image", image_url: "data:image/jpeg;base64,YQ==" },
+      { type: "input_text", text: "Frame at 3.5s" },
+      { type: "input_image", image_url: "data:image/jpeg;base64,Yg==" },
+      { type: "input_audio", audio_url: "data:audio/mpeg;base64,Yw==" },
+      { type: "input_text", text: "What changed?" },
+    ] }] });
+    expect(result).toMatchObject({ provider: "codex", answer: "Two shots and a bell." });
+    expect(capture.usage()).toMatchObject({ totalTokens: 37, calls: [{ source: "video_view" }] });
+  });
+
   it("bounds analysis text before it enters the chat", async () => {
     transport([{ type: "message", role: "assistant", id: "msg_1", status: "completed",
       content: [{ type: "output_text", text: "x".repeat(9000), annotations: [] }] }]);
-    await expect(inspectCodexAudio(audioRuntime(), audio)).resolves.toMatchObject({ answer: "x".repeat(8000), truncated: true });
+    await expect(inspectCodexMedia(mediaRuntime(), audio)).resolves.toMatchObject({ answer: "x".repeat(8000), truncated: true });
   });
 
   it("refuses a missing Codex login or incompatible model without making a request", async () => {
-    const input = audioRuntime();
+    const input = mediaRuntime();
     const requests = transport([]);
     input.providerRouter.codexConfigured = () => false;
-    await expect(inspectCodexAudio(input, audio)).rejects.toThrow("Codex OAuth");
+    await expect(inspectCodexMedia(input, audio)).rejects.toThrow("Codex OAuth");
     input.providerRouter.codexConfigured = () => true;
     input.providerRouter.codexModel = () => model;
-    await expect(inspectCodexAudio(input, audio)).rejects.toThrow("GPT-6.3 Astra");
+    await expect(inspectCodexMedia(input, audio)).rejects.toThrow("GPT-6.3 Astra");
     expect(requests).toHaveLength(0);
   });
 
   it("stops after a transient error without a paid fallback or disclosing recording bytes", async () => {
-    const input = audioRuntime();
+    const input = mediaRuntime();
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { message: audio.data } }, { status: 503 })));
-    await expect(inspectCodexAudio(input, audio)).rejects.toThrow(/^Codex audio analysis is temporarily unavailable\.$/);
-    await expect(inspectCodexAudio(input, audio)).rejects.toThrow("temporarily unavailable");
+    await expect(inspectCodexMedia(input, audio)).rejects.toThrow(/^Codex audio analysis is temporarily unavailable\.$/);
+    await expect(inspectCodexMedia(input, audio)).rejects.toThrow("temporarily unavailable");
     expect(fetch).toHaveBeenCalledOnce();
     expect(input.providerRouter.circuit.state("audio").open).toBe(true);
+    expect(input.providerRouter.circuit.state("main").open).toBe(false);
+  });
+
+  it("stops on a video transport failure and keeps audio available", async () => {
+    const input = mediaRuntime();
+    const samples = { frames: [{ seconds: 0, jpeg: Buffer.from("private") }], window: [0, 1] as [number, number] };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { message: "private" } }, { status: 503 })));
+    await expect(inspectCodexMedia(input, { samples, question: "What is shown?" }))
+      .rejects.toThrow(/^Codex video analysis is temporarily unavailable\.$/);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(input.providerRouter.circuit.state("video").open).toBe(true);
+    expect(input.providerRouter.circuit.state("audio").open).toBe(false);
     expect(input.providerRouter.circuit.state("main").open).toBe(false);
   });
 });
