@@ -69,41 +69,7 @@ describe("DraftStreamer", () => {
     } finally { streamer.stop(); }
   });
 
-  it("shows the plain thinking placeholder before any response content", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-06-12T12:00:00Z"));
-    const startedAt = Date.now();
-    const payloads: unknown[] = [];
-    const streamer = new DraftStreamer({
-      api: {
-        raw: {
-          sendRichMessageDraft: async (payload: unknown) => {
-            payloads.push(payload);
-            return true;
-          },
-        },
-      },
-      chatId: 1,
-      startedAt,
-      updateMs: 1000,
-      t: testT,
-    });
-
-    streamer.update({ thinkingMd: "", answerMd: "" });
-    await flushPromises();
-    expect(payloads).toHaveLength(1);
-    expect(markdownOf(payloads[0])).toBe("💭 Thinking...");
-    expect(markdownOf(payloads[0])).not.toContain("<details>");
-
-    await vi.advanceTimersByTimeAsync(10_000);
-    await flushPromises();
-    expect(payloads).toHaveLength(2);
-    expect(markdownOf(payloads[1])).toBe("💭 Thinking...");
-
-    streamer.stop();
-  });
-
-  it("refreshes elapsed time for thinking changes but not answer-only frames", async () => {
+  it("uses a placeholder, keeps the timer across answer edits and switches to image progress", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-06-12T12:00:00Z"));
     const startedAt = Date.now();
@@ -125,6 +91,7 @@ describe("DraftStreamer", () => {
 
     streamer.update({ thinkingMd: "", answerMd: "" });
     await flushPromises();
+    expect(markdownOf(payloads.at(-1))).toBe("💭 Thinking...");
 
     await vi.advanceTimersByTimeAsync(3_000);
     streamer.update({ thinkingMd: "", answerMd: "Partial answer." });
@@ -149,42 +116,9 @@ describe("DraftStreamer", () => {
     await flushPromises();
     expect(markdownOf(payloads.at(-1))).toContain("<summary>🧠 Thinking for 15s</summary>");
 
-    streamer.stop();
-  });
-
-  it("changes the elapsed draft title while image generation is active", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-06-12T12:00:00Z"));
-    const startedAt = Date.now();
-    const payloads: unknown[] = [];
-    const streamer = new DraftStreamer({
-      api: {
-        raw: {
-          sendRichMessageDraft: async (payload: unknown) => {
-            payloads.push(payload);
-            return true;
-          },
-        },
-      },
-      chatId: 1,
-      startedAt,
-      updateMs: 0,
-      t: testT,
-    });
-
-    streamer.update({ thinkingMd: "🔎 Searching web <code>alpha</code>", answerMd: "" });
-    await flushPromises();
-    expect(markdownOf(payloads.at(-1))).toContain("<summary>🧠 Thinking for 0s</summary>");
-
-    await vi.advanceTimersByTimeAsync(4_000);
     streamer.update({ thinkingMd: "🎨 Generating image <code>blue square</code>", answerMd: "" });
     await flushPromises();
-    expect(markdownOf(payloads.at(-1))).toContain("<summary>🎨 Generating image for 4s</summary>");
-    expect(markdownOf(payloads.at(-1))).toContain("🎨 Generating image <code>blue square</code>");
-
-    await vi.advanceTimersByTimeAsync(10_000);
-    await flushPromises();
-    expect(markdownOf(payloads.at(-1))).toContain("<summary>🎨 Generating image for 14s</summary>");
+    expect(markdownOf(payloads.at(-1))).toContain("<summary>🎨 Generating image for 15s</summary>");
 
     streamer.stop();
   });

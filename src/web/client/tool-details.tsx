@@ -4,12 +4,11 @@ import {
   IconFileDescription, IconFilePlus, IconFileSearch, IconFileText, IconKeyboard, IconMessageSearch, IconMicrophone, IconPaperclip,
   IconPencil, IconPhoto, IconTerminal2, IconTool, IconWorldSearch, IconWorldUpload, IconWorldWww, type Icon,
 } from "@tabler/icons-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { ToolActivity, ToolCallDetail, ToolPayload } from "../../ai/toolActivity.js";
 import type { WebThreadActivity } from "../types.js";
 import { CodeBlock } from "./components/ui/code-block.js";
 import { RichText } from "./rich-text.js";
-import "./tool-details.css";
 
 type Language = "en" | "ru";
 const labels = {
@@ -96,7 +95,7 @@ function callCount(count: number, language: Language): string {
 }
 
 /** Whole seconds under a minute, then minutes and seconds: "8s", "1m 12s". */
-export function formatElapsed(ms: number, language: Language): string {
+function formatElapsed(ms: number, language: Language): string {
   const total = ms > 0 ? Math.max(1, Math.round(ms / 1_000)) : 0;
   const ru = language === "ru";
   if (total < 60) return ru ? `${total} с` : `${total}s`;
@@ -176,7 +175,7 @@ export function ResponseChain({ activity, thinking, language, durationMs = null,
   const [open, setOpen] = useState(defaultOpen);
   const ticking = Boolean(live && live.state !== "queued" && live.state !== "interrupted");
   const now = useNow(ticking);
-  const { steps, legacyCalls } = chainSteps(activity, thinking);
+  const { steps, legacyCalls } = useMemo(() => chainSteps(activity, thinking), [activity, thinking]);
   const calls = activity?.calls.length ?? 0;
   const omitted = activity?.omittedCalls ?? 0;
   const expandable = steps.length > 0 || omitted > 0;
@@ -186,7 +185,7 @@ export function ResponseChain({ activity, thinking, language, durationMs = null,
   let preview: string | null = null;
   if (live) {
     const last = steps.at(-1);
-    const running = [...steps].reverse().find((step): step is Extract<ChainStep, { kind: "tool" }> => step.kind === "tool" && step.call.status === "running");
+    const running = steps.findLast((step): step is Extract<ChainStep, { kind: "tool" }> => step.kind === "tool" && step.call.status === "running");
     label = live.state === "queued" ? t.queued : live.state === "stopping" ? t.stopping : live.state === "interrupted" ? t.interrupted
       : live.state === "delivering" ? t.finishing : running ? toolLabel(running.call.name, language) : t.thinkingNow;
     if (ticking) time = formatElapsed(Math.max(0, now - live.startedAt), language);

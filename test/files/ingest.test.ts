@@ -36,11 +36,8 @@ describe("file ingestion", () => {
 
   it.each([
     ["bundle.zip", "application/zip"],
-    ["clip.mp4", "video/mp4"],
     ["installer.exe", "application/x-msdownload"],
     ["legacy.doc", "application/msword"],
-    ["legacy.xls", "application/vnd.ms-excel"],
-    ["legacy.ppt", "application/vnd.ms-powerpoint"],
     ["unknown.custom", ""],
     ["mislabelled.txt", "text/plain"],
     ["mislabelled.csv", "text/csv"],

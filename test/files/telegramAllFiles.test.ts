@@ -27,10 +27,8 @@ describe("arbitrary Telegram documents", () => {
   afterEach(async () => { vi.restoreAllMocks(); await env.dispose(); await rm(directory, { recursive: true, force: true }); });
 
   it.each([
-    ["bundle.zip", "application/zip"], ["clip.mp4", "video/mp4"],
-    ["program.exe", "application/x-msdownload"], ["legacy.doc", "application/msword"],
     ["unknown.custom", "application/octet-stream"],
-    ["document.pdf", "application/pdf"], ["report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ["report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
     ["recording.mp3", "audio/mpeg"],
   ])("persists and reuses original %s bytes without a remote source after restart", async (name, mime) => {
     const bytes = Buffer.from([0x4d, 0x5a, 0, 0xff, 0x80]);

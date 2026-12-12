@@ -1,7 +1,6 @@
 import { AccessControl } from "../../src/access/control.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -31,17 +30,7 @@ const ADMIN_ID = 1001;
 // Browsers keep the session cookie on plain HTTP only when the public URL is loopback HTTP too.
 const config = loadTestConfig({ WEB_ENABLED: true, ...telegramLoginConfig, ...(preview ? { WEB_PUBLIC_URL: "http://127.0.0.1" } : {}),
   WEB_ADMIN_USER_IDS: [ADMIN_ID], WEB_PORT: preview && !browser ? 3005 : 0, WEB_HOST: preview && !browser ? "0.0.0.0" : "127.0.0.1" });
-const postgres = process.argv.includes("--postgres");
-const schema = `web_smoke_${randomUUID().replaceAll("-", "")}`;
-const admin = postgres ? createDatabase({ DB_URL: process.env.TEST_POSTGRES_URL! }) : undefined;
-let databaseUrl = config.DB_URL;
-if (admin) {
-  await admin.db.execute(sql.raw(`create schema ${schema}`));
-  const url = new URL(process.env.TEST_POSTGRES_URL!);
-  url.searchParams.set("options", `-c search_path=${schema}`);
-  databaseUrl = url.toString();
-}
-const db = createDatabase({ DB_URL: databaseUrl });
+const db = createDatabase(config);
 await db.initialize();
 const repos = createRepos(db.db, db.search);
 const resolver = new FileResolver(repos.files);
@@ -161,7 +150,9 @@ if (preview) {
     await new Promise<void>((resolve, reject) => rebound.close(error => error ? reject(error) : resolve()));
     assert.equal(await startWebServer({ ...options, config: { ...config, WEB_ENABLED: false } }), undefined);
     console.log("Bun HTTP smoke passed: assets, history, downloads, bind failure, shutdown, disabled mode");
-  } finally { await web.stop(); await db.destroy();
-    if (admin) { await admin.db.execute(sql.raw(`drop schema ${schema} cascade`)); await admin.destroy(); }
-    await rm(temp, { recursive: true, force: true }); }
+  } finally {
+    await web.stop();
+    await db.destroy();
+    await rm(temp, { recursive: true, force: true });
+  }
 }

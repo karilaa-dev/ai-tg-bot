@@ -4,7 +4,7 @@ import { RichText } from "../rich-text.js";
 import { ResponseChain, type LiveChainState } from "../tool-details.js";
 import { useChatStrings } from "./strings.js";
 
-export const hasDraftContent = (draft: ChatHistory["draft"]) => Boolean(draft && (draft.text || draft.thinking || draft.toolActivity?.calls.length));
+const hasDraftContent = (draft: ChatHistory["draft"]) => Boolean(draft && (draft.text || draft.thinking || draft.toolActivity?.calls.length));
 
 /** The reply being written: a live chain line (state, elapsed time, current step) and the streamed text so far. */
 export function LiveDraft({ draft, live = null }: { draft: ChatHistory["draft"]; live?: LiveChainState | null }) {

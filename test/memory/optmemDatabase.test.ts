@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { sql } from "drizzle-orm";
@@ -19,19 +18,10 @@ const exec = promisify(execFile);
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
 
-async function fixture(postgres: boolean) {
+async function fixture() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "optmem-db-"));
   cleanup.push(() => fs.rm(directory, { recursive: true, force: true }));
-  let url = `sqlite:${directory}/app.db`;
-  if (postgres) {
-    const admin = createDatabase({ DB_URL: process.env.TEST_POSTGRES_URL! });
-    const schema = `memory_${randomUUID().replaceAll("-", "")}`;
-    await admin.db.execute(sql.raw(`create schema ${schema}`));
-    cleanup.push(async () => { await admin.db.execute(sql.raw(`drop schema ${schema} cascade`)); await admin.destroy(); });
-    const parsed = new URL(process.env.TEST_POSTGRES_URL!);
-    parsed.searchParams.set("options", `-c search_path=${schema}`);
-    url = parsed.toString();
-  }
+  const url = `sqlite:${directory}/app.db`;
   const db = createDatabase({ DB_URL: url });
   cleanup.push(() => db.destroy());
   await db.initialize();
@@ -45,9 +35,9 @@ async function fixture(postgres: boolean) {
   return { directory, url, db, users, store, settings, now, run };
 }
 
-for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.TEST_POSTGRES_URL)(`OptMem ${postgres ? "PostgreSQL" : "SQLite"}`, () => {
+describe("OptMem database", () => {
   it("deletes saved text and summaries with stable IDs, disabled memory and scoped pagination", async () => {
-    const { db, store, users, run } = await fixture(postgres);
+    const { db, store, users, run } = await fixture();
     await store.append([["2026-10-07", "erase this secret"], ["2026-10-07", "keep this fact"], ["2026-10-07", "another fact"]]);
     expect(await store.put(0, 2, "summary with secret")).toBe(true);
     const other = new DatabaseMemoryStore(db.db, 43);
@@ -73,7 +63,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("rejects an in-flight summary after deletion invalidates its source", async () => {
-    const { db, store } = await fixture(postgres);
+    const { db, store } = await fixture();
     await store.append([["2026-10-07", "deleted"], ["2026-10-07", "retained"]]);
     await store.open();
     expect(await deleteUserMemory(db.db, 42, 0)).toBe(true);
@@ -84,7 +74,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("rejects stale compression across separate memo calls and accepts the refreshed source revision", async () => {
-    const { db, store, settings } = await fixture(postgres);
+    const { db, store, settings } = await fixture();
     await store.append([["2026-10-07", "private fact REDACT-ME"], ["2026-10-07", "retained fact"]]);
     const call = (...args: string[]) => runMemo({ store: new DatabaseMemoryStore(db.db, 42), settings: { ...settings, WAKE_LINES: 1 }, args });
     expect((await call("nap")).stdout).toContain("private fact REDACT-ME");
@@ -104,7 +94,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("isolates owners, persists disable, blocks stale writers and keeps notes for re-enable", async () => {
-    const { store, db, users, run, url } = await fixture(postgres);
+    const { store, db, users, run, url } = await fixture();
     await run("note", "private fact");
     const other = new DatabaseMemoryStore(db.db, 43);
     await other.initialize();
@@ -125,7 +115,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("assigns unique IDs across independent connections and rolls back a failed append", async () => {
-    const { store, url } = await fixture(postgres);
+    const { store, url } = await fixture();
     const contender = createDatabase({ DB_URL: url }); cleanup.push(() => contender.destroy());
     const other = new DatabaseMemoryStore(contender.db, 42);
     const ids = await Promise.all(Array.from({ length: 16 }, (_, i) => (i % 2 ? store : other).append([["2026-10-07", `note ${i}`]])));
@@ -137,7 +127,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("checks the off switch after waiting for a write transaction", async () => {
-    const { db, store, users } = await fixture(postgres);
+    const { db, store, users } = await fixture();
     const ready = deferred<void>(), release = deferred<void>();
     const disabled = db.db.transaction(async tx => {
       await new UsersRepo(tx).setMemoryEnabled(42, false);
@@ -155,7 +145,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("does not restore a parent when a child was forgotten while nap waited to write", async () => {
-    const { db, store, run } = await fixture(postgres);
+    const { db, store, run } = await fixture();
     await store.append(Array.from({ length: 32 }, (_, i) => ["2026-10-07", `note ${i}`] as const));
     for (let size = 2; size <= 16; size *= 2) {
       for (let lo = 0; lo < 32; lo += size) expect(await store.put(lo, lo + size, `original ${lo}-${lo + size - 1}`)).toBe(true);
@@ -184,7 +174,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("rejects a stale parent that resumes after a forgotten child was rebuilt", async () => {
-    const { db, store } = await fixture(postgres);
+    const { db, store } = await fixture();
     // Separate stores model separate memo tool calls.
     const call = (...args: string[]) => runMemo({ store: new DatabaseMemoryStore(db.db, 42), args });
     const revisionIn = (stdout: string, block: string) => {
@@ -227,7 +217,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("keeps the source revision when forget finds no summary", async () => {
-    const { store, run } = await fixture(postgres);
+    const { store, run } = await fixture();
     await store.append([["2026-10-07", "one"], ["2026-10-07", "two"]]);
     const before = await store.revision();
     expect((await run("forget", "0-1")).exit_code).toBe(1);
@@ -241,7 +231,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
     { concurrentDate: "2026-10-06", accepted: true },
     { concurrentDate: "𝟚𝟘𝟚𝟞-10-07", accepted: false },
   ])("rechecks import dates after a concurrent note dated $concurrentDate", async ({ concurrentDate, accepted }) => {
-    const { directory, db, store } = await fixture(postgres);
+    const { directory, db, store } = await fixture();
     const file = path.join(directory, "import.txt");
     await fs.writeFile(file, "2026-10-07 historical note\n2026-10-09 second imported note\n");
     const ready = deferred<void>(), release = deferred<void>();
@@ -274,7 +264,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("initializes an empty database memory once and preserves existing notes and summaries", async () => {
-    const { db } = await fixture(postgres);
+    const { db } = await fixture();
     const store = new DatabaseMemoryStore(db.db, 43);
     await Promise.all([initializeUserMemory(db.db, 43), initializeUserMemory(db.db, 43)]);
     expect(await store.length()).toBe(0);
@@ -286,7 +276,7 @@ for (const postgres of [false, true]) describe.skipIf(postgres && !process.env.T
   });
 
   it("uses the database in the operator CLI and prints usable continuations", async () => {
-    const { directory, url, store } = await fixture(postgres);
+    const { directory, url, store } = await fixture();
     const cli = path.resolve("src/memory/optmem/cli.ts");
     const env = { ...process.env, DB_URL: url, PI_CODING_AGENT_DIR: directory, OPTMEM_ENTRY_CHARS: "280" };
     const results = await Promise.all(Array.from({ length: 4 }, (_, i) => exec(process.execPath, [cli, "--user", "42", "note", `cli ${i}`], { env })));

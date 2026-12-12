@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react";
 import { Button as BaseButton } from "@base-ui/react/button";
 import { buttonVariants as kumoButtonVariants } from "@cloudflare/kumo/components/button";
-import { cn } from "../../lib/utils.js";
+import { cn } from "@cloudflare/kumo/utils";
 
 type Appearance = { variant?: "primary" | "outline" | "ghost"; size?: "sm" | "icon-sm" };
 

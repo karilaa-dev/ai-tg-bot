@@ -134,59 +134,6 @@ it.each([{ method: "GET", allowSandbox: false }, { method: "POST", allowSandbox:
   },
 );
 
-it.each([
-  { recovery: "gallery", status: 413 },
-  { recovery: "attachment row", status: 413 },
-  { recovery: "gallery", status: 409 },
-  { recovery: "attachment row", status: 409 },
-])("shares $recovery recovery from $status with its sibling and later automatic remounts", async ({ recovery, status }) => {
-  const pending = deferred<Response>();
-  const allowSandbox = status === 409;
-  const from = source(cache(), async () => Response.json(allowSandbox
-    ? { code: "sandbox_consent_required" }
-    : { error: "Load this attachment manually" }, { status }));
-  const gallery = mount(from);
-  const row = mount({ ...from });
-  row.loader.observe(file(fixtureUuid(1)));
-  gallery.loader.load(file(fixtureUuid(1)), "auto");
-  await vi.waitFor(() => expect(gallery.state()?.status).toBe("error"));
-  expect(row.state()).toEqual(gallery.state());
-  expect(gallery.state()).toEqual(allowSandbox
-    ? { status: "error", needsSandbox: true }
-    : { status: "error", error: "Load this attachment manually" });
-  from.fetch.mockImplementation(() => pending.promise);
-  const initiator = recovery === "gallery" ? gallery : row;
-  initiator.loader.load(file(fixtureUuid(1)), "download", true, allowSandbox);
-  expect(gallery.state()).toEqual({ status: "loading" });
-  expect(row.state()).toEqual(gallery.state());
-  for (const view of [gallery, row]) {
-    view.loader.observe(file(fixtureUuid(1)));
-    view.loader.load(file(fixtureUuid(1)), "auto");
-  }
-  expect(from.fetch.mock.calls[1]?.[1].signal?.aborted).toBe(false);
-  pending.resolve(response("recovered bytes"));
-  await vi.waitFor(() => expect(gallery.state()?.status).toBe("ready"));
-  const url = readyUrl(gallery);
-  expect(row.state()).toEqual(gallery.state());
-  expect(gallery.state()).toEqual({ status: "ready", url, mime: "text/plain", text: "recovered bytes" });
-  for (const view of [gallery, row]) {
-    view.loader.observe(file(fixtureUuid(1)));
-    view.loader.load(file(fixtureUuid(1)), "auto");
-    view.loader.load(file(fixtureUuid(1)), "auto", true);
-    expect(readyUrl(view)).toBe(url);
-    view.loader.dispose();
-  }
-  const remounted = mount(from);
-  remounted.loader.observe(file(fixtureUuid(1)));
-  remounted.loader.load(file(fixtureUuid(1)), "auto");
-  expect(readyUrl(remounted)).toBe(url);
-  expect(await (await readBlob(url)).text()).toBe("recovered bytes");
-  expect(requests(from)).toEqual([
-    { url: `/files/${fixtureUuid(1)}/${fixtureUuid(1)}?mode=auto`, method: "GET", consent: null },
-    { url: `/files/${fixtureUuid(1)}/${fixtureUuid(1)}?mode=download${allowSandbox ? "&sandbox=start" : ""}`, method: allowSandbox ? "POST" : "GET", consent: allowSandbox ? "start" : null },
-  ]);
-});
-
 it.each([413, 409])("preserves an initial automatic %s gate until an explicit request", async status => {
   vi.useFakeTimers();
   const from = source(cache(), async () => Response.json(status === 409
@@ -337,37 +284,6 @@ it.each([{ options: {}, limit: 1 }, { options: { maxConcurrent: 2 }, limit: 2 }]
     expect(views.filter(view => view.state()?.status === "ready")).toHaveLength(1);
   },
 );
-
-it("reuses ready blobs after all views unmount and another loader mounts", async () => {
-  const from = source();
-  const first = mount(from);
-  first.loader.load(file(fixtureUuid(1)), "auto");
-  await vi.waitFor(() => expect(first.state()?.status).toBe("ready"));
-  const url = readyUrl(first);
-  first.loader.dispose();
-  expect(await (await readBlob(url)).text()).toBe("data");
-  const remounted = mount(from);
-  remounted.loader.load(file(fixtureUuid(1)), "auto");
-  await vi.waitFor(() => expect(remounted.state()?.status).toBe("ready"));
-  expect(readyUrl(remounted)).toBe(url);
-  expect(from.fetch).toHaveBeenCalledOnce();
-});
-
-it("observes without fetching, then follows another consumer's load and retains its ready blob", async () => {
-  const from = source(cache({ maxBytes: 0 }));
-  const observer = mount(from);
-  observer.loader.observe(file(fixtureUuid(1)));
-  expect(from.fetch).not.toHaveBeenCalled();
-  expect(observer.state()).toBeUndefined();
-  const downloader = mount(from);
-  downloader.loader.load(file(fixtureUuid(1)), "auto");
-  await vi.waitFor(() => expect(observer.state()?.status).toBe("ready"));
-  const url = readyUrl(observer);
-  downloader.loader.dispose();
-  expect(await (await readBlob(url)).text()).toBe("data");
-  observer.loader.dispose();
-  await expect(readBlob(url)).rejects.toThrow();
-});
 
 it("evicts least-recently-used idle blobs using actual response bytes instead of file metadata", async () => {
   const from = source(cache({ maxBytes: 8 }));

@@ -1,29 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { randomUUID } from "node:crypto";
-import { MessagesRepo } from "../../src/db/repos/messages.js";
-import { deferred } from "../helpers/async.js";
 import { sql } from "drizzle-orm";
 import { loadTestConfig } from "../../src/config.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos, type Repos } from "../../src/db/repos/index.js";
 import type { ThreadRow } from "../../src/db/types.js";
 
-for (const dialect of ["sqlite", "postgres"] as const) {
-describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dialect} persistent thread read cursors`, () => {
+describe("persistent thread read cursors", () => {
   let db: AppDatabase;
   let repos: Repos;
   let thread: ThreadRow;
-  let admin: AppDatabase | undefined;
-  let schema: string;
   beforeEach(async () => {
-    schema = `thread_reads_${randomUUID().replaceAll("-", "")}`;
-    admin = dialect === "postgres" ? createDatabase(loadTestConfig({ DB_URL: process.env.TEST_POSTGRES_URL! })) : undefined;
-    const url = admin ? new URL(process.env.TEST_POSTGRES_URL!) : undefined;
-    if (admin && url) {
-      await admin.db.execute(sql.raw(`create schema ${schema}`));
-      url.searchParams.set("options", `-c search_path=${schema}`);
-    }
-    db = createDatabase(loadTestConfig({ DB_URL: url?.toString() ?? "sqlite::memory:" }));
+    db = createDatabase(loadTestConfig());
     await db.initialize();
     repos = createRepos(db.db, db.search);
     await repos.users.ensure({ tgId: 42 });
@@ -32,10 +19,6 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
   });
   afterEach(async () => {
     await db?.destroy();
-    if (admin) {
-      await admin.db.execute(sql.raw(`drop schema if exists ${schema} cascade`));
-      await admin.destroy();
-    }
   });
   const message = (text: string, threadId = thread.id) => repos.messages.insert({ threadId, role: "assistant", textPlain: text, content: { text } });
   const state = async (threadId = thread.id) => (await repos.threadReads.states(42, [threadId])).get(threadId);
@@ -64,35 +47,6 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
     expect(await state()).toEqual({ unread: true, readMessageId: second.id, lastMessageId: latest.id });
     expect(await repos.threadReads.markRead(42, thread.id, latest.id + 100)).toBeUndefined();
     expect(await state()).toMatchObject({ unread: true, readMessageId: second.id });
-  });
-
-  it.skipIf(dialect !== "postgres")("commits an earlier assistant before a later accepted user message can pass it", async () => {
-    const inserted = deferred<number>();
-    const release = deferred<void>();
-    const earlier = db.db.transaction(async tx => {
-      const row = await new MessagesRepo(tx).insert({ threadId: thread.id, role: "assistant", textPlain: "Earlier response", content: {} });
-      inserted.resolve(row.id);
-      await release.promise;
-      return row;
-    });
-    const earlierId = await inserted.promise;
-    let accepted = false;
-    const later = repos.turnRuns.accept({ userId: 42, threadId: thread.id, chatId: 42, messageThreadId: null,
-      locale: "en", kind: "text", textPlain: "Later user message", content: {}, sources: [{ updateId: 991, messageId: 991 }] })
-      .then(value => { accepted = true; return value; });
-    try {
-      // Another thread can allocate and commit while this thread's writer waits.
-      const other = await repos.threads.create({ origin: "web", userId: 42, topicId: 42, title: "Independent" });
-      await message("Independent response", other.id);
-      await new Promise(resolve => setTimeout(resolve, 100));
-      expect(accepted).toBe(false);
-      expect(await repos.messages.listThread(thread.id)).toEqual([]);
-      expect(await repos.threadReads.markRead(42, thread.id, earlierId)).toBeUndefined();
-    } finally { release.resolve(); }
-    const [assistant, user] = await Promise.all([earlier, later]);
-    expect(assistant.id).toBeLessThan(user.userMessage.id);
-    expect(await state()).toMatchObject({ unread: true, lastMessageId: user.userMessage.id });
-    expect(await repos.threadReads.markRead(42, thread.id, user.userMessage.id)).toMatchObject({ unread: false });
   });
 
   it("counts real saved attachments but ignores empty metadata, whitespace, thinking and user messages", async () => {
@@ -171,4 +125,3 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
     expect(await repos.threadReads.markRead(42, thread.id, pending.id)).toMatchObject({ unread: false, readMessageId: pending.id });
   });
 });
-}

@@ -2,16 +2,16 @@ import type { RequestState } from "../request-state.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
-import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { TooltipProvider } from "@cloudflare/kumo/components/tooltip";
-import { IconAlertCircle, IconBrain, IconBrandTelegram, IconCalendarClock, IconEdit, IconLayoutDashboard, IconLogout, IconMoon, IconSearch, IconSelector, IconSettings, IconSun } from "@tabler/icons-react";
+import { IconAlertCircle, IconArrowUpRight, IconBrain, IconBrandTelegram, IconCalendarClock, IconEdit, IconLayoutSidebar, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
 import type { ChatThread } from "../../chat-types.js";
 import { MAX_FILE_BYTES } from "../../../files/limits.js";
 import { BrandMark } from "../brand.js";
 import { useUiLanguage } from "../i18n.js";
 import { Memories } from "../memories.js";
+import { AccountMenu } from "./account-menu.js";
 import { ChatApiError, chatApi, chatPasskeyApi, describeError } from "./api.js";
 import { Composer } from "./composer.js";
 import { Conversation } from "./conversation.js";
@@ -21,8 +21,9 @@ import { ChatPreferences } from "./preferences.js";
 import { SchedulesView, useSchedules } from "./schedules.js";
 import { ChatSearch } from "./search.js";
 import { ChatSettingsView } from "./settings.js";
-import { MobileNavButton, useTheme } from "./shell-parts.js";
-import { useChatStrings, type ChatStrings } from "./strings.js";
+import { MobileNavButton } from "./shell-parts.js";
+import { useChatStrings } from "./strings.js";
+import { threadPreview } from "./thread-groups.js";
 import { ThreadList } from "./thread-list.js";
 import { TimeZonePrompt } from "./time-zone-prompt.js";
 import { PasskeyPrompt, usePasskeyOffer } from "./passkey-prompt.js";
@@ -44,32 +45,13 @@ function routeUrl(route: Route) {
   return `${location.pathname}?${query}`;
 }
 const sameRoute = (a: Route, b: Route) => routeUrl(a) === routeUrl(b);
-const displayName = (session: SignedIn, t: ChatStrings) => session.user.name || (session.user.username ? `@${session.user.username}` : t.user(session.user.id));
 const shortcutLabel = () => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
-
-/** The account's Telegram photo as a blob URL, or null while it loads or when there is none. */
-function useAvatar(userId: number) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    let created: string | null = null;
-    void chatApi.avatar(controller.signal).then(async response => {
-      if (response.status !== 200) return;
-      const blob = await response.blob();
-      if (controller.signal.aborted || !blob.type.startsWith("image/")) return;
-      created = URL.createObjectURL(blob);
-      setUrl(created);
-    }).catch(() => { /* The initial stays in place. */ });
-    return () => { controller.abort(); if (created) URL.revokeObjectURL(created); setUrl(null); };
-  }, [userId]);
-  return url;
-}
 
 declare module "react" {
   interface CSSProperties { "--sidebar-width"?: string }
 }
 // Room for a title and a time; Kumo's 16.25rem default is narrower on this app's 14px root.
-const sidebarStyle = { "--sidebar-width": "272px" } satisfies CSSProperties;
+const sidebarStyle = { "--sidebar-width": "258px" } satisfies CSSProperties;
 
 interface ChatAppProps { session: SignedIn; signOut: () => Promise<void>; updateReady: boolean }
 
@@ -88,12 +70,11 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const t = useChatStrings();
   const language = useUiLanguage();
   const [route, setRoute] = useState(readRoute);
-  const [signOutError, setSignOutError] = useState<unknown>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const threads = useThreads();
   const schedules = useSchedules();
   const scheduledThreads = useMemo(() => new Set(schedules.items.filter(item => item.enabled).map(item => item.threadId)), [schedules.items]);
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile, toggleSidebar } = useSidebar();
 
   useEffect(() => {
     // Retired views such as the old usage page resolve to the home screen.
@@ -143,10 +124,6 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     return () => window.removeEventListener("keydown", keydown);
   }, [openSearch]);
 
-  const leave = async () => {
-    setSignOutError(null);
-    try { await signOut(); } catch (error) { setSignOutError(error ?? new Error()); }
-  };
   const deleteMemory = useCallback(async (memoryId: number) => {
     if (!session.drafts.active) return;
     try { await chatApi.deleteMemory(memoryId); }
@@ -156,23 +133,19 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
       throw error;
     }
   }, [session.drafts]);
-  const name = displayName(session, t);
   const maxFileBytes = session.maxFileBytes ?? MAX_FILE_BYTES;
-  const theme = useTheme();
-  const avatar = useAvatar(session.user.id);
-  const [avatarFailed, setAvatarFailed] = useState<string | null>(null);
-
   return <>
     <Sidebar className="chat-sidebar">
       <Sidebar.Header className="chat-sidebar-head">
         <a className="chat-brand" href={location.pathname} onClick={event => { event.preventDefault(); navigate({ view: "home" }); }}><BrandMark /><span>{t.appName}</span></a>
+        {!isMobile && <Button variant="ghost" shape="square" aria-label={t.closeChats} aria-expanded onClick={toggleSidebar}><IconLayoutSidebar size={17} aria-hidden="true" /></Button>}
       </Sidebar.Header>
       <div className="chat-sidebar-actions">
-        <button type="button" className="chat-side-action" aria-current={route.view === "home" ? "page" : undefined} onClick={() => navigate({ view: "home" })}>
+        <button type="button" className="chat-side-action chat-new" aria-current={route.view === "home" ? "page" : undefined} onClick={() => navigate({ view: "home" })}>
           <IconEdit size={18} aria-hidden="true" /><span>{t.newChat}</span>
         </button>
-        <button type="button" className="chat-side-action" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={openSearch}>
-          <IconSearch size={18} aria-hidden="true" /><span>{t.searchChats}</span><kbd aria-hidden="true">{searchShortcut.current}</kbd>
+        <button type="button" className="chat-side-action" aria-label={t.searchChats} title={`${t.searchChats} (${searchShortcut.current})`} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={openSearch}>
+          <IconSearch size={18} aria-hidden="true" />
         </button>
       </div>
       <Sidebar.Content className="chat-sidebar-content">
@@ -191,41 +164,24 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
           <button type="button" className="chat-side-action" aria-current={route.view === "memories" ? "page" : undefined} onClick={() => navigate({ view: "memories" })}><IconBrain size={18} aria-hidden="true" /><span>{t.memories}</span></button>
           <button type="button" className="chat-side-action" aria-current={route.view === "settings" ? "page" : undefined} onClick={() => navigate({ view: "settings" })}><IconSettings size={18} aria-hidden="true" /><span>{t.settings}</span></button>
         </div>
-        {signOutError !== null && <p className="chat-error-text" role="alert">{describeError(signOutError, t.signOutFailed, language)}</p>}
-        <DropdownMenu>
-          <DropdownMenu.Trigger render={<button type="button" className="chat-account" aria-label={t.account(name)}>
-            <span className="chat-avatar" aria-hidden="true">{avatar && avatar !== avatarFailed
-              ? <img src={avatar} alt="" decoding="async" onError={() => setAvatarFailed(avatar)} />
-              : name.replace("@", "").slice(0, 1).toUpperCase()}</span>
-            <span className="chat-account-copy"><span className="chat-account-name">{name}</span>
-              <span className="chat-muted">{session.user.username && session.user.name ? `@${session.user.username}` : t.telegramAccount}</span></span>
-            <IconSelector size={14} aria-hidden="true" />
-          </button>} />
-          <DropdownMenu.Content side="top" align="start" sideOffset={6}>
-            {session.botUsername && <DropdownMenu.LinkItem icon={<IconBrandTelegram size={16} aria-hidden="true" />} href={`https://t.me/${encodeURIComponent(session.botUsername)}`} target="_blank" rel="noopener noreferrer">{t.openBot(session.botUsername)}</DropdownMenu.LinkItem>}
-            {session.admin && !window.matchMedia("(display-mode: standalone)").matches && <DropdownMenu.LinkItem icon={<IconLayoutDashboard size={16} aria-hidden="true" />} href="/admin">{t.adminPanel}</DropdownMenu.LinkItem>}
-            <DropdownMenu.Item icon={theme.dark ? <IconSun size={16} aria-hidden="true" /> : <IconMoon size={16} aria-hidden="true" />} closeOnClick={false} onClick={theme.toggle}>{t.switchTheme(theme.dark)}</DropdownMenu.Item>
-            <DropdownMenu.Separator />
-            <DropdownMenu.Item icon={<IconLogout size={16} aria-hidden="true" />} onClick={() => void leave()}>{t.signOut}</DropdownMenu.Item>
-          </DropdownMenu.Content>
-        </DropdownMenu>
+        <AccountMenu session={session} signOut={signOut} onSettings={() => navigate({ view: "settings" })} />
       </Sidebar.Footer>
     </Sidebar>
     <main id="chat-main" className="chat-main" tabIndex={-1}>
       <p className="chat-update-status" role="status">{updateReady ? t.appUpdateReady : null}</p>
       {passkeyOffer.phase.kind !== "hidden" && <div className="chat-workspace-notice"><PasskeyPrompt offer={passkeyOffer} /></div>}
       {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} maxFileBytes={maxFileBytes} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
-      {route.view === "home" && <Home name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
+      {route.view === "home" && <Home recent={threads.threads.slice(0, 3)} scheduled={scheduledThreads} name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
       {route.view === "schedules" && <SchedulesView schedules={schedules} threads={threads.threads} onOpenThread={threadId => navigate({ view: "thread", threadId })} />}
       {route.view === "settings" && <ChatSettingsView onOpenMemories={() => navigate({ view: "memories" })} passkeys={passkeysAvailable ? passkeyApi : null} onPasskeyAdded={passkeyOffer.answered} passkeysRevision={passkeyOffer.created} />}
-      {route.view === "memories" && <div className="chat-view chat-legacy-view"><Memories page load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
+      {route.view === "memories" && <div className="chat-view chat-memories"><Memories page load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
         describeError={(error, fallback) => describeError(error, fallback, language)} leading={<MobileNavButton />} /></div>}
     </main>
     <ChatSearch open={searchOpen} onOpenChange={setSearchOpen} recent={threads.threads} onOpen={openThread} />
   </>;
 }
 
-function Home({ name, drafts, maxFileBytes, onStarted, onSearch, notice }: { name: string | null; drafts: DraftStore; maxFileBytes: number; onStarted: (thread: ChatThread) => void; onSearch: () => void; notice?: ReactNode }) {
+function Home({ recent, scheduled, name, drafts, maxFileBytes, onStarted, onSearch, notice }: { recent: ChatThread[]; scheduled: ReadonlySet<string>; name: string | null; drafts: DraftStore; maxFileBytes: number; onStarted: (thread: ChatThread) => void; onSearch: () => void; notice?: ReactNode }) {
   const t = useChatStrings();
   const language = useUiLanguage();
   const [draft, setDraftState] = useState<Draft>(() => drafts.read("new"));
@@ -256,10 +212,27 @@ function Home({ name, drafts, maxFileBytes, onStarted, onSearch, notice }: { nam
       </Button>
     </header>
     <div className="chat-home-body">
+      <BrandMark />
       <h1 className="chat-home-title">{t.greeting(new Date().getHours())}{name ? `, ${name.split(" ")[0]}` : ""}</h1>
       {creation.kind === "failed" && <Banner variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(creation.error, t.startFailed, language)} />}
       <Composer draft={draft} onDraftChange={setDraft} onSubmit={value => void start(value)} maxFileBytes={maxFileBytes} disabled={creation.kind === "pending"} autoFocus placeholder={t.askAnything} />
       {notice}
+      {recent.length > 0 && <section className="chat-recents">
+        <h2>{t.searchRecent}</h2>
+        {recent.map(thread => {
+          const Icon = scheduled.has(thread.id) ? IconCalendarClock : thread.origin === "telegram" ? IconBrandTelegram : IconMessage;
+          return <a key={thread.id} href={routeUrl({ view: "thread", threadId: thread.id })} onClick={event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+            event.preventDefault();
+            onStarted(thread);
+          }}>
+            <Icon size={20} aria-hidden="true" />
+            <span><span className="chat-thread-title">{thread.title}</span>
+              {thread.preview && <span className="chat-thread-preview">{threadPreview(thread.preview)}</span>}</span>
+            <IconArrowUpRight size={17} aria-hidden="true" />
+          </a>;
+        })}
+      </section>}
     </div>
   </div>;
 }

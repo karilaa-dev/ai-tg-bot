@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CODEX_PROVIDER_ID,
   CodexCliCredentialStore,
-  discoverCodexCliCredentials,
   resolveCodexAuthFile,
 } from "../../src/pi/codexCliCredentials.js";
 import { deferred } from "../helpers/async.js";
@@ -25,18 +24,18 @@ describe("Codex CLI credentials", () => {
       refresh: "refresh-1",
     });
 
-    const discovered = await discoverCodexCliCredentials({ authFile });
-    expect(discovered.status).toBe("available");
-    await expect(discovered.store?.read(CODEX_PROVIDER_ID)).resolves.toMatchObject({
+    const store = new CodexCliCredentialStore(authFile);
+    await expect(store.status()).resolves.toBe("available");
+    await expect(store.read(CODEX_PROVIDER_ID)).resolves.toMatchObject({
       type: "oauth",
       refresh: "refresh-1",
       expires: 2_000_000_000_000,
       accountId: "acct-original",
     });
-    await expect(discovered.store?.list()).resolves.toEqual([
+    await expect(store.list()).resolves.toEqual([
       { providerId: CODEX_PROVIDER_ID, type: "oauth" },
     ]);
-    await expect(discovered.store?.read("openrouter")).resolves.toBeUndefined();
+    await expect(store.read("openrouter")).resolves.toBeUndefined();
   });
 
   it("persists refreshed OAuth tokens atomically while preserving Codex metadata", async () => {
@@ -44,10 +43,10 @@ describe("Codex CLI credentials", () => {
       access: jwt({ exp: 2_000_000_000 }),
       refresh: "refresh-before",
     });
-    const discovered = await discoverCodexCliCredentials({ authFile });
+    const store = new CodexCliCredentialStore(authFile);
     const nextAccess = jwt({ exp: 2_000_003_600 });
 
-    const result = await discovered.store?.modify(CODEX_PROVIDER_ID, async () => ({
+    const result = await store.modify(CODEX_PROVIDER_ID, async () => ({
       type: "oauth",
       access: nextAccess,
       refresh: "refresh-after",
@@ -78,11 +77,11 @@ describe("Codex CLI credentials", () => {
       access: jwt({ exp: 2_000_000_000 }),
       refresh: "refresh-1",
     });
-    const discovered = await discoverCodexCliCredentials({ authFile });
+    const store = new CodexCliCredentialStore(authFile);
 
-    await discovered.store?.delete(CODEX_PROVIDER_ID);
+    await store.delete(CODEX_PROVIDER_ID);
 
-    await expect(discovered.store?.read(CODEX_PROVIDER_ID)).resolves.toBeUndefined();
+    await expect(store.read(CODEX_PROVIDER_ID)).resolves.toBeUndefined();
     const written = JSON.parse(await fs.readFile(authFile, "utf8")) as { tokens: { refresh_token: string } };
     expect(written.tokens.refresh_token).toBe("refresh-1");
   });
@@ -90,11 +89,11 @@ describe("Codex CLI credentials", () => {
   it("distinguishes missing and malformed credential caches", async () => {
     const directory = await temporaryDirectory();
     const missing = path.join(directory, "missing.json");
-    await expect(discoverCodexCliCredentials({ authFile: missing })).resolves.toMatchObject({ status: "missing" });
+    await expect(new CodexCliCredentialStore(missing).status()).resolves.toBe("missing");
 
     const malformed = path.join(directory, "malformed.json");
     await fs.writeFile(malformed, "{not-json", { mode: 0o600 });
-    await expect(discoverCodexCliCredentials({ authFile: malformed })).resolves.toMatchObject({ status: "invalid" });
+    await expect(new CodexCliCredentialStore(malformed).status()).resolves.toBe("invalid");
   });
 
   it("resolves the default, tilde, relative, and absolute cache paths", () => {

@@ -1,9 +1,6 @@
-import { IconCheck, IconCopy } from "@tabler/icons-react";
 import { Highlight, type PrismTheme } from "prism-react-renderer";
-import { useEffect, useRef, useState } from "react";
 import { sharedStrings, useUiLanguage, type UiLanguage } from "../../i18n.js";
-import { copyText } from "../../lib/clipboard.js";
-import { Button } from "./button.js";
+import { CopyButton } from "./copy-button.js";
 
 const theme: PrismTheme = {
   plain: { color: "var(--foreground)", backgroundColor: "transparent" },
@@ -23,22 +20,12 @@ export function CodeBlock({ code, language, locale, preserveWhitespace = false }
   const contextLanguage = useUiLanguage();
   const t = sharedStrings(locale ?? contextLanguage);
   const source = preserveWhitespace ? code : code.replace(/^\n+/, "").trimEnd();
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
-  async function copy() {
-    if (!await copyText(source)) return;
-    setCopied(true);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), 1800);
-  }
-
-  return <div className="code-block">
-    <div className="code-block-header"><span>{language}</span><Button variant="ghost" size="icon-sm" aria-label={copied ? t.copied : t.copyCode} title={copied ? t.copied : t.copyCode} onClick={() => void copy()}>{copied ? <IconCheck aria-hidden="true" /> : <IconCopy aria-hidden="true" />}</Button></div>
+  return <div className={preserveWhitespace ? "code-block" : "code-block numbered-code"}>
+    <div className="code-block-header"><span>{language}</span><CopyButton text={source} variant={preserveWhitespace ? "icon" : "code"} locale={locale} /></div>
     <div className="code-block-viewport" role="region" aria-label={t.codeRegion(language)} tabIndex={0}>
       <Highlight code={source} language={language} theme={theme}>
-        {({ tokens, getLineProps, getTokenProps }) => <pre>{tokens.map((line, index) => <div key={index} {...getLineProps({ line })}>{line.map((token, key) => <span key={key} {...getTokenProps({ token })} />)}</div>)}</pre>}
+        {({ tokens, getLineProps, getTokenProps }) => <pre>{tokens.map((line, index) => <div key={index} {...getLineProps({ line })}>{!preserveWhitespace && <span className="code-line-number" aria-hidden="true">{index + 1}</span>}{line.map((token, key) => <span key={key} {...getTokenProps({ token })} />)}</div>)}</pre>}
       </Highlight>
     </div>
   </div>;

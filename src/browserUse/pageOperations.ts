@@ -121,18 +121,3 @@ async function chooseScreenshotViewport(page: Page): Promise<{ width: number; he
 function assertImageSize(bytes: Buffer): void {
   if (bytes.length > MAX_SCREENSHOT_BYTES) throw new Error("Browser screenshot is too large to attach.");
 }
-
-export async function withinTimeout<T>(
-  operation: Promise<T>,
-  timeoutMs: number,
-  timeoutError: () => Error,
-): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(timeoutError()), timeoutMs);
-    timer.unref?.();
-  });
-  return Promise.race([operation, timeout]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}

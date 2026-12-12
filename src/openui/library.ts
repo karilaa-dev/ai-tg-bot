@@ -13,7 +13,7 @@ export const UiText = defineComponent({
   props: z.object({ content: z.string().min(1).max(8_000) }), component: null,
 });
 export const UiButton = defineComponent({
-  name: "Button", description: "Send the action text as a normal user chat message when clicked. No navigation or automatic actions.",
+  name: "Button", description: "Offer at most one useful follow-up per response. Send the action text as a normal user chat message when clicked. No navigation or automatic actions.",
   props: z.object({ label: z.string().trim().min(1).max(120), message: OpenUiActionText }), component: null,
 });
 export const UiTable = defineComponent({
@@ -86,7 +86,7 @@ export const UiCard = defineComponent({
   }), component: null,
 });
 export const UiGrid = defineComponent({
-  name: "Grid", description: "Responsive side-by-side cards, pictures or metrics; stacks on narrow screens. Only place directly inside Stack; never nest grids.",
+  name: "Grid", description: "Responsive cards or metrics. A grid of pictures becomes a tabbed gallery. For daily itineraries, start each picture’s alt text with “Day 1 · ” or its localized equivalent. Only place directly inside Stack; never nest grids.",
   props: z.object({ children: z.array(z.union([UiCard.ref, UiImage.ref, UiMetric.ref])).min(1).max(6) }), component: null,
 });
 export const UiStack = defineComponent({

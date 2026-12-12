@@ -1,0 +1,97 @@
+/* Shared Markdown and OpenUI content stays within the available transcript width. */
+.chat-prose, .chat-openui { container-type: inline-size; }
+.chat-prose .markdown .numbered-code { border-radius: 14px; }
+.numbered-code .code-line-number { display: inline-block; min-width: 3ch; margin-right: 2ch; color: var(--muted-foreground); text-align: right; user-select: none; }
+.chat-prose .markdown .code-block-header { background: var(--chat-panel); padding-inline: 16px 8px; }
+.chat-prose .markdown .code-block-header > span { font-family: inherit; font-size: var(--chat-meta-size); }
+.chat-prose .markdown .markdown-grid, .reply-table { overflow-x: auto; max-width: 100%; border-radius: 14px; border: 1px solid var(--color-kumo-line); }
+.chat-prose .markdown .markdown-grid { margin-block: 14px; }
+.chat-prose .markdown .markdown-grid table { display: table; width: 100%; margin: 0; }
+.chat-prose .markdown .markdown-grid :is(td, th), .reply-table :is(th, td) {
+  border: none; padding: 12px 16px; text-align: start; font-size: 14px; font-variant-numeric: tabular-nums;
+}
+.chat-prose .markdown .markdown-grid th, .reply-table th { background: var(--chat-bubble); color: var(--chat-subtle); font-weight: 520; }
+.chat-prose .markdown .markdown-grid td, .reply-table td { border-top: 1px solid var(--color-kumo-line); }
+.reply-table caption { padding: 12px 16px; margin: 0; }
+.chat-message .reply-visual { margin-block: 4px; }
+.reply-chart { border-radius: 15px; border: 1px solid var(--color-kumo-line); padding: 20px 24px; }
+.reply-chart figcaption { font-size: var(--chat-text-size); font-weight: 560; }
+.reply-chart ul { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, max-content); align-items: center; }
+.reply-chart li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; overflow-wrap: anywhere; }
+.reply-chart li > :last-child { text-align: end; }
+.reply-steps > li { position: relative; }
+.reply-steps > li:not(:last-child)::before { content: ""; position: absolute; left: 12px; top: 29px; bottom: -10px; width: 1px; background: var(--color-kumo-line); }
+.reply-steps > li > span { height: 25px; width: 25px; background: var(--chat-highlight); color: var(--text-color-kumo-link); }
+.reply-actions { display: flex; align-items: center; min-width: 0; gap: 4px; }
+.reply-visual .reply-follow-up { min-width: 0; overflow-wrap: anywhere; max-width: 100%; height: auto; min-height: 36px; gap: 10px; padding: 8px 13px; border-radius: 10px; color: var(--text-color-kumo-link); background: var(--chat-highlight); white-space: normal; text-align: start; }
+.reply-visual .reply-follow-up:hover { background: color-mix(in oklab, var(--color-kumo-brand) 16%, transparent); }
+.reply-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 10px; padding: 0; margin: 8px 0 0; list-style: none; }
+.reply-gallery > li { overflow: hidden; border-radius: 14px; border: 1px solid var(--color-kumo-line); }
+.reply-gallery .reply-pick { display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; gap: 0; }
+.reply-gallery .reply-pick-image { width: 100%; height: auto; aspect-ratio: 1.45; border-radius: 0; }
+.reply-gallery .reply-pick > div:last-child { padding: 12px; gap: 6px; }
+.reply-pick .reply-pick-meta { display: block; font-size: var(--chat-meta-size); padding-top: 3px; }
+/* Keep the link label and destination legible even on the narrowest cards. */
+.reply-source-host::before { content: "· "; }
+.reply-gallery .reply-source { display: inline-grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 1px; padding-block: 5px; border-radius: 9px; }
+.reply-gallery .reply-source > svg { grid-area: 1 / 2; }
+.reply-gallery :is(.reply-source-title, .reply-source-host) { white-space: normal; overflow-wrap: anywhere; }
+.reply-gallery .reply-source-host { grid-column: 1 / -1; }
+.reply-gallery .reply-source-host::before { content: none; }
+.reply-panorama { border: 1px solid var(--color-kumo-line); border-radius: 16px; overflow: hidden; min-width: 0; }
+.reply-slides { display: grid; grid-template-columns: minmax(0, 1fr); position: relative; background: var(--chat-bubble); }
+.reply-slides [role=tabpanel] { grid-area: 1 / 1; min-height: 0; }
+.reply-slides [inert] { visibility: hidden; }
+.reply-slides figure > :first-child { display: grid; align-content: center; height: clamp(170px, 43cqi, 300px); padding-inline: 0; }
+.reply-slides figure img { width: 100%; height: 100%; min-height: 0; max-height: none; object-fit: cover; border-radius: 0; }
+.reply-slides > button {
+  display: grid; place-items: center; position: absolute; top: 50%; translate: 0 -50%; left: 12px;
+  width: 36px; height: 36px; border-radius: 50%; background: var(--chat-raised); box-shadow: 0 1px 6px var(--color-kumo-shadow-drop);
+}
+.reply-slides > button:last-child { left: auto; right: 12px; }
+.reply-slides > button:hover { background: var(--color-kumo-tint); }
+@media (pointer: coarse) {
+  .reply-slides > button { width: 44px; height: 44px; }
+}
+.reply-panorama [role=tablist] { position: relative; display: flex; overflow-x: auto; overscroll-behavior-inline: contain; }
+.reply-panorama [role=tab] { display: grid; gap: 2px; text-align: left; padding: 12px 16px; flex: 1 0 100px; min-width: 0; font-weight: 540; }
+.reply-panorama [role=tab] :is(small, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-panorama [role=tab] small { color: var(--chat-subtle); font-size: var(--chat-caption-size); font-weight: 400; }
+.reply-panorama [role=tab]:hover { background: var(--chat-hover); }
+.reply-panorama [role=tab][aria-selected=true] { box-shadow: inset 0 -2px var(--color-kumo-brand); color: var(--text-color-kumo-link); background: var(--chat-highlight); }
+.reply-panorama :focus-visible { outline: 2px solid var(--color-kumo-brand); outline-offset: -3px; }
+.reply-panorama > p { border-top: 1px solid var(--color-kumo-line); padding: 14px 16px; }
+.chat-attachments .file-block:not(.image-attachment, .audio-attachment) { width: 100%; }
+.chat-attachments .file-card { padding: 12px; width: 100%; border-radius: 14px; gap: 12px; }
+.chat-attachments .file-card .file-info { flex: 1; }
+.chat-attachments .file-card > svg { flex-shrink: 0; width: 40px; height: 40px; padding: 9px; color: var(--text-color-kumo-link); background: var(--chat-highlight); }
+.chat-attachments .file-info small { font-size: var(--chat-caption-size); }
+.chat-attachments .audio-card { border-radius: 18px; background: var(--chat-bubble); border: none; }
+.chat-attachments .audio-heading { flex-wrap: wrap; margin-bottom: 4px; }
+.chat-attachments .audio-heading small { font-size: var(--chat-caption-size); }
+.chat-attachments .transcription-text { line-height: 1.55; }
+.chat-attachments .audio-transcription { margin-top: 6px; }
+@container (max-width: 460px) {
+  .reply-gallery { display: flex; overflow: auto; scroll-snap-type: x proximity; padding-bottom: 6px; }
+  .reply-gallery > li { flex: 0 0 70%; scroll-snap-align: start; }
+  .reply-chart { padding: 16px; }
+  .reply-chart ul { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, max-content); }
+  .reply-panorama [role=tab] { padding: 10px; }
+}
+.voice-player { display: flex; align-items: center; gap: 9px; color: var(--text-color-kumo-link); font-size: var(--chat-caption-size); font-variant-numeric: tabular-nums; }
+.voice-player audio[hidden] { display: none; }
+.voice-player audio { min-width: 0; }
+.voice-player button { flex: none; display: grid; place-items: center; border-radius: 50%; width: 32px; height: 32px; }
+.voice-toggle { color: white; background: var(--color-kumo-brand); }
+.voice-controls { color: var(--chat-subtle); }
+.voice-controls:hover { background: var(--chat-hover); }
+.voice-track { position: relative; flex: 1; height: 36px; }
+.voice-track input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.voice-track:has(:focus-visible) { outline: 2px solid var(--color-kumo-brand); outline-offset: 3px; }
+.voice-track > span { display: flex; gap: 1px; height: 100%; align-items: center; }
+.voice-track i { flex: 1; height: 100%; border-radius: 3px; background: var(--color-kumo-brand); opacity: .55; }
+.voice-track .played { background: currentColor; opacity: 1; }
+
+@media (pointer: coarse) {
+  .voice-player button { width: 40px; height: 40px; }
+}

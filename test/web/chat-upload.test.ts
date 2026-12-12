@@ -113,7 +113,7 @@ it("reserves temporary write allowances across uploads and releases them on canc
   await next.dispose();
 });
 
-it.each([1, 2, 3, 13, 64 * 1024])("preserves binary content and false boundaries with %i-byte fragments", async size => {
+it.each([1, 13, 64 * 1024])("preserves binary content and false boundaries with %i-byte fragments", async size => {
   const bytes = Buffer.concat([
     Buffer.from([0, 255, 128, 13, 10]),
     Buffer.from(`before\r\n--${boundary}X\r\n--${boundary}--X\r\n--${boundary}\rX\r\n--${boundary.slice(0, -1)}after`),

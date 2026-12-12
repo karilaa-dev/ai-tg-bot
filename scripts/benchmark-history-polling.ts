@@ -7,8 +7,7 @@ import type { ToolActivity } from "../src/ai/toolActivity.js";
 
 // Measures what the website's history polling costs on a long, tool-heavy thread.
 // Usage: bun scripts/benchmark-history-polling.ts [checkout] [--polls N]
-// The fixture is synthetic and lives in an in-memory SQLite database (or the
-// PostgreSQL server in BENCH_POSTGRES_URL, in a temporary schema).
+// The synthetic history lives in an in-memory SQLite database.
 const args = process.argv.slice(2);
 const root = path.resolve(args.find((arg, index) => !arg.startsWith("--") && !args[index - 1]?.startsWith("--")) ?? process.cwd());
 const polls = Number(args[args.indexOf("--polls") + 1] ?? 0) || 40;
@@ -22,20 +21,7 @@ const { UsagePricing }: typeof import("../src/web/usage-pricing.js") = await mod
 const routes: Partial<typeof import("../src/web/chat-routes.js")> = await moduleAt("web/chat-routes");
 const conditionalJson = routes.conditionalJson;
 
-const postgres = process.env.BENCH_POSTGRES_URL;
-let schema: string | undefined;
-let admin: ReturnType<typeof createDatabase> | undefined;
-let url = "sqlite::memory:";
-if (postgres) {
-  const { sql: raw } = await import("drizzle-orm");
-  schema = `bench_history_${Date.now()}`;
-  admin = createDatabase({ DB_URL: postgres });
-  await admin.db.execute(raw.raw(`create schema ${schema}`));
-  const parsed = new URL(postgres);
-  parsed.searchParams.set("options", `-c search_path=${schema}`);
-  url = parsed.toString();
-}
-const database = createDatabase(loadTestConfig({ DB_URL: url }));
+const database = createDatabase(loadTestConfig());
 await database.initialize();
 const repos = createRepos(database.db, database.search);
 const pricing = new UsagePricing(async () => Response.json({}));
@@ -176,9 +162,4 @@ try {
   }, null, 2)}\n`);
 } finally {
   await database.destroy();
-  if (admin && schema) {
-    const { sql: raw } = await import("drizzle-orm");
-    await admin.db.execute(raw.raw(`drop schema ${schema} cascade`));
-    await admin.destroy();
-  }
 }

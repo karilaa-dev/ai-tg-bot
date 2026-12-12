@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, buttonVariants, Text } from "@cloudflare/kumo";
+import { Button, buttonVariants } from "@cloudflare/kumo/components/button";
+import { Text } from "@cloudflare/kumo/components/text";
 import { IconDownload, IconPhoto, IconRefresh, IconPlayerPlay } from "@tabler/icons-react";
 import { AttachmentLoader, type AttachmentSource, type LoadedAttachment } from "./attachments.js";
 import { imageMimeTypes } from "../media.js";

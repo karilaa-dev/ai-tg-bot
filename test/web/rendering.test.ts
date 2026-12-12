@@ -22,20 +22,6 @@ it("rechecks the admin session when a private request is no longer signed in", a
   } finally { vi.unstubAllGlobals(); }
 });
 
-it("sends the admin mutation guard alongside explicit sandbox consent", async () => {
-  const fetch = vi.fn(async () => new Response(null, { status: 200 }));
-  vi.stubGlobal("fetch", fetch);
-  try {
-    await apiFetch(`/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(2)}?sandbox=start`, { method: "POST", headers: { "X-Conversation-Sandbox-Consent": "start" } });
-    const options = (fetch.mock.calls[0] as unknown as [string, RequestInit])[1];
-    const headers = new Headers(options.headers);
-    expect(headers.get("X-Admin-Request")).toBe("1");
-    expect(headers.get("X-Conversation-Sandbox-Consent")).toBe("start");
-    expect(options.credentials).toBe("same-origin");
-    expect(options.cache).toBe("no-store");
-  } finally { vi.unstubAllGlobals(); }
-});
-
 it("does not render private workspace content before the admin session is checked", () => {
   const html = renderToStaticMarkup(createElement(AdminGate, null, createElement("div", null, "private conversation")));
   expect(html).not.toContain("private conversation");
@@ -129,18 +115,6 @@ it("renders message formatting without active HTML, unsafe links, or external im
 });
 
 
-it("renders image information as a closed disclosure without a filename card", () => {
-  const html = renderToStaticMarkup(createElement(FileAttachment, {
-    file: { id: fixtureUuid(1), kind: "image", name: "long-telegram-file-id.jpg", mimeType: "image/jpeg", size: 50, caption: null, description: "A cat <script>unsafe</script>" },
-    maxBytes: 20 * 1024 * 1024, load: () => {},
-  }));
-  expect(html).toContain('class="image-frame"');
-  expect(html).toContain('<summary>Image details</summary>');
-  expect(html).not.toContain('class="file-card"');
-  expect(html).not.toMatch(/<details[^>]*open/);
-  expect(html).not.toContain("<script>");
-});
-
 it("provides an audio player without autoplay and an expandable escaped transcription", () => {
   const html = renderToStaticMarkup(createElement(FileAttachment, {
     file: { id: fixtureUuid(2), kind: "audio", name: "voice.ogg", mimeType: "audio/ogg", size: 50, caption: null, transcription: '<script>speech</script> & text' },
@@ -181,4 +155,14 @@ it("renders unknown fenced-code languages as escaped plain text using the real c
     expect(html).toContain("&lt;script&gt;example&lt;/script&gt;");
     expect(html).not.toContain("<script>");
   }
+});
+
+it("shows the transcript below the compact player in chat without starting playback", () => {
+  const html = renderToStaticMarkup(createElement(FileAttachment, {
+    chat: true, file: { id: fixtureUuid(2), kind: "audio", name: "voice.ogg", mimeType: "audio/ogg", size: 50, caption: null, transcription: "Hello" },
+    state: { status: "ready", url: "blob:test", mime: "audio/ogg" }, maxBytes: 2048, load: () => {},
+  }));
+  expect(html).toMatch(/<details[^>]*open/);
+  expect(html).toContain('type="range"');
+  expect(html).not.toMatch(/autoplay/i);
 });

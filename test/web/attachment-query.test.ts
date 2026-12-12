@@ -1,35 +1,22 @@
-import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos, type Repos } from "../../src/db/repos/index.js";
 import { ConversationRepository, attachmentRowsQuery } from "../../src/web/repository.js";
 
-describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])])("history attachment lookup (%s)", dialect => {
+describe("history attachment lookup", () => {
   let database: AppDatabase;
-  let admin: AppDatabase | undefined;
-  let schema: string;
   let repos: Repos;
   let repository: ConversationRepository;
 
   beforeEach(async () => {
-    let dbUrl = "sqlite::memory:";
-    if (dialect === "postgres") {
-      schema = `attachment_query_${randomUUID().replaceAll("-", "")}`;
-      admin = createDatabase({ DB_URL: process.env.TEST_POSTGRES_URL! });
-      await admin.db.execute(sql.raw(`create schema ${schema}`));
-      const url = new URL(process.env.TEST_POSTGRES_URL!);
-      url.searchParams.set("options", `-c search_path=${schema}`);
-      dbUrl = url.toString();
-    }
-    database = createDatabase({ DB_URL: dbUrl });
+    database = createDatabase({ DB_URL: "sqlite::memory:" });
     await database.initialize();
     repos = createRepos(database.db, database.search);
     repository = new ConversationRepository(database.db, repos, 99);
   });
   afterEach(async () => {
     await database.destroy();
-    if (admin) { await admin.db.execute(sql.raw(`drop schema ${schema} cascade`)); await admin.destroy(); admin = undefined; }
   });
 
   async function thread(userId = 1, title = "General") {
@@ -152,31 +139,28 @@ describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])]
     expect(attachmentRowsQuery([], [])).toBeNull();
   });
 
-  if (dialect === "sqlite") {
-    it("looks files up by selected message instead of scanning every file", async () => {
-      const owner = await thread(1, "Owner");
-      const m = await message(owner.id);
-      const target = await file(owner.id, m.id, "target.txt");
-      const other = await thread(2, "Other");
-      const linked = await message(other.id);
-      await repos.files.attachToMessage(linked.id, target.id, { displayName: "linked.txt" });
-      // Thousands of unrelated files belonging to other users and messages.
-      await database.db.execute(sql`
-        with recursive n(i) as (select 1 union all select i + 1 from n where i < 4000)
-        insert into files(id, user_id, thread_id, message_id, requires_message, type, mime_type, extraction_status, name, size, is_inline, created_at)
-        select 'bulk-' || i, 2, ${other.id}, null, 0, 'txt', 'text/plain', 'ready', 'bulk.txt', 1, 1, i from n
-      `);
-      const query = attachmentRowsQuery([m.id, linked.id], [{ threadId: owner.id }]);
-      expect(query).not.toBeNull();
-      const plan = await database.db.query<{ detail: string }>(sql`explain query plan ${query!}`);
-      const details = plan.map(row => row.detail);
-      expect(details).toContainEqual(expect.stringMatching(/^SEARCH direct USING INDEX files_message_id_idx \(message_id=\?\)/));
-      expect(details).toContainEqual(expect.stringMatching(/^SEARCH link USING COVERING INDEX sqlite_autoindex_message_files_1 \(message_id=\?\)/));
-      // The only scan allowed is the small candidate set; no table is read in full.
-      expect(details.filter(detail => /^SCAN /.test(detail) && detail !== "SCAN c")).toEqual([]);
-      // The plan describes the same query that returns the right rows.
-      expect(await attachments(other.id)).toMatchObject([[{ id: target.id, name: "linked.txt" }], ]);
-    });
-  }
-
+  it("looks files up by selected message instead of scanning every file", async () => {
+    const owner = await thread(1, "Owner");
+    const m = await message(owner.id);
+    const target = await file(owner.id, m.id, "target.txt");
+    const other = await thread(2, "Other");
+    const linked = await message(other.id);
+    await repos.files.attachToMessage(linked.id, target.id, { displayName: "linked.txt" });
+    // Thousands of unrelated files belonging to other users and messages.
+    await database.db.execute(sql`
+      with recursive n(i) as (select 1 union all select i + 1 from n where i < 4000)
+      insert into files(id, user_id, thread_id, message_id, requires_message, type, mime_type, extraction_status, name, size, is_inline, created_at)
+      select 'bulk-' || i, 2, ${other.id}, null, 0, 'txt', 'text/plain', 'ready', 'bulk.txt', 1, 1, i from n
+    `);
+    const query = attachmentRowsQuery([m.id, linked.id], [{ threadId: owner.id }]);
+    expect(query).not.toBeNull();
+    const plan = await database.db.query<{ detail: string }>(sql`explain query plan ${query!}`);
+    const details = plan.map(row => row.detail);
+    expect(details).toContainEqual(expect.stringMatching(/^SEARCH direct USING INDEX files_message_id_idx \(message_id=\?\)/));
+    expect(details).toContainEqual(expect.stringMatching(/^SEARCH link USING COVERING INDEX sqlite_autoindex_message_files_1 \(message_id=\?\)/));
+    // The only scan allowed is the small candidate set; no table is read in full.
+    expect(details.filter(detail => /^SCAN /.test(detail) && detail !== "SCAN c")).toEqual([]);
+    // The plan describes the same query that returns the right rows.
+    expect(await attachments(other.id)).toMatchObject([[{ id: target.id, name: "linked.txt" }], ]);
+  });
 });

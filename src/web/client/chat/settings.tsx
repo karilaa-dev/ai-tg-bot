@@ -6,7 +6,7 @@ import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Select } from "@cloudflare/kumo/components/select";
 import { Switch } from "@cloudflare/kumo/components/switch";
-import { IconAlertCircle, IconCheck, IconRefresh } from "@tabler/icons-react";
+import { IconAlertCircle, IconBolt, IconBookmarks, IconBrain, IconCheck, IconLanguage, IconRefresh, IconWorld } from "@tabler/icons-react";
 import type { ChatSettings, ChatSettingsPatch } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { describeError } from "./api.js";
@@ -73,11 +73,13 @@ export function ChatSettingsView({ onOpenMemories, passkeys, onPasskeyAdded, pas
           <h2 id="settings-replies">{t.replies}</h2>
           <LayerCard className="chat-settings-card">
             <div className="chat-setting">
+              <IconLanguage size={18} aria-hidden="true" />
               <div className="chat-setting-copy"><span className="chat-setting-label" id="setting-language">{t.language}</span><p className="chat-muted">{t.languageDescription}</p></div>
               <Select<ChatSettings["language"]> aria-labelledby="setting-language" className="chat-setting-control" items={languages} value={settings.language}
                 disabled={saving("language")} onValueChange={value => { if (value && value !== settings.language) void change("language", value); }} />
             </div>
             <div className="chat-setting">
+              <IconWorld size={18} aria-hidden="true" />
               <div className="chat-setting-copy"><span className="chat-setting-label" id="setting-zone">{t.timeZone}</span>
                 <p className="chat-muted">{telegramOffset !== null ? t.zoneFromTelegram(utc(telegramOffset)) : `${t.timeZoneDescription}${zoneStatus}`}</p>
                 {device && zone !== device && <Button className="chat-setting-inline" variant="ghost" size="sm" disabled={saving("timeZone")} onClick={() => void change("timeZone", device)}>{t.useZone(device)}</Button>}
@@ -86,6 +88,7 @@ export function ChatSettingsView({ onOpenMemories, passkeys, onPasskeyAdded, pas
                 onChange={next => { if (next !== zone) void change("timeZone", next); }} />
             </div>
             <div className="chat-setting">
+              <IconBolt size={18} aria-hidden="true" />
               <div className="chat-setting-copy"><span className="chat-setting-label" id="setting-streaming">{t.streamReplies}</span><p className="chat-muted">{t.streamDescription}</p></div>
               <Switch aria-labelledby="setting-streaming" checked={settings.streaming} transitioning={saving("streaming")} onCheckedChange={checked => void change("streaming", checked)} />
             </div>
@@ -95,11 +98,13 @@ export function ChatSettingsView({ onOpenMemories, passkeys, onPasskeyAdded, pas
           <h2 id="settings-memory">{t.memory}</h2>
           <LayerCard className="chat-settings-card">
             <div className="chat-setting">
+              <IconBrain size={18} aria-hidden="true" />
               <div className="chat-setting-copy"><span className="chat-setting-label" id="setting-memory">{t.rememberMe}</span>
                 <p className="chat-muted">{t.rememberDescription}</p></div>
               <Switch aria-labelledby="setting-memory" checked={settings.memoryEnabled} transitioning={saving("memoryEnabled")} onCheckedChange={checked => void change("memoryEnabled", checked)} />
             </div>
             <div className="chat-setting">
+              <IconBookmarks size={18} aria-hidden="true" />
               <div className="chat-setting-copy"><span className="chat-setting-label">{t.savedNotes}</span><p className="chat-muted">{t.savedNotesDescription}</p></div>
               <Button variant="secondary" onClick={onOpenMemories}>{t.viewMemories}</Button>
             </div>

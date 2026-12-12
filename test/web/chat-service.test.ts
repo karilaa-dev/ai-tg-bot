@@ -224,6 +224,9 @@ describe("shared web and Telegram conversations", () => {
     await env.repos.users.ensure({ tgId: 2345 });
     const foreign = await env.repos.threads.create({ userId: 2345, title: "unique 100%_literal", topicId: null });
     expect((await chat.threads(env.user.id, 0, "ПРИВЕТ")).items.map(item => item.id)).toContain(parent.id);
+    const listed = (await chat.threads(env.user.id, 0)).items;
+    expect(listed.find(t => t.id === parent.id)?.preview).toBe("Echo: later-private-in-parent");
+    expect(listed.find(t => t.id === fork.id)?.preview).not.toContain("later-private-in-parent");
     const matching = (await chat.threads(env.user.id, 0, "100%_literal")).items.map(item => item.id);
     expect(matching).toEqual(expect.arrayContaining([parent.id, fork.id, nested.id]));
     expect(matching).not.toContain(foreign.id);

@@ -29,7 +29,16 @@ const en = {
   // Sidebar
   newChat: "New chat",
   searchChats: "Search chats",
-  switchTheme: (dark: boolean): string => dark ? "Switch to light theme" : "Switch to dark theme",
+  light: "Light",
+  dark: "Dark",
+  closeChats: "Collapse chats",
+  scheduleShortcut: "Schedule",
+  forkHint: "Start a new chat with this history.",
+  compactHint: "Summarize earlier messages.",
+  scheduleHint: "Run a prompt later or on repeat.",
+  messageCount: (count: number, more: boolean) => `${count}${more ? "+" : ""} ${count === 1 && !more ? "message" : "messages"}`,
+  byTopic: "By topic",
+  topics: { travel: "Travel", food: "Food", replies: "Replies", work: "Work", personal: "Personal", other: "Other" },
   openChats: "Open chats",
   chats: "Chats",
   loadingChats: "Loading chats",
@@ -190,8 +199,6 @@ const en = {
   actionFailed: "That action could not be completed.",
   messages: "Messages",
   loadingMessages: "Loading messages",
-  copy: "Copy",
-  copied: "Copied",
   forkFromHere: "Fork from here",
   responseActions: "Response actions",
   messageActions: "Message actions",
@@ -201,6 +208,7 @@ const en = {
   composerLabel: "Send a message",
   messageLabel: "Message",
   messagePlaceholder: "Message the assistant",
+  touchComposerHint: "Enter adds a new line. Tap Send to send the message.",
   composerHint: "Press Enter to send and Shift+Enter for a new line.",
   archivedNotice: "This chat is archived. Fork it to keep talking.",
   attachedFiles: "Attached files",
@@ -230,7 +238,6 @@ const en = {
   clearZone: "Clear time zone",
   showZones: "Show time zones",
   useZone: (zone: string) => `Use ${zone}`,
-  notSet: "Not set",
   zonePromptTitle: "Set your time zone",
   zonePromptBody: (time: string, zone: string, offset: string) => `This device is set to ${zone}, where it's ${time} (${offset}). The assistant uses your time zone for dates and reminders.`,
   otherZone: "Choose another",
@@ -285,10 +292,6 @@ const en = {
   passkeyAddedNotice: "Passkey added.",
   passkeyRemovedNotice: "Passkey removed.",
   // Errors
-  tooManyRequests: "Too many requests. Wait a moment and try again.",
-  tooLarge: "These files are too large to send.",
-  serverFailed: "The bot could not complete this request. Try again.",
-  requestFailed: "The request could not be completed. Try again.",
 };
 
 export type ChatStrings = typeof en;
@@ -318,7 +321,16 @@ const ru: ChatStrings = {
   loadingWorkspace: "Загружаем ваши чаты…",
   newChat: "Новый чат",
   searchChats: "Поиск по чатам",
-  switchTheme: dark => dark ? "Включить светлую тему" : "Включить тёмную тему",
+  light: "Светлая",
+  dark: "Тёмная",
+  closeChats: "Свернуть чаты",
+  scheduleShortcut: "Запланировать",
+  forkHint: "Начать новый чат с этой историей.",
+  compactHint: "Сократить историю для модели.",
+  scheduleHint: "Выполнить запрос позже или регулярно.",
+  messageCount: (count, more) => `${count}${more ? "+" : ""} ${more ? "сообщений" : plural("ru", count, { one: "сообщение", few: "сообщения", many: "сообщений" })}`,
+  byTopic: "По темам",
+  topics: { travel: "Путешествия", food: "Еда", replies: "Ответы", work: "Работа", personal: "Личное", other: "Другое" },
   openChats: "Открыть чаты",
   chats: "Чаты",
   loadingChats: "Загрузка чатов",
@@ -477,8 +489,6 @@ const ru: ChatStrings = {
   actionFailed: "Не удалось выполнить действие.",
   messages: "Сообщения",
   loadingMessages: "Загрузка сообщений",
-  copy: "Копировать",
-  copied: "Скопировано",
   forkFromHere: "Создать форк отсюда",
   responseActions: "Действия с ответом",
   messageActions: "Действия с сообщением",
@@ -487,6 +497,7 @@ const ru: ChatStrings = {
   composerLabel: "Отправка сообщения",
   messageLabel: "Сообщение",
   messagePlaceholder: "Напишите сообщение",
+  touchComposerHint: "Enter добавляет новую строку. Чтобы отправить сообщение, нажмите кнопку отправки.",
   composerHint: "Enter — отправить, Shift+Enter — новая строка.",
   archivedNotice: "Этот чат в архиве. Создайте форк, чтобы продолжить.",
   attachedFiles: "Прикреплённые файлы",
@@ -515,7 +526,6 @@ const ru: ChatStrings = {
   clearZone: "Сбросить часовой пояс",
   showZones: "Показать часовые пояса",
   useZone: zone => `Использовать ${zone}`,
-  notSet: "Не задан",
   zonePromptTitle: "Укажите часовой пояс",
   zonePromptBody: (time, zone, offset) => `На этом устройстве выбран пояс ${zone}, там сейчас ${time} (${offset}). Ассистент учитывает часовой пояс в датах и напоминаниях.`,
   otherZone: "Выбрать другой",
@@ -569,10 +579,6 @@ const ru: ChatStrings = {
   passkeyRemoveFailed: "Ключ доступа не удалён.",
   passkeyAddedNotice: "Ключ доступа добавлен.",
   passkeyRemovedNotice: "Ключ доступа удалён.",
-  tooManyRequests: "Слишком много запросов. Подождите немного и попробуйте снова.",
-  tooLarge: "Файлы слишком большие для отправки.",
-  serverFailed: "Бот не смог выполнить запрос. Попробуйте ещё раз.",
-  requestFailed: "Не удалось выполнить запрос. Попробуйте ещё раз.",
 };
 
 const catalogs: Record<UiLanguage, ChatStrings> = { en, ru };
@@ -594,6 +600,7 @@ export function chatFormat(language: UiLanguage) {
   const whenYear = new Intl.DateTimeFormat(locale, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   return {
     time: (value: number) => time.format(value),
+    runDate: (value: number) => monthDay.format(value),
     full: (value: number) => full.format(value),
     /** A run time with its day: "Mon, Oct 27, 09:00" style, adding the year only when it differs. */
     when: (value: number, now = Date.now()) => (new Date(value).getFullYear() === new Date(now).getFullYear() ? when : whenYear).format(value),
@@ -615,7 +622,3 @@ export function chatFormat(language: UiLanguage) {
     },
   };
 }
-
-export const notesCount = (language: UiLanguage, count: number) => language === "ru"
-  ? `${count} ${plural("ru", count, { one: "запись", few: "записи", many: "записей" })}`
-  : `${count} ${count === 1 ? "note" : "notes"}`;

@@ -264,10 +264,6 @@ export class FilesRepo {
     await this.db.execute(sql`update files set content_sha256 = ${hash} where id = ${fileId}`);
   }
 
-  async updateExtractionStatus(fileId: string, status: FileRow["extraction_status"]): Promise<void> {
-    await this.db.execute(sql`update files set extraction_status = ${status} where id = ${fileId}`);
-  }
-
   async updateExtraction(fileId: string, input: {
     contentSha256: string;
     mimeType: string | null;

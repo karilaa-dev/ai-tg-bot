@@ -13,9 +13,8 @@ const THINKING_TRUNCATION_MARKER = "…";
 
 export type RenderT = (key: string, params?: Record<string, string | number>) => string;
 
-interface RenderFinalInput {
+interface RenderThinkingInput {
   thinkingLog?: string;
-  answerMd: string;
   elapsedMs: number;
   t: RenderT;
 }
@@ -27,20 +26,13 @@ interface RenderDraftInput {
   t: RenderT;
 }
 
-export function renderFinal(input: RenderFinalInput): InputRichMessage[] {
-  return [
-    ...renderFinalThinking(input),
-    ...renderFinalAnswer(input),
-  ];
-}
-
-export function renderFinalThinking(input: Pick<RenderFinalInput, "thinkingLog" | "elapsedMs" | "t">): InputRichMessage[] {
+export function renderFinalThinking(input: RenderThinkingInput): InputRichMessage[] {
   const thinkingLog = capFinalThinking(input.thinkingLog);
   const thinking = renderThinkingDetails(thinkingLog, thinkingTitle(input.t, "final", input.elapsedMs), true);
   return thinking ? splitRich(thinking.trimEnd()).map((markdown) => ({ markdown: sanitize(markdown) })) : [];
 }
 
-export function renderFinalAnswer(input: Pick<RenderFinalInput, "answerMd">): InputRichMessage[] {
+export function renderFinalAnswer(input: { answerMd: string }): InputRichMessage[] {
   const answer = sanitize(input.answerMd, { enforceLimit: false });
   return answer.trim() ? splitRich(answer).map((markdown) => ({ markdown: sanitize(markdown) })) : [];
 }

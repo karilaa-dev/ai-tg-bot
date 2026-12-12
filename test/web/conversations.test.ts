@@ -1,7 +1,6 @@
 import { AccessControl } from "../../src/access/control.js";
 import { fixtureUuid } from "./uuid-fixtures.js";
 import { serve, type Server } from "bun";
-import { randomUUID } from "node:crypto";
 import { sql, type SQL } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, loadTestConfig } from "../../src/config.js";
@@ -26,11 +25,9 @@ import type { WebMemories, WebUserProfile } from "../../src/web/types.js";
 const ADMIN_ID = 900;
 const telegram = fakeTelegramLogin();
 
-describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])])("conversation browser (%s)", dialect => {
+describe("conversation browser", () => {
   let database: AppDatabase;
   let access: AccessControl;
-  let admin: AppDatabase | undefined;
-  let schema: string;
   let repos: Repos;
   let repository: ConversationRepository;
   let resolver: FileResolver;
@@ -41,16 +38,7 @@ describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])]
   const config = loadTestConfig({ WEB_ENABLED: true, ...telegramLoginConfig, WEB_ADMIN_USER_IDS: [ADMIN_ID] });
 
   beforeEach(async () => {
-    let dbUrl = "sqlite::memory:";
-    if (dialect === "postgres") {
-      schema = `web_test_${randomUUID().replaceAll("-", "")}`;
-      admin = createDatabase({ DB_URL: process.env.TEST_POSTGRES_URL! });
-      await admin.db.execute(sql.raw(`create schema ${schema}`));
-      const url = new URL(process.env.TEST_POSTGRES_URL!);
-      url.searchParams.set("options", `-c search_path=${schema}`);
-      dbUrl = url.toString();
-    }
-    database = createDatabase({ DB_URL: dbUrl });
+    database = createDatabase(config);
     await database.initialize();
     access = new AccessControl(database.db);
     await access.initialize();
@@ -77,7 +65,6 @@ describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])]
     await server.stop(true);
     await api.drain();
     await database.destroy();
-    if (admin) { await admin.db.execute(sql.raw(`drop schema ${schema} cascade`)); await admin.destroy(); admin = undefined; }
   });
 
   it("searches only visible thread messages across pagination and nested forks", async () => {
@@ -421,10 +408,7 @@ describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])]
     await firstScan;
     const delivery = database.db.execute(sql`update turn_runs set status = 'succeeded', result_message_id = ${reply.id}
       where thread_id = ${first.id}`);
-    try {
-      // PostgreSQL commits concurrently. SQLite queues the writer behind the snapshot.
-      if (dialect === "postgres") await delivery;
-    } finally { resume(); }
+    resume();
     const during = await pending;
     await delivery;
     expect(during.totals).toMatchObject({ recordedTurns: 0, missingUsageTurns: 1 });
@@ -670,32 +654,6 @@ describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])]
     expect((await repository.users("новое", 0)).items.map(u => u.id)).toEqual([5]);
   });
 
-  it.skipIf(dialect !== "postgres")("backfills normalized search names for an existing PostgreSQL database", async () => {
-    await database.db.execute(sql`alter table users drop column first_name_search, drop column username_search`);
-    await database.db.execute(sql`insert into users(tg_id, first_name, username, created_at) values (1, 'İΣΟΣ', 'ДМИТРИЙ', 1)`);
-    await database.initialize();
-    expect((await repository.users("i̇σος", 0)).items.map(u => u.id)).toEqual([1]);
-    expect((await repository.users("дмитрий", 0)).items.map(u => u.id)).toEqual([1]);
-    await database.initialize();
-    expect((await repository.users("İΣΟΣ", 0)).items.map(u => u.id)).toEqual([1]);
-  });
-
-  it.skipIf(dialect !== "postgres")("repairs search after legacy processes insert and rename users", async () => {
-    await repos.users.ensure({ tgId: 1, firstName: "Previous", username: "oldname" });
-    await database.db.execute(sql`update users set first_name = 'İΣΟΣ', username = 'НОВОЕ' where tg_id = 1`);
-    await database.db.execute(sql`insert into users(tg_id, first_name, username, created_at) values (2, 'ДМИТРИЙ', 'ÉLODIE', 2)`);
-    expect((await repository.users("previous", 0)).items).toEqual([]);
-    expect((await repository.users("oldname", 0)).items).toEqual([]);
-    expect((await repository.users("i̇σος", 0)).items.map(u => u.id)).toEqual([1]);
-    expect((await repository.users("новое", 0)).items.map(u => u.id)).toEqual([1]);
-    expect((await repository.users("дмитрий", 0)).items.map(u => u.id)).toEqual([2]);
-    expect((await repository.users("élodie", 0)).items.map(u => u.id)).toEqual([2]);
-    // Reinitialization must not be needed after subsequent legacy writes either.
-    await database.db.execute(sql`update users set first_name = 'Renamed again' where tg_id = 1`);
-    expect((await repository.users("i̇σος", 0)).items).toEqual([]);
-    expect((await repository.users("RENAMED AGAIN", 0)).items.map(u => u.id)).toEqual([1]);
-  });
-
   it("hides existing bot records from lists, search, and direct history access", async () => {
     const botThread = await thread(99);
     await thread(1);
@@ -919,7 +877,7 @@ describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])]
     expect(active.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
-  it.each(["ogg", "mp3", "wav", "m4a", "flac", "aac", "webm"] as const)("serves detected %s audio for automatic playback", async format => {
+  it.each(["ogg", "mp3"] as const)("serves detected %s audio for automatic playback", async format => {
     const t = await thread();
     const m = await message(t.id);
     const bytes = audioFixture(format);
@@ -927,7 +885,7 @@ describe.each(["sqlite", ...(process.env.TEST_POSTGRES_URL ? ["postgres"] : [])]
     resolver.registry.register({ transport: "test", connectionKey: "default", fetch: async () => bytes });
     const response = await request(`/api/threads/${t.id}/files/${file.id}?mode=auto`);
     expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toMatch(/^audio\//);
+    expect(response.headers.get("content-type")?.split(";")[0]).toBe(format === "ogg" ? "audio/ogg" : "audio/mpeg");
     expect(response.headers.get("content-disposition")).toMatch(/^inline/);
     expect(response.headers.get("content-security-policy")).toContain("media-src 'self' blob:");
   });

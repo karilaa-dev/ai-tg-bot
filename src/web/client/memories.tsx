@@ -1,15 +1,34 @@
 import type { PollState } from "./request-state.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
-import { Button as KumoButton } from "@cloudflare/kumo/components/button";
-import { Dialog } from "@cloudflare/kumo/components/dialog";
+import { ConfirmDialog } from "./components/ui/confirm-dialog.js";
 import { IconArrowLeft, IconArrowRight, IconBrain, IconCheck, IconLoader2, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { userLabel, type WebMemories } from "../types.js";
 import { Button } from "./components/ui/button.js";
+import { useChatStrings, type ChatStrings } from "./chat/strings.js";
 import { useSharedStrings } from "./i18n.js";
 
 const PAGE_SIZE = 50;
 type SavedMemory = WebMemories["items"][number];
+// Memories are free text. Group the visible page locally without changing saved records or pagination.
+const topicWords: [keyof ChatStrings["topics"], RegExp][] = [
+  ["replies", /(?:^|[^\p{L}])(?:repl(?:y|ies)|answers?|responses?|briefings?|metric units|ответ|отвеча|язык|единиц измер)/iu],
+  ["food", /(?:^|[^\p{L}])(?:food|meals?|vegetarian|vegan|cook|diet|eat|dinner|breakfast|lunch|coffee|recipe|ед[ауые]|питан|вегетар|веган|готови|рецепт|кофе|завтрак|обед|ужин)/iu],
+  ["travel", /(?:^|[^\p{L}])(?:travel|flights?|trips?|hotel|hiking|hikes?|trails?|vacation|путешеств|поездк|перел[её]т|отел|поход|отпуск)/iu],
+  ["work", /(?:^|[^\p{L}])(?:work|project|team|colleague|meeting|code|programming|работ|проект|коллег|программир|команд)/iu],
+  ["personal", /(?:^|[^\p{L}])(?:family|my name|birthday|live[sd]? in|hobby|семь|зовут|жив[уё]|день рождения|хобби)/iu],
+];
+function groupMemories(items: SavedMemory[], page: boolean) {
+  const groups = new Map<keyof ChatStrings["topics"], SavedMemory[]>();
+  for (const note of items) {
+    const topic = page ? topicWords.find(([, pattern]) => pattern.test(note.text))?.[0] ?? "other" : "other";
+    const group = groups.get(topic);
+    if (group) group.push(note);
+    else groups.set(topic, [note]);
+  }
+  return [...groups];
+}
+
 const plainError = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
 /** Errors stay raw so the dialog follows a language change while it is open. */
 type Removal =
@@ -32,6 +51,7 @@ export function Memories({ load, back, subtitle, leading, page = false, onDelete
   describeError?: (error: unknown, fallback: string) => string;
 }) {
   const t = useSharedStrings();
+  const chat = useChatStrings();
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
   const [data, setData] = useState<WebMemories | null>(null);
@@ -83,28 +103,31 @@ export function Memories({ load, back, subtitle, leading, page = false, onDelete
   };
 
   return <>
-    <header className="pane-header memory-header">
+    <header className={page ? "chat-view-header memory-header" : "pane-header memory-header"}>
       {leading}{back && <Button variant="ghost" size="icon-sm" aria-label={t.backToConversations} onClick={back}><IconArrowLeft aria-hidden="true" /></Button>}
-      {page ? <span className="memory-header-spacer" /> : <div><h2>{t.memories}</h2><p>{subtitle ?? (data ? userLabel(data.user) : t.loading)}</p></div>}
+      {page ? <span className="chat-view-spacer" /> : <div><h2>{t.memories}</h2><p>{subtitle ?? (data ? userLabel(data.user) : t.loading)}</p></div>}
       <Button variant={page ? "ghost" : "outline"} size="sm" disabled={loading} onClick={() => setRevision(value => value + 1)}><IconRefresh aria-hidden="true" /> {t.refresh}</Button>
     </header>
     <div className="pane-scroll memory-content" aria-busy={loading}>
-      {page && <div className="memory-title"><h1>{t.memories}</h1>{subtitle && <p>{subtitle}</p>}</div>}
+      {page && <div className="chat-page-title"><h1>{t.memories}</h1>{subtitle && <p className="chat-muted">{subtitle}</p>}</div>}
       {error !== null && <div className="failure" role="alert">{describeError(error, t.memoriesFailed)}<Button variant="outline" size="sm" onClick={() => setRevision(value => value + 1)}>{t.retry}</Button></div>}
       {loading ? <div className="loading inline-loading" role="status"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> {t.loadingMemories}</div> : error === null && data && <>
         <div className="memory-toolbar">
           <p className="memory-status">{t.savedNotes(data.total)}</p>
           <Badge className="settings-badge" variant={data.enabled ? "success" : "neutral"} appearance="dot">{data.enabled ? t.memoryOn : t.memoryOff}</Badge>
           <span className="memory-notice" role="status" aria-live="polite">{deleted && <><IconCheck size={14} aria-hidden="true" />{t.memoryDeleted}</>}</span>
-          <span className="memory-sort">{t.oldestFirst}</span>
+          <span className="memory-sort">{page ? chat.byTopic : t.oldestFirst}</span>
         </div>
         {!data.enabled && <p className="memory-disabled">{t.memoryDisabled}</p>}
-        {data.items.length ? <ol className="memory-list" aria-label={t.savedMemories}>{data.items.map(memory => <li key={memory.id}>
+        {data.items.length ? groupMemories(data.items, page).map(([topic, notes]) => <section className="memory-group" key={topic}>
+          {page && <h2>{chat.topics[topic]}</h2>}
+          <ol className="memory-list" aria-label={page ? chat.topics[topic] : t.savedMemories}>{notes.map(memory => <li key={memory.id}>
           <p>{memory.text}</p>
           <div className="memory-meta"><span>{t.note(memory.id)} · {memory.date}</span>
             {onDelete && <Button className="memory-delete" variant="ghost" size="icon-sm" aria-label={t.deleteNote(memory.id)} title={t.deleteNote(memory.id)}
               onClick={() => setRemoval({ kind: "confirming", memory })}><IconTrash aria-hidden="true" /></Button>}</div>
-        </li>)}</ol> : <div className="notice"><IconBrain aria-hidden="true" /><h3>{data.total ? t.noNotesOnPage : t.noMemories}</h3><p>{data.total ? t.earlierPage : t.noMemoriesHint}</p></div>}
+        </li>)}</ol>
+        </section>) : <div className="notice"><IconBrain aria-hidden="true" /><h3>{data.total ? t.noNotesOnPage : t.noMemories}</h3><p>{data.total ? t.earlierPage : t.noMemoriesHint}</p></div>}
         {(offset > 0 || data.nextOffset !== null) && <nav className="memory-pagination" aria-label={t.memoryPages}>
           <Button variant="outline" disabled={offset === 0} onClick={() => setOffset(value => Math.max(0, value - PAGE_SIZE))}><IconArrowLeft aria-hidden="true" /> {t.previous}</Button>
           <span>{t.page(Math.floor(offset / PAGE_SIZE) + 1, Math.max(1, Math.ceil(data.total / PAGE_SIZE)))}</span>
@@ -112,17 +135,11 @@ export function Memories({ load, back, subtitle, leading, page = false, onDelete
         </nav>}
       </>}
     </div>
-    {onDelete && <Dialog.Root open={removal.kind !== "closed"} onOpenChange={open => { if (!open && removal.kind !== "deleting") setRemoval({ kind: "closed", memory: removal.memory }); }}>
-      <Dialog size="lg" className="chat-dialog">
-        <Dialog.Title>{t.deleteMemoryTitle}</Dialog.Title>
-        <Dialog.Description>{t.deleteMemoryDescription}</Dialog.Description>
-        {removal.memory && <blockquote className="chat-dialog-quote memory-dialog-quote">{removal.memory.text}</blockquote>}
-        {removal.kind === "failed" && <p className="chat-error-text" role="alert">{describeError(removal.error, t.memoryDeleteFailed)}</p>}
-        <div className="chat-dialog-actions">
-          <Dialog.Close render={<KumoButton variant="secondary" disabled={removal.kind === "deleting"}>{t.cancel}</KumoButton>} />
-          <KumoButton variant="destructive" icon={<IconTrash size={16} aria-hidden="true" />} loading={removal.kind === "deleting"} onClick={() => void remove()}>{t.delete}</KumoButton>
-        </div>
-      </Dialog>
-    </Dialog.Root>}
+    {onDelete && <ConfirmDialog open={removal.kind !== "closed"} title={t.deleteMemoryTitle} description={t.deleteMemoryDescription}
+      confirm={t.delete} destructive icon={<IconTrash size={16} aria-hidden="true" />} busy={removal.kind === "deleting"}
+      error={removal.kind === "failed" ? describeError(removal.error, t.memoryDeleteFailed) : undefined}
+      onClose={() => setRemoval({ kind: "closed", memory: removal.memory })} onConfirm={() => void remove()}>
+      {removal.memory && <blockquote className="chat-dialog-quote memory-dialog-quote">{removal.memory.text}</blockquote>}
+    </ConfirmDialog>}
   </>;
 }

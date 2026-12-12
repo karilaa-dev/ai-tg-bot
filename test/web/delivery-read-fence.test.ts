@@ -1,8 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { randomUUID } from "node:crypto";
-import { createDatabase, type AppDatabase } from "../../src/db/index.js";
-import { loadTestConfig } from "../../src/config.js";
 import { sendFinal } from "../../src/ai/responseDelivery.js";
 import type { TurnInput } from "../../src/ai/types.js";
 import type { CreatedFileAttachment } from "../../src/files/types.js";
@@ -10,22 +7,12 @@ import { ConversationRepository } from "../../src/web/repository.js";
 import { createGrammyEmulator, type GrammyEmulator } from "../helpers/grammy-emulate.js";
 import { deferred } from "../helpers/async.js";
 
-for (const dialect of ["sqlite", "postgres"] as const) {
-describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dialect} delivery writes and read acknowledgement recovery`, () => {
+describe("delivery writes and read acknowledgement recovery", () => {
   let env: GrammyEmulator;
   let input: TurnInput;
   let repository: ConversationRepository;
-  let admin: AppDatabase | undefined;
-  let schema: string;
   beforeEach(async () => {
-    schema = `delivery_reads_${randomUUID().replaceAll("-", "")}`;
-    admin = dialect === "postgres" ? createDatabase(loadTestConfig({ DB_URL: process.env.TEST_POSTGRES_URL! })) : undefined;
-    const url = admin ? new URL(process.env.TEST_POSTGRES_URL!) : undefined;
-    if (admin && url) {
-      await admin.db.execute(sql.raw(`create schema ${schema}`));
-      url.searchParams.set("options", `-c search_path=${schema}`);
-    }
-    env = await createGrammyEmulator({ config: { DB_URL: url?.toString() ?? "sqlite::memory:" } });
+    env = await createGrammyEmulator();
     const user = await env.repos.users.ensure({ tgId: env.user.id });
     const thread = await env.repos.threads.activeForUserTopic(user.tg_id, null);
     const accepted = await env.repos.turnRuns.accept({ userId: user.tg_id, threadId: thread.id, chatId: user.tg_id,
@@ -39,10 +26,6 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
   afterEach(async () => {
     vi.restoreAllMocks();
     await env?.dispose();
-    if (admin) {
-      await admin.db.execute(sql.raw(`drop schema if exists ${schema} cascade`));
-      await admin.destroy();
-    }
   });
 
   async function file(name: string): Promise<CreatedFileAttachment> {
@@ -107,4 +90,3 @@ describe.skipIf(dialect === "postgres" && !process.env.TEST_POSTGRES_URL)(`${dia
     expect((await env.repos.messages.latest(input.thread.id))?.content_json).toContain("attachmentDeliveryTurnId");
   });
 });
-}

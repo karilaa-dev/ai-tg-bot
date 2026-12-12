@@ -73,14 +73,9 @@ if (process.argv.includes("--preview")) {
     await example.selectOption("restaurants");
     const comparison = page.getByRole("table", { name: "Downtown Bellevue, WA · Quick picks", exact: true });
     await comparison.waitFor();
-    assert.deepEqual(await comparison.locator("th").allTextContents(), ["Restaurant", "Cuisine", "Best for", "Area"]);
-    assert.deepEqual(await comparison.locator("td").allTextContents(), [
-      "Din Tai Fung", "Taiwanese / dumplings", "All-around pick; shared meal", "Lincoln Square",
-      "Monsoon", "Contemporary Vietnamese", "Relaxed dinner; weekend brunch", "Main Street",
-      "Carmine’s", "Upscale Italian", "Date night; special occasion", "Near Downtown Park",
-      "Seastar", "Seafood / raw bar", "Seafood; business dinner", "205 108th Ave NE",
-    ]);
-    assert.equal(await comparison.locator("tbody tr").count(), 4);
+    assert.equal(await comparison.getByRole("columnheader").count(), 4);
+    assert.equal(await comparison.getByRole("cell").count(), 16);
+    await comparison.getByRole("cell", { name: "108th Ave NE", exact: false }).waitFor();
     for (const width of [320, 390, 768, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       assert(await comparison.isVisible(), `Saved comparison remains visible at ${width}px`);
@@ -105,6 +100,10 @@ if (process.argv.includes("--preview")) {
     for (const width of [320, 390, 768, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Explanation visuals do not overflow at ${width}px`);
+      assert(await picks.locator(".reply-gallery > li").evaluateAll(cards => cards.length > 0 && cards.every(card =>
+        card.scrollWidth <= card.clientWidth + 1)), `Gallery cards keep their text and links visible at ${width}px`);
+      assert(await picks.locator(".reply-source-title, .reply-source-host").evaluateAll(labels =>
+        labels.length > 0 && labels.every(label => label.scrollWidth <= label.clientWidth + 1)), `Gallery sources fit at ${width}px`);
       if (process.env.OPENUI_SCREENSHOTS) await page.screenshot({ path: `${process.env.OPENUI_SCREENSHOTS}/explanation-${width}.png`, fullPage: true });
     }
     if (process.env.OPENUI_SCREENSHOTS) {

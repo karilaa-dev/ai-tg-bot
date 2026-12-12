@@ -20,11 +20,6 @@ interface CodexAuthSnapshot {
   credential: OAuthCredential;
 }
 
-interface CodexCliCredentialDiscovery {
-  status: "available" | "missing" | "invalid";
-  store?: CredentialStore;
-}
-
 export function resolveCodexAuthFile(
   config: Pick<AppConfig, "CODEX_AUTH_FILE">,
   homeDirectory = os.homedir(),
@@ -34,18 +29,6 @@ export function resolveCodexAuthFile(
   if (configured === "~") return homeDirectory;
   if (configured.startsWith("~/")) return path.join(homeDirectory, configured.slice(2));
   return path.resolve(configured);
-}
-
-export async function discoverCodexCliCredentials(input: {
-  authFile: string;
-  onPersistenceError?: (code: string) => void;
-}): Promise<CodexCliCredentialDiscovery> {
-  const loaded = await loadSnapshot(input.authFile);
-  if (loaded.status !== "available") return { status: loaded.status };
-  return {
-    status: "available",
-    store: new CodexCliCredentialStore(input.authFile, input.onPersistenceError),
-  };
 }
 
 export function isOAuthCredential(value: unknown): value is OAuthCredential {
@@ -187,7 +170,7 @@ export class CodexCliCredentialStore implements CredentialStore {
   }
 }
 
-async function loadSnapshot(authFile: string, format: "codex" | "pi" = "codex"): Promise<
+async function loadSnapshot(authFile: string, format: "codex" | "pi"): Promise<
   | { status: "available"; snapshot: CodexAuthSnapshot }
   | { status: "missing" | "invalid" }
 > {

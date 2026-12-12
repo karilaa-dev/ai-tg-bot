@@ -107,10 +107,6 @@ export class BrowserUseClient {
     return this.requestJson("POST", "browsers", input, BrowserSessionSchema, signal);
   }
 
-  getBrowser(sessionId: string, signal?: AbortSignal): Promise<BrowserUseSession> {
-    return this.requestJson("GET", `browsers/${encodeURIComponent(sessionId)}`, undefined, BrowserSessionSchema, signal);
-  }
-
   async listActiveBrowsers(signal?: AbortSignal): Promise<{ totalItems: number }> {
     const params = new URLSearchParams({ filterBy: "active", pageSize: "1", pageNumber: "1" });
     const response = await this.requestJson("GET", `browsers?${params}`, undefined, BrowserListSchema, signal);
