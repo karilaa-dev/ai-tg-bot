@@ -4,6 +4,35 @@ import { ProviderUsageCapture, normalizeProviderUsage } from "../../src/pi/provi
 import { InferenceUsageCollector } from "../../src/pi/usage.js";
 
 describe("provider usage normalization", () => {
+  it("captures flat Codex counters and gives nested counters precedence, including zero", async () => {
+    const collector = new InferenceUsageCollector();
+    await collector.run(async () => {
+      for (const input_tokens_details of [undefined, { cached_tokens: 0, cache_write_tokens: 0 }]) {
+        const capture = new ProviderUsageCapture("openai-codex", "gpt-6.3-astra", {});
+        capture.observe({ type: "response.completed", response: { usage: {
+          input_tokens: 5_000, cached_input_tokens: 3_000, cache_write_input_tokens: 1_500,
+          output_tokens: 200, reasoning_output_tokens: 150, input_tokens_details, cost: 0.01,
+        } } });
+        capture.record();
+      }
+    });
+    expect(collector.usage()).toMatchObject({ totalTokens: 10_400, calls: [
+      { inputTokens: 500, cacheReadTokens: 3_000, cacheWriteTokens: 1_500, reasoningTokens: 150, costReported: true },
+      { inputTokens: 5_000, cacheReadTokens: 0, cacheWriteTokens: 0, cacheReadReported: true, cacheWriteReported: true },
+    ] });
+  });
+
+  it("recovers Codex writes from retention details without adding them to a reported total", () => {
+    for (const cache_write_tokens of [undefined, 2_000]) {
+      const input_tokens_details = { cached_tokens: 1_000, cache_write_tokens,
+        cache_write_tokens_details: { ttl_30m_tokens: 400, ttl_12h_tokens: 1_600 } };
+      expect(normalizeProviderUsage({ input_tokens: 3_100, input_tokens_details }, "openai-codex")).toMatchObject({
+        usage: { input: 100, cacheRead: 1_000, cacheWrite: 2_000, totalTokens: 3_100 },
+        cacheWriteReported: true, cacheWrite12hTokens: 1_600,
+      });
+    }
+  });
+
   it("keeps OpenRouter input inclusive when native Anthropic aliases appear beside prompt totals", () => {
     expect(normalizeProviderUsage({
       prompt_tokens: 1_000, completion_tokens: 40,

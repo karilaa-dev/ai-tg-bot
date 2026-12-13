@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
 import { valueList, type SqlExecutor } from "../db/sql.js";
+import { CODEX_CACHE_MS } from "../pi/codexCache.js";
 import type { InferenceUsageCall } from "../pi/usage.js";
+import { estimateCodexCache } from "./usage-cache.js";
 import { estimateCallCost, usagePricing, type PricingCatalog, type UsagePricing } from "./usage-pricing.js";
 import type { WebMessageUsage, WebModelUsage, WebUsageReport, WebUsageTotals } from "./types.js";
 
@@ -8,9 +10,12 @@ export interface UsageScope { userId?: number; threadId?: string; days?: number 
 interface UsageRow {
   rowId: number; id: string; userId: number; title: string; archived: number;
   messageId: number | null; provider: string | null; model: string | null; usage: string | null; timestamp: number;
+  startedAt?: number; previousUsage?: string | null; nextUsage?: string | null;
 }
+type UsageInput = Pick<UsageRow, "usage" | "provider" | "model" | "startedAt" | "previousUsage" | "nextUsage"> & { timestamp?: number };
 const tokenKeys = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const;
-const coverageKeys = ["fastModeCalls", "standardModeCalls", "unknownFastModeCalls", "cacheReadReportedCalls",
+const counterKeys = ["estimatedCacheReadTokens", "estimatedCacheWriteTokens",
+  "fastModeCalls", "standardModeCalls", "unknownFastModeCalls", "cacheReadReportedCalls",
   "cacheWriteReportedCalls", "cacheReadUnreportedCalls", "cacheWriteUnreportedCalls", "aggregateUsageEntries"] as const;
 const validCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 function record(value: unknown): Record<string, unknown> | undefined { return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined; }
@@ -25,7 +30,7 @@ function parseCall(raw: unknown): InferenceUsageCall | null {
   };
   // Optional metadata must not hide otherwise valid token counts. Copy only the
   // public usage fields, never arbitrary data stored alongside a call.
-  for (const key of ["fastMode", "cacheReadReported", "cacheWriteReported", "aggregate"] as const) {
+  for (const key of ["fastMode", "cacheReadReported", "cacheWriteReported", "costReported", "aggregate"] as const) {
     if (typeof call[key] === "boolean") parsed[key] = call[key];
   }
   for (const key of ["serviceTier", "requestedServiceTier"] as const) {
@@ -34,6 +39,13 @@ function parseCall(raw: unknown): InferenceUsageCall | null {
   if (typeof call.source === "string" && call.source.length <= 120 && !/[\x00-\x1f]/.test(call.source)) parsed.source = call.source;
   if (validCount(call.reasoningTokens) && call.reasoningTokens <= parsed.outputTokens) parsed.reasoningTokens = call.reasoningTokens;
   if (validCount(call.cacheWrite1hTokens) && call.cacheWrite1hTokens <= parsed.cacheWriteTokens) parsed.cacheWrite1hTokens = call.cacheWrite1hTokens;
+  if (call.provider === "openai-codex" && validCount(call.cacheWrite12hTokens)
+    && call.cacheWrite12hTokens <= parsed.cacheWriteTokens) parsed.cacheWrite12hTokens = call.cacheWrite12hTokens;
+  const cache = record(call.codexCache);
+  if (call.provider === "openai-codex" && cache && validCount(cache.eligible) && validCount(cache.matched)
+    && cache.matched <= cache.eligible && cache.eligible <= parsed.inputTokens + parsed.cacheReadTokens + parsed.cacheWriteTokens) {
+    parsed.codexCache = { eligible: cache.eligible, matched: cache.matched };
+  }
   const cost = record(call.cost);
   if (cost && ["input", "output", "cacheRead", "cacheWrite", "total"].every(key => typeof cost[key] === "number" && Number.isFinite(cost[key]) && Number(cost[key]) >= 0)) {
     parsed.cost = { input: Number(cost.input), output: Number(cost.output), cacheRead: Number(cost.cacheRead), cacheWrite: Number(cost.cacheWrite), total: Number(cost.total) };
@@ -62,13 +74,14 @@ function parseUsage(row: Pick<UsageRow, "usage" | "provider" | "model">) {
 
 export function emptyUsage(): WebUsageTotals {
   return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0,
+    estimatedCacheReadTokens: 0, estimatedCacheWriteTokens: 0,
     reasoningTokens: null, cacheReadRatio: null, recordedTurns: 0, missingUsageTurns: 0, unpricedTurns: 0, estimatedCostUsd: null,
     fastModeCalls: 0, standardModeCalls: 0, unknownFastModeCalls: 0, cacheReadReportedCalls: 0, cacheWriteReportedCalls: 0,
     cacheReadUnreportedCalls: 0, cacheWriteUnreportedCalls: 0, aggregateUsageEntries: 0 };
 }
 
 function addUsage(target: WebUsageTotals, source: WebUsageTotals) {
-  for (const key of [...tokenKeys, ...coverageKeys, "recordedTurns", "missingUsageTurns", "unpricedTurns"] as const) target[key] += source[key];
+  for (const key of [...tokenKeys, ...counterKeys, "recordedTurns", "missingUsageTurns", "unpricedTurns"] as const) target[key] += source[key];
   if (source.reasoningTokens !== null) target.reasoningTokens = (target.reasoningTokens ?? 0) + source.reasoningTokens;
   if (source.estimatedCostUsd !== null) target.estimatedCostUsd = (target.estimatedCostUsd ?? 0) + source.estimatedCostUsd;
   target.totalTokens = tokenKeys.reduce((sum, key) => sum + target[key], 0);
@@ -76,15 +89,30 @@ function addUsage(target: WebUsageTotals, source: WebUsageTotals) {
   target.cacheReadRatio = prompt ? target.cacheReadTokens / prompt : null;
 }
 
-export function summarizeUsage(row: Pick<UsageRow, "usage" | "provider" | "model">, catalog: PricingCatalog): WebMessageUsage {
+export function summarizeUsage(row: UsageInput, catalog: PricingCatalog): WebMessageUsage {
   const parsed = parseUsage(row);
   const totals: WebMessageUsage = { ...emptyUsage(), models: [], modelCalls: parsed?.perCall && !parsed.calls.some(call => call.aggregate) ? parsed.calls.length : null };
   if (!parsed) { totals.missingUsageTurns = 1; return totals; }
-  if (parsed.perCall) totals.calls = parsed.calls;
+  if (parsed.perCall) totals.calls = [];
   const models = new Map<string, WebModelUsage>();
-  for (const call of parsed.calls) {
-    const cost = estimateCallCost(call, catalog, parsed.perCall && !call.aggregate);
-    const sample: WebUsageTotals = { ...emptyUsage(), ...Object.fromEntries(tokenKeys.map(key => [key, call[key]])),
+  const duration = (row.timestamp ?? 0) - (row.startedAt ?? row.timestamp ?? 0);
+  const neighbor = (usage: string | null | undefined, index: number) =>
+    usage ? parseUsage({ usage, provider: null, model: null })?.calls.at(index) : undefined;
+  for (const [i, call] of parsed.calls.entries()) {
+    const nearby = !call.codexCache && call.provider === "openai-codex" && !call.aggregate
+      && duration >= 0 && duration < CODEX_CACHE_MS;
+    const before = nearby ? parsed.calls[i - 1] ?? neighbor(row.previousUsage, -1) : undefined;
+    const after = nearby ? parsed.calls[i + 1] ?? neighbor(row.nextUsage, 0) : undefined;
+    const estimate = estimateCodexCache(call, before, after);
+    const priced = estimate ? {
+      ...call,
+      inputTokens: call.inputTokens - estimate.estimatedCacheReadTokens - estimate.estimatedCacheWriteTokens,
+      cacheReadTokens: call.cacheReadTokens + estimate.estimatedCacheReadTokens,
+      cacheWriteTokens: call.cacheWriteTokens + estimate.estimatedCacheWriteTokens,
+    } : call;
+    totals.calls?.push(estimate ? { ...call, ...estimate } : call);
+    const cost = estimateCallCost(priced, catalog, parsed.perCall && !call.aggregate);
+    const sample: WebUsageTotals = { ...emptyUsage(), ...Object.fromEntries(tokenKeys.map(key => [key, priced[key]])), ...estimate,
       reasoningTokens: call.reasoningTokens ?? null, estimatedCostUsd: cost,
       fastModeCalls: call.fastMode === true ? 1 : 0, standardModeCalls: call.fastMode === false ? 1 : 0,
       unknownFastModeCalls: call.fastMode === undefined ? 1 : 0, aggregateUsageEntries: call.aggregate ? 1 : 0,
@@ -106,6 +134,21 @@ export function summarizeUsage(row: Pick<UsageRow, "usage" | "provider" | "model
   return totals;
 }
 
+// Use the same adjacent records for a single reply, a page and a period
+// boundary. Older calls only have turn timestamps, so require both whole
+// turns to fit inside the cache window. Never count the neighbors themselves.
+function usageContext(now: number) {
+  const start = sql`coalesce(r.started_at, r.accepted_at)`;
+  const end = sql`coalesce(r.finished_at, r.started_at, r.accepted_at)`;
+  const adjacent = sql`p.thread_id = r.thread_id and p.user_id = r.user_id
+    and p.status <> 'queued' and p.steer_into_id is null`;
+  return sql`${start} as "startedAt", ${end} as timestamp,
+    (select case when p.finished_at <= ${start} and ${end} - coalesce(p.started_at, p.accepted_at) < ${CODEX_CACHE_MS}
+      then p.usage_json end from turn_runs p where ${adjacent} and p.id < r.id order by p.id desc limit 1) as "previousUsage",
+    (select case when p.started_at >= ${end} and p.finished_at <= ${now} and p.finished_at - ${start} < ${CODEX_CACHE_MS}
+      then p.usage_json end from turn_runs p where ${adjacent} and p.id > r.id order by p.id asc limit 1) as "nextUsage"`;
+}
+
 export class UsageRepository {
   constructor(private readonly db: SqlExecutor, private readonly botUserId?: number, private readonly pricing: UsagePricing = usagePricing) {}
 
@@ -113,7 +156,7 @@ export class UsageRepository {
     const result = new Map<number, WebMessageUsage>();
     if (!messageIds.length) return result;
     const rows = await this.db.query<UsageRow>(sql`
-      select r.result_message_id as "messageId", r.provider, r.model, r.usage_json as usage
+      select r.result_message_id as "messageId", r.provider, r.model, r.usage_json as usage, ${usageContext(Date.now())}
       from turn_runs r join messages m on m.id = r.result_message_id and m.thread_id = r.thread_id
       join threads t on t.id = r.thread_id and t.user_id = r.user_id
       where r.result_message_id in (${valueList(messageIds)})
@@ -165,7 +208,7 @@ export class UsageRepository {
         const selection = source === "turns" ? sql`
           select r.id as "rowId", t.id, t.user_id as "userId", t.title, t.archived,
             r.result_message_id as "messageId", r.provider, r.model, r.usage_json as usage,
-            coalesce(r.finished_at, r.started_at, r.accepted_at) as timestamp
+            ${usageContext(now)}
           from turn_runs r join threads t on r.thread_id = t.id and r.user_id = t.user_id
           where r.id > ${cursor} and r.status <> 'queued' and r.steer_into_id is null
         ` : sql`

@@ -73,6 +73,23 @@ it("keeps partial cache counts exact and labels historical aggregates as usage r
   expect(html).toContain("Reported in 1 of 3 usage records");
 });
 
+it("shows the estimated portions of cache totals alongside the recorded counters", () => {
+  const html = renderToStaticMarkup(createElement(TokenBreakdown, { usage: {
+    ...emptyUsage(), recordedTurns: 1, cacheReadTokens: 900, estimatedCacheReadTokens: 200,
+    cacheWriteTokens: 400, estimatedCacheWriteTokens: 400, cacheReadReportedCalls: 1, cacheWriteReportedCalls: 1,
+  } }));
+  expect(html).toContain("700 reported · 200 estimated");
+  expect(html).toContain("0 reported · 400 estimated");
+  const details = renderToStaticMarkup(createElement(UsageCalls, { calls: [{
+    provider: "openai-codex", model: "gpt-6.3-astra", inputTokens: 900, outputTokens: 100,
+    cacheReadTokens: 700, cacheWriteTokens: 0, cacheWriteReported: true,
+    estimatedCacheReadTokens: 200, estimatedCacheWriteTokens: 400,
+  }] }));
+  expect(details).toContain("Uncached input</dt><dd>300");
+  expect(details).toContain("Reported cache writes</dt><dd>0");
+  expect(details).toContain("Estimated writes</dt><dd>400");
+});
+
 it("preserves unknown historical fast mode and distinguishes requested from delivered service tier", () => {
   const modes = renderToStaticMarkup(createElement(FastModeSummary, { usage: {
     ...emptyUsage(), recordedTurns: 4, fastModeCalls: 1, standardModeCalls: 1, unknownFastModeCalls: 2,

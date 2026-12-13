@@ -298,6 +298,35 @@ describe("conversation browser", () => {
     expect(history.messages.find(message => message.id === reply!.id)?.usage?.calls?.[0]).toMatchObject({ fastMode: true, requestedServiceTier: "priority", serviceTier: "default" });
   });
 
+  it("uses the same recent Codex prefix for a single reply and a report across a UTC cutoff", async () => {
+    const target = await thread();
+    const unrelated = await thread();
+    const midnight = Math.floor(Date.now() / 86_400_000) * 86_400_000 - 86_400_000;
+    const usage = (inputTokens: number, cacheReadTokens: number) => {
+      const counts = { inputTokens, cacheReadTokens, outputTokens: 100, cacheWriteTokens: 0 };
+      return JSON.stringify({ ...counts, calls: [{ ...counts, provider: "openai-codex", model: "gpt-6.3-astra",
+        cacheReadReported: true, cacheWriteReported: true, source: "assistant" }] });
+    };
+    await usageTurn(target.id, { timestamp: midnight - 5_000, usage: usage(2_000, 8_000) });
+    await usageTurn(unrelated.id, { timestamp: midnight - 1_000, usage: usage(2_000, 9_000) });
+    const reply = await usageTurn(target.id, { timestamp: midnight, usage: usage(11_000, 0) });
+    await usageTurn(target.id, { timestamp: midnight + 5_000, usage: usage(2_000, 10_000) });
+    await usageTurn(target.id, { timestamp: midnight + 30 * 60_000 + 5_000, usage: usage(2_000, 12_000) });
+    const repo = new UsageRepository(database.db, 99, new UsagePricing(async () => Response.json({
+      "gpt-6.3-astra": { input_cost_per_token: 8e-6, output_cost_per_token: 40e-6,
+        cache_read_input_token_cost: 0.4e-6, cache_creation_input_token_cost: 10e-6 },
+    })));
+    const single = (await repo.messages([reply!.id])).get(reply!.id)!;
+    expect(single).toMatchObject({ estimatedCacheReadTokens: 8_000, estimatedCacheWriteTokens: 2_000, totalTokens: 11_100 });
+    const report = await repo.report({ threadId: target.id, days: 1 }, midnight + 3_600_000);
+    for (const bucket of [report.totals, report.daily[0], report.threads[0], report.models[0]]) {
+      expect(bucket).toMatchObject({ recordedTurns: 3, estimatedCacheReadTokens: 8_000, estimatedCacheWriteTokens: 2_000 });
+      expect(bucket!.estimatedCostUsd).toBeCloseTo(single.estimatedCostUsd! + 0.0488, 9);
+    }
+    const prior = await repo.report({ threadId: target.id, days: 1 }, midnight);
+    expect(prior.totals).toMatchObject({ recordedTurns: 1, estimatedCacheReadTokens: 0, estimatedCacheWriteTokens: 0 });
+  });
+
   it("reports incomplete coverage without treating missing usage or unknown prices as zero", async () => {
     const first = await thread();
     await repos.messages.insert({ threadId: first.id, role: "assistant", textPlain: "Old reply", content: {} });

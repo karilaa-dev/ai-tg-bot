@@ -96,6 +96,9 @@ export interface WebUsageTotals {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Estimated portions of the read and write totals, already included above. */
+  estimatedCacheReadTokens: number;
+  estimatedCacheWriteTokens: number;
   totalTokens: number;
   reasoningTokens: number | null;
   cacheReadRatio: number | null;
@@ -115,10 +118,15 @@ export interface WebUsageTotals {
 }
 
 export interface WebModelUsage extends WebUsageTotals { provider: string; model: string }
+/** Per-call counters stay as recorded. The estimate splits part of inputTokens. */
+export interface WebUsageCall extends InferenceUsageCall {
+  estimatedCacheReadTokens?: number;
+  estimatedCacheWriteTokens?: number;
+}
 export interface WebMessageUsage extends WebUsageTotals {
   models: WebModelUsage[];
   modelCalls: number | null;
-  calls?: InferenceUsageCall[];
+  calls?: WebUsageCall[];
 }
 export interface WebUsageReport {
   user?: Pick<WebUser, "id" | "name" | "username"> | null;
