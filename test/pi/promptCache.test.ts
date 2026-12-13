@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { AssistantMessage, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { closeOpenAICodexWebSocketSessions, streamSimple as streamCodex } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { streamSimple as streamOpenRouter } from "@earendil-works/pi-ai/api/openai-completions";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import { createRepos } from "../../src/db/repos/index.js";
 import { createLogger } from "../../src/logger.js";
 import { PiRuntimeManager } from "../../src/pi/runtime.js";
 import { InferenceUsageCollector } from "../../src/pi/usage.js";
+import { codexPromptPrefix } from "../../src/pi/codexCache.js";
 import { assertEmptyBenchmarkMemory, resetBenchmarkConversation } from "../../scripts/benchmarkState.js";
 import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
 
@@ -28,7 +29,7 @@ interface WireRequest {
 
 type FirstTool = "wake" | "discover" | undefined;
 
-function responseEvents(codex: boolean, cycle: number, firstTool: FirstTool) {
+function responseEvents(codex: boolean, cycle: number, firstTool: FirstTool, input = 2048) {
   const call = firstTool === "wake" ? { name: "memo", arguments: JSON.stringify({ args: ["wake"] }) }
     : firstTool === "discover" ? { name: "tool_search", arguments: JSON.stringify({ query: "search_in_file", limit: 1 }) }
     : { name: "finish_response", arguments: JSON.stringify({ text: `unique-answer-${cycle}` }) };
@@ -40,7 +41,7 @@ function responseEvents(codex: boolean, cycle: number, firstTool: FirstTool) {
     { type: "response.output_item.added", item, output_index: 0 },
     { type: "response.output_item.done", item, output_index: 0 },
     { type: "response.completed", response: { id, status: "completed", output: [item],
-      usage: { input_tokens: 2048, input_tokens_details: { cached_tokens: cached }, output_tokens: 12, total_tokens: 2060 } } },
+      usage: { input_tokens: input, input_tokens_details: { cached_tokens: cached }, output_tokens: 12, total_tokens: input + 12 } } },
   ] : [
     { id, object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant",
       tool_calls: [{ index: 0, id, type: "function", function: call }] }, finish_reason: "tool_calls" }] },
@@ -49,7 +50,7 @@ function responseEvents(codex: boolean, cycle: number, firstTool: FirstTool) {
   ];
 }
 
-async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean, options: { firstTool?: FirstTool; websocket?: boolean } = {}) {
+async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean, options: { firstTool?: FirstTool; websocket?: boolean; inputTokens?: number } = {}) {
   const firstTool = options.firstTool ?? (memory ? "wake" : undefined);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-prompt-cache-"));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
@@ -75,7 +76,7 @@ async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean
     requests.push({ id: request.headers.get(isCodex ? "session-id" : "x-session-id"), key: body.prompt_cache_key,
       instructions: body.instructions, tools, messages: body.input ?? body.messages });
     if (requests.length > 6) throw new Error("Unexpected extra model cycle");
-    const events = responseEvents(isCodex, requests.length, requests.length === 1 ? firstTool : undefined);
+    const events = responseEvents(isCodex, requests.length, requests.length === 1 ? firstTool : undefined, options.inputTokens);
     return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + (isCodex ? "" : "data: [DONE]\n\n"),
       { headers: { "content-type": "text/event-stream" } });
   }, { preconnect: vi.fn() });
@@ -123,7 +124,7 @@ function mockCodexSocket(options: { wake?: boolean; expireFrame?: number } = {})
       frames.push({ session: this.session, ...JSON.parse(raw) });
       const events = frames.length === options.expireFrame
         ? [{ type: "error", code: "previous_response_not_found", message: "Expired continuation" }]
-        : responseEvents(true, frames.length, options.wake && frames.length === 1 ? "wake" : undefined);
+        : responseEvents(true, frames.length, options.wake && frames.length === 1 ? "wake" : undefined, 10_000);
       setImmediate(() => {
         for (const event of events) this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
       });
@@ -162,8 +163,18 @@ it("uses Codex WebSocket continuation only for an exact prefix on the same conne
   await store.initialize();
   await store.append([["2026-01-01", "Prefer concise replies"]]);
   const pi = await open();
-  const id = await prompt(pi, "First request");
-  await prompt(pi, "Second request");
+  const collector = new InferenceUsageCollector();
+  const id = await collector.run(async () => {
+    const session = await prompt(pi, "First request");
+    await prompt(pi, "Second request");
+    return session;
+  });
+  const calls = collector.usage().calls!;
+  expect(calls[0]?.codexCache?.matched).toBe(0);
+  // The shortened frames omit the prefix, but both the tool call and the
+  // next turn saw it before the SDK selected a WebSocket continuation.
+  expect(calls[1]?.codexCache?.matched).toBeGreaterThan(1_024);
+  expect(calls[2]?.codexCache?.matched).toBeGreaterThan(1_024);
   expect(requests).toHaveLength(0);
   expect(frames.map(frame => frame.previous_response_id)).toEqual([undefined, "call_1", "call_2"]);
   expect(JSON.stringify(frames[1]!.input)).toContain("Prefer concise replies");
@@ -185,6 +196,53 @@ it("uses Codex WebSocket continuation only for an exact prefix on the same conne
   expect(frames[5]!.session).toBe(other);
   expect(frames[5]!.previous_response_id).toBeUndefined();
   expect(JSON.stringify(frames[5]!.input)).not.toContain("First request");
+});
+
+it("expires matching prefixes after 30 minutes, refreshes on reuse and excludes trailing instructions", () => {
+  const minute = 60_000;
+  const request = { model: "gpt-6.3-astra", prompt_cache_key: "first", instructions: "test".repeat(200),
+    input: [{ role: "user", content: "Hello" }] };
+  const response = (tokens: number) => ({ role: "assistant", usage: { input: tokens, cacheRead: 0, cacheWrite: 0 } }) as AssistantMessage;
+  const first = response(5_000);
+  expect(codexPromptPrefix(request, { messages: [] }, 0)!(first)).toEqual({ eligible: 4_800, matched: 0 });
+  const next = { ...request, input: [...request.input, { type: "function_call_output", output: "tool" }] };
+  const second = response(5_500);
+  expect(codexPromptPrefix(next, { messages: [first] }, 29 * minute)!(second)).toEqual({ eligible: 5_300, matched: 4_800 });
+  expect(codexPromptPrefix(next, { messages: [second] }, 45 * minute)!(response(5_500)).matched).toBe(5_300);
+  expect(codexPromptPrefix(next, { messages: [first] }, 30 * minute)!(response(5_500)).matched).toBe(0);
+  expect(codexPromptPrefix({ ...next, instructions: "changed" }, { messages: [first] }, minute)!(response(5_500)))
+    .toEqual({ eligible: 5_498, matched: 4_800 });
+  const earlier = { ...request, model: "gpt-6.1-sol" };
+  const original = response(5_000);
+  expect(codexPromptPrefix(earlier, { messages: [] }, 0)!(original).eligible).toBe(5_000);
+  expect(codexPromptPrefix({ ...earlier, instructions: "changed" }, { messages: [original] }, minute)!(response(5_500)).matched).toBe(0);
+  for (const changed of [{ ...next, prompt_cache_key: "fork" }, { ...next, model: "gpt-6.2-sol" },
+    { ...next, input: [{ role: "user", content: "Edited" }] }, { ...next, tools: [{ name: "new" }] }]) {
+    expect(codexPromptPrefix(changed, { messages: [first] }, minute)!(response(5_500)).matched).toBe(0);
+  }
+  expect(codexPromptPrefix(request, { messages: [] }, 0)!(response(1_223)).eligible).toBe(0);
+  expect(codexPromptPrefix(request, { messages: [] }, 0)!(response(1_224)).eligible).toBe(1_024);
+});
+
+it("checks the full Codex prompt across turns and keeps only prefix counts in usage", async () => {
+  const { open, prompt, repos, user } = await setup(true, "telegram", false, { inputTokens: 10_000 });
+  const collector = new InferenceUsageCollector();
+  await collector.run(async () => {
+    const pi = await open();
+    await prompt(pi, "Private input");
+    await prompt(pi, "Reusing the prompt");
+    await pi.dispose();
+    const resumed = await open();
+    await prompt(resumed, "After restart");
+    await repos.users.setMemoryEnabled(user.tg_id, true);
+    await prompt(resumed, "After instructions change");
+  });
+  const calls = collector.usage().calls!;
+  expect(calls[0]?.codexCache?.matched).toBe(0);
+  expect(calls[1]?.codexCache?.matched).toBeGreaterThan(0);
+  expect(calls[2]?.codexCache?.matched).toBeGreaterThan(0);
+  expect(calls[3]?.codexCache?.matched).toBe(0);
+  expect(JSON.stringify(calls)).not.toMatch(/Private input|digest|codexPrefix/);
 });
 
 it("preserves session affinity and the original Codex prefix across OpenRouter fallback and recovery", async () => {

@@ -32,6 +32,7 @@ try {
     if (!Array.isArray(history.messages)) return route.fulfill({ response, json: history });
     for (const message of history.messages) if (message.role === "assistant") message.usage = {
       inputTokens: 1200, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1600,
+      estimatedCacheReadTokens: 0, estimatedCacheWriteTokens: 0,
       reasoningTokens: 0, cacheReadRatio: 0, recordedTurns: 1, missingUsageTurns: 0, unpricedTurns: 0,
       estimatedCostUsd: 12.34, fastModeCalls: 0, standardModeCalls: 1, unknownFastModeCalls: 0,
       cacheReadReportedCalls: 1, cacheWriteReportedCalls: 1, cacheReadUnreportedCalls: 0, cacheWriteUnreportedCalls: 0,

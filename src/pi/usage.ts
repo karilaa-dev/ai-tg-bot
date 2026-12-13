@@ -29,6 +29,12 @@ export interface InferenceUsageMetadata {
   serviceTier?: string;
   cacheReadReported?: boolean;
   cacheWriteReported?: boolean;
+  /** Subset of cacheWriteTokens with extended OpenAI retention. */
+  cacheWrite12hTokens?: number;
+  /** Cacheable prompt and matching prefix sizes, separate from provider usage. */
+  codexCache?: { eligible: number; matched: number };
+  /** Distinguishes a provider total from Pi's own estimate. */
+  costReported?: boolean;
   source?: string;
 }
 
@@ -95,7 +101,8 @@ export function inferenceUsageFromMessages(messages: UsageSource[]): InferenceUs
 }
 
 function usageCall({ provider, model, responseModel, usage, aggregate,
-  fastMode, requestedServiceTier, serviceTier, cacheReadReported, cacheWriteReported, source }: UsageSource): InferenceUsageCall {
+  fastMode, requestedServiceTier, serviceTier, cacheReadReported, cacheWriteReported, cacheWrite12hTokens,
+  codexCache, costReported, source }: UsageSource): InferenceUsageCall {
   return {
     provider, model: responseModel ?? model,
     inputTokens: usage.input, outputTokens: usage.output,
@@ -107,6 +114,9 @@ function usageCall({ provider, model, responseModel, usage, aggregate,
     ...(serviceTier !== undefined ? { serviceTier } : {}),
     ...(cacheReadReported !== undefined ? { cacheReadReported } : {}),
     ...(cacheWriteReported !== undefined ? { cacheWriteReported } : {}),
+    ...(cacheWrite12hTokens !== undefined ? { cacheWrite12hTokens } : {}),
+    ...(codexCache ? { codexCache: { ...codexCache } } : {}),
+    ...(costReported ? { costReported } : {}),
     ...(source !== undefined ? { source } : {}),
     ...(aggregate ? { aggregate: true } : {}),
   };

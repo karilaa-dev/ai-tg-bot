@@ -11,7 +11,102 @@ const catalog: PricingCatalog = { "gpt-test": rates };
 const call: InferenceUsageCall = { provider: "openai-codex", model: "gpt-test", inputTokens: 1_000_000,
   outputTokens: 100_000, cacheReadTokens: 500_000, cacheWriteTokens: 100_000, reasoningTokens: 50_000 };
 
+describe("Codex cache estimates", () => {
+  const model = "gpt-6.3-astra";
+  const prices = { [model]: { input_cost_per_token: 8e-6, output_cost_per_token: 40e-6,
+    cache_read_input_token_cost: 0.4e-6, cache_creation_input_token_cost: 10e-6 } };
+  const assistant = (inputTokens: number, cacheReadTokens: number, outputTokens = 0): InferenceUsageCall => ({
+    provider: "openai-codex", model, source: "assistant", serviceTier: "default", inputTokens, outputTokens,
+    cacheReadTokens, cacheWriteTokens: 0, cacheReadReported: true, cacheWriteReported: true,
+  });
+  const summarize = (calls: InferenceUsageCall[], duration = 1_000) => {
+    const counts = Object.fromEntries((["inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens"] as const)
+      .map(key => [key, calls.reduce((sum, c) => sum + c[key], 0)]));
+    return summarizeUsage({ provider: "openai-codex", model, usage: JSON.stringify({ ...counts, calls }),
+      startedAt: 0, timestamp: duration }, prices);
+  };
+
+  it("estimates a temporary read gap in a recorded Astra tool loop without changing the raw counters", () => {
+    const calls = [assistant(4_879, 17_408, 21), assistant(24_285, 0, 44),
+      assistant(4_367, 20_096, 120), assistant(5_027, 20_096, 61)];
+    const result = summarize(calls, 24_200);
+    expect(result).toMatchObject({ totalTokens: 96_404, estimatedCacheReadTokens: 17_408, estimatedCacheWriteTokens: 2_688,
+      cacheReadReportedCalls: 4, cacheWriteReportedCalls: 4, cacheWriteUnreportedCalls: 0 });
+    expect(result.calls?.[1]).toMatchObject({ ...calls[1], estimatedCacheReadTokens: 17_408, estimatedCacheWriteTokens: 2_688 });
+    expect(result.estimatedCostUsd).toBeCloseTo(0.2144192, 9);
+    expect(result.models[0]?.estimatedCostUsd).toBe(result.estimatedCostUsd);
+    const expired = summarize(calls, 30 * 60_000);
+    expect(expired.estimatedCostUsd).toBeCloseTo(0.341344, 9);
+    expect(expired.estimatedCacheReadTokens).toBe(0);
+    expect(expired.estimatedCacheWriteTokens).toBe(0);
+  });
+
+  it("prices only growth in a reused historical prefix, even when it increases cost", () => {
+    const result = summarize([assistant(4_754, 0, 18), assistant(7_140, 2_944, 22), assistant(2_884, 8_192, 62)]);
+    expect(result).toMatchObject({ totalTokens: 26_016, estimatedCacheReadTokens: 0, estimatedCacheWriteTokens: 8_192 });
+    expect(result.calls?.map(c => c.estimatedCacheWriteTokens)).toEqual([2_944, 5_248, undefined]);
+    expect(result.estimatedCostUsd).toBeCloseTo(0.1431424, 9);
+  });
+
+  it("splits a matching prompt once and never reduces a larger reported hit", () => {
+    const cached = { ...assistant(9_000, 3_000), cacheWriteReported: false, codexCache: { eligible: 10_000, matched: 8_000 } };
+    const result = summarize([cached]);
+    expect(result).toMatchObject({ inputTokens: 2_000, cacheReadTokens: 8_000, cacheWriteTokens: 2_000,
+      estimatedCacheReadTokens: 5_000, estimatedCacheWriteTokens: 2_000, totalTokens: 12_000,
+      cacheWriteReportedCalls: 0, cacheWriteUnreportedCalls: 1 });
+    expect(result.estimatedCostUsd).toBeCloseTo(0.0392, 8);
+    expect(summarize([{ ...cached, inputTokens: 3_000, cacheReadTokens: 9_000 }])).toMatchObject({
+      cacheReadTokens: 9_000, estimatedCacheReadTokens: 0, cacheWriteTokens: 1_000, inputTokens: 2_000 });
+  });
+
+  it("respects a provider total and uses the delivered tier for missing write rates", () => {
+    const priced = { ...assistant(8_000, 0), codexCache: { eligible: 8_000, matched: 7_000 },
+      costReported: true, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.0123 } };
+    expect(summarize([priced])).toMatchObject({
+      estimatedCostUsd: 0.0123, estimatedCacheReadTokens: 0, estimatedCacheWriteTokens: 0,
+    });
+    const missingWriteRates = { [model]: { input_cost_per_token: 8e-6, input_cost_per_token_priority: 16e-6 } };
+    const writes = { ...assistant(0, 0), cacheWriteTokens: 3_000, cacheWrite12hTokens: 1_000, requestedServiceTier: "priority" };
+    expect(estimateCallCost(writes, missingWriteRates)).toBeCloseTo(0.04, 8);
+    expect(estimateCallCost({ ...writes, serviceTier: "priority" }, missingWriteRates)).toBeCloseTo(0.08, 8);
+    expect(estimateCallCost({ ...writes, provider: "openrouter" }, missingWriteRates)).toBeNull();
+  });
+
+  it("uses previous cacheable input for missing historical counters only while the cache is warm", () => {
+    const old = [4_000, 6_000].map(size => ({ ...assistant(size, 0), model: "gpt-6.1-sol",
+      cacheReadReported: false, cacheWriteReported: false }));
+    expect(summarize(old)).toMatchObject({ totalTokens: 10_000, estimatedCacheReadTokens: 4_000, estimatedCacheWriteTokens: 6_000 });
+    expect(summarize(old, 30 * 60_000)).toMatchObject({ estimatedCacheReadTokens: 0, estimatedCacheWriteTokens: 10_000 });
+    expect(summarize([old[0]!, { ...old[1]!, cacheReadReported: true }]).estimatedCacheReadTokens).toBe(0);
+  });
+
+  it("leaves positive writes, other providers, operations, models and malformed estimates alone", () => {
+    const base = { ...assistant(9_000, 0), codexCache: { eligible: 8_000, matched: 7_000 } };
+    for (const single of [{ ...base, cacheWriteTokens: 500 }, { ...base, provider: "openrouter" },
+      { ...base, source: "web_search" }, { ...base, aggregate: true }, { ...base, model: "gpt-5.5" },
+      { ...base, codexCache: { eligible: 15_000, matched: 12_000 } }, { ...base, codexCache: { eligible: 800, matched: 0 } }]) {
+      expect(summarize([single])).toMatchObject({ inputTokens: 9_000, estimatedCacheReadTokens: 0, estimatedCacheWriteTokens: 0 });
+    }
+    const before = assistant(5_000, 0);
+    for (const after of [{ ...assistant(4_000, 3_000), provider: "openrouter" }, { ...assistant(4_000, 3_000), model: "gpt-6.2-sol" },
+      assistant(500, 3_000), { ...assistant(4_000, 3_000), source: "compaction" }]) {
+      expect(summarize([before, after]).estimatedCacheWriteTokens).toBe(0);
+    }
+  });
+});
+
 describe("ccusage token pricing", () => {
+  it("prices Codex retention subsets once and prefers an actual provider total over model pricing", () => {
+    const extended = { ...call, cacheWrite12hTokens: 60_000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1.23 } };
+    const prices = { "gpt-test": { ...rates, cache_creation_input_token_cost_above_12hr: 5 / 1e6 } };
+    const summarize = (costReported: boolean) => summarizeUsage({ provider: call.provider, model: call.model,
+      usage: JSON.stringify({ ...call, calls: [{ ...extended, costReported }] }) }, prices);
+    expect(summarize(false).estimatedCostUsd).toBeCloseTo(3.5);
+    expect(summarize(true).estimatedCostUsd).toBe(1.23);
+    expect(estimateCallCost({ ...extended, provider: "openrouter", costReported: true }, prices)).toBeCloseTo(3.35);
+  });
+
   it("prices disjoint categories and does not add reasoning to output", () => {
     expect(estimateCallCost(call, catalog)).toBeCloseTo(3.35);
     const summary = summarizeUsage({ usage: JSON.stringify({ ...call, calls: [call] }), provider: call.provider, model: call.model }, catalog);

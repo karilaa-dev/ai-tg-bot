@@ -1,3 +1,4 @@
+import { codexCacheModel } from "../pi/codexCache.js";
 import type { InferenceUsageCall } from "../pi/usage.js";
 
 export const PRICING_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -9,6 +10,8 @@ export type PricingCatalog = Record<string, Record<string, unknown>>;
  * Pi input excludes cache reads/writes; reasoning is already part of output.
  */
 export function estimateCallCost(call: InferenceUsageCall, catalog: PricingCatalog, perCall = true): number | null {
+  const codex = call.provider === "openai-codex";
+  if (codex && call.costReported && call.cost && finiteRate(call.cost.total) !== null) return call.cost.total;
   const serviceTier = call.serviceTier ?? call.requestedServiceTier;
   const tierSuffix = serviceTier && !["default", "standard", "auto"].includes(serviceTier) ? `_${serviceTier}` : "";
   const model = call.model.replace(/^openrouter\//, "").replace(/^openai-codex\//, "");
@@ -35,17 +38,21 @@ export function estimateCallCost(call: InferenceUsageCall, catalog: PricingCatal
       if (tierSuffix && suffix && finiteRate(rates[`${key}${suffix}`]) !== null) return null;
       return finiteRate(rates[`${key}${tierSuffix}`]);
     };
-    const longWrite = call.cacheWrite1hTokens ?? 0;
+    const longWrite = codex ? call.cacheWrite12hTokens ?? 0 : call.cacheWrite1hTokens ?? 0;
     const anthropic = provider === "anthropic" || model.startsWith("anthropic/") || bare.startsWith("claude-");
-    const longWriteKey = "cache_creation_input_token_cost_above_1hr";
+    const longWriteKey = codex ? "cache_creation_input_token_cost_above_12hr" : "cache_creation_input_token_cost_above_1hr";
+    const inputRate = rate("input_cost_per_token");
+    const writeRate = rate("cache_creation_input_token_cost")
+      ?? (codex && codexCacheModel(model) ? multiply(inputRate, 1.25) : null);
+    // Derive missing write prices from the active tier's input rate.
     const longRate = finiteRate(rates[`${longWriteKey}${suffix}${tierSuffix}`])
-      // A base one-hour rate must not override the active long-context tier.
-      ?? (anthropic ? multiply(rate("input_cost_per_token"), 2) : finiteRate(rates[`${longWriteKey}${tierSuffix}`]));
+      ?? (codex ? multiply(inputRate, 2.5)
+        : anthropic ? multiply(inputRate, 2) : finiteRate(rates[`${longWriteKey}${tierSuffix}`]));
     const parts = [
-      charge(call.inputTokens, rate("input_cost_per_token")),
+      charge(call.inputTokens, inputRate),
       charge(call.outputTokens, rate("output_cost_per_token")),
       charge(call.cacheReadTokens, rate("cache_read_input_token_cost")),
-      charge(call.cacheWriteTokens - longWrite, rate("cache_creation_input_token_cost")),
+      charge(call.cacheWriteTokens - longWrite, writeRate),
       charge(longWrite, longRate),
     ];
     if (parts.every((part): part is number => part !== null)) return parts.reduce((sum, part) => sum + part, 0);

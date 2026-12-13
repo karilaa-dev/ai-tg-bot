@@ -18,6 +18,7 @@ import type { Logger } from "../logger.js";
 import { CodexCircuitBreaker, resetAtFromHeaders, retryableCodexError } from "./circuit.js";
 import { withModelIdentity } from "./modelIdentity.js";
 import { projectCodexCheckpoint } from "./codexCheckpoint.js";
+import { codexPromptPrefix } from "./codexCache.js";
 import { ProviderUsageCapture } from "./providerUsage.js";
 import { asRecord } from "../util/records.js";
 import { raceWithAbort } from "../files/cancel.js";
@@ -229,6 +230,7 @@ async function* routeStream(input: {
         onPayload: async (payload, model) => {
           const replacement = await input.options?.onPayload?.(payload, model);
           const body = projected.replay(replacement === undefined ? payload : replacement);
+          if (input.source === "assistant") usage.promptPrefix = codexPromptPrefix(body, projected.context);
           return input.config.CODEX_FAST_MODE && body !== null && typeof body === "object"
             ? { ...body, service_tier: "priority" } : body;
         },

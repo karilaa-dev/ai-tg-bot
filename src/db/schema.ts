@@ -108,6 +108,8 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
       }
     }
     await tx.execute(sql`create index if not exists turn_runs_steer_into_idx on turn_runs(steer_into_id) where steer_into_id is not null`);
+    await tx.execute(sql`create index if not exists turn_runs_usage_idx on turn_runs(thread_id, id)
+      where status <> 'queued' and steer_into_id is null`);
     await tx.execute(sql`create index if not exists files_web_upload_user_idx on files(user_id) where requires_message = 1`);
     await tx.execute(sql`
       create table if not exists web_upload_reservations (
