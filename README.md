@@ -47,7 +47,7 @@ Audio and video stay out of the conversation context by default. Telegram voice 
 - A Telegram BotFather token
 - E2B and OpenRouter API keys. Web search needs Codex login or an optional Tavily key.
 - Optional Codex CLI OAuth credentials for primary inference
-- `ffmpeg` and `ffprobe` on the bot host for `video_view`. The Railpack deployment installs the `ffmpeg` package via `railpack.json`.
+- `ffmpeg` and `ffprobe` on the bot host for `video_view`. Web dictation with the default MAI model also uses FFmpeg with `libmp3lame` to convert WebM, Ogg and MP4 recordings to mono MP3 in memory. The Railpack deployment installs the `ffmpeg` package via `railpack.json`.
 - Optional Browser Use Cloud API key
 - An E2B API key that can build the versioned toolbox template
 
