@@ -38,8 +38,8 @@ export async function mirrorWebMessage(input: {
   const topic = run.message_thread_id === null ? {} : { message_thread_id: run.message_thread_id };
   let firstId: number | null = null;
   // One compact line marks the echo as sent from the website. Unicode iteration avoids splitting a surrogate pair at Telegram's limit.
-  const caption = run.locale === "ru" ? "🌐 С сайта" : "🌐 From the website";
-  const characters = Array.from(text || (run.locale === "ru" ? "Прикреплён файл" : "Shared an attachment"));
+  const caption = run.locale === "uk" ? "🌐 Із сайту" : run.locale === "ru" ? "🌐 С сайта" : "🌐 From the website";
+  const characters = Array.from(text || (run.locale === "uk" ? "Прикріплено файл" : run.locale === "ru" ? "Прикреплён файл" : "Shared an attachment"));
   while (characters.length) {
     signal.throwIfAborted();
     const chunk: string = `${firstId === null ? "🌐 " : ""}${escapeHtml(characters.splice(0, 1800).join(""))}`;

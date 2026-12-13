@@ -1,3 +1,4 @@
+import { type Locale } from "../locales.js";
 import type { WebHistory, WebMemories, WebPage, WebThread, WebUsageReport } from "./types.js";
 import type { TurnDraft } from "../ai/types.js";
 
@@ -15,7 +16,7 @@ export type ChatSession =
   | { authenticated: true; user: ChatProfile; botUsername: string; maxFileBytes: number; admin: boolean; passkeyAvailable?: boolean };
 
 export interface ChatSettings {
-  language: "en" | "ru";
+  language: Locale;
   /** An IANA zone such as Europe/Berlin, or null when none is named. */
   timeZone: string | null;
   /** The current offset in minutes, from the named zone or an offset saved in Telegram; read-only. */

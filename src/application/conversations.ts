@@ -1,3 +1,4 @@
+import { locales } from "../locales.js";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DurableTurnAttachment, TelegramTurnSource } from "../db/repos/turnRuns.js";
@@ -11,7 +12,7 @@ import { CompactionGuardError } from "../pi/compactionPolicy.js";
 export interface CompactionRun { messageId: number; completion: Promise<number> }
 
 const settingsSchema = z.object({
-  language: z.enum(["en", "ru"]).optional(),
+  language: z.enum(locales).optional(),
   timeZone: z.string().max(64).nullable().optional(),
   streaming: z.boolean().optional(),
   memoryEnabled: z.boolean().optional(),

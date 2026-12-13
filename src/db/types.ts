@@ -1,10 +1,11 @@
+import { type Locale } from "../locales.js";
 import type { TurnRunStatus } from "./turnLifecycle.js";
 
 export type StoredFileType = "txt" | "csv" | "pdf" | "docx" | "image" | "audio" | "other";
 
 export type DialectName = "sqlite" | "postgres";
 
-export type Locale = "en" | "ru";
+export type { Locale };
 
 export type MessageRole = "user" | "assistant" | "system";
 

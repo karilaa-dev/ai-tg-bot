@@ -118,6 +118,7 @@ export const chatApi = {
     return chatJson<WebPage<ChatThread>>(`/api/chat/threads?${params}`, { signal });
   },
   createThread: (title?: string) => chatJson<ChatThread>("/api/chat/threads", json("POST", title ? { title } : {})),
+  transcribe: (audio: Blob, signal: AbortSignal) => chatJson<{ text: string }>("/api/chat/transcribe", { method: "POST", body: audio, signal }),
   history: (threadId: string, cursor: HistoryCursor, signal: AbortSignal) => {
     const query = cursor === null ? "" : "before" in cursor ? `?before=${cursor.before}` : `?after=${cursor.after}`;
     return historyJson(`/api/chat/threads/${threadId}/messages${query}`, signal);

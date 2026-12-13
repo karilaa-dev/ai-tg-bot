@@ -17,6 +17,17 @@ describe("OpenRouter transcription", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it("recognizes audio tracks in generic MP4 recordings without accepting video", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ text: "test transcript" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const bytes = audioFixture("m4a");
+    bytes.write("isom", 8);
+    await expect(transcribeAudio(loadTestConfig(), { bytes, format: "m4a" })).resolves.toMatchObject({ text: "test transcript" });
+    bytes.write("vide", bytes.indexOf("soun"));
+    await expect(transcribeAudio(loadTestConfig(), { bytes, format: "m4a" })).rejects.toThrow("supported audio format");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("rejects mismatched and truncated audio signatures before upload", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

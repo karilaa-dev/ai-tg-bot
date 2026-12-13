@@ -264,9 +264,16 @@ try {
     await refresh;
     await page.waitForFunction(expected => document.documentElement.lang === expected, language);
   };
+  await page.getByRole("combobox", { name: "Язык", exact: true }).click();
+  const savedUkrainian = page.waitForResponse(response => response.url().endsWith("/api/chat/settings") && response.request().method() === "PATCH");
+  await page.getByRole("option", { name: "Українська", exact: true }).click();
+  assert.equal((await savedUkrainian).status(), 200);
+  await page.reload();
+  await page.getByRole("heading", { name: "Налаштування", exact: true }).waitFor();
+  assert.equal(await page.locator("html").getAttribute("lang"), "uk");
   await telegramLanguage("en");
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-  console.log("PASS: Russian settings persist through reload and mounted settings follow simulated Telegram language changes");
+  console.log("PASS: Ukrainian and Russian settings persist through reload and mounted settings follow simulated Telegram language changes");
 
   // Without a saved time zone the chat asks once, proposing this device's named zone rather than a bare offset.
   const west = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US", timezoneId: "America/Los_Angeles" });

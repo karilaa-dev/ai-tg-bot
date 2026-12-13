@@ -1,3 +1,4 @@
+import { locales } from "./locales.js";
 import { maxStoredFileBytes } from "./files/limits.js";
 import { startWebServer } from "./web/server.js";
 import { ConversationRepository } from "./web/repository.js";
@@ -105,7 +106,9 @@ try {
   });
   logger.debug("registering bot commands");
   await bot.api.setMyCommands(localizedCommands("en"));
-  await bot.api.setMyCommands(localizedCommands("ru"), { scope: { type: "all_private_chats" }, language_code: "ru" });
+  for (const language_code of locales) {
+    if (language_code !== "en") await bot.api.setMyCommands(localizedCommands(language_code), { scope: { type: "all_private_chats" }, language_code });
+  }
   logger.info("database initialized, runner polling started");
   // Reset Telegram's saved update filter so native draft-stop updates arrive.
   const handle = run(bot, { runner: { fetch: { allowed_updates: [] } } });

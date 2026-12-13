@@ -18,6 +18,7 @@ import { maxChatBodyBytes } from "../../src/web/chat-upload.js";
 import { ChatRateLimit } from "../../src/web/chat-auth.js";
 import { WebHttpError } from "../../src/web/auth.js";
 import { WebSessionStore } from "../../src/web/session-store.js";
+import { audioFixture } from "../helpers/audio.js";
 
 const originalFetch = globalThis.fetch;
 const publicOrigin = "https://chat.example";
@@ -139,6 +140,46 @@ it("opens admin routes to the listed Telegram account with the same session cook
   expect((await request("/api/users", { headers: { Cookie: admin } })).status).toBe(401);
 });
 
+it("transcribes a private recording without creating a chat, sending a message or returning provider metadata", async () => {
+  const Cookie = await login();
+  const headers = { ...mutation, Cookie, "Content-Type": "audio/webm;codecs=opus" };
+  const bytes = audioFixture("webm");
+  const provider = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ text: "  Hello there  ", usage: { seconds: 2 } }));
+  vi.stubGlobal("fetch", provider);
+  const result = await request("/api/chat/transcribe", { method: "POST", headers, body: new Uint8Array(bytes) });
+  expect(result.status).toBe(200);
+  expect(result.headers.get("Cache-Control")).toBe("no-store");
+  expect(await result.json()).toEqual({ text: "Hello there" });
+  expect(provider).toHaveBeenCalledOnce();
+  const [url, init] = provider.mock.calls[0]!;
+  expect(url).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
+  expect(JSON.parse(String(init.body))).toEqual({
+    model: options.config.OPENROUTER_TRANSCRIPTION_MODEL, input_audio: { format: "webm", data: bytes.toString("base64") },
+  });
+  expect(chat.createThread).not.toHaveBeenCalled();
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
+it("checks dictation access, format and size before transcription and handles silence", async () => {
+  const Cookie = await login();
+  const provider = vi.fn(async () => Response.json({ text: " " }));
+  vi.stubGlobal("fetch", provider);
+  const post = (headers = {}, body = audioFixture()) => request("/api/chat/transcribe", {
+    method: "POST", headers: { ...mutation, Cookie, "Content-Type": "audio/ogg", ...headers }, body: new Uint8Array(body),
+  });
+  expect((await post({ Cookie: "" })).status).toBe(401);
+  expect((await post({ "X-Chat-User": "84" })).status).toBe(401);
+  expect((await post({ "X-Chat-Request": "" })).status).toBe(403);
+  expect((await post({ "Content-Type": "text/plain" })).status).toBe(415);
+  expect((await post({}, Buffer.from("invalid"))).status).toBe(415);
+  expect((await post({}, Buffer.alloc(0))).status).toBe(400);
+  options.config.WEB_FILE_MAX_BYTES = audioFixture().length;
+  expect((await post({}, Buffer.alloc(options.config.WEB_FILE_MAX_BYTES + 1))).status).toBe(413);
+  expect(provider).not.toHaveBeenCalled();
+  expect((await post()).status).toBe(422);
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
 it("serves the signed-in account's Telegram photo and nothing when it has none", async () => {
   const cookie = await login();
   const headers = { Cookie: cookie, "X-Chat-User": "42" };
@@ -243,6 +284,8 @@ it("uses the session identity for lists, settings, memories and usage and reject
   expect(chat.updateSettings).not.toHaveBeenCalled();
   expect((await request("/api/chat/settings", { method: "PATCH", headers, body: '{"language":"ru","streaming":false}' })).status).toBe(200);
   expect(chat.updateSettings).toHaveBeenCalledWith(84, { language: "ru", streaming: false });
+  expect((await request("/api/chat/settings", { method: "PATCH", headers, body: '{"language":"uk"}' })).status).toBe(200);
+  expect(chat.updateSettings).toHaveBeenCalledWith(84, { language: "uk" });
 });
 
 it("bounds search and deletes zero-based memory IDs only for the verified account", async () => {

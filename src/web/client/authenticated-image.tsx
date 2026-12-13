@@ -1,3 +1,4 @@
+import { sharedStrings, type UiLanguage } from "./i18n.js";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, buttonVariants } from "@cloudflare/kumo/components/button";
 import { Text } from "@cloudflare/kumo/components/text";
@@ -58,7 +59,7 @@ export function ImageProvider({ imageSource, onImagesRendered, children }: {
 }
 
 export function AuthenticatedImage({ source, alt, caption, className = "", language = "en", variant = "default" }: {
-  source: string; alt: string; caption?: string; className?: string; language?: "en" | "ru"; variant?: "default" | "thumbnail";
+  source: string; alt: string; caption?: string; className?: string; language?: UiLanguage; variant?: "default" | "thumbnail";
 }) {
   const thumbnail = variant === "thumbnail";
   const resources = useContext(ImageContext);
@@ -80,19 +81,23 @@ export function AuthenticatedImage({ source, alt, caption, className = "", langu
   // Bytes that arrived but cannot be previewed (undecodable or not an image type) stay saveable; `download` never opens them.
   const undisplayable = state?.status === "ready" && !url ? state.url : undefined;
   const saveName = fileNames?.get(fileId) ?? alt;
-  const saveLabel = language === "ru" ? `Сохранить: ${alt}` : `Save: ${alt}`;
-  const saveText = language === "ru" ? "Сохранить" : "Save";
+  const t = sharedStrings(language);
+  const saveText = t.save;
+  const saveLabel = `${saveText}: ${alt}`;
+  const retry = language === "en" ? "Try again" : t.retry;
+  const sandbox = language === "ru" ? "Запустить рабочую среду и загрузить" : t.sandboxLoad;
+  const unavailable = { en: "Picture unavailable", ru: "Изображение недоступно", uk: "Зображення недоступне" }[language];
   return <figure ref={ref} className={`${thumbnail ? "m-0 size-full" : "m-0 grid min-w-0 gap-2"} ${className}`} data-file-image={valid ? fileId : undefined}>
-    {url ? <a href={url} download={saveName} className={thumbnail ? "block size-full" : undefined} aria-label={saveLabel} title={language === "ru" ? "Сохранить изображение" : "Save image"}>
+    {url ? <a href={url} download={saveName} className={thumbnail ? "block size-full" : undefined} aria-label={saveLabel} title={t.saveImage}>
       <img src={url} alt={alt} decoding="async" referrerPolicy="no-referrer" className={thumbnail ? "block size-full object-cover" : "block max-h-96 w-full rounded-lg object-contain"} onError={() => setFailedUrl(url)} />
     </a> : <div className={thumbnail ? "grid size-full place-content-center justify-items-center gap-1 bg-kumo-tint" : "grid min-h-28 place-content-center justify-items-center gap-2 rounded-lg bg-kumo-tint px-4 py-5 text-center"}>
       <IconPhoto size={thumbnail ? 20 : 24} role="img" aria-label={alt} />{!thumbnail && <Text>{alt}</Text>}
-      <span className={thumbnail ? "sr-only" : "text-sm text-kumo-subtle"}>{language === "ru" ? loading ? "Загрузка изображения…" : undisplayable ? "Предпросмотр недоступен" : "Изображение недоступно" : loading ? "Loading picture…" : undisplayable ? "Preview unavailable" : "Picture unavailable"}</span>
+      <span className={thumbnail ? "sr-only" : "text-sm text-kumo-subtle"}>{loading ? language === "en" ? "Loading picture…" : t.loadingImage : undisplayable ? t.previewUnavailable : unavailable}</span>
       <div className="flex flex-wrap justify-center gap-1">
         {undisplayable && <a href={undisplayable} download={saveName} className={`${buttonVariants({ variant: "secondary", size: "sm", shape: thumbnail ? "square" : "base" })} ${thumbnail ? "size-7 p-0" : ""}`}
           aria-label={saveLabel} title={saveLabel}><IconDownload size={16} aria-hidden="true" />{!thumbnail && saveText}</a>}
-        {failed && !needsSandbox && loader && <Button type="button" variant="secondary" size="sm" className={thumbnail ? "size-7 p-0" : undefined} title={language === "ru" ? "Повторить" : "Try again"} aria-label={language === "ru" ? "Повторить" : "Try again"} onClick={() => loader.load(file, "download", true)}>{thumbnail ? <IconRefresh size={16} aria-hidden="true" /> : language === "ru" ? "Повторить" : "Try again"}</Button>}
-        {needsSandbox && loader && <Button type="button" variant="secondary" size="sm" className={thumbnail ? "size-7 p-0" : undefined} title={language === "ru" ? "Запустить рабочую среду и загрузить" : "Start sandbox and load"} aria-label={language === "ru" ? "Запустить рабочую среду и загрузить" : "Start sandbox and load"} onClick={() => loader.load(file, "download", true, true)}>{thumbnail ? <IconPlayerPlay size={16} aria-hidden="true" /> : language === "ru" ? "Запустить рабочую среду и загрузить" : "Start sandbox and load"}</Button>}
+        {failed && !needsSandbox && loader && <Button type="button" variant="secondary" size="sm" className={thumbnail ? "size-7 p-0" : undefined} title={retry} aria-label={retry} onClick={() => loader.load(file, "download", true)}>{thumbnail ? <IconRefresh size={16} aria-hidden="true" /> : retry}</Button>}
+        {needsSandbox && loader && <Button type="button" variant="secondary" size="sm" className={thumbnail ? "size-7 p-0" : undefined} title={sandbox} aria-label={sandbox} onClick={() => loader.load(file, "download", true, true)}>{thumbnail ? <IconPlayerPlay size={16} aria-hidden="true" /> : sandbox}</Button>}
       </div>
     </div>}
     {caption && <figcaption className="text-sm text-kumo-subtle">{caption}</figcaption>}

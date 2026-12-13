@@ -1,6 +1,6 @@
 import path from "node:path";
 import { I18n } from "@grammyjs/i18n";
-import type { Locale } from "../db/types.js";
+import { localeFromTag } from "../locales.js";
 
 export class Localizer {
   private readonly i18n: I18n;
@@ -11,7 +11,6 @@ export class Localizer {
   }
 
   t(locale: string | undefined, key: string, params: Record<string, string | number> = {}): string {
-    const lang: Locale = locale === "ru" ? "ru" : "en";
-    return this.i18n.t(lang, key, params);
+    return this.i18n.t(localeFromTag(locale), key, params);
   }
 }

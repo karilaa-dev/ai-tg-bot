@@ -2,10 +2,10 @@ import path from "node:path";
 import { z } from "zod";
 import { fileTypeFromBuffer } from "file-type";
 import type { AppConfig } from "../config.js";
-import { FileTooLargeError } from "../files/limits.js";
+import { FileTooLargeError, MAX_TRANSCRIPTION_BYTES } from "../files/limits.js";
 import { isAudioOnlyWebm } from "../files/mediaType.js";
 
-export const MAX_TRANSCRIPTION_BYTES = 20 * 1024 * 1024;
+export { MAX_TRANSCRIPTION_BYTES };
 
 export const AudioFormatSchema = z.enum(["wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"]);
 export type AudioFormat = z.infer<typeof AudioFormatSchema>;
@@ -28,12 +28,20 @@ export function audioFormat(name: string, mime = ""): AudioFormat | undefined {
   return Object.hasOwn(mimeFormats, mediaType) ? mimeFormats[mediaType] : undefined;
 }
 
+export class InvalidAudioError extends Error {}
+
 export async function detectAudioType(bytes: Buffer, expected?: AudioFormat): Promise<{ format: AudioFormat; mimeType: string }> {
   const detected = await fileTypeFromBuffer(bytes).catch(() => undefined);
-  if (detected?.ext === "webm" && !isAudioOnlyWebm(bytes)) throw new Error("Expected audio-only WebM.");
+  if (detected?.ext === "webm" && !isAudioOnlyWebm(bytes)) throw new InvalidAudioError("Expected audio-only WebM.");
+  // MediaRecorder can use a generic MP4 brand for audio. Check the track handlers in the initialization segment.
+  if (detected?.ext === "mp4" && expected === "m4a") {
+    // In an hdlr box, version/flags and pre_defined occupy eight bytes before the handler type.
+    const header = bytes.toString("latin1", 0, 64 * 1024);
+    if (/hdlr.{8}soun/s.test(header) && !/hdlr.{8}vide/s.test(header)) return { format: "m4a", mimeType: "audio/mp4" };
+  }
   const actual = detected && audioFormat(`audio.${detected.ext}`, detected.mime);
-  if (!actual) throw new Error("File does not contain a supported audio format.");
-  if (expected && actual !== expected) throw new Error(`Audio format mismatch: expected ${expected}, detected ${actual}.`);
+  if (!actual) throw new InvalidAudioError("File does not contain a supported audio format.");
+  if (expected && actual !== expected) throw new InvalidAudioError(`Audio format mismatch: expected ${expected}, detected ${actual}.`);
   return { format: actual, mimeType: detected.mime };
 }
 

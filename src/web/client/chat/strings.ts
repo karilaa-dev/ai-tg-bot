@@ -1,3 +1,4 @@
+import { uk } from "./strings.uk.js";
 import { localeFor, plural, useUiLanguage, type UiLanguage } from "../i18n.js";
 
 const capitalize = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1);
@@ -214,6 +215,18 @@ const en = {
   archivedNotice: "This chat is archived. Fork it to keep talking.",
   attachedFiles: "Attached files",
   attachFiles: "Attach files",
+  voiceInput: "Dictate message",
+  requestingMicrophone: "Waiting for microphone access…",
+  recording: "Recording",
+  finishVoiceInput: "Stop and transcribe",
+  cancelVoiceInput: "Cancel dictation",
+  transcribing: "Transcribing…",
+  microphoneDenied: "Allow microphone access in your browser to dictate a message.",
+  recordingFailed: "Could not record audio. Check your microphone and try again.",
+  recordingTooLarge: "Recording too large. Try a shorter message.",
+  noSpeech: "No speech detected. Try recording again.",
+  transcriptionBusy: "Transcription is busy. Try again shortly.",
+  transcriptionFailed: "Could not transcribe the recording. Try again.",
   removeFile: (name: string) => `Remove ${name}`,
   stop: "Stop",
   sendMessage: "Send message",
@@ -504,6 +517,18 @@ const ru: ChatStrings = {
   archivedNotice: "Этот чат в архиве. Создайте форк, чтобы продолжить.",
   attachedFiles: "Прикреплённые файлы",
   attachFiles: "Прикрепить файлы",
+  voiceInput: "Продиктовать сообщение",
+  requestingMicrophone: "Ожидание доступа к микрофону…",
+  recording: "Запись",
+  finishVoiceInput: "Остановить и расшифровать",
+  cancelVoiceInput: "Отменить диктовку",
+  transcribing: "Расшифровка…",
+  microphoneDenied: "Чтобы продиктовать сообщение, разрешите доступ к микрофону в браузере.",
+  recordingFailed: "Не удалось записать звук. Проверьте микрофон и попробуйте ещё раз.",
+  recordingTooLarge: "Запись слишком большая. Попробуйте записать сообщение покороче.",
+  noSpeech: "Не удалось распознать речь. Попробуйте записать ещё раз.",
+  transcriptionBusy: "Сервис расшифровки занят. Попробуйте чуть позже.",
+  transcriptionFailed: "Не удалось расшифровать запись. Попробуйте ещё раз.",
   removeFile: name => `Удалить ${name}`,
   stop: "Остановить",
   sendMessage: "Отправить сообщение",
@@ -583,7 +608,7 @@ const ru: ChatStrings = {
   passkeyRemovedNotice: "Ключ доступа удалён.",
 };
 
-const catalogs: Record<UiLanguage, ChatStrings> = { en, ru };
+const catalogs: Record<UiLanguage, ChatStrings> = { en, ru, uk };
 export const chatStrings = (language: UiLanguage): ChatStrings => catalogs[language];
 export const useChatStrings = (): ChatStrings => catalogs[useUiLanguage()];
 

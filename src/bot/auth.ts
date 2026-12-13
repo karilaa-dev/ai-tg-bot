@@ -1,3 +1,4 @@
+import { localeFromTag } from "../locales.js";
 import type { NextFunction } from "grammy";
 import type { ThreadTitleSource } from "../db/types.js";
 import type { BotContext } from "./context.js";
@@ -51,7 +52,7 @@ export async function initializeUserAndThread(ctx: BotContext, next: NextFunctio
     await denyAccess(ctx, "registration-required");
     return;
   }
-  const lang = ctx.from.language_code?.startsWith("ru") ? "ru" : "en";
+  const lang = localeFromTag(ctx.from.language_code);
   const user = await ctx.services.repos.users.ensure({
     tgId: ctx.from.id,
     firstName: ctx.from.first_name,

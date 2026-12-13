@@ -1,3 +1,4 @@
+import { englishLanguageNames } from "../locales.js";
 import fs from "node:fs/promises";
 import type { ThreadRow, UserRow } from "../db/types.js";
 import { describeUserTimeZone, userOffsetMinutes } from "../bot/timezone.js";
@@ -74,7 +75,7 @@ export async function renderSystemPrompt(input: {
     web.extract ? "bash for raw URLs or APIs" : "bash for known URLs and APIs",
   ];
   const base = renderPromptTemplate(await loadTemplate(), {
-    language: input.user.lang === "ru" ? "Russian" : "English",
+    language: englishLanguageNames[input.user.lang],
     web_guidance: `Use ${new Intl.ListFormat("en").format(webTools)}.`,
     browser_guidance: browserGuidance(input.config),
   });

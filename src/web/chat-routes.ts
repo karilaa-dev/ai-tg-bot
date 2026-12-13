@@ -1,4 +1,6 @@
-import { webFileLimits } from "../files/limits.js";
+import { locales } from "../locales.js";
+import { MAX_TRANSCRIPTION_BYTES, webFileLimits } from "../files/limits.js";
+import { audioFormat, EmptyTranscriptError, InvalidAudioError, transcribeAudio, TranscriptionHttpError } from "../audio/transcription.js";
 import { matchesIfNoneMatch, privateMediaHeaders } from "./http-cache.js";
 import { createHash } from "node:crypto";
 import type { BunRequest, Server } from "bun";
@@ -6,7 +8,7 @@ import { ScheduleError, ScheduleInputSchema, SchedulePatchSchema } from "../sche
 import { z } from "zod";
 import { ConversationError } from "../application/errors.js";
 import { WebHttpError } from "./auth.js";
-import { chatClientAddress, ChatRateLimit, readBoundedBody, requireChatMutation, TelegramLoginError, WebChatAuth } from "./chat-auth.js";
+import { chatClientAddress, ChatRateLimit, readBoundedBody, readBoundedBytes, requireChatMutation, TelegramLoginError, WebChatAuth } from "./chat-auth.js";
 import type { ChatPasskeyPrompt, ChatService, ChatSession } from "./chat-types.js";
 import { WebNotFound } from "./repository.js";
 import { PasskeyCredentialSchema, PasskeyIdSchema, PasskeyOptionsSchema, PasskeyRenameSchema, type WebPasskeys } from "./passkeys.js";
@@ -21,7 +23,7 @@ const SendSchema = z.object({ text: z.string().max(32_000), requestId: z.string(
 const ForkSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() }).strict();
 const ReadSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
 const SettingsSchema = z.object({
-  language: z.enum(["en", "ru"]).optional(),
+  language: z.enum(locales).optional(),
   timeZone: z.string().trim().min(1).max(64).nullable().optional(),
   streaming: z.boolean().optional(), memoryEnabled: z.boolean().optional(),
 }).strict().refine(value => Object.keys(value).length > 0, "Choose a setting to update.");
@@ -33,6 +35,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
   const writes = new ChatRateLimit(30);
   const tasks = new Set<Promise<Response>>();
   const submitting = new Set<number>();
+  const transcribing = new Set<number>();
   const passkeyStarts = new ChatRateLimit(20);
   const passkeyLogins = new ChatRateLimit(20);
   const globalPasskeyLogins = new ChatRateLimit(300);
@@ -169,6 +172,26 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           await chat.deleteSchedule(userId, uuid(request.params.scheduleId)); return Response.json({ deleted: true });
         }),
       },
+      // Dictation belongs to an unsent draft. Never ingest the recording or start a turn.
+      "/api/chat/transcribe": { POST: user(async (request, userId) => {
+        const format = audioFormat("", mediaType(request));
+        if (!format) throw new WebHttpError(415, "Unsupported recording format.");
+        if (transcribing.has(userId) || transcribing.size >= 3) throw new WebHttpError(429, "Transcription is busy. Try again shortly.");
+        transcribing.add(userId);
+        try {
+          const bytes = await readBoundedBytes(request, Math.min(MAX_TRANSCRIPTION_BYTES, options.config.WEB_FILE_MAX_BYTES));
+          if (!bytes.length) throw new WebHttpError(400, "The recording is empty.");
+          const signal = AbortSignal.any([request.signal, shutdownSignal]);
+          const { text } = await transcribeAudio(options.config, { bytes, format, signal });
+          return Response.json({ text });
+        } catch (error) {
+          if (error instanceof WebHttpError || request.signal.aborted) throw error;
+          if (error instanceof InvalidAudioError) throw new WebHttpError(415, "Unsupported recording format.");
+          if (error instanceof EmptyTranscriptError) throw new WebHttpError(422, error.message);
+          if (error instanceof TranscriptionHttpError && error.status === 429) throw new WebHttpError(429, "Transcription is busy. Try again shortly.");
+          throw new WebHttpError(502, "Could not transcribe the recording. Try again.");
+        } finally { transcribing.delete(userId); }
+      }) },
       "/api/chat/threads": {
         ...read(async (request, userId, chat) => {
           const query = new URL(request.url).searchParams;
