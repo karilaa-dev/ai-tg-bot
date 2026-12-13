@@ -16,13 +16,18 @@ export function workspaceRuntime(pageCount = 2) {
   const files = new Map<string, Buffer>();
   let checks: Array<{ name: string; status: string; issues: string[] }> = [
     { name: "ooxml_package", status: "passed", issues: [] },
+    { name: "office_metadata", status: "passed", issues: [] },
     { name: "actual_file_render", status: "passed", issues: [] },
     { name: "pptx_readability", status: "passed", issues: [] },
   ];
+  let preparedCopy: Buffer | undefined;
   const runtime = {
     files,
     setChecks(value: typeof checks) {
       checks = value;
+    },
+    setPreparedCopy(bytes: Buffer) {
+      preparedCopy = bytes;
     },
     put(path: string, bytes: Buffer) {
       files.set(sandboxWorkspaceFile(path), bytes);
@@ -46,15 +51,18 @@ export function workspaceRuntime(pageCount = 2) {
         files.get(canonicalPath) ??
         (canonicalPath.endsWith(".jpg") ? TEST_PNG : undefined);
       if (!bytes) throw new Error("File not found: " + request.virtualPath);
+      const contentSha256 = sha256Hex(bytes);
+      const preserve = typeof request.preserveSource === "function"
+        ? request.preserveSource(contentSha256) : request.preserveSource;
       return {
         sandboxId: "sandbox-test",
         canonicalPath,
-        sourceCanonicalPath: request.preserveSource
-          ? "/home/user/.ai-tg-bot/file-sources/" + sha256Hex(bytes)
+        sourceCanonicalPath: preserve
+          ? "/home/user/.ai-tg-bot/file-sources/" + contentSha256
           : null,
         bytes,
         size: bytes.length,
-        contentSha256: sha256Hex(bytes),
+        contentSha256,
       };
     }),
     execute: vi.fn(async (request: SandboxCommandRequest) => {
@@ -65,8 +73,10 @@ export function workspaceRuntime(pageCount = 2) {
         request.args[0] === "validate"
       ) {
         const bytes = files.get(request.args[1]!)!;
+        if (preparedCopy) files.set(request.args[1]!.replace("/source.", "/delivery."), preparedCopy);
         stdout = JSON.stringify({
-          source_sha256: sha256Hex(bytes),
+          input_sha256: sha256Hex(bytes),
+          source_sha256: sha256Hex(preparedCopy ?? bytes),
           checks,
           page_count: pageCount,
           renderer: "LibreOffice",

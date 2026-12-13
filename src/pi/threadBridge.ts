@@ -26,6 +26,7 @@ import { type TurnPromptContextSource } from "./turnContext.js";
 import { TurnBudget, type TurnBudgetSource } from "./turnBudget.js";
 import { OutgoingFiles } from "../files/outgoingFiles.js";
 import { OfficeValidation } from "../office/validation.js";
+import { officeFormat, officeImportTarget } from "../office/formats.js";
 import { searchCodexWeb } from "./codexWebSearch.js";
 import { inspectCodexMedia } from "./media.js";
 import type { FileResolver } from "../files/resolver.js";
@@ -453,7 +454,13 @@ function durableDocumentContext(file: FileRow): TextContent {
 }
 
 function sandboxDocumentContext(file: FileRow): TextContent {
-  const next = file.type === "pdf"
+  const format = officeFormat(file.name, file.mime_type);
+  const target = officeImportTarget(file.name);
+  const next = format
+    ? `Read the ${format === ".docx" ? "docx-cli" : format === ".pptx" ? "pptx-edit" : "xlsx"} skill. Use inspect_office_file with this file_id for structure and text, or materialize_chat_files for the original.`
+    : target
+    ? `Read sandbox-files, call materialize_chat_files, then use office-files import <path> converted${target} for an editable copy. Compare it with the original.`
+    : file.type === "pdf"
     ? "Call materialize_chat_files and classify with pdf-inspector. Verify scanned pages and layout with render_pdf_pages."
     : file.type === "docx"
     ? "Call materialize_chat_files, read the docx-cli skill, and inspect it with docx."

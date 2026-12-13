@@ -184,12 +184,14 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
         request.threadFiles ?? [],
         ROTATION_GUARD_MS,
         request.signal,
-        request.preserveSource,
+        Boolean(request.preserveSource),
       );
       const candidate = sandboxWorkspaceFile(request.virtualPath);
       const result = await this.readCanonicalFile(prepared.sandbox, candidate, request.maxBytes, request.signal);
       const contentSha256 = sha256Hex(result.bytes);
-      const sourceCanonicalPath = request.preserveSource
+      const preserve = typeof request.preserveSource === "function"
+        ? request.preserveSource(contentSha256) : request.preserveSource;
+      const sourceCanonicalPath = preserve
         ? await this.preserveFileSource(prepared.sandbox, result.bytes, contentSha256, request.signal)
         : null;
       return {

@@ -3,9 +3,13 @@ set -euo pipefail
 task_dir=$(mktemp -d)
 trap 'rm -rf "$task_dir"' EXIT
 cd "$task_dir"
+export DOCX_AUTHOR=Reviewer
 docx --version | grep -F '0.26.0'
 office-python - <<'PY'
-import pptx, openpyxl
+import docx, pptx, openpyxl, pypdf
+from docxcompose.composer import Composer
+assert docx.__version__ == '1.2.0'
+assert pypdf.__version__ == '7.3.1'
 assert pptx.__version__ == '1.0.2'
 assert openpyxl.__version__ == '3.1.5'
 PY
@@ -38,14 +42,34 @@ with ZipFile('contract.docx') as z:
         assert root.find('.//w:' + tag, ns) is not None, tag
 PY
 office-python -c 'from PIL import Image; Image.new("RGB", (640, 360), "steelblue").save("artwork.png")'
+office-python /opt/office/example-report.py report.docx
 pptxgenjs-run /opt/office/node/example-deck.cjs contract.pptx "$task_dir/artwork.png"
+pptxgenjs-run - "$task_dir/artwork.png" <<'JS'
+const { picture, save } = require("/opt/office/node/pptx-helpers.cjs");
+const deck = new (require("pptxgenjs"))();
+const slide = deck.addSlide();
+picture(slide, process.argv[2], {x:1, y:1, w:3, h:3, focusX:0.25, altText:"Wide field"}, "crop");
+picture(slide, process.argv[2], {x:5, y:1, w:3, h:3});
+save(deck, "sizing.pptx").catch(error => { console.error(error); process.exitCode = 1; });
+JS
+office-files inspect contract.pptx --slide 2 --query '60 | 40' | jq -e '.items[0].kind == "chart"' >/dev/null
+office-files reorder contract.pptx moved.pptx 2 1 >/dev/null
+office-files replace moved.pptx revised.pptx - <<'JSON'
+[{"part":"ppt/slides/slide1.xml","paragraph":1,"find":"Orchard","replace":"Quarterly"}]
+JSON
+office-files inspect revised.pptx --slide 2 --query Quarterly | jq -e '.items[0].text == "Quarterly harvest"' >/dev/null
+office-files clean contract.docx cleaned.docx >/dev/null
+libreoffice "-env:UserInstallation=file://$task_dir/legacy-profile" --headless --convert-to doc report.docx
+office-files import report.doc imported.docx >/dev/null
+docx validate imported.docx --json >/dev/null
+office-files inspect imported.docx --query 'Orchard harvest' | jq -e '.items | length > 0' >/dev/null
 office-python - <<'PY'
 from pptx import Presentation
 from openpyxl import Workbook
 from zipfile import ZipFile
 from lxml import etree
 p = Presentation('contract.pptx')
-p.slides[0].shapes[0].text_frame.paragraphs[0].runs[0].text = 'Edited Office tools contract'
+p.slides[0].shapes[0].text_frame.paragraphs[0].runs[0].text = 'Edited orchard harvest'
 p.save('edited.pptx')
 with ZipFile('contract.pptx') as original, ZipFile('edited.pptx') as edited:
     def canonical(data):
@@ -69,9 +93,9 @@ s.page_setup.fitToWidth = 1
 s.page_setup.fitToHeight = 1
 b.save('contract.xlsx')
 PY
-for source in contract.docx contract.pptx edited.pptx contract.xlsx; do
+for source in contract.docx report.docx contract.pptx edited.pptx contract.xlsx; do
   office-files validate "$task_dir/$source" "$task_dir/qa-$source" > "$source.json"
-  jq -e '.page_count > 0 and (.checks | length > 1) and all(.checks[]; .status == "passed")' "$source.json" >/dev/null || { cat "$source.json" >&2; exit 1; }
+  jq -e '.page_count > 0 and any(.checks[]; .name == "office_metadata") and all(.checks[]; .status == "passed")' "$source.json" >/dev/null || { cat "$source.json" >&2; exit 1; }
   pdf=$(jq -r .pdf_path "$source.json")
   office-files pages "$pdf" "$task_dir/qa-$source" 1 >/dev/null
   test -s "$task_dir/qa-$source/page-1.jpg"

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { officeFormat } from "../../office/formats.js";
 import { decodeOutline } from "../../files/ingest.js";
 import { getScopedFile } from "./helpers.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
@@ -31,7 +32,9 @@ export function createReadFileSectionTool(input: ToolBuildInput) {
         return {
           error: "sandbox_required",
           file_id,
-          message: "This file is source-only. Call materialize_chat_files, then inspect it with the recommended sandbox tools.",
+          message: officeFormat(file.name, file.mime_type)
+            ? "Use inspect_office_file with this file_id, or materialize_chat_files for the original."
+            : "This file is source-only. Call materialize_chat_files, then inspect it with the recommended sandbox tools.",
         };
       }
       if (file.is_inline && file.content_md !== null) {

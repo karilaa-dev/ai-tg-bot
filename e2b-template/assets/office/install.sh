@@ -24,13 +24,13 @@ if [[ $bundle != "$active_bundle" ]]; then
 fi
 if [[ -f /opt/office/installed-revision ]] && [[ $(cat /opt/office/installed-revision) == "$revision" ]]; then
   /usr/local/bin/docx --version >/dev/null
-  /opt/office/python/bin/python -c 'import pptx, openpyxl, lxml'
+  /opt/office/python/bin/python -c 'import docx, docxcompose, pptx, openpyxl, lxml, pypdf, office_package, office_content, office_uno'
   libreoffice --version >/dev/null
   exit 0
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends libreoffice-writer-nogui libreoffice-impress-nogui libreoffice-calc-nogui fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation poppler-utils python3-venv
+apt-get install -y --no-install-recommends libreoffice-writer-nogui libreoffice-impress-nogui libreoffice-calc-nogui python3-uno fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation poppler-utils python3-venv
 mkdir -p /opt/office/node /opt/office/licenses /opt/office/tests
 cp "$bundle/package.json" "$bundle/package-lock.json" /opt/office/node/
 npm ci --prefix /opt/office/node --omit=dev --ignore-scripts --no-audit --no-fund
@@ -47,11 +47,14 @@ curl -fsSL "https://github.com/kklimuk/docx-cli/releases/download/v0.26.0/docx-l
 printf '%s  %s\n' "$digest" "$staging/docx" | sha256sum -c -
 install -m0755 "$staging/docx" /usr/local/bin/docx
 cp -R "$bundle/licenses/." /opt/office/licenses/
+site_packages=$(/opt/office/python/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+install -m0644 "$bundle/office_package.py" "$bundle/office_content.py" "$bundle/office_uno.py" "$site_packages/"
 install -m0755 "$bundle/office-files.py" /usr/local/bin/office-files
 install -m0755 "$bundle/office-python" /usr/local/bin/office-python
 install -m0755 "$bundle/pptxgenjs-run" /usr/local/bin/pptxgenjs-run
 install -m0644 "$bundle/pptx-helpers.cjs" /opt/office/node/pptx-helpers.cjs
 install -m0644 "$bundle/example-deck.cjs" /opt/office/node/example-deck.cjs
+install -m0644 "$bundle/example-report.py" /opt/office/example-report.py
 install -m0755 "$bundle/contract.sh" /usr/local/bin/office-contract
 install -m0644 "$bundle/office-regressions.py" /opt/office/tests/office-regressions.py
 fc-cache -f

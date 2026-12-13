@@ -1,3 +1,4 @@
+import { officeFormat } from "../../office/formats.js";
 import { z } from "zod";
 import { threadChainScope } from "../../memory/retrieval.js";
 import { chatFileMarker } from "../../files/contextMarker.js";
@@ -91,6 +92,8 @@ export function createLoadMessageTool(input: ToolBuildInput) {
             ? "transcribe_audio" as const
             : file.type === "other" && isVideoFile(file.name, file.mime_type)
             ? "video_view" as const
+            : officeFormat(file.name, file.mime_type)
+            ? "inspect_office_file" as const
             : file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only"
             ? "materialize_chat_files" as const
             : "load_message" as const,

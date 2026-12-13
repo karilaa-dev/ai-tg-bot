@@ -4,6 +4,7 @@ import { createRepos } from "../../src/db/repos/index.js";
 import { loadTestConfig } from "../../src/config.js";
 import { OfficeValidation, officeFormat } from "../../src/office/validation.js";
 import { OutgoingFiles } from "../../src/files/outgoingFiles.js";
+import { sha256Hex } from "../../src/files/hash.js";
 import { createCreateFileTool } from "../../src/ai/tools/createFile.js";
 import { createFinishResponseTool } from "../../src/ai/tools/finishResponse.js";
 import { createRenderOfficePreviewTool } from "../../src/ai/tools/renderOfficePreview.js";
@@ -72,6 +73,91 @@ async function setup() {
   return { input, runtime, approve };
 }
 describe("Office delivery gate", () => {
+  it("reviews, stores and queues only the prepared bytes while checking the original draft for edits", async () => {
+    const { input, runtime, approve } = await setup();
+    const draft = Buffer.from("office candidate");
+    const clean = Buffer.from("deck without generator properties");
+    runtime.setPreparedCopy(clean);
+    const report = await approve();
+    expect(report).toMatchObject({ source_sha256: sha256Hex(clean), approved: true });
+    expect(report).not.toHaveProperty("input_sha256");
+    expect(() => input.officeValidation.assertApproved(draft)).toThrow("validation required");
+    expect(() => input.officeValidation.assertApproved(clean)).not.toThrow();
+    expect(await input.outgoingFiles.workspace([{ path: "/deck.pptx", caption: "Results" }])).toMatchObject({ errors: [] });
+    const file = input.outgoingFiles.items[0]!;
+    expect(file.data).toEqual(clean);
+    expect(file.caption).toBe("Results");
+    expect((await input.repos.files.get(file.fileId))?.content_sha256).toBe(sha256Hex(clean));
+    input.outgoingFiles.buffers.release(file);
+    const stored = await input.repos.files.get(file.fileId);
+    await input.outgoingFiles.buffers.load(file, async () =>
+      (await input.outgoingFiles.fileResolver.resolveFile(stored!)).bytes,
+    );
+    expect(file.data).toEqual(clean);
+    const sources = await input.repos.files.listSources(file.fileId);
+    expect(sources.map(source => source.transport).sort()).toEqual(["e2b", "local"]);
+    for (const source of sources) expect(JSON.parse(source.locator_json).sha256).toBe(sha256Hex(clean));
+    await input.outgoingFiles.verifyOfficeAttachments();
+    expect(input.outgoingFiles.ready).toHaveLength(1);
+    expect(runtime.files.get("/home/user/workspace/deck.pptx")).toEqual(draft);
+    runtime.put("/deck.pptx", Buffer.from("revised"));
+    await input.outgoingFiles.verifyOfficeAttachments();
+    expect(input.outgoingFiles.ready).toHaveLength(0);
+    expect(input.outgoingFiles.unresolved[0]?.error).toContain("changed after attachment");
+  });
+
+  it("rejects validation when either file hash differs from the report", async () => {
+    const { input, runtime } = await setup();
+    const execute = runtime.execute.getMockImplementation()!;
+    runtime.setPreparedCopy(Buffer.from("review copy"));
+    for (const field of ["input_sha256", "source_sha256"]) {
+      runtime.execute.mockImplementationOnce(async request => {
+        const result = await execute(request);
+        return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), [field]: "0".repeat(64) }) };
+      });
+      await expect(input.officeValidation.validate("/deck.pptx")).rejects.toThrow("changed during validation");
+      expect((await input.outgoingFiles.workspace([{ path: "/deck.pptx" }])).errors).toHaveLength(1);
+      expect(input.outgoingFiles.items).toHaveLength(0);
+    }
+  });
+
+  it("keeps a failed metadata check blocked when another draft produced identical bytes", async () => {
+    const { input, runtime, approve } = await setup();
+    runtime.setPreparedCopy(Buffer.from("same export"));
+    await approve();
+    runtime.put("/deck.pptx", Buffer.from("new source"));
+    runtime.setChecks([{ name: "office_metadata", status: "failed", issues: ["Generator remains"] }]);
+    expect(await input.officeValidation.validate("/deck.pptx")).toMatchObject({
+      review_state: "checks_blocked", approved: false,
+    });
+    expect((await input.outgoingFiles.workspace([{ path: "/deck.pptx" }])).errors).toHaveLength(1);
+  });
+
+  it("rejects a replaced preparation artifact and can rebuild it", async () => {
+    const { input, runtime, approve } = await setup();
+    runtime.setPreparedCopy(Buffer.from("clean"));
+    await approve();
+    const copy = [...runtime.files.keys()].find(key => key.endsWith("/delivery.pptx"))!;
+    runtime.files.set(copy, Buffer.from("swapped"));
+    const files = [{ path: "/deck.pptx" }];
+    expect((await input.outgoingFiles.workspace(files)).errors[0]?.error).toContain("changed after review");
+    expect(input.outgoingFiles.items).toHaveLength(0);
+    await input.officeValidation.validate("/deck.pptx");
+    expect((await input.outgoingFiles.workspace(files)).errors).toHaveLength(0);
+    expect(input.outgoingFiles.items[0]?.data).toEqual(Buffer.from("clean"));
+  });
+
+  it("cannot approve a file when the metadata check is missing", async () => {
+    const { runtime, input } = await setup();
+    runtime.setChecks(["ooxml_package", "actual_file_render", "pptx_readability"]
+      .map(name => ({ name, status: "passed", issues: [] })));
+    expect(await input.officeValidation.validate("/deck.pptx")).toMatchObject({
+      approved: false,
+      review_state: "checks_blocked",
+      checks: expect.arrayContaining([expect.objectContaining({ name: "office_metadata", status: "not_run" })]),
+    });
+  });
+
   it("reports the next review step for the exact bytes being delivered", async () => {
     const { input } = await setup();
     const validation = input.officeValidation;

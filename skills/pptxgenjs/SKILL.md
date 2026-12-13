@@ -5,7 +5,7 @@ description: Create visually designed, editable PowerPoint presentations with re
 
 # New PowerPoint presentations
 
-Use preinstalled PptxGenJS 4.0.1. Write CommonJS scripts in the workspace and run `pptxgenjs-run deck.cjs`; `require('pptxgenjs')` resolves through the wrapper. Keep the script and original assets for revisions. Preserve user templates and explicit visual preferences.
+Use preinstalled PptxGenJS 4.0.1. Write CommonJS scripts in the workspace and run `pptxgenjs-run deck.cjs`; `require('pptxgenjs')` resolves through the wrapper. Keep the script and original assets for revisions. Preserve explicit visual preferences. If the user supplied an existing presentation or template, start with the pptx-edit skill and `inspect_office_file`. When turning a report into slides, extract its main claims and supporting figures, then build a story for the audience. Carry over source labels, caveats and useful presenter detail into notes.
 
 ## Plan for the audience
 
@@ -38,14 +38,24 @@ Keep text, labels, tables and charts editable. Preserve image proportions. Check
 
 Account for rendered line count: a two-line title needs a taller box and a lower starting position for the next block. Keep clear space between a wrapped heading, its subtitle, and the body. Do not reuse one-line heading geometry on every slide. At review time, inspect these gaps at full slide size, not just whether bounding boxes technically intersect.
 
+## Build editable content
+
+Use `deck.layout = "LAYOUT_WIDE"` for a 13.333 × 7.5 inch canvas unless a different format is requested. Establish a common left edge, margins, title rhythm, type scale, chart colors and footer treatment. Use `deck.defineSlideMaster` for recurring elements and `deck.addSlide({masterName: "BODY"})` to apply a defined master. Choose fonts installed for the language and test line breaks with the actual text. Start around 30–40 pt for headings and 18–24 pt for body text and adjust for the audience. Keep supporting text readable. Avoid decorative clutter, repetitive cards, tiny labels and arbitrary slide numbers.
+
+Use `addText` with rich text runs for emphasis, `addShape` for editable diagrams, `addTable` for tabular data and `addChart` with numeric series for charts backed by embedded workbooks. Give meaningful names to shapes and alt text to images. Preserve units, category order and source notes. Use consistent scales across comparisons. For a complex visual, plan its bounding boxes and reading order before drawing. Keep editable labels separate from photographs. Verify any auto-paginated tables and look for unintended extra slides.
+
+Set an accurate document title if useful. Leave generator credits, tool names, fabricated author/company names, private paths and drafting prompts out of properties. Keep genuine attributions.
+
 ## Author and review
 
-The syntax contract at `/opt/office/node/example-deck.cjs` demonstrates text, tables, charts, and image placement. Read it when needed for API syntax; it is a capability fixture, not a design template. Helpers at `/opt/office/node/pptx-helpers.cjs` expose:
+The two-slide example at `/opt/office/node/example-deck.cjs` demonstrates native text, a table, chart, image crop and speaker notes. Run `pptxgenjs-run /opt/office/node/example-deck.cjs example.pptx` for the editable comparison bars, or append an image path and quoted alt text to use a photograph. Adapt the design to the brief.
+
+Use the helpers in `/opt/office/node/pptx-helpers.cjs` for the following tasks.
 
 - `text(slide, value, {x,y,w,h}, options)` with geometry in inches and font size in points.
-- `picture(slide, absolutePath, {x,y,w,h}, 'contain' | 'crop')`, preserving proportions. Use crop for a filled image area and contain when all of the image must remain visible.
-- `await save(deck, fileName)`, the tested writer that removes unused slide-master content-type declarations emitted by 4.0.1. Put asynchronous work inside `async function main()` and surface failures with `main().catch(error => { console.error(error); process.exitCode = 1; })`.
+- `picture(slide, absolutePath, {x,y,w,h,altText,focusX,focusY}, 'contain' | 'crop')` measures the image. Contain shows the entire image. Crop fills the box with an editable crop. Optional horizontal and vertical focus values run from 0 (left or top) to 1 (right or bottom), centered at 0.5. Inspect the actual crop around faces, objects and captions.
+- `await save(deck, fileName)`, the writer that cleans library properties in the deck and embedded workbooks and fixes unused master declarations. Put asynchronous work inside `async function main()` and surface failures with `main().catch(error => { console.error(error); process.exitCode = 1; })`.
 
-Save the actual PPTX, run validate_office_file, and render every slide with render_office_preview in batches of up to four. Review both individual slides and the sequence. Check imagery relevance, meaningful visual hierarchy, presentation-size legibility, composition variety, image crops, and whether the title's point is evident at a glance, as well as clipping, overlap, contrast, and content accuracy. A slide may be mechanically clean and still need redesign. Revise weak slides before recording passing visual_reviews with the current source_sha256. Every edit requires fresh review.
+Save the actual PPTX, run validate_office_file, read any hidden-slide and layout warnings, and render every slide with render_office_preview in batches of up to four. Review both individual slides and the sequence. Check imagery relevance, meaningful visual hierarchy, presentation-size legibility, composition variety, image crops, and whether the title's point is evident at a glance, as well as clipping, overlap, contrast, and content accuracy. A slide may be mechanically clean and still need redesign. Revise weak slides before recording passing visual_reviews with the current source_sha256. Every edit requires fresh review.
 
-After three unsuccessful repair cycles, explain the blocker and retain the workspace draft without attaching it. Otherwise deliver only the requested presentation through finish_response. Describe its useful content briefly. Validation metadata, renderer versions, hashes, and page-review counts are internal checks; include them in user-facing text or captions only when requested.
+After three unsuccessful repair cycles, explain the blocker and retain the workspace draft without attaching it. When approved, pass the same workspace path to finish_response. Use `office-files export-pdf deck.pptx slides.pdf` for a requested PDF and inspect the result. Send only the requested deliverables. Describe its useful content briefly. Validation metadata, renderer versions, hashes, and page-review counts are internal checks; include them in user-facing text or captions only when requested.

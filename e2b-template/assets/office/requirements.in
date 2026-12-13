@@ -1,3 +1,6 @@
+python-docx
+docxcompose
+pypdf
 python-pptx
 openpyxl
 lxml

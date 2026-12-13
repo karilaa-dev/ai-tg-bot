@@ -11,6 +11,7 @@ import { createWebExtractTool } from "./webExtract.js";
 import { createPublishWebsiteTool } from "./publishWebsite.js";
 import { createBrowserTools } from "./browser.js";
 import { availableWebTools, isBrowserUseConfigured } from "../../config.js";
+import { createInspectOfficeFileTool } from "./inspectOfficeFile.js";
 import { createRenderOfficePreviewTool } from "./renderOfficePreview.js";
 import { createValidateOfficeFileTool } from "./validateOfficeFile.js";
 import { createMaterializeChatFilesTool } from "./materializeChatFiles.js";
@@ -39,6 +40,7 @@ export function buildToolRegistry(input: ToolBuildInput): BotToolRegistry {
     read_file_section: createReadFileSectionTool(input),
     materialize_chat_files: createMaterializeChatFilesTool(input),
     render_pdf_pages: createRenderPdfPagesTool(input),
+    inspect_office_file: createInspectOfficeFileTool(input),
     render_office_preview: createRenderOfficePreviewTool(input),
     validate_office_file: createValidateOfficeFileTool(input),
     inspect_workspace_images: createInspectWorkspaceImagesTool(input),

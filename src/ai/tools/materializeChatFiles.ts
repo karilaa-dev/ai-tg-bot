@@ -1,3 +1,4 @@
+import { officeFormat, officeImportTarget } from "../../office/formats.js";
 import { MAX_FILE_BYTES } from "../../files/limits.js";
 import { z } from "zod";
 import { resolveThreadFiles } from "../../e2b/threadFiles.js";
@@ -77,11 +78,14 @@ function recommendedTools(file: FileRow): string[] {
       `render_pdf_pages({ file_id: ${JSON.stringify(file.id)}, pages: [1] }) for scanned or image-only pages`,
     ];
   }
-  if (file.type === "docx") {
-    return [
-      "docx outline <path>",
-      "docx read <path>",
-    ];
+  const target = officeImportTarget(file.name);
+  if (target) return [`office-files import <path> converted${target}`, `office-files inspect converted${target}`];
+  const format = officeFormat(file.name, file.mime_type);
+  if (format || file.type === "docx") {
+    const inspect = ["office-files inspect <path>", `inspect_office_file({ file_id: ${JSON.stringify(file.id)} })`];
+    if (format === ".pptx") return [...inspect, "Read pptx-edit for template-preserving changes with office-python"];
+    if (format === ".xlsx") return [...inspect, "Read xlsx for formulas and edits with office-python"];
+    return [...inspect, "docx outline <path>", "docx read <path>"];
   }
   if (file.type === "image") return file.size > MAX_FILE_BYTES
     ? ["resize the original in the workspace and use inspect_workspace_images or reference_paths"]

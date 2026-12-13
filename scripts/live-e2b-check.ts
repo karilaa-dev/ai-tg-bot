@@ -276,6 +276,9 @@ try {
   // The deterministic smoke confirms rendering and review gating. Visual approval
   // itself is exercised by the separate live Pi Office workflow.
   const report = await officeValidation.validate("/office-preview-smoke.pptx");
+  if (report.review_state !== "needs_review" ||
+      !report.checks.some(check => check.name === "office_metadata" && check.status === "passed"))
+    throw new Error("Office preview did not pass the package, metadata and render checks");
   if (report.approved || report.visual_review.rendered_pages.length !== 2)
     throw new Error("Rendering incorrectly granted visual approval");
 

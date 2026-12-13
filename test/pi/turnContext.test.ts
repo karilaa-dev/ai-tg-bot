@@ -361,10 +361,13 @@ describe("ThreadBridge turn prompt lifecycle", () => {
   });
 
   it.each([
-    ["large.csv", "a,b\n".repeat(MAX_INDEXED_TEXT_BYTES / 4 + 1)],
-    ["wide.csv", ",".repeat(3_000)],
-    ["large.txt", "x".repeat(MAX_INDEXED_TEXT_BYTES + 1)],
-  ])("routes source-only %s through sandbox metadata and inspection guidance", async (name, content) => {
+    ["large.csv", "a,b\n".repeat(MAX_INDEXED_TEXT_BYTES / 4 + 1), null],
+    ["wide.csv", ",".repeat(3_000), null],
+    ["large.txt", "x".repeat(MAX_INDEXED_TEXT_BYTES + 1), null],
+    ["proposal.docx", "PK\x03\x04word/document.xml", "docx-cli"],
+    ["Review.PPTX", "PK\x03\x04ppt/presentation.xml", "pptx-edit"],
+    ["Sales.xlsx", "PK\x03\x04xl/workbook.xml", "xlsx"],
+  ])("routes source-only %s through sandbox metadata and inspection guidance", async (name, content, skill) => {
     const config = loadTestConfig();
     const db = createDatabase(config);
     await db.initialize();
@@ -382,19 +385,25 @@ describe("ThreadBridge turn prompt lifecycle", () => {
       const bridge = new ThreadBridge({ config, db, repos, logger: createLogger(config), user, thread, modelRegistry: {} as never, providerRouter: {} as never });
       await bridge.beginTurn({ ...turnTransport(), currentFileIds: [file.fileId] });
       expect(bridge.currentTurnSessionContext()).toMatch(/"mode":\s*"sandbox source"/u);
+      if (skill) expect(bridge.currentTurnSessionContext()).toContain("inspect_office_file");
       const resolveFile = vi.spyOn(bridge, "resolveFile");
       const input = { config, db, repos, user, thread, resolveFile, selectContextFiles: (ids: string[]) => bridge.selectContextFiles(ids) };
       const loaded = await createLoadMessageTool(input).execute({ message_id: message.id, file_ids: [file.fileId] });
       expect(loaded).toMatchObject({
-        files: [expect.objectContaining({ source_only: true, recommended_tool: "materialize_chat_files" })],
+        files: [expect.objectContaining({ source_only: true, recommended_tool: skill ? "inspect_office_file" : "materialize_chat_files" })],
         sandbox_file_ids: [file.fileId], materialized_file_ids: [],
       });
       const handlers = await inlineExtensionHandlers(createChatFileContextExtension(bridge));
       const result = await handlers.context_with_system({ messages: [{ role: "user", content: message.text_plain, timestamp: 1 }] });
       const context = JSON.stringify(result.messages);
       expect(context).toContain("materialize_chat_files");
-      expect(context).toContain("sandbox");
-      expect(context).not.toContain("docx");
+      if (skill) {
+        expect(context).toContain(skill);
+        expect(context).toContain("inspect_office_file");
+      } else {
+        expect(context).toContain("sandbox");
+        expect(context).not.toContain("docx");
+      }
       expect(resolveFile).not.toHaveBeenCalled();
       const responses = [
         await createSearchInFileTool(input).execute({ file_id: file.fileId, query: "needle", limit: 1 }),
@@ -402,7 +411,8 @@ describe("ThreadBridge turn prompt lifecycle", () => {
       ];
       for (const response of responses) {
         expect(response).toMatchObject({ error: "sandbox_required", message: expect.stringContaining("materialize_chat_files") });
-        expect(JSON.stringify(response)).not.toMatch(/PDF|DOCX|docx/u);
+        if (skill) expect(JSON.stringify(response)).toContain("inspect_office_file");
+        else expect(JSON.stringify(response)).not.toMatch(/PDF|DOCX|docx/u);
       }
       await bridge.endTurn();
     } finally { await db.destroy(); }

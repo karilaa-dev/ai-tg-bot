@@ -1,7 +1,8 @@
 """Small visual-content regression signal; rendered slides still need design review."""
 import json
+import posixpath
 import sys
-from pathlib import Path
+from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -13,7 +14,14 @@ def inspect(filename):
         presentation = ET.fromstring(package.read("ppt/presentation.xml"))
         size = presentation.find("p:sldSz", NS)
         area = int(size.get("cx")) * int(size.get("cy"))
-        slide_names = sorted((n for n in package.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml")), key=lambda n: int(Path(n).stem[5:]))
+        # A template or reordered deck can have gaps and out-of-order filenames.
+        rels = ET.fromstring(package.read("ppt/_rels/presentation.xml.rels"))
+        targets = {
+            rel.get("Id"): posixpath.normpath(posixpath.join("ppt", unquote(urlsplit(rel.get("Target")).path))).lstrip("/")
+            for rel in rels if rel.get("Type", "").endswith("/slide") and rel.get("TargetMode") != "External"
+        }
+        rid = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+        slide_names = [targets[slide.get(rid)] for slide in presentation.findall("p:sldIdLst/p:sldId", NS)]
         slides = []
         for name in slide_names:
             root = ET.fromstring(package.read(name))
