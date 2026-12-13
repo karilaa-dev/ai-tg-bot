@@ -288,6 +288,18 @@ describe("shared web and Telegram conversations", () => {
     expect((await chat.history(env.user.id, thread.id)).messages).toHaveLength(2);
   });
 
+  it("shares the Ukrainian interface language between Telegram and the website", async () => {
+    const picker = await env.bot.sendCommand(env.user, env.chat, "/lang");
+    expect(picker.getInlineButtonByData("lang:uk")?.text).toBe("Українська");
+    const changed = await env.bot.clickButton(env.user, env.chat, "lang:uk", picker.messages.at(-1)!);
+    expect(changed.text ?? changed.editedText).toContain("українську");
+    expect(JSON.stringify(changed.getLastApiCall("setMyCommands")?.payload)).toContain("Змінити мову");
+    expect((await chat.settings(env.user.id)).language).toBe("uk");
+    await chat.updateSettings(env.user.id, { language: "en" });
+    await chat.updateSettings(env.user.id, { language: "uk" });
+    expect((await env.bot.sendCommand(env.user, env.chat, "/stream")).text).toContain("вимкнено");
+  });
+
   it("shares settings and paginated memory with Telegram without exposing another user", async () => {
     await chat.updateSettings(env.user.id, { language: "ru", timeZone: "europe/moscow", streaming: false, memoryEnabled: false });
     expect(await env.repos.users.get(env.user.id)).toMatchObject({ lang: "ru", tz_name: "Europe/Moscow", tz_offset_min: 180, stream_mode: 0, memory_enabled: 0 });

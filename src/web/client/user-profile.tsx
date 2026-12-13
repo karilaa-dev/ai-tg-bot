@@ -1,3 +1,4 @@
+import { englishLanguageNames } from "../../locales.js";
 import { useEffect, useState } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
 import { Button } from "@cloudflare/kumo/components/button";
@@ -74,7 +75,7 @@ export function UserProfile({ userId, back, openThread, openMemories, openUsage 
         <h2 id="profile-settings">Settings</h2>
         <LayerCard className="chat-settings-card profile-card">
           <dl className="profile-fields">
-            <dt>Language</dt><dd>{settings.language === "ru" ? "Russian" : "English"}</dd>
+            <dt>Language</dt><dd>{englishLanguageNames[settings.language]}</dd>
             <dt>Time zone</dt><dd>{settings.timeZone ?? (settings.timezoneOffsetMinutes === null ? <span className="profile-empty">Not set</span> : "Fixed offset")}
               {settings.timezoneOffsetMinutes !== null && <span className="profile-secondary"> · {offset(settings.timezoneOffsetMinutes)}</span>}</dd>
             <dt>Streaming replies</dt><dd><Badge className="settings-badge" variant={settings.streaming ? "success" : "neutral"} appearance="dot">{settings.streaming ? "On" : "Off"}</Badge></dd>

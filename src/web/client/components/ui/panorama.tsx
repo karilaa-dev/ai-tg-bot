@@ -55,8 +55,8 @@ export function PhotoGallery({ slides, language, thumbnails = false }: {
     if (target instanceof HTMLElement) target.focus({ preventScroll: true });
   }
 
-  const previous = <button type="button" aria-label={language === "ru" ? "Предыдущее фото" : "Previous photo"} onClick={() => move(-1)}><IconChevronLeft size={18} /></button>;
-  const next = <button type="button" aria-label={language === "ru" ? "Следующее фото" : "Next photo"} onClick={() => move(1)}><IconChevronRight size={18} /></button>;
+  const previous = <button type="button" aria-label={language === "uk" ? "Попереднє фото" : language === "ru" ? "Предыдущее фото" : "Previous photo"} onClick={() => move(-1)}><IconChevronLeft size={18} /></button>;
+  const next = <button type="button" aria-label={language === "uk" ? "Наступне фото" : language === "ru" ? "Следующее фото" : "Next photo"} onClick={() => move(1)}><IconChevronRight size={18} /></button>;
   return <div className={thumbnails ? "reply-panorama file-gallery" : "reply-panorama"}>
     <div className="reply-slides">
       {/* OpenUI must keep every private file registered. Ordinary files load via their visible thumbnails. */}
@@ -66,7 +66,7 @@ export function PhotoGallery({ slides, language, thumbnails = false }: {
       {!thumbnails && <>{previous}{next}</>}
     </div>
     {thumbnails && previous}
-    <div ref={tabs} role="tablist" aria-label={language === "ru" ? "Фотографии" : "Photos"}>
+    <div ref={tabs} role="tablist" aria-label={language === "uk" ? "Фотографії" : language === "ru" ? "Фотографии" : "Photos"}>
       {slides.map(({ key, title, tab }, i) =>
         <button key={key} type="button" role="tab" aria-selected={selected === i}
           id={`${id}-tab-${i}`} aria-controls={`${id}-slide-${i}`} tabIndex={selected === i ? 0 : -1}

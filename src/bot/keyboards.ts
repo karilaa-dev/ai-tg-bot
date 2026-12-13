@@ -1,10 +1,9 @@
+import { locales, nativeLanguageNames } from "../locales.js";
+
 export function languageKeyboard() {
   return {
     inline_keyboard: [
-      [
-        { text: "Русский", callback_data: "lang:ru" },
-        { text: "English", callback_data: "lang:en" },
-      ],
+      locales.map(lang => ({ text: nativeLanguageNames[lang], callback_data: `lang:${lang}` })),
     ],
   };
 }

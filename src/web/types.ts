@@ -1,3 +1,4 @@
+import { type Locale } from "../locales.js";
 import type { InferenceUsageCall } from "../pi/usage.js";
 import type { CompactionAction } from "../application/compactionAction.js";
 import type { MemoryPage } from "../memory/view.js";
@@ -32,7 +33,7 @@ export interface WebUserProfile {
   allowed: boolean;
   admin: boolean;
   settings: {
-    language: "en" | "ru";
+    language: Locale;
     timeZone: string | null;
     /** From the named zone, or an offset saved in Telegram. */
     timezoneOffsetMinutes: number | null;

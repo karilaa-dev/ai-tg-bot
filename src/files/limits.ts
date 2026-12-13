@@ -2,6 +2,7 @@ import type { AppConfig } from "../config.js";
 
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const TG_DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024;
+export const MAX_TRANSCRIPTION_BYTES = 20 * 1024 * 1024;
 export const MAX_CHAT_UPLOAD_FILES = 10;
 
 // Larger text files stay available as original sandbox sources, without host indexing.

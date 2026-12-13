@@ -1,3 +1,4 @@
+import { type Locale } from "../locales.js";
 import { z } from "zod";
 
 const base = z.object({ kind: z.literal("compaction"), requestedAt: z.number(), updatedAt: z.number() });
@@ -24,21 +25,58 @@ export function savedCompactionAction(content: string, now = Date.now()): Compac
   } catch { return undefined; }
 }
 
-export function compactionDescription(action: CompactionAction, language: "en" | "ru") {
-  const ru = language === "ru";
-  if (action.status === "queued") return { title: ru ? "Ожидание сжатия контекста" : "Waiting to compact context", detail: ru ? "Начнётся после текущего ответа." : "Starts when the current reply finishes." };
-  if (action.status === "running") return { title: ru ? "Сжатие контекста…" : "Compacting context…", detail: "" };
-  if (action.status === "succeeded") return { title: ru ? "Контекст сжат" : "Context compacted", detail: ru ? "История сообщений сохранена." : "Your message history is unchanged." };
-  const reasons = {
-    too_small: ru ? "Доступный контекст ещё слишком мал. Продолжайте общение." : "The available context is still too small. Keep chatting first.",
-    recent: ru ? "Контекст только что сжат. Подождите минуту и продолжите общение." : "Context was just compacted. Wait a minute and continue chatting first.",
-    unchanged: ru ? "После прошлого сжатия пока недостаточно новой информации." : "There is not enough new context since the last compaction.",
-    failed: ru ? "Не удалось сжать контекст. Попробуйте ещё раз; история сообщений сохранена." : "Could not compact context. Try again; your message history is safe.",
-    interrupted: ru ? "Сжатие прервано. Попробуйте ещё раз." : "Compaction was interrupted. Try again.",
-  };
-  return { title: action.reason === "too_small" || action.reason === "recent" || action.reason === "unchanged"
-    ? ru ? "Сжатие пока не нужно" : "Compaction not needed yet"
-    : ru ? "Контекст не сжат" : "Context not compacted", detail: reasons[action.reason] };
+const compactionLabels = {
+  en: {
+    queued: "Waiting to compact context",
+    startsAfter: "Starts when the current reply finishes.",
+    running: "Compacting context…",
+    succeeded: "Context compacted",
+    unchangedHistory: "Your message history is unchanged.",
+    too_small: "The available context is still too small. Keep chatting first.",
+    recent: "Context was just compacted. Wait a minute and continue chatting first.",
+    unchanged: "There is not enough new context since the last compaction.",
+    failed: "Could not compact context. Try again; your message history is safe.",
+    interrupted: "Compaction was interrupted. Try again.",
+    notNeeded: "Compaction not needed yet",
+    notCompacted: "Context not compacted",
+  },
+  ru: {
+    queued: "Ожидание сжатия контекста",
+    startsAfter: "Начнётся после текущего ответа.",
+    running: "Сжатие контекста…",
+    succeeded: "Контекст сжат",
+    unchangedHistory: "История сообщений сохранена.",
+    too_small: "Доступный контекст ещё слишком мал. Продолжайте общение.",
+    recent: "Контекст только что сжат. Подождите минуту и продолжите общение.",
+    unchanged: "После прошлого сжатия пока недостаточно новой информации.",
+    failed: "Не удалось сжать контекст. Попробуйте ещё раз; история сообщений сохранена.",
+    interrupted: "Сжатие прервано. Попробуйте ещё раз.",
+    notNeeded: "Сжатие пока не нужно",
+    notCompacted: "Контекст не сжат",
+  },
+  uk: {
+    queued: "Очікуємо на стиснення контексту",
+    startsAfter: "Почнеться після поточної відповіді.",
+    running: "Стискаємо контекст…",
+    succeeded: "Контекст стиснуто",
+    unchangedHistory: "Історію повідомлень збережено.",
+    too_small: "Контекст ще замалий. Продовжуйте розмову.",
+    recent: "Контекст щойно стиснуто. Зачекайте хвилину й продовжуйте розмову.",
+    unchanged: "Після останнього стиснення ще недостатньо нової інформації.",
+    failed: "Не вдалося стиснути контекст. Спробуйте ще раз. Історію повідомлень збережено.",
+    interrupted: "Стиснення перервано. Спробуйте ще раз.",
+    notNeeded: "Стиснення поки не потрібне",
+    notCompacted: "Контекст не стиснуто",
+  },
+};
+
+export function compactionDescription(action: CompactionAction, language: Locale) {
+  const t = compactionLabels[language];
+  if (action.status === "queued") return { title: t.queued, detail: t.startsAfter };
+  if (action.status === "running") return { title: t.running, detail: "" };
+  if (action.status === "succeeded") return { title: t.succeeded, detail: t.unchangedHistory };
+  const unnecessary = action.reason === "too_small" || action.reason === "recent" || action.reason === "unchanged";
+  return { title: unnecessary ? t.notNeeded : t.notCompacted, detail: t[action.reason] };
 }
 
 export function compactionDuration(action: CompactionAction, now = Date.now()): number {

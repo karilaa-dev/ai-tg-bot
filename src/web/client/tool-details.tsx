@@ -10,7 +10,7 @@ import type { WebThreadActivity } from "../types.js";
 import { CodeBlock } from "./components/ui/code-block.js";
 import { RichText } from "./rich-text.js";
 
-type Language = "en" | "ru";
+import { plural, type UiLanguage as Language } from "./i18n.js";
 const labels = {
   en: {
     region: "Thinking and tool details", args: "Arguments", result: "Result", unavailable: "No details recorded", truncated: "Showing a shortened result",
@@ -19,6 +19,14 @@ const labels = {
     thoughts: "Thoughts", thinkingNow: "Thinking", queued: "Waiting to start", finishing: "Finishing up", stopping: "Stopping", interrupted: "Interrupted",
     thoughtFor: (time: string) => `Thought for ${time}`, workedFor: (time: string) => `Worked for ${time}`, answeredIn: (time: string) => `Answered in ${time}`,
     stopped: "Stopped", stoppedAfter: (time: string) => `Stopped after ${time}`, queuedAhead: (count: number) => `${count} ahead`,
+  },
+  uk: {
+    region: "Міркування й інструменти", args: "Аргументи", result: "Результат", unavailable: "Подробиці не збережено", truncated: "Показано скорочений результат",
+    omitted: "Інші виклики приховано", succeeded: "Виконано", error: "Помилка", cancelled: "Скасовано", running: "Виконується", command: "Команда",
+    stdout: "Вивід", stderr: "Вивід помилок", details: "Подробиці", seconds: "с", ms: "мс",
+    thoughts: "Міркування", thinkingNow: "Думаю", queued: "У черзі", finishing: "Завершую", stopping: "Зупиняю", interrupted: "Перервано",
+    thoughtFor: (time: string) => `Час на роздуми — ${time}`, workedFor: (time: string) => `Виконано за ${time}`, answeredIn: (time: string) => `Відповідь за ${time}`,
+    stopped: "Зупинено", stoppedAfter: (time: string) => `Зупинено через ${time}`, queuedAhead: (count: number) => `попереду — ${count}`,
   },
   ru: {
     region: "Рассуждения и инструменты", args: "Аргументы", result: "Результат", unavailable: "Подробности не сохранены", truncated: "Показан сокращённый результат",
@@ -31,45 +39,45 @@ const labels = {
 };
 
 const toolNames: Record<string, Record<Language, string>> = {
-  web_search: { en: "Search the web", ru: "Поиск в интернете" },
-  web_extract: { en: "Read a web page", ru: "Чтение веб-страницы" },
-  bash: { en: "Run a command", ru: "Выполнение команды" },
-  codemode: { en: "Run a script", ru: "Выполнение скрипта" },
-  read: { en: "Read a file", ru: "Чтение файла" },
-  write: { en: "Write a file", ru: "Запись файла" },
-  edit: { en: "Edit a file", ru: "Изменение файла" },
-  tool_search: { en: "Find tools", ru: "Поиск инструментов" },
-  memo: { en: "Use memory", ru: "Работа с памятью" },
-  search_thread: { en: "Search this chat", ru: "Поиск по чату" },
-  load_message: { en: "Open an earlier message", ru: "Открытие сообщения" },
-  search_in_file: { en: "Search a file", ru: "Поиск в файле" },
-  read_file_section: { en: "Read part of a file", ru: "Чтение части файла" },
-  materialize_chat_files: { en: "Prepare chat files", ru: "Подготовка файлов из чата" },
-  render_pdf_pages: { en: "Preview PDF pages", ru: "Просмотр страниц PDF" },
-  render_office_preview: { en: "Preview a document", ru: "Предпросмотр документа" },
-  validate_office_file: { en: "Check a document", ru: "Проверка документа" },
-  inspect_workspace_images: { en: "Look at images", ru: "Просмотр изображений" },
-  create_file: { en: "Create a file", ru: "Создание файла" },
-  publish_website: { en: "Publish a website", ru: "Публикация сайта" },
-  transcribe_audio: { en: "Transcribe audio", ru: "Расшифровка аудио" },
-  inspect_media: { en: "Analyze audio", ru: "Анализ аудио" },
-  video_view: { en: "View video", ru: "Просмотр видео" },
-  generate_speech: { en: "Generate speech", ru: "Озвучка текста" },
-  generate_image: { en: "Generate an image", ru: "Создание изображения" },
-  browser_open: { en: "Open a browser tab", ru: "Открытие вкладки браузера" },
-  browser_list_tabs: { en: "List browser tabs", ru: "Список вкладок браузера" },
-  browser_navigate: { en: "Go to a page", ru: "Переход на страницу" },
-  browser_snapshot: { en: "Read the page", ru: "Чтение страницы" },
-  browser_click: { en: "Click on the page", ru: "Нажатие на странице" },
-  browser_type: { en: "Type on the page", ru: "Ввод текста на странице" },
-  browser_press: { en: "Press a key", ru: "Нажатие клавиши" },
-  browser_scroll: { en: "Scroll the page", ru: "Прокрутка страницы" },
-  browser_screenshot: { en: "Take a screenshot", ru: "Снимок экрана" },
-  browser_list_downloads: { en: "List downloads", ru: "Список загрузок" },
-  browser_send_file: { en: "Send a downloaded file", ru: "Отправка загруженного файла" },
-  browser_close_tab: { en: "Close a browser tab", ru: "Закрытие вкладки браузера" },
-  browser_extend_session: { en: "Keep the browser open", ru: "Продление сеанса браузера" },
-  browser_close_session: { en: "Close the browser", ru: "Закрытие браузера" },
+  web_search: { en: "Search the web", ru: "Поиск в интернете", uk: "Пошук в інтернеті" },
+  web_extract: { en: "Read a web page", ru: "Чтение веб-страницы", uk: "Читання вебсторінки" },
+  bash: { en: "Run a command", ru: "Выполнение команды", uk: "Виконання команди" },
+  codemode: { en: "Run a script", ru: "Выполнение скрипта", uk: "Виконання скрипту" },
+  read: { en: "Read a file", ru: "Чтение файла", uk: "Читання файлу" },
+  write: { en: "Write a file", ru: "Запись файла", uk: "Запис файлу" },
+  edit: { en: "Edit a file", ru: "Изменение файла", uk: "Редагування файлу" },
+  tool_search: { en: "Find tools", ru: "Поиск инструментов", uk: "Пошук інструментів" },
+  memo: { en: "Use memory", ru: "Работа с памятью", uk: "Робота з пам’яттю" },
+  search_thread: { en: "Search this chat", ru: "Поиск по чату", uk: "Пошук у чаті" },
+  load_message: { en: "Open an earlier message", ru: "Открытие сообщения", uk: "Відкриття повідомлення" },
+  search_in_file: { en: "Search a file", ru: "Поиск в файле", uk: "Пошук у файлі" },
+  read_file_section: { en: "Read part of a file", ru: "Чтение части файла", uk: "Читання частини файлу" },
+  materialize_chat_files: { en: "Prepare chat files", ru: "Подготовка файлов из чата", uk: "Підготовка файлів із чату" },
+  render_pdf_pages: { en: "Preview PDF pages", ru: "Просмотр страниц PDF", uk: "Перегляд сторінок PDF" },
+  render_office_preview: { en: "Preview a document", ru: "Предпросмотр документа", uk: "Перегляд документа" },
+  validate_office_file: { en: "Check a document", ru: "Проверка документа", uk: "Перевірка документа" },
+  inspect_workspace_images: { en: "Look at images", ru: "Просмотр изображений", uk: "Перегляд зображень" },
+  create_file: { en: "Create a file", ru: "Создание файла", uk: "Створення файлу" },
+  publish_website: { en: "Publish a website", ru: "Публикация сайта", uk: "Публікація сайту" },
+  transcribe_audio: { en: "Transcribe audio", ru: "Расшифровка аудио", uk: "Розпізнавання мовлення" },
+  inspect_media: { en: "Analyze audio", ru: "Анализ аудио", uk: "Аналіз аудіо" },
+  video_view: { en: "View video", ru: "Просмотр видео", uk: "Перегляд відео" },
+  generate_speech: { en: "Generate speech", ru: "Озвучка текста", uk: "Озвучення тексту" },
+  generate_image: { en: "Generate an image", ru: "Создание изображения", uk: "Створення зображення" },
+  browser_open: { en: "Open a browser tab", ru: "Открытие вкладки браузера", uk: "Відкриття вкладки браузера" },
+  browser_list_tabs: { en: "List browser tabs", ru: "Список вкладок браузера", uk: "Список вкладок браузера" },
+  browser_navigate: { en: "Go to a page", ru: "Переход на страницу", uk: "Перехід на сторінку" },
+  browser_snapshot: { en: "Read the page", ru: "Чтение страницы", uk: "Читання сторінки" },
+  browser_click: { en: "Click on the page", ru: "Нажатие на странице", uk: "Натискання на сторінці" },
+  browser_type: { en: "Type on the page", ru: "Ввод текста на странице", uk: "Введення тексту на сторінці" },
+  browser_press: { en: "Press a key", ru: "Нажатие клавиши", uk: "Натискання клавіші" },
+  browser_scroll: { en: "Scroll the page", ru: "Прокрутка страницы", uk: "Прокручування сторінки" },
+  browser_screenshot: { en: "Take a screenshot", ru: "Снимок экрана", uk: "Знімок екрана" },
+  browser_list_downloads: { en: "List downloads", ru: "Список загрузок", uk: "Список завантажень" },
+  browser_send_file: { en: "Send a downloaded file", ru: "Отправка загруженного файла", uk: "Надсилання завантаженого файлу" },
+  browser_close_tab: { en: "Close a browser tab", ru: "Закрытие вкладки браузера", uk: "Закриття вкладки браузера" },
+  browser_extend_session: { en: "Keep the browser open", ru: "Продление сеанса браузера", uk: "Продовження сеансу браузера" },
+  browser_close_session: { en: "Close the browser", ru: "Закрытие браузера", uk: "Закриття браузера" },
 };
 
 /** Readable action names; unknown tools fall back to their identifier in sentence case. */
@@ -93,23 +101,24 @@ const toolIcon = (name: string): Icon => (Object.hasOwn(toolIcons, name) ? toolI
 
 function callCount(count: number, language: Language): string {
   if (language === "en") return `${count} tool ${count === 1 ? "call" : "calls"}`;
-  const suffix = count % 10 === 1 && count % 100 !== 11 ? "вызов инструмента"
-    : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? "вызова инструментов" : "вызовов инструментов";
+  const suffix = plural(language, count, language === "uk"
+    ? { one: "виклик інструмента", few: "виклики інструментів", many: "викликів інструментів" }
+    : { one: "вызов инструмента", few: "вызова инструментов", many: "вызовов инструментов" });
   return `${count} ${suffix}`;
 }
 
 /** Whole seconds under a minute, then minutes and seconds: "8s", "1m 12s". */
 function formatElapsed(ms: number, language: Language): string {
   const total = ms > 0 ? Math.max(1, Math.round(ms / 1_000)) : 0;
-  const ru = language === "ru";
-  if (total < 60) return ru ? `${total} с` : `${total}s`;
+  const [h, m, s] = { en: ["h", "m", "s"], ru: [" ч", " мин", " с"], uk: [" год", " хв", " с"] }[language];
+  if (total < 60) return `${total}${s}`;
   const minutes = Math.floor(total / 60), seconds = total % 60;
-  if (minutes < 60) return ru ? `${minutes} мин${seconds ? ` ${seconds} с` : ""}` : `${minutes}m${seconds ? ` ${seconds}s` : ""}`;
+  if (minutes < 60) return `${minutes}${m}${seconds ? ` ${seconds}${s}` : ""}`;
   const hours = Math.floor(minutes / 60), rest = minutes % 60;
-  return ru ? `${hours} ч${rest ? ` ${rest} мин` : ""}` : `${hours}h${rest ? ` ${rest}m` : ""}`;
+  return `${hours}${h}${rest ? ` ${rest}${m}` : ""}`;
 }
 
-const LEGACY_COUNTERS = /^(?:Tool calls|Вызовы инструментов): (\d+)(?: · (?:Reasoning blocks|Блоков рассуждений): \d+)?(?:\r?\n\r?\n|$)/;
+const LEGACY_COUNTERS = /^(?:Tool calls|Вызовы инструментов|Виклики інструментів): (\d+)(?: · (?:Reasoning blocks|Блоков рассуждений|Блоки міркувань): \d+)?(?:\r?\n\r?\n|$)/;
 
 export type ChainStep = { kind: "reasoning"; key: string; text: string } | { kind: "tool"; key: string; call: ToolCallDetail };
 

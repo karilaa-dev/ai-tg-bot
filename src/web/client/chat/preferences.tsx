@@ -1,3 +1,4 @@
+import { locales } from "../../../locales.js";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { z } from "zod";
 import type { ChatSettings, ChatSettingsPatch } from "../../chat-types.js";
@@ -7,7 +8,7 @@ import { SettingsSync } from "./settings-sync.js";
 
 const LANGUAGE_KEY = "chat-ui-language";
 const POLL_MS = 30_000;
-const CachedLanguage = z.object({ userId: z.number().int(), language: z.enum(["en", "ru"]) });
+const CachedLanguage = z.object({ userId: z.number().int(), language: z.enum(locales) });
 
 function cachedLanguage(): z.infer<typeof CachedLanguage> | null {
   try {

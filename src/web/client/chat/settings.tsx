@@ -1,3 +1,4 @@
+import { locales, nativeLanguageNames } from "../../../locales.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
@@ -17,8 +18,8 @@ import { PageHeader, PageTitle } from "./shell-parts.js";
 import { useChatStrings } from "./strings.js";
 import { deviceZone, useMinute, utc, zoneNames, zoneOffset, zoneSearchText, zoneTime } from "./time-zones.js";
 
-// Each language is named in itself so it can be found from either interface.
-const languages = [{ value: "en", label: "English" }, { value: "ru", label: "Русский" }] satisfies { value: ChatSettings["language"]; label: string }[];
+// Each language is named in itself so it can be found from any interface.
+const languages = locales.map(value => ({ value, label: nativeLanguageNames[value] }));
 type SaveResult = { kind: "idle" } | { kind: "saved" } | { kind: "failed"; error: unknown };
 
 /**

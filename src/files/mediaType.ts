@@ -6,6 +6,33 @@ export function isAudioOnlyWebm(bytes: Uint8Array): boolean {
     && !header.includes("V_VP8") && !header.includes("V_VP9") && !header.includes("V_AV1");
 }
 
+// A recorder may place moov before or after the media data. Skip the payload
+// by box length so track detection never depends on bytes inside a sample.
+export function isAudioOnlyMp4(bytes: Buffer): boolean {
+  const path = ["moov", "trak", "mdia", "hdlr"];
+  let audio = false;
+  function visit(start: number, end: number, depth: number): boolean {
+    for (let offset = start; offset < end;) {
+      if (end - offset < 8) return false;
+      const length = bytes.readUInt32BE(offset);
+      const header = length === 1 ? 16 : 8;
+      if (end - offset < header) return false;
+      const size = length === 1 ? Number(bytes.readBigUInt64BE(offset + 8)) : length || end - offset;
+      if (size < header || size > end - offset) return false;
+      if (bytes.toString("latin1", offset + 4, offset + 8) === path[depth]) {
+        if (depth === path.length - 1) {
+          // The handler type follows version/flags and pre_defined.
+          if (size < header + 12 || bytes.toString("latin1", offset + header + 8, offset + header + 12) !== "soun") return false;
+          audio = true;
+        } else if (!visit(offset + header, offset + size, depth + 1)) return false;
+      }
+      offset += size;
+    }
+    return true;
+  }
+  return visit(0, bytes.length, 0) && audio;
+}
+
 export function isVideoFile(name: string, mime?: string | null, bytes?: Uint8Array): boolean {
   const mediaType = mime?.toLowerCase().trim();
   if (mediaType?.startsWith("audio/")) return false;

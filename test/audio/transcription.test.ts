@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { audioFormat, EmptyTranscriptError, transcribeAudio } from "../../src/audio/transcription.js";
+import { audioFormat, detectAudioType, EmptyTranscriptError, transcribeAudio } from "../../src/audio/transcription.js";
 import { loadTestConfig } from "../../src/config.js";
 import { audioFixture } from "../helpers/audio.js";
 import { MAX_TRANSCRIPTION_BYTES } from "../../src/audio/transcription.js";
@@ -15,6 +15,32 @@ describe("OpenRouter transcription", () => {
     vi.stubGlobal("fetch", fetchMock);
     await expect(transcribeAudio(loadTestConfig(), { bytes: audioFixture(format), format })).resolves.toMatchObject({ text: "test transcript" });
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("recognizes audio tracks in generic MP4 recordings without accepting video", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ text: "test transcript" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const bytes = audioFixture("m4a");
+    bytes.write("isom", 8);
+    await expect(transcribeAudio(loadTestConfig(), { bytes, format: "m4a" })).resolves.toMatchObject({ text: "test transcript" });
+    bytes.write("vide", bytes.indexOf("soun"));
+    await expect(transcribeAudio(loadTestConfig(), { bytes, format: "m4a" })).rejects.toThrow("supported audio format");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("finds late MP4 track metadata and ignores apparent handlers outside tracks", async () => {
+    const fixture = audioFixture("m4a");
+    fixture.write("isom", 8);
+    const moov = fixture.indexOf("moov") - 4;
+    const padding = Buffer.alloc(70_000);
+    padding.writeUInt32BE(padding.length);
+    padding.write("free", 4);
+    const bytes = Buffer.concat([fixture.subarray(0, moov), padding, fixture.subarray(moov)]);
+    await expect(detectAudioType(bytes, "m4a")).resolves.toMatchObject({ format: "m4a" });
+    bytes.write("hdlr12345678soun", moov + 8);
+    bytes.write("vide", bytes.lastIndexOf("soun"));
+    await expect(detectAudioType(bytes, "m4a")).rejects.toThrow("supported audio format");
+    await expect(detectAudioType(bytes.subarray(0, -1), "m4a")).rejects.toThrow("supported audio format");
   });
 
   it("rejects mismatched and truncated audio signatures before upload", async () => {

@@ -241,7 +241,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
       reply_markup: languageKeyboard(),
     });
   });
-  bot.callbackQuery(/^lang:(en|ru)$/, async (ctx) => {
+  bot.callbackQuery(/^lang:(en|ru|uk)$/, async (ctx) => {
     const lang = ctx.match[1] as Locale;
     logCallback(ctx, "lang:set", { lang });
     if (ctx.user) {

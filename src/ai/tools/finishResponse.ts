@@ -12,7 +12,7 @@ const FinishResponseSchema = z.object({
   files: z.array(CreateFileSchema).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
   retain_drafts: z.array(z.string().startsWith("/")).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
   openui: z.string().max(OPENUI_MAX_SOURCE_CHARS).optional().describe("Static OpenUI for useful visuals in web chats. Supply the conclusion in text, use attached file:UUID images and verified HTTPS links, and match openui_language to the answer."),
-  openui_language: OpenUiLanguageSchema.optional().describe("Language of this answer and its generated UI, independent of the website/account language. Use en for an English answer or ru for a Russian answer. Set when supplying openui."),
+  openui_language: OpenUiLanguageSchema.optional().describe("Language of this answer and its generated UI, independent of the website/account language. Use en for English, ru for Russian or uk for Ukrainian. Set when supplying openui."),
 });
 
 export function createFinishResponseTool(input: ToolBuildInput) {

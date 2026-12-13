@@ -37,7 +37,7 @@ function FollowUp({ actions }: { actions: Suggestion[] }) {
     </Button>
     {more.length > 0 && <DropdownMenu>
       <DropdownMenu.Trigger render={<Button variant="ghost" shape="square" disabled={!onAction}
-        aria-label={language === "ru" ? "Другие варианты" : "More suggestions"}><IconChevronDown size={16} aria-hidden="true" /></Button>} />
+        aria-label={language === "uk" ? "Інші варіанти" : language === "ru" ? "Другие варианты" : "More suggestions"}><IconChevronDown size={16} aria-hidden="true" /></Button>} />
       <DropdownMenu.Content align="end">
         {more.map((action, i) => <DropdownMenu.Item key={i} onClick={() => onAction?.(action.message)}>{action.label}</DropdownMenu.Item>)}
       </DropdownMenu.Content>
@@ -118,7 +118,7 @@ function ValidatedResponse({ source, onAction }: { source: string; onAction?: (t
   const language = useContext(LanguageContext);
   if (failed) return null;
   return <ActionContext.Provider value={onAction}>
-    <div className="reply-visual my-3 min-w-0 break-words text-sm" aria-label={language === "ru" ? "Интерактивный ответ" : "Interactive response"}>
+    <div className="reply-visual my-3 min-w-0 break-words text-sm" aria-label={language === "uk" ? "Інтерактивна відповідь" : language === "ru" ? "Интерактивный ответ" : "Interactive response"}>
       <Renderer response={source} library={library} isStreaming={false} toolProvider={null} publishObservability={false}
         onError={errors => { if (errors.length) setFailed(true); }} />
     </div>

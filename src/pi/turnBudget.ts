@@ -1,3 +1,4 @@
+import { type Locale } from "../locales.js";
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import { toolResultFailed } from "./toolOutcome.js";
 
@@ -136,7 +137,15 @@ export function createTurnBudgetExtension(source: TurnBudgetSource): InlineExten
   };
 }
 
-export function budgetReasonText(reason: TurnBudgetReason, locale: "en" | "ru" = "en"): string {
+export function budgetReasonText(reason: TurnBudgetReason, locale: Locale = "en"): string {
+  if (locale === "uk") {
+    switch (reason) {
+      case "model_cycle_limit": return "досягнуто ліміту циклів моделі.";
+      case "tool_call_limit": return "досягнуто ліміту викликів інструментів.";
+      case "consecutive_tool_failures": return "забагато викликів інструментів поспіль завершилися помилкою.";
+      case "identical_tool_failures": return "той самий виклик інструмента кілька разів завершився помилкою.";
+    }
+  }
   if (locale === "ru") {
     switch (reason) {
       case "model_cycle_limit": return "достигнут лимит циклов модели.";

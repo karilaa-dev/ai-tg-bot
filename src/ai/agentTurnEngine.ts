@@ -362,7 +362,7 @@ export const runTurn: TurnRunner = async (input) => {
       return;
     }
     const reference = input.turnRunId ? `#${input.turnRunId}` : "unavailable";
-    const label = input.user.lang === "ru" ? "Код обращения" : "Turn reference";
+    const label = input.user.lang === "uk" ? "Код звернення" : input.user.lang === "ru" ? "Код обращения" : "Turn reference";
     await sendFinal(input, "", `${input.t("error-generic")}\n\n${label}: ${reference}`, 0, [], {
       toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries),
     });
@@ -451,7 +451,13 @@ export function appendPublishedWebsiteNotice(
   const unique = [...new Set(urls.map((url) => url.trim()).filter(Boolean))];
   if (!unique.length) return answer;
   const links = unique.map((url) => `- ${url}`).join("\n");
-  const notice = locale === "ru"
+  const notice = locale === "uk"
+    ? [
+        "Сайт опубліковано за загальнодоступним посиланням",
+        links,
+        "Кожен, хто має посилання, може відкрити сайт. Через 15 хвилин після цієї відповіді пісочницю буде призупинено й посилання перестане працювати. Щоб відновити роботу й знову опублікувати сайт, напишіть мені в цьому чаті. Якщо сервер працює справно, адреса не зміниться.",
+      ].join("\n\n")
+    : locale === "ru"
     ? [
         "Сайт опубликован по публичной ссылке:",
         links,
@@ -513,7 +519,7 @@ export async function runPiPromptWithTimeout(
 }
 
 function appendBudgetNotice(answer: string, reason: string, locale: UserRow["lang"]): string {
-  const notice = locale === "ru"
+  const notice = locale === "uk" ? `Роботу зупинено, бо ${reason}` : locale === "ru"
     ? `Остановлено безопасным лимитом цикла: ${reason}`
     : `Stopped by an agent-loop safety limit: ${reason}`;
   return answer.trim() ? `${answer.trimEnd()}\n\n${notice}` : notice;
@@ -751,7 +757,7 @@ class TurnStatusMessage {
 
   async finish(toolStatusMd: string, incomplete = false): Promise<void> {
     if (this.input.origin === "web") {
-      if (this.input.signal?.aborted) await this.closePlaceholder(this.input.user.lang === "ru" ? "🛑 Остановлено." : "🛑 Stopped.");
+      if (this.input.signal?.aborted) await this.closePlaceholder(this.input.user.lang === "uk" ? "🛑 Зупинено." : this.input.user.lang === "ru" ? "🛑 Остановлено." : "🛑 Stopped.");
       return;
     }
     this.updates?.stop();
@@ -769,7 +775,7 @@ class TurnStatusMessage {
   }
 
   async cancel(toolStatusMd: string): Promise<void> {
-    if (this.input.origin === "web") await this.closePlaceholder(this.input.user.lang === "ru" ? "🛑 Остановлено." : "🛑 Stopped.");
+    if (this.input.origin === "web") await this.closePlaceholder(this.input.user.lang === "uk" ? "🛑 Зупинено." : this.input.user.lang === "ru" ? "🛑 Остановлено." : "🛑 Stopped.");
     else await this.finish(toolStatusMd, true);
   }
 

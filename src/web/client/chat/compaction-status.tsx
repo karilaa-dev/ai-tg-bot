@@ -21,7 +21,7 @@ export function CompactionStatus({ action, messageId, language }: { action: Comp
           : rejected ? <IconFold size={16} aria-hidden="true" /> : <IconAlertCircle size={16} aria-hidden="true" />}
         {description.title}
       </span>
-      <span className="chat-thread-action-time" aria-label={language === "ru" ? "Длительность" : "Elapsed time"}>
+      <span className="chat-thread-action-time" aria-label={language === "uk" ? "Тривалість" : language === "ru" ? "Длительность" : "Elapsed time"}>
         {compactionTime(compactionDuration(action, now))}
       </span>
     </div>

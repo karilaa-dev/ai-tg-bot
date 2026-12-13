@@ -16,6 +16,7 @@ describe("generated UI response language", () => {
     ["Охайошечки! Here are my picks for dinner in downtown Bellevue.", "en"],
     ["Вот мои рекомендации для ужина в центре города Bellevue.", "ru"],
     ["Готово.", "ru"],
+    ["Ось мої рекомендації для подорожі.", "uk"],
     ["42", "en"],
     ["English explanation.\n```\nРусские слова внутри кода не меняют язык ответа\n```", "en"],
     ["Русское объяснение. https://example.com/a/long/english/source/page", "ru"],
@@ -26,6 +27,7 @@ describe("generated UI response language", () => {
 
   it("prefers validated saved language for short or mixed responses", () => {
     expect(resolveOpenUiLanguage("OK", "ru")).toBe("ru");
+    expect(resolveOpenUiLanguage("Готово.", "uk")).toBe("uk");
     expect(resolveOpenUiLanguage("Охайошечки!", "en")).toBe("en");
     expect(resolveOpenUiLanguage("Русский ответ", { language: "en" })).toBe("ru");
   });

@@ -1,7 +1,9 @@
+import { uk } from "./i18n.uk.js";
+import { localeFromTag, type Locale } from "../../locales.js";
 import { createContext, useContext } from "react";
 
 /** Interface languages; the chat follows the bot's persisted ChatSettings.language. */
-export type UiLanguage = "en" | "ru";
+export type UiLanguage = Locale;
 
 /** Admin pages never provide a language, so shared components stay English there. */
 export const UiLanguageContext = createContext<UiLanguage>("en");
@@ -17,17 +19,17 @@ export function localeFor(language: UiLanguage): string {
 export function browserLanguage(): UiLanguage {
   if (typeof navigator === "undefined") return "en";
   const preferred = navigator.languages?.length ? navigator.languages : [navigator.language];
-  return preferred[0]?.toLowerCase().startsWith("ru") ? "ru" : "en";
+  return localeFromTag(preferred[0]);
 }
 
-/** Russian chooses between one, few, and many; English between one and other. */
+/** Russian and Ukrainian choose between one, few, and many; English between one and other. */
 export function plural(language: UiLanguage, count: number, forms: { one: string; few: string; many: string }): string {
   const category = new Intl.PluralRules(language).select(count);
   return category === "one" ? forms.one : category === "few" ? forms.few : forms.many;
 }
 
 export function fileSize(language: UiLanguage, size: number, digits = 1): string {
-  const units = language === "ru" ? ["Б", "КБ", "МБ"] : ["B", "KiB", "MiB"];
+  const units = language !== "en" ? ["Б", "КБ", "МБ"] : ["B", "KiB", "MiB"];
   const format = (value: number, fraction: number) => new Intl.NumberFormat(localeFor(language), { maximumFractionDigits: fraction }).format(value);
   if (size < 1024) return `${format(size, 0)} ${units[0]}`;
   if (size < 1024 * 1024) return `${format(size / 1024, digits)} ${units[1]}`;
@@ -190,64 +192,65 @@ const ru: SharedStrings = {
   memoryDeleteFailed: "Не удалось удалить воспоминание.",
 };
 
-const shared: Record<UiLanguage, SharedStrings> = { en, ru };
+const shared: Record<UiLanguage, SharedStrings> = { en, ru, uk };
 
 /** Strings for components that both the chat and the English-only admin render. */
 export function sharedStrings(language: UiLanguage): SharedStrings { return shared[language]; }
 export function useSharedStrings(): SharedStrings { return shared[useUiLanguage()]; }
 
-/** Server messages are English; the Russian interface translates the ones a person can act on. */
-const russianErrors = new Map<string, string>([
-  ["This passkey is not registered here. Sign in with Telegram, then add a new passkey in Settings.", "Этот ключ доступа здесь не зарегистрирован. Войдите через Telegram и добавьте новый ключ в настройках."],
-  ["This passkey could not be verified. Try again.", "Не удалось проверить ключ доступа. Попробуйте ещё раз."],
-  ["The passkey request expired. Try again.", "Время запроса ключа доступа истекло. Попробуйте ещё раз."],
-  ["The passkey response is invalid. Try again.", "Ответ ключа доступа некорректен. Попробуйте ещё раз."],
-  ["This passkey is already saved.", "Этот ключ доступа уже сохранён."],
-  ["This passkey was already removed.", "Этот ключ доступа уже удалён."],
-  ["Passkeys are not available on this website.", "Ключи доступа недоступны на этом сайте."],
-  ["You can add up to 20 passkeys. Remove one first.", "Можно добавить не больше 20 ключей доступа. Сначала удалите один."],
-  ["Send /start to the bot in Telegram before signing in here.", "Отправьте /start боту в Telegram, прежде чем входить здесь."],
-  ["Your session ended. Sign in again to continue.", "Сеанс завершён. Войдите снова, чтобы продолжить."],
-  ["Sign in with Telegram to continue.", "Войдите через Telegram, чтобы продолжить."],
-  ["Your account changed. Reload the page to continue.", "Аккаунт изменился. Обновите страницу, чтобы продолжить."],
-  ["Too many requests. Try again shortly.", "Слишком много запросов. Попробуйте чуть позже."],
-  ["Too many requests. Wait a moment and try again.", "Слишком много запросов. Подождите немного и попробуйте снова."],
-  ["Your previous message is still being accepted. Try again shortly.", "Предыдущее сообщение ещё принимается. Попробуйте чуть позже."],
-  ["Other uploads are processing. Try again shortly.", "Сейчас обрабатываются другие загрузки. Попробуйте чуть позже."],
-  ["Other files are loading. Try again shortly.", "Сейчас загружаются другие файлы. Попробуйте чуть позже."],
-  ["Fork this archived conversation to continue it.", "Этот разговор в архиве. Создайте форк, чтобы продолжить его."],
-  ["This message has no saved model checkpoint. Fork the whole chat or choose an earlier completed reply.", "Для этого сообщения нет сохранённой точки модели. Создайте форк всего чата или выберите более ранний завершённый ответ."],
-  ["Write a message or attach a file.", "Напишите сообщение или прикрепите файл."],
-  ["Enter a message of at most 32,000 characters and a valid request ID.", "Сообщение должно быть не длиннее 32 000 символов."],
-  ["Upload up to 10 files.", "Можно загрузить не больше 10 файлов."],
-  ["Upload exceeds the file size limit.", "Размер файла превышает допустимый лимит."],
-  ["Upload timed out.", "Время загрузки истекло. Попробуйте снова."],
-  ["Invalid file name or empty file.", "Недопустимое имя файла или пустой файл."],
-  ["These files are too large to send.", "Файлы слишком большие для отправки."],
-  ["Enable topics for this bot in BotFather before creating a conversation.", "Включите темы для этого бота в BotFather, чтобы создавать разговоры."],
-  ["Could not create the Telegram topic. Open the bot in Telegram, press Start, and try again.", "Не удалось создать тему в Telegram. Откройте бота в Telegram, нажмите «Старт» и попробуйте снова."],
-  ["Use a conversation title of at most 128 characters.", "Название разговора должно быть не длиннее 128 символов."],
-  ["Web chat is unavailable.", "Веб-чат недоступен."],
-  ["The website is stopping.", "Сайт перезапускается. Попробуйте чуть позже."],
-  ["Request timed out.", "Время ожидания запроса истекло."],
-  ["Request is too large.", "Запрос слишком большой."],
-  ["This action must come from this website.", "Это действие можно выполнить только на этом сайте."],
-  ["This Telegram account is not allowed to use this bot.", "Этому аккаунту Telegram нельзя пользоваться ботом."],
-  ["Not found.", "Не найдено."],
-  ["Invalid request.", "Некорректный запрос."],
-  ["Could not complete the request. Try again.", "Не удалось выполнить запрос. Попробуйте ещё раз."],
-  ["The bot could not complete this request. Try again.", "Бот не смог выполнить запрос. Попробуйте ещё раз."],
-  ["The request could not be completed. Try again.", "Не удалось выполнить запрос. Попробуйте ещё раз."],
-  ["Could not load this file.", "Не удалось загрузить файл."],
-  ["Load this attachment manually.", "Загрузите это вложение вручную."],
-  ["Attachment exceeds the download limit.", "Вложение превышает лимит загрузки."],
-  ["This attachment could not be retrieved. Try again later.", "Не удалось получить вложение. Попробуйте позже."],
+/** Translate actionable server messages and fall back by status for unknown errors. */
+const serverErrors = new Map<string, Record<Exclude<UiLanguage, "en">, string>>([
+  ["This passkey is not registered here. Sign in with Telegram, then add a new passkey in Settings.", { ru: "Этот ключ доступа здесь не зарегистрирован. Войдите через Telegram и добавьте новый ключ в настройках.", uk: "Цей ключ доступу тут не зареєстровано. Увійдіть через Telegram і додайте новий ключ у налаштуваннях." }],
+  ["This passkey could not be verified. Try again.", { ru: "Не удалось проверить ключ доступа. Попробуйте ещё раз.", uk: "Не вдалося перевірити ключ доступу. Спробуйте ще раз." }],
+  ["The passkey request expired. Try again.", { ru: "Время запроса ключа доступа истекло. Попробуйте ещё раз.", uk: "Час очікування ключа доступу минув. Спробуйте ще раз." }],
+  ["The passkey response is invalid. Try again.", { ru: "Ответ ключа доступа некорректен. Попробуйте ещё раз.", uk: "Отримано некоректну відповідь від ключа доступу. Спробуйте ще раз." }],
+  ["This passkey is already saved.", { ru: "Этот ключ доступа уже сохранён.", uk: "Цей ключ доступу вже збережено." }],
+  ["This passkey was already removed.", { ru: "Этот ключ доступа уже удалён.", uk: "Цей ключ доступу вже видалено." }],
+  ["Passkeys are not available on this website.", { ru: "Ключи доступа недоступны на этом сайте.", uk: "Ключі доступу недоступні на цьому сайті." }],
+  ["You can add up to 20 passkeys. Remove one first.", { ru: "Можно добавить не больше 20 ключей доступа. Сначала удалите один.", uk: "Можна додати до 20 ключів доступу. Спочатку видаліть один." }],
+  ["Send /start to the bot in Telegram before signing in here.", { ru: "Отправьте /start боту в Telegram, прежде чем входить здесь.", uk: "Перш ніж увійти, надішліть боту команду /start у Telegram." }],
+  ["Your session ended. Sign in again to continue.", { ru: "Сеанс завершён. Войдите снова, чтобы продолжить.", uk: "Сеанс завершено. Увійдіть знову, щоб продовжити." }],
+  ["Sign in with Telegram to continue.", { ru: "Войдите через Telegram, чтобы продолжить.", uk: "Увійдіть через Telegram, щоб продовжити." }],
+  ["Your account changed. Reload the page to continue.", { ru: "Аккаунт изменился. Обновите страницу, чтобы продолжить.", uk: "Обліковий запис змінився. Оновіть сторінку, щоб продовжити." }],
+  ["Too many requests. Try again shortly.", { ru: "Слишком много запросов. Попробуйте чуть позже.", uk: "Забагато запитів. Спробуйте трохи пізніше." }],
+  ["Too many requests. Wait a moment and try again.", { ru: "Слишком много запросов. Подождите немного и попробуйте снова.", uk: "Забагато запитів. Зачекайте трохи й спробуйте знову." }],
+  ["Your previous message is still being accepted. Try again shortly.", { ru: "Предыдущее сообщение ещё принимается. Попробуйте чуть позже.", uk: "Попереднє повідомлення ще обробляється. Спробуйте трохи пізніше." }],
+  ["Other uploads are processing. Try again shortly.", { ru: "Сейчас обрабатываются другие загрузки. Попробуйте чуть позже.", uk: "Триває обробка інших завантажень. Спробуйте трохи пізніше." }],
+  ["Other files are loading. Try again shortly.", { ru: "Сейчас загружаются другие файлы. Попробуйте чуть позже.", uk: "Завантажуються інші файли. Спробуйте трохи пізніше." }],
+  ["Fork this archived conversation to continue it.", { ru: "Этот разговор в архиве. Создайте форк, чтобы продолжить его.", uk: "Ця розмова в архіві. Щоб продовжити, створіть відгалуження." }],
+  ["This message has no saved model checkpoint. Fork the whole chat or choose an earlier completed reply.", { ru: "Для этого сообщения нет сохранённой точки модели. Создайте форк всего чата или выберите более ранний завершённый ответ.", uk: "Для цього повідомлення немає збереженого стану моделі. Створіть відгалуження всього чату або виберіть попередню завершену відповідь." }],
+  ["Write a message or attach a file.", { ru: "Напишите сообщение или прикрепите файл.", uk: "Напишіть повідомлення або прикріпіть файл." }],
+  ["Enter a message of at most 32,000 characters and a valid request ID.", { ru: "Сообщение должно быть не длиннее 32 000 символов.", uk: "Повідомлення має містити не більше 32 000 символів." }],
+  ["Upload up to 10 files.", { ru: "Можно загрузить не больше 10 файлов.", uk: "Можна завантажити до 10 файлів." }],
+  ["Upload exceeds the file size limit.", { ru: "Размер файла превышает допустимый лимит.", uk: "Файл перевищує допустимий розмір." }],
+  ["Upload timed out.", { ru: "Время загрузки истекло. Попробуйте снова.", uk: "Час завантаження минув. Спробуйте ще раз." }],
+  ["Invalid file name or empty file.", { ru: "Недопустимое имя файла или пустой файл.", uk: "Неприпустима назва файлу або порожній файл." }],
+  ["These files are too large to send.", { ru: "Файлы слишком большие для отправки.", uk: "Файли завеликі для надсилання." }],
+  ["Enable topics for this bot in BotFather before creating a conversation.", { ru: "Включите темы для этого бота в BotFather, чтобы создавать разговоры.", uk: "Щоб створювати розмови, увімкніть теми для цього бота в BotFather." }],
+  ["Could not create the Telegram topic. Open the bot in Telegram, press Start, and try again.", { ru: "Не удалось создать тему в Telegram. Откройте бота в Telegram, нажмите «Старт» и попробуйте снова.", uk: "Не вдалося створити тему в Telegram. Відкрийте бота в Telegram, натисніть «Старт» і спробуйте ще раз." }],
+  ["Use a conversation title of at most 128 characters.", { ru: "Название разговора должно быть не длиннее 128 символов.", uk: "Назва розмови має містити не більше 128 символів." }],
+  ["Web chat is unavailable.", { ru: "Веб-чат недоступен.", uk: "Вебчат недоступний." }],
+  ["The website is stopping.", { ru: "Сайт перезапускается. Попробуйте чуть позже.", uk: "Сайт перезапускається. Спробуйте трохи пізніше." }],
+  ["Request timed out.", { ru: "Время ожидания запроса истекло.", uk: "Час очікування запиту минув." }],
+  ["Request is too large.", { ru: "Запрос слишком большой.", uk: "Запит завеликий." }],
+  ["This action must come from this website.", { ru: "Это действие можно выполнить только на этом сайте.", uk: "Цю дію можна виконати лише на цьому сайті." }],
+  ["This Telegram account is not allowed to use this bot.", { ru: "Этому аккаунту Telegram нельзя пользоваться ботом.", uk: "Цей обліковий запис Telegram не має дозволу користуватися ботом." }],
+  ["Not found.", { ru: "Не найдено.", uk: "Не знайдено." }],
+  ["Invalid request.", { ru: "Некорректный запрос.", uk: "Некоректний запит." }],
+  ["Could not complete the request. Try again.", { ru: "Не удалось выполнить запрос. Попробуйте ещё раз.", uk: "Не вдалося виконати запит. Спробуйте ще раз." }],
+  ["The bot could not complete this request. Try again.", { ru: "Бот не смог выполнить запрос. Попробуйте ещё раз.", uk: "Бот не зміг виконати запит. Спробуйте ще раз." }],
+  ["The request could not be completed. Try again.", { ru: "Не удалось выполнить запрос. Попробуйте ещё раз.", uk: "Не вдалося виконати запит. Спробуйте ще раз." }],
+  ["Could not load this file.", { ru: "Не удалось загрузить файл.", uk: "Не вдалося завантажити файл." }],
+  ["Load this attachment manually.", { ru: "Загрузите это вложение вручную.", uk: "Завантажте це вкладення вручну." }],
+  ["Attachment exceeds the download limit.", { ru: "Вложение превышает лимит загрузки.", uk: "Вкладення перевищує ліміт завантаження." }],
+  ["This attachment could not be retrieved. Try again later.", { ru: "Не удалось получить вложение. Попробуйте позже.", uk: "Не вдалося отримати вкладення. Спробуйте пізніше." }],
 ]);
 
 export function localizeServerError(message: string, language: UiLanguage, status?: number): string {
   if (language === "en") return message;
-  const known = russianErrors.get(message);
-  if (known) return known;
-  // Unknown English text falls back to a generic Russian sentence for its status class.
-  return status === 429 ? "Слишком много запросов. Подождите немного и попробуйте снова." : status === 413 ? "Файлы слишком большие для отправки." : status !== undefined && status >= 500 ? "Бот не смог выполнить запрос. Попробуйте ещё раз." : "Не удалось выполнить запрос. Попробуйте ещё раз.";
+  const fallback = status === 429 ? "Too many requests. Wait a moment and try again."
+    : status === 413 ? "These files are too large to send."
+    : status !== undefined && status >= 500 ? "The bot could not complete this request. Try again."
+    : "Could not complete the request. Try again.";
+  return (serverErrors.get(message) ?? serverErrors.get(fallback)!)[language];
 }

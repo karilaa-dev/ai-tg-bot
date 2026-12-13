@@ -8,11 +8,12 @@ import { chromium, type Route } from "playwright-core";
 import type { ChatHistory, ChatSettings, ChatThread } from "../../src/web/chat-types.js";
 import { MAX_FILE_BYTES } from "../../src/files/limits.js";
 import { deferred } from "../helpers/async.js";
+import { detectAudioType } from "../../src/audio/transcription.js";
 import { savedRestaurantOpenUi } from "./openui-saved-fixture.js";
 
 // Real Bun HTTP assets; only the authenticated chat API uses controlled fixtures.
 const development = !process.argv.includes("--production");
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ headless: true, args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
 const server = spawn(process.execPath, ["test/web/http-smoke.ts", "--browser", ...(development ? ["--web-dev"] : [])], {
   stdio: ["ignore", "pipe", "inherit"], timeout: 120_000,
 });
@@ -39,6 +40,7 @@ try {
   let savedText = "A saved message";
   const historyTime = Date.now();
   let holdSend: ReturnType<typeof deferred<Route>> | undefined;
+  let transcription: ReturnType<typeof deferred<Route>> | undefined;
   let holdCreate: ReturnType<typeof deferred<Route>> | undefined;
   let holdFork: ReturnType<typeof deferred<Route>> | undefined;
   let holdLogout: ReturnType<typeof deferred<Route>> | undefined;
@@ -66,6 +68,11 @@ try {
     }
     if (userId === null || request.headers()["x-chat-user"] !== String(userId)) return json(route, { error: "Account changed." }, 401);
     if (url.pathname === "/api/chat/avatar") return route.fulfill({ status: 204 });
+    if (url.pathname === "/api/chat/transcribe") {
+      assert.ok(transcription, "Cancelled recordings must never be uploaded");
+      transcription.resolve(route);
+      return;
+    }
     if (url.pathname === "/api/chat/schedules") return route.fulfill({ json: { items: [] } });
     if (url.pathname === "/api/chat/settings") {
       const current = settings.get(userId) ?? { language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true };
@@ -178,6 +185,14 @@ try {
   }
 
   await composer.fill("Alice home draft");
+  const dictate = page.getByRole("button", { name: "Dictate message" });
+  const finish = page.getByRole("button", { name: "Stop and transcribe" });
+  await dictate.hover();
+  await page.mouse.down();
+  await finish.waitFor();
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Cancel dictation" }).click();
+  assert.equal(await composer.inputValue(), "Alice home draft");
   await page.locator('input[type="file"]').setInputFiles({ name: "alice-private.txt", mimeType: "text/plain", buffer: Buffer.from("Alice private file") });
   await page.getByRole("button", { name: "Chat 1", exact: false }).click();
   await page.getByRole("article", { name: "Assistant response in progress" }).waitFor();
@@ -268,10 +283,44 @@ try {
   assert.equal(await confirmed.getByText("completed.txt", { exact: true }).count(), 1);
   assert.equal(await confirmed.getByText("Upload completed away from chat", { exact: true }).count(), 1);
   assert.equal(await confirmed.getByRole("button").count(), 0);
+  // Real MediaRecorder bytes go to transcription alone. Edits made while waiting survive.
+  await composer.fill("Alice");
+  await dictate.click();
+  await page.locator(".chat-recording-time").filter({ hasNotText: "0:00" }).waitFor();
+  transcription = deferred<Route>();
+  await finish.click();
+  const processing = page.locator(".chat-composer-field .chat-voice-status");
+  await processing.getByText("Transcribing…", { exact: true }).waitFor();
+  await processing.locator("svg").waitFor();
+  const recording = await transcription.promise;
+  assert.equal(recording.request().headers()["x-chat-request"], "1");
+  assert.match(recording.request().headers()["content-type"]!, /^audio\/webm/);
+  await detectAudioType(recording.request().postDataBuffer()!, "webm");
+  await composer.fill("Прошу зробити завтра");
+  await composer.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(6, 13));
+  await composer.press("Enter");
+  await json(recording, { text: "підготувати звіт" });
+  transcription = undefined;
+  await dictate.waitFor();
+  assert.equal(await composer.inputValue(), "Прошу підготувати звіт завтра");
+  // The next recording inserts at the new caret without replacing either side of the draft.
+  await composer.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(18, 18));
+  await dictate.click();
+  await page.locator(".chat-recording-time").filter({ hasNotText: "0:00" }).waitFor();
+  transcription = deferred<Route>();
+  await finish.click();
+  await processing.waitFor();
+  await json(await transcription.promise, { text: "короткий" });
+  transcription = undefined;
+  await dictate.waitFor();
+  assert.equal(await composer.inputValue(), "Прошу підготувати короткий звіт завтра");
+  assert.equal(await composer.evaluate((node: HTMLTextAreaElement) => node.selectionStart), "Прошу підготувати короткий ".length);
+  assert.equal(posts, 3);
   holdSend = deferred<Route>();
-  await composer.fill("Alice delayed message");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   const pendingSend = await holdSend.promise;
+  const sent = pendingSend.request().postDataJSON();
+  assert.deepEqual(sent, { text: "Прошу підготувати короткий звіт завтра", requestId: sent.requestId });
 
   // A private 401 cannot race a successful logout back into an authenticated view.
   holdLogout = deferred<Route>();
@@ -342,9 +391,22 @@ try {
   assert.equal(await composer.inputValue(), "");
   assert.equal(posts, 4);
 
+  // A Ukrainian new chat uses the same recorder and keeps silence out of the draft.
+  settings.set(1002, { language: "uk", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true });
+  await page.reload();
+  await page.getByRole("button", { name: "Продиктувати повідомлення" }).click();
+  await page.locator(".chat-recording-time").filter({ hasNotText: "0:00" }).waitFor();
+  transcription = deferred<Route>();
+  await page.getByRole("button", { name: "Зупинити й розшифрувати" }).click();
+  await processing.getByText("Розпізнаємо мовлення…").waitFor();
+  await json(await transcription.promise, { error: "No speech was recognized in the audio." }, 422);
+  await page.getByRole("alert").filter({ hasText: "Не вдалося розпізнати мовлення" }).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "Повідомлення", exact: true }).inputValue(), "");
+  assert.equal(posts, 4);
+
   assert.deepEqual(errors, []);
   assert.deepEqual(remoteRequests, []);
-  console.log(`Chat browser smoke passed (${development ? "development" : "production"}): real HTTP bundle, no process global/CDN, deep-link sign-in, failed-send navigation/retry/files, live draft, logout race, user-scoped drafts/files, late send/create/fork callbacks, changed account assertion, 304 history revalidation${development ? "" : ", workspace chunk retry"}`);
+  console.log(`Chat browser smoke passed (${development ? "development" : "production"}): real HTTP bundle, no process global/CDN, deep-link sign-in, text-only dictation, failed-send navigation/retry/files, live draft, logout race, user-scoped drafts/files, late send/create/fork callbacks, changed account assertion, 304 history revalidation${development ? "" : ", workspace chunk retry"}`);
 } finally {
   server.kill("SIGTERM");
   await stopped;

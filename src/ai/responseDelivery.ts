@@ -256,7 +256,7 @@ export async function sendFinalVisible(
 }
 
 function webVisualizationMarker(input: TurnInput, language: OpenUiLanguage): string {
-  const label = language === "ru"
+  const label = language === "uk" ? "🧩 Інтерактивна візуалізація доступна на сайті." : language === "ru"
     ? "🧩 Интерактивная визуализация доступна на сайте."
     : "🧩 Interactive visualization available on the website.";
   if (!input.config.WEB_PUBLIC_URL) return label;

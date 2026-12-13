@@ -10,6 +10,7 @@ import { LanguageContext, type OpenUiLanguage } from "./openui-language.js";
 type Tone = z.infer<typeof OpenUiTone>;
 const toneLabels: Record<OpenUiLanguage, Record<Exclude<Tone, "default">, string>> = {
   en: { issue: "Failure point", warning: "Warning sign", success: "Fix" },
+  uk: { issue: "Місце збою", warning: "Тривожна ознака", success: "Виправлення" },
   ru: { issue: "Точка сбоя", warning: "Тревожный сигнал", success: "Исправление" },
 };
 const toneIcons = { issue: IconFlame, warning: IconAlertTriangle, success: IconCircleCheck } as const;
@@ -100,7 +101,7 @@ function SourceLink({ label, url }: z.infer<typeof UiLink.props>) {
     <span className="reply-source-title truncate">{label}</span>
     {label.toLowerCase() !== host.toLowerCase() && <span className="reply-source-host truncate text-kumo-subtle">{host}</span>}
     <IconExternalLink size={12} aria-hidden="true" className="shrink-0" />
-    <span className="sr-only">{language === "ru" ? "(откроется в новой вкладке)" : "(opens in a new tab)"}</span>
+    <span className="sr-only">{language === "uk" ? "(відкриється в новій вкладці)" : language === "ru" ? "(откроется в новой вкладке)" : "(opens in a new tab)"}</span>
   </a>;
 }
 

@@ -11,11 +11,13 @@ function verifiedRequest({ url, integrity }) {
 }
 
 function chatRecoveryPage(url) {
-  const russian = navigator.language.toLowerCase().startsWith("ru");
+  const language = navigator.language.toLowerCase().split("-")[0];
+  const russian = language === "ru";
+  const ukrainian = language === "uk";
   const query = url.searchParams.toString().replaceAll("&", "&amp;");
   const href = query ? `/?${query}` : "/";
   return new Response(`<!doctype html>
-<html lang="${russian ? "ru" : "en"}">
+<html lang="${russian || ukrainian ? language : "en"}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
@@ -23,8 +25,8 @@ function chatRecoveryPage(url) {
 <style>body{font:1rem/1.5 system-ui,sans-serif;margin:0}main{max-width:28rem;margin:12vh auto;padding:1.25rem}a{display:inline-block;padding:.65rem 0}</style>
 <main>
 <h1>AI KaRiLaA</h1>
-<p>${russian ? "Не удалось открыть чат. Проверьте подключение и попробуйте открыть его в браузере." : "Chat couldn’t open. Check your connection and try opening it in the browser."}</p>
-<a href="${href}">${russian ? "Открыть чат в браузере" : "Open chat in browser"}</a>
+<p>${ukrainian ? "Не вдалося відкрити чат. Перевірте підключення й спробуйте відкрити його в браузері." : russian ? "Не удалось открыть чат. Проверьте подключение и попробуйте открыть его в браузере." : "Chat couldn’t open. Check your connection and try opening it in the browser."}</p>
+<a href="${href}">${ukrainian ? "Відкрити чат у браузері" : russian ? "Открыть чат в браузере" : "Open chat in browser"}</a>
 </main>
 </html>`, { status: 503, headers: {
     "Content-Type": "text/html; charset=utf-8",

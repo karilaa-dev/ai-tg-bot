@@ -1,6 +1,7 @@
+import { locales } from "../locales.js";
 import { z } from "zod";
 
-export const OpenUiLanguageSchema = z.enum(["en", "ru"]);
+export const OpenUiLanguageSchema = z.enum(locales);
 export type OpenUiLanguage = z.infer<typeof OpenUiLanguageSchema>;
 
 /** Saved responses predate language metadata; infer their prose, never the viewer's settings. */
@@ -11,7 +12,8 @@ export function resolveOpenUiLanguage(text: string, explicit?: unknown): OpenUiL
     .replace(/```[\s\S]*?(?:```|$)/gu, " ")
     .replace(/`[^`\n]*`/gu, " ")
     .replace(/https?:\/\/\S+/gu, " ");
-  const russian = prose.match(/[\p{Script=Cyrillic}]+/gu)?.length ?? 0;
+  const cyrillic = prose.match(/[\p{Script=Cyrillic}]+/gu)?.length ?? 0;
   const english = prose.match(/[A-Za-z]+/gu)?.length ?? 0;
-  return russian > english ? "ru" : "en";
+  if (cyrillic <= english) return "en";
+  return /[іїєґ]/iu.test(prose) ? "uk" : "ru";
 }
