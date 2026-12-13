@@ -19,6 +19,7 @@ import { ChatRateLimit } from "../../src/web/chat-auth.js";
 import { WebHttpError } from "../../src/web/auth.js";
 import { WebSessionStore } from "../../src/web/session-store.js";
 import { audioFixture } from "../helpers/audio.js";
+import { detectAudioType } from "../../src/audio/transcription.js";
 
 const originalFetch = globalThis.fetch;
 const publicOrigin = "https://chat.example";
@@ -140,7 +141,8 @@ it("opens admin routes to the listed Telegram account with the same session cook
   expect((await request("/api/users", { headers: { Cookie: admin } })).status).toBe(401);
 });
 
-it("transcribes a private recording without creating a chat, sending a message or returning provider metadata", async () => {
+it("keeps the original recording for a custom transcription model without creating a chat or returning metadata", async () => {
+  options.config.OPENROUTER_TRANSCRIPTION_MODEL = "vendor/custom-stt";
   const Cookie = await login();
   const headers = { ...mutation, Cookie, "Content-Type": "audio/webm;codecs=opus" };
   const bytes = audioFixture("webm");
@@ -160,20 +162,68 @@ it("transcribes a private recording without creating a chat, sending a message o
   expect(chat.send).not.toHaveBeenCalled();
 });
 
+it.skipIf(!Bun.which("ffmpeg")).each([
+  ["webm", "audio/webm;codecs=opus"], ["ogg", "audio/ogg;codecs=opus"], ["m4a", "audio/mp4"],
+] as const)("converts %s dictation to MP3 before the first MAI request", async (format, type) => {
+  const Cookie = await login();
+  const provider = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ text: "Speech", usage: { seconds: 2 } }));
+  vi.stubGlobal("fetch", provider);
+  const result = await request("/api/chat/transcribe", {
+    method: "POST", headers: { ...mutation, Cookie, "Content-Type": type }, body: new Uint8Array(audioFixture(format)),
+  });
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ text: "Speech" });
+  expect(provider).toHaveBeenCalledOnce();
+  const body = JSON.parse(String(provider.mock.calls[0]![1].body));
+  expect(body).toMatchObject({ model: "microsoft/mai-transcribe-2", input_audio: { format: "mp3" } });
+  await expect(detectAudioType(Buffer.from(body.input_audio.data, "base64"))).resolves.toMatchObject({ format: "mp3" });
+  expect(chat.createThread).not.toHaveBeenCalled();
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
+it.skipIf(!Bun.which("ffmpeg"))("rejects a WebM header without audio packets before contacting the provider", async () => {
+  const Cookie = await login();
+  const provider = vi.fn();
+  vi.stubGlobal("fetch", provider);
+  const bytes = audioFixture("webm");
+  const header = bytes.subarray(0, bytes.indexOf("OpusHead") + 8);
+  await expect(detectAudioType(header, "webm")).resolves.toMatchObject({ format: "webm" });
+  const result = await request("/api/chat/transcribe", {
+    method: "POST", headers: { ...mutation, Cookie, "Content-Type": "audio/webm" }, body: new Uint8Array(header),
+  });
+  expect(result.status).toBe(415);
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("logs the upstream status without exposing private dictation data", async () => {
+  const Cookie = await login();
+  const warn = vi.spyOn(options.logger, "warn").mockImplementation(() => {});
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("private provider diagnostics", { status: 400 })));
+  const result = await request("/api/chat/transcribe", {
+    method: "POST", headers: { ...mutation, Cookie, "Content-Type": "audio/wav" }, body: new Uint8Array(audioFixture("wav")),
+  });
+  expect(result.status).toBe(502);
+  expect(await result.text()).not.toContain("private provider diagnostics");
+  expect(warn).toHaveBeenCalledWith("web dictation failed", {
+    format: "wav", model: options.config.OPENROUTER_TRANSCRIPTION_MODEL, status: 400, error: "Error",
+  });
+});
+
 it("checks dictation access, format and size before transcription and handles silence", async () => {
   const Cookie = await login();
   const provider = vi.fn(async () => Response.json({ text: " " }));
   vi.stubGlobal("fetch", provider);
-  const post = (headers = {}, body = audioFixture()) => request("/api/chat/transcribe", {
-    method: "POST", headers: { ...mutation, Cookie, "Content-Type": "audio/ogg", ...headers }, body: new Uint8Array(body),
+  const post = (headers = {}, body = audioFixture("wav")) => request("/api/chat/transcribe", {
+    method: "POST", headers: { ...mutation, Cookie, "Content-Type": "audio/wav", ...headers }, body: new Uint8Array(body),
   });
   expect((await post({ Cookie: "" })).status).toBe(401);
   expect((await post({ "X-Chat-User": "84" })).status).toBe(401);
   expect((await post({ "X-Chat-Request": "" })).status).toBe(403);
   expect((await post({ "Content-Type": "text/plain" })).status).toBe(415);
+  expect((await post({ "Content-Type": "audio/webm" })).status).toBe(415);
   expect((await post({}, Buffer.from("invalid"))).status).toBe(415);
   expect((await post({}, Buffer.alloc(0))).status).toBe(400);
-  options.config.WEB_FILE_MAX_BYTES = audioFixture().length;
+  options.config.WEB_FILE_MAX_BYTES = audioFixture("wav").length;
   expect((await post({}, Buffer.alloc(options.config.WEB_FILE_MAX_BYTES + 1))).status).toBe(413);
   expect(provider).not.toHaveBeenCalled();
   expect((await post()).status).toBe(422);
