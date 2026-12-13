@@ -5,31 +5,31 @@ import { Type } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 export const APPROVED_PI_SKILLS = [
-  // docx-cli revision e528738ed22d1294be7938d7614525b4a585fa56
+  // Adapted from docx-cli revision e528738ed22d1294be7938d7614525b4a585fa56.
   {
     name: "docx-cli",
     relativePath: "skills/docx-cli/SKILL.md",
-    sha256: "8c99c84467cf8020679b7a7d32ad1a4215c59993b44f1e7cb2ff5524c4ce7080",
+    sha256: "a89663197fb37d5b2cacdda7ae260e4d60fb8d1be95af7ee5dffe8dc8af005e3",
   },
   {
     name: "pptxgenjs",
     relativePath: "skills/pptxgenjs/SKILL.md",
-    sha256: "fb51fc6c1d5593c9b4385bebcc1c21b5df2216a2fdcfb259bb8020170ecc4126",
+    sha256: "d4df7488cba8dfa156269894dd7d39dcb46f80c91db91fbaec9f10f2db14ff23",
   },
   {
     name: "pptx-edit",
     relativePath: "skills/pptx-edit/SKILL.md",
-    sha256: "379eedc917ed45e55a2e40a771f028cc4b4903d06da2faece408a8d2418a5b2b",
+    sha256: "c983c05be3e6e5eebdbc72f85ca57d5d4f00941c637fa020db636a11c823bf3e",
   },
   {
     name: "xlsx",
     relativePath: "skills/xlsx/SKILL.md",
-    sha256: "cc04b30fe8ba83d53e6e549febbd8028e567964a83aebf3a3d45e5a7f2391488",
+    sha256: "4f4cad0bd26ff38e3e969c1d8a7d7588fcca726503264c4b3048c2237cbea46a",
   },
   {
     name: "sandbox-files",
     relativePath: "skills/sandbox-files/SKILL.md",
-    sha256: "ab70dc4669f0b2f9f35a6200a199feaed4b8628b263c3c66336811836729a544",
+    sha256: "d86b35b82d8188772ba92bdf0de3ca71a8d05c371fcec50f1585b7e99c5bae6c",
   },
   {
     name: "openscad",

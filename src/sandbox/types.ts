@@ -70,7 +70,8 @@ export interface SandboxFileReadRequest {
   threadId: string;
   virtualPath: string;
   maxBytes: number;
-  preserveSource?: boolean;
+  /** Decide after hashing when a draft has a separate delivery copy. */
+  preserveSource?: boolean | ((contentSha256: string) => boolean);
   threadFiles?: SandboxThreadFile[];
   signal?: AbortSignal;
 }

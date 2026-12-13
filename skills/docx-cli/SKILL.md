@@ -1,11 +1,13 @@
 ---
 name: docx-cli
-description: "Read, create and edit Word .docx files with docx-cli. Use for forms, formatting, tables, tracked changes, comments, text extraction and new reports."
+description: "Read, create, merge, format and revise Word documents with docx-cli and python-docx. Use for reports, templates, forms, tables, review, tracked changes and comments."
 ---
 
 # Word documents
 
 Use the installed docx-cli 0.26.0. Restore attachments and edit a workspace copy. Keep the original for comparison. Use the existing document structure for targeted edits. For new documents, organize the content around the reader's purpose and omit internal notes unless the user wants them included.
+
+Start with `inspect_office_file` and a chat `file_id` or workspace `path`. Use `query` to locate phrases and follow `next_offset` to continue. Inspect styles, tables, headers, footers, text boxes, comments, revisions and notes. For targeted changes, preserve named styles and the user's template. Use the CLI for tracked changes, comments, precise locators and Markdown. For programmatic layout, repeated sections and data-driven reports, use `office-python` with python-docx 1.2.0. All tools are installed.
 
 ## 1. Check syntax
 
@@ -89,6 +91,46 @@ docx create out.docx --from draft.md      # GFM + math + CriticMarkup + inline H
 # Use render_office_preview for actual-file visual review
 ```
 
+### Style and paginate
+
+For new documents, choose a page size, margins and language-appropriate fonts. Set a small hierarchy of named paragraph styles. Use a real document title, logical heading levels, true lists and native tables. Keep headings with the next paragraph and captions with their figure. Avoid using blank paragraphs for spacing. Control widow and orphan lines. Check long headings and table cells across page breaks. These CLI examples use the document's current style and table IDs.
+
+```sh
+docx styles report.docx --used
+docx styles set report.docx --at Heading1 --size 18 --bold --color 174C61
+docx sections report.docx --size a4 --margins 0.9,0.85,0.9,0.85
+docx tables format report.docx --at t0:r0 --repeat-header --shade E4EDF2
+docx footers set report.docx --page-number --of-pages
+```
+
+Use `docx --help` for images, links, fields, footnotes, equations and detailed list operations. Inspect existing section and header/footer linkage before changing it. Give images useful alt text and preserve aspect ratios. Respect existing numbering, tracked changes, reviewer identities and form fields. Do not accept revisions or resolve comments unless requested.
+
+### Programmatic documents and combinations
+
+Read `/opt/office/example-report.py` in Bash for a runnable example of named styles, a repeating table heading, rows kept together, live page numbering and a clean save. Adapt its layout to the actual purpose. Run scripts with `office-python script.py`.
+
+```python
+from docx import Document
+from docx.shared import Inches, Pt
+
+doc = Document()
+doc.core_properties.title = "Field report"
+doc.styles["Normal"].font.size = Pt(12)
+doc.sections[0].left_margin = Inches(1)
+doc.add_heading("Field report", level=0)
+doc.add_heading("Findings", level=1)
+doc.add_paragraph("Replace this line with the verified finding.")
+doc.save("report.docx")
+```
+
+For a template, start from `Document("source.docx")`. Walk `doc.iter_inner_content()` for body paragraphs and tables in order. Inspect cells, footnotes, section headers and footers separately. Avoid setting entire paragraph or cell text when its runs have different styling or links. Use the CLI for revisions and advanced Word features that python-docx cannot represent.
+
+For a literal that spans styled runs, `office-files replace source.docx revised.docx edits.json` accepts a JSON array such as `[{"part":"word/header1.xml","paragraph":1,"find":"Quarter 1","replace":"Quarter 2"}]`. Use the exact part and one-based paragraph from `inspect_office_file`. These differ from docx-cli locators. Each edit requires one match, inherits the first run's style and leaves unrelated parts intact. Use docx-cli for tracked edits.
+
+To combine documents, use `from docxcompose.composer import Composer`, create `master = Document("first.docx")`, then `combined = Composer(master, preserve_styles=True)`. Use `master.add_page_break()` where needed, `combined.append(Document("next.docx"))`, and `combined.save("combined.docx")`. The first document supplies the main headers and footers. Compare section boundaries, numbering, fields, footnotes, styles, images and page breaks afterwards. Retain separate originals when different section rules matter.
+
+When a requested feature needs the LibreOffice document model, `from office_uno import open_document, save_copy` provides a detached copy through `with open_document("source.docx") as model:`. For example, update existing indexes with `model.getDocumentIndexes().getByIndex(i).update()` for each index, then call `save_copy(model, "updated.docx")` inside the block. Check the result carefully because this rewrites the package.
+
 ## 4. Apply many changes from one read — `--batch`
 
 `edit`, `insert`, `replace`, `delete`, and the `comments` verbs take
@@ -106,6 +148,8 @@ command's flags. This is the right tool for filling a form or applying a review.
 
 ## Delivery checks
 
+Keep tool names, generation messages, invented authors and private paths out of document properties. Preserve genuine authorship, required credits and comments. Use `office-files export-pdf report.docx report.pdf` for a requested PDF. Check page order, links and page numbers in the export.
+
 After creation or editing, run validate_office_file on the saved workspace path. Inspect every rendered page using render_office_preview in batches of up to four. Review content, wrapping, tables, images, footers, pagination, and unintended formatting changes. Compare targeted edits against the original with docx diff. Record visual_reviews through validate_office_file with the current source_sha256. Every edit invalidates the prior review. Fix issues, validate, and review again; after three unsuccessful repair cycles report the blocker and retain the draft without sending it.
 
-Only use finish_response or create_file after approved is true. Generated artwork from generate_image is already in the workspace; embed its returned path and do not queue intermediate images unless the user requests them.
+Only use finish_response or create_file after approved is true. Pass the same workspace path. Validation cleans generator properties on the delivery copy. Generated artwork from generate_image is already in the workspace; embed its returned path and do not queue intermediate images unless the user requests them.

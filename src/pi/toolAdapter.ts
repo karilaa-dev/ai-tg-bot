@@ -18,6 +18,7 @@ const BASE_BOT_TOOL_NAMES = [
   "read_file_section",
   "materialize_chat_files",
   "render_pdf_pages",
+  "inspect_office_file",
   "render_office_preview",
   "validate_office_file",
   "inspect_workspace_images",
@@ -84,6 +85,7 @@ export function createPiToolAdapters(bridge: PiToolBridge): ToolDefinition[] {
         || name === "create_file"
         || name === "finish_response"
         || name === "publish_website"
+        || name === "inspect_office_file"
         || name === "render_office_preview"
         || name === "validate_office_file"
         || name.startsWith("browser_")

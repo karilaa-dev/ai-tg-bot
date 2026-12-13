@@ -1,3 +1,4 @@
+import { officeFormat } from "../office/formats.js";
 import { englishLanguageNames } from "../locales.js";
 import fs from "node:fs/promises";
 import type { ThreadRow, UserRow } from "../db/types.js";
@@ -46,16 +47,17 @@ export async function renderThreadSessionContext(input: {
   const files = await input.repos.files.listByIds(recent, scope.messageScopes);
   const promptFiles: PromptFileContext[] = files.map((file) => {
     const video = file.type === "other" && isVideoFile(file.name, file.mime_type);
+    const office = officeFormat(file.name, file.mime_type)?.slice(1);
     return {
       id: file.id,
       name: file.name,
-      type: video ? "video" : file.type,
+      type: video ? "video" : office ?? file.type,
       mode: video || file.type === "image" || file.type === "audio"
         ? "chat reference"
         : file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only"
         ? "sandbox source"
         : file.is_inline ? "inline" : "searchable",
-      summary: video ? null : file.summary,
+      summary: video ? null : office && file.extraction_status === "source_only" ? "Use inspect_office_file with this file_id." : file.summary,
     };
   });
   return renderSessionContext({ ...input, files: promptFiles, omittedFileCount: ids.length - recent.length });

@@ -193,6 +193,8 @@ function toolLabel(name: string): string {
       return "⏱️ Extending browser session";
     case "browser_close_session":
       return "❎ Closing browser session";
+    case "inspect_office_file":
+      return "📖 Reading Office file";
     case "render_office_preview":
       return "🖼️ Previewing Office file";
     case "validate_office_file":
@@ -284,6 +286,8 @@ function toolSubject(name: string, input?: unknown): string | undefined {
       const minutes = numberField(record, "timeout_minutes");
       return minutes === undefined ? undefined : `${minutes}m`;
     }
+    case "inspect_office_file":
+      return fileIdSubject(record) ?? truncateSubject(stringField(record, "path"), 64);
     case "render_office_preview":
     case "validate_office_file":
       return truncateSubject(stringField(record, "path"), 64);

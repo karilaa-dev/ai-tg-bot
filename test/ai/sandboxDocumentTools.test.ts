@@ -71,6 +71,7 @@ describe("sandbox document tools", () => {
       { tool: "search_in_file", args: { query: "needle" }, field: "file_id", multiple: false },
       { tool: "read_file_section", args: { chunk_index: 0 }, field: "file_id", multiple: false },
       { tool: "render_pdf_pages", args: { pages: [1] }, field: "file_id", multiple: false },
+      { tool: "inspect_office_file", args: {}, field: "file_id", multiple: false },
       { tool: "transcribe_audio", args: {}, field: "file_id", multiple: false },
     ];
     for (const { tool, args, field, multiple } of cases) {
@@ -81,6 +82,80 @@ describe("sandbox document tools", () => {
       }
     }
   });
+
+  it("inspects only a visible Office attachment and passes lookup options as literal arguments", async () => {
+    const deck = await repos.files.insertFile({
+      userId: user.tg_id, threadId: thread.id, messageId: pdf.message_id!, type: "other",
+      extractionStatus: "source_only", name: "Quarterly review.PPTX", size: 123, isInline: false,
+    });
+    await repos.files.rememberTelegramObservation(deck.id, telegramFileSource({ fileId: "deck" }), {
+      direction: "inbound", mediaKind: "document", telegramMessageId: 6,
+      refs: [{ fileId: "deck", size: 123, primary: true }],
+    });
+    const runtime = fakeRuntime(deck.id);
+    const path = `/home/user/telegram-files/${deck.id}--Quarterly review.PPTX`;
+    vi.mocked(runtime.materializeFiles).mockResolvedValue({
+      directory: "/home/user/telegram-files", available: 1,
+      files: [{ fileId: deck.id, originalName: deck.name, mimeType: deck.mime_type, path, status: "available" }],
+    });
+    vi.mocked(runtime.execute).mockResolvedValue({
+      ...commandResult(),
+      stdout: JSON.stringify({ format: "pptx", slides: 4, next_offset: 5,
+        items: [{ slide: 2, kind: "notes", text: "Quarterly sales" }] }),
+    });
+    const input = buildInput(runtime);
+    const loaded = await buildToolRegistry(input).load_message!.execute({ message_id: pdf.message_id! });
+    expect(loaded.files).toContainEqual(expect.objectContaining({ file_id: deck.id, recommended_tool: "inspect_office_file" }));
+    const tool = createPiToolAdapters({ buildInput: () => input }).find(t => t.name === "inspect_office_file")!;
+    expect(tool.executionMode).toBe("sequential");
+    const hidden = await tool.execute("missing", { file_id: fixtureUuid(987) }, undefined, undefined, {} as never);
+    expect(hidden.isError).toBe(true);
+    expect(runtime.materializeFiles).not.toHaveBeenCalled();
+    expect(runtime.execute).not.toHaveBeenCalled();
+    const query = "--sales ' Q1";
+    const output = await tool.execute("inspect", { file_id: deck.id, slide: 2, query, offset: 4, limit: 1 },
+      undefined, undefined, {} as never);
+    expect(runtime.execute).toHaveBeenCalledWith(expect.objectContaining({
+      command: "office-files", args: ["inspect", path, "--offset", "4", "--limit", "1", "--slide", "2", `--query=${query}`],
+    }));
+    expect(output.details).toMatchObject({ file_id: deck.id, returned_items: 1, next_offset: 5 });
+    expect(JSON.stringify(output.details)).not.toContain("Quarterly sales");
+    expect(JSON.stringify(output.content)).toContain("Quarterly sales");
+  });
+
+  it("scopes Office workspace lookups, validates selectors and reports truncated output", async () => {
+    const runtime = fakeRuntime(pdf.id);
+    const tool = buildToolRegistry(buildInput(runtime)).inspect_office_file!;
+    for (const params of [{}, { path: "relative" }, { file_id: pdf.id, path: "/book.xlsx" },
+      { path: "/deck.pptx", slide: 0 }, { path: "/book.xlsx", slide: 1, sheet: "Totals" },
+      { path: "/doc.docx", offset: -1 }, { path: "/book.xlsx", limit: 101 }]) {
+      expect(tool.inputSchema.safeParse(params).success).toBe(false);
+    }
+    vi.mocked(runtime.execute).mockResolvedValue({ ...commandResult(), stdoutTruncated: true });
+    expect(await tool.execute({ path: "/book.xlsx", sheet: "Totals" })).toMatchObject({ error: expect.stringContaining("truncated") });
+    expect(runtime.execute).toHaveBeenCalledWith(expect.objectContaining({
+      command: "office-files", args: ["inspect", "/home/user/workspace/book.xlsx", "--offset", "0", "--limit", "40", "--sheet=Totals"],
+    }));
+    expect(runtime.materializeFiles).not.toHaveBeenCalled();
+  });
+
+  it.each([["old.DOC", ".docx"], ["template.POTX", ".pptx"], ["legacy.ods", ".xlsx"]])(
+    "recommends matching editable import for %s", async (name, target) => {
+      const file = await repos.files.insertFile({
+        userId: user.tg_id, threadId: thread.id, messageId: pdf.message_id!, type: "other",
+        extractionStatus: "source_only", name, size: 123, isInline: false,
+      });
+      await repos.files.rememberTelegramObservation(file.id, telegramFileSource({ fileId: "legacy" }), {
+        direction: "inbound", mediaKind: "document", telegramMessageId: 6,
+        refs: [{ fileId: "legacy", size: 123, primary: true }],
+      });
+      const runtime = fakeRuntime(file.id);
+      const tool = buildToolRegistry(buildInput(runtime)).materialize_chat_files!;
+      expect(await tool.execute({ file_ids: [file.id] })).toMatchObject({
+        files: [{ recommended_tools: [`office-files import <path> converted${target}`, `office-files inspect converted${target}`] }],
+      });
+    },
+  );
 
   it("returns file and chunk IDs that let research continue from a thread search into the matched document", async () => {
     const message = await repos.messages.insert({ threadId: thread.id, role: "user", content: {}, textPlain: "Attached notes" });

@@ -6,6 +6,8 @@ import type { CommandRuntime } from "../sandbox/types.js";
 import { E2B_WORKSPACE, sandboxWorkspaceFile } from "../e2b/paths.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
 import { sha256Hex } from "../files/hash.js";
+import { OFFICE_MIME, officeFormat, type OfficeFormat } from "./formats.js";
+export { officeFormat } from "./formats.js";
 
 // Six full four-page previews fit in one visual review batch.
 export const OFFICE_REVIEW_BATCH_PAGES = 24;
@@ -17,6 +19,7 @@ export const OfficeCheckSchema = z.object({
   detail: z.unknown().optional(),
 });
 const RenderReportSchema = z.object({
+  input_sha256: z.string().regex(/^[a-f0-9]{64}$/),
   source_sha256: z.string().regex(/^[a-f0-9]{64}$/),
   checks: z.array(OfficeCheckSchema).min(1),
   page_count: z.number().int().nonnegative(),
@@ -41,41 +44,13 @@ type Entry = {
   directory: string;
   pages: Map<number, PageReview>;
 };
-type OfficeFormat = ".docx" | ".pptx" | ".xlsx";
-const OFFICE_MIME: Record<OfficeFormat, string> = {
-  ".docx":
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ".pptx":
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-};
-
-export function officeFormat(
-  name: string,
-  mime: string | undefined | null,
-  bytes: Buffer,
-): ".docx" | ".pptx" | ".xlsx" | undefined {
-  const extension = path.posix.extname(name).toLowerCase();
-  if (extension === ".docx" || extension === ".pptx" || extension === ".xlsx")
-    return extension;
-  for (const [format, part, media] of [
-    [".docx", "word/document.xml", "wordprocessingml.document"],
-    [".pptx", "ppt/presentation.xml", "presentationml.presentation"],
-    [".xlsx", "xl/workbook.xml", "spreadsheetml.sheet"],
-  ] as const) {
-    if (
-      mime?.includes(media) ||
-      (bytes.subarray(0, 2).toString() === "PK" &&
-        bytes.includes(Buffer.from(part)))
-    )
-      return format;
-  }
-  return undefined;
-}
 
 /** Host-owned review state. Sandbox reports cannot grant their own visual approval. */
 export class OfficeValidation {
   private readonly entries = new Map<string, Entry>();
+  // The workspace draft stays untouched. Only the exact, reviewed delivery
+  // bytes can be approved, including when preparation changed just a property.
+  private readonly preparedCopies = new Map<string, { virtualPath: string; sha256: string }>();
   private readonly scratchDirectories = new Set<string>();
   constructor(
     private readonly input: {
@@ -88,6 +63,35 @@ export class OfficeValidation {
   ) {}
   clear(): void {
     this.entries.clear();
+    this.preparedCopies.clear();
+  }
+
+  isApprovedHash(hash: string): boolean {
+    const entry = this.entries.get(hash);
+    return !!entry && this.reviewState(entry) === "approved";
+  }
+
+  async readPreparedCopy(inputHash: string, delivery: { name: string; mime?: string | null }, signal?: AbortSignal) {
+    const copy = this.preparedCopies.get(inputHash);
+    if (!copy) return;
+    this.assertApprovedHash(copy.sha256, delivery);
+    try {
+      const prepared = await this.input.runtime!.readWorkspaceFile({
+        userId: this.input.userId,
+        threadId: this.input.threadId,
+        virtualPath: copy.virtualPath,
+        maxBytes: MAX_FILE_BYTES,
+        preserveSource: sha256 => sha256 === copy.sha256,
+        signal,
+      });
+      if (sha256Hex(prepared.bytes) !== copy.sha256)
+        throw new Error("Prepared Office file changed after review. Validate the current file again.");
+      return prepared;
+    } catch (error) {
+      // A deleted or changed snapshot must be reproducible on the next validation.
+      this.preparedCopies.delete(inputHash);
+      throw error;
+    }
   }
 
   async dispose(): Promise<void> {
@@ -156,15 +160,12 @@ export class OfficeValidation {
     const format = officeFormat(virtualPath, undefined, source.bytes);
     if (!format)
       throw new Error("Office validation accepts DOCX, PPTX, and XLSX files.");
-    const existing = this.entries.get(hash);
+    const existing = this.entries.get(this.preparedCopies.get(hash)?.sha256 ?? hash);
     if (existing && existing.format !== format)
       throw new Error(
         `Office format mismatch: these bytes were validated as ${existing.format}.`,
       );
-    if (
-      existing &&
-      existing.report.checks.every((check) => check.status === "passed")
-    )
+    if (existing && this.reviewState(existing) !== "checks_blocked")
       return existing;
     const directory = `/.office-qa/${randomUUID()}`;
     this.scratchDirectories.add(directory);
@@ -190,6 +191,7 @@ export class OfficeValidation {
       throw new Error("Office validation returned duplicate checks.");
     const required = [
       "ooxml_package",
+      "office_metadata",
       "actual_file_render",
       ...(format === ".docx"
         ? ["docx_schema"]
@@ -205,20 +207,33 @@ export class OfficeValidation {
           issues: ["Required check was not returned by the validator"],
         });
     }
-    if (report.source_sha256 !== hash)
+    if (report.input_sha256 !== hash)
       throw new Error("Office source changed during validation.");
     if (
       report.pdf_path &&
       path.posix.dirname(report.pdf_path) !== sandboxWorkspaceFile(directory)
     )
       throw new Error("Office renderer returned an invalid artifact path.");
-    const entry = {
-      format,
-      report,
-      directory,
-      pages: new Map<number, PageReview>(),
-    };
-    this.entries.set(hash, entry);
+    const entry: Entry = { format, report, directory, pages: new Map() };
+    if (report.source_sha256 !== hash) {
+      const copy = { virtualPath: `${directory}/delivery${format}`, sha256: report.source_sha256 };
+      const prepared = await runtime.readWorkspaceFile({
+        userId: this.input.userId,
+        threadId: this.input.threadId,
+        virtualPath: copy.virtualPath,
+        maxBytes: MAX_FILE_BYTES,
+        signal,
+      });
+      if (sha256Hex(prepared.bytes) !== copy.sha256)
+        throw new Error("Prepared Office file changed during validation.");
+      const previous = this.entries.get(copy.sha256);
+      if (previous && previous.format !== format)
+        throw new Error("Prepared Office file format does not match its validation.");
+      this.preparedCopies.set(hash, copy);
+      if (previous && this.reviewState(entry) !== "checks_blocked" && this.reviewState(previous) === "approved")
+        return previous;
+    }
+    this.entries.set(report.source_sha256, entry);
     return entry;
   }
 
@@ -254,7 +269,7 @@ export class OfficeValidation {
   }
 
   private report(entry: Entry, virtualPath: string) {
-    const { pdf_path: _pdf, ...report } = entry.report;
+    const { pdf_path: _pdf, input_sha256: _input, ...report } = entry.report;
     const reviews = [...entry.pages.values()]
       .flatMap(page => page.phase === "reviewed" ? [page.review] : [])
       .sort((a, b) => a.page - b.page);

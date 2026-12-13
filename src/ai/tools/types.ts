@@ -67,7 +67,7 @@ interface LoadMessageFileEntry {
   inline: boolean;
   bash_input_file_id: string;
   source_only: boolean;
-  recommended_tool: "materialize_chat_files" | "load_message" | "transcribe_audio" | "video_view";
+  recommended_tool: "inspect_office_file" | "materialize_chat_files" | "load_message" | "transcribe_audio" | "video_view";
 }
 
 interface LoadMessageImageEntry {

@@ -12,6 +12,8 @@ import { createLogger } from "../src/logger.js";
 import { PiRuntimeManager } from "../src/pi/runtime.js";
 import { ThreadE2BSandboxRuntimeManager } from "../src/e2b/threadRuntimeManager.js";
 import { sandboxWorkspaceFile } from "../src/e2b/paths.js";
+import { sha256Hex } from "../src/files/hash.js";
+import { MAX_FILE_BYTES } from "../src/files/limits.js";
 import { asRecord } from "../src/util/records.js";
 
 // Deliberately use an ordinary request, without hints about images, tools, or QA.
@@ -120,16 +122,20 @@ try {
     userId: user.tg_id,
     threadId: thread.id,
     virtualPath: file.sourceVirtualPath!,
-    maxBytes: 20 * 1024 * 1024,
+    maxBytes: MAX_FILE_BYTES,
   });
   sandboxId = exported.sandboxId;
   const filename = path.join(outputDirectory, file.name);
-  await fs.writeFile(filename, exported.bytes);
+  const delivery = file.data ?? (await runtime.bridge.officeValidation.readPreparedCopy(
+    exported.contentSha256, { name: file.name, mime: file.mimeType },
+  ))?.bytes ?? exported.bytes;
   const approved = await runtime.bridge.officeValidation.validate(
     file.sourceVirtualPath!,
   );
-  if (!approved.approved)
-    throw new Error("Presentation lacks complete explicit visual approval");
+  if (!approved.approved || sha256Hex(delivery) !== approved.source_sha256 ||
+      !approved.checks.some(check => check.name === "office_metadata" && check.status === "passed"))
+    throw new Error("Delivered presentation lacks metadata checks or complete visual approval");
+  await fs.writeFile(filename, delivery);
   for (let page = 1; page <= approved.page_count; page += 4) {
     const pages = Array.from(
       { length: Math.min(4, approved.page_count - page + 1) },
@@ -138,6 +144,8 @@ try {
     const preview = await runtime.bridge.officeValidation.preview(
       file.sourceVirtualPath!,
       pages,
+      undefined,
+      true,
     );
     for (const image of preview.images)
       await fs.writeFile(
@@ -151,9 +159,9 @@ try {
     threadId: thread.id,
     command: "office-files",
     args: [
-      "validate",
+      "export-pdf",
       sandboxWorkspaceFile(file.sourceVirtualPath!),
-      "/home/user/workspace/.presentation-smoke",
+      "/home/user/workspace/.presentation-smoke.pdf",
     ],
     env: {},
     stdin: "",
@@ -162,8 +170,8 @@ try {
     maxOutputChars: 12_000,
   });
   if (rendered.exitCode !== 0)
-    throw new Error(rendered.stderr || "PDF export failed");
-  const pdfPath = asRecord(JSON.parse(rendered.stdout))?.pdf_path;
+    throw new Error(rendered.stderr || rendered.stdout || "PDF export failed");
+  const pdfPath = asRecord(JSON.parse(rendered.stdout))?.path;
   if (typeof pdfPath !== "string")
     throw new Error("PDF export returned no file");
   const pdf = await commands.readWorkspaceFile({

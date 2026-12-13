@@ -1184,6 +1184,22 @@ describe("thread E2B runtime manager", () => {
     expect(sandbox.timeoutCalls.at(-1)).toBe(E2B_WEBSITE_IDLE_PAUSE_MS);
   });
 
+  it("can read a draft without promoting it to a durable file source", async () => {
+    await runtime.execute(commandRequest(userId, threadId));
+    const sandbox = client.onlySandbox();
+    const virtualPath = "/report.docx";
+    const draft = Buffer.from("draft");
+    const approved = Buffer.from("approved");
+    const approvedHash = createHash("sha256").update(approved).digest("hex");
+    const request = { userId, threadId, virtualPath, maxBytes: 100, preserveSource: (hash: string) => hash === approvedHash };
+    sandbox.files.set(E2B_WORKSPACE + virtualPath, draft);
+    expect(await runtime.readWorkspaceFile(request)).toMatchObject({ bytes: draft, sourceCanonicalPath: null });
+    sandbox.files.set(E2B_WORKSPACE + virtualPath, approved);
+    const result = await runtime.readWorkspaceFile(request);
+    expect(result.sourceCanonicalPath).toContain(approvedHash);
+    expect(sandbox.files.get(result.sourceCanonicalPath!)).toEqual(approved);
+  });
+
   it("preserves immutable versions when the same workspace path is overwritten", async () => {
     await runtime.execute(commandRequest(userId, threadId));
     const sandbox = client.onlySandbox();

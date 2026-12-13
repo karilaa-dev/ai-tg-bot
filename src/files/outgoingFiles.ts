@@ -39,7 +39,7 @@ export class OutgoingFiles {
   readonly buffers = new OutgoingBuffers();
   readonly fileResolver: FileResolver;
   private readonly slots = new Map<string, { phase: "reserved" | "ready" } | { phase: "failed"; error: string }>();
-  private readonly officeHashes = new Map<CreatedFileAttachment, string>();
+  private readonly officeHashes = new Map<CreatedFileAttachment, { input: string; delivery: string }>();
 
   constructor(private readonly input: Input, readonly items: CreatedFileAttachment[] = []) {
     this.fileResolver = input.fileResolver ?? new FileResolver(input.repos.files, undefined, new LocalFileStore(input.config.FILE_STORAGE_PATH));
@@ -67,11 +67,18 @@ export class OutgoingFiles {
     for (const key of added) this.slots.set(key, { phase: "reserved" });
     const results = await prepareWithTwoWorkers(files, (file, index) => this.prepare(async () => {
       if (!this.input.commandRuntime) throw new Error("E2B command runtime is unavailable.");
-      const exported = await this.input.commandRuntime.readWorkspaceFile({
+      const virtualPath = paths[index]!;
+      const name = file.name ?? path.posix.basename(virtualPath);
+      const validation = this.input.officeValidation;
+      const office = officeFormat(name, file.mime) ?? officeFormat(virtualPath, undefined);
+      let exported = await this.input.commandRuntime.readWorkspaceFile({
         userId: this.input.user.tg_id, threadId: this.input.thread.id,
-        virtualPath: paths[index]!, maxBytes: MAX_FILE_BYTES, preserveSource: true, signal,
+        virtualPath, maxBytes: MAX_FILE_BYTES, signal,
+        preserveSource: office ? hash => validation?.isApprovedHash(hash) ?? false : true,
       });
-      return { file: { ...file, bytes: exported.bytes, name: file.name ?? path.posix.basename(paths[index]!) }, exported };
+      const inputHash = exported.contentSha256;
+      exported = await validation?.readPreparedCopy(inputHash, { name, mime: file.mime }, signal) ?? exported;
+      return { file: { ...file, bytes: exported.bytes, name }, exported, inputHash };
     }, signal));
     if (signal?.aborted) {
       await Promise.all(results.map((result) => result.status === "fulfilled" ? this.remove(result.value) : undefined));
@@ -147,18 +154,20 @@ export class OutgoingFiles {
   /** Recheck approval and mutable workspace sources immediately before final delivery. */
   async verifyOfficeAttachments(signal?: AbortSignal): Promise<void> {
     for (const attachment of [...this.items]) {
-      const hash = this.officeHashes.get(attachment);
-      if (!hash) continue;
+      const hashes = this.officeHashes.get(attachment);
+      if (!hashes) continue;
       try {
         if (!this.input.officeValidation) throw new Error("Office validation is unavailable.");
-        this.input.officeValidation.assertApprovedHash(hash, { name: attachment.name, mime: attachment.mimeType });
+        this.input.officeValidation.assertApprovedHash(hashes.delivery, { name: attachment.name, mime: attachment.mimeType });
+        if (attachment.data && sha256Hex(attachment.data) !== hashes.delivery)
+          throw new Error("Office attachment changed after review. Prepare the file again.");
         if (attachment.sourceVirtualPath) {
           if (!this.input.commandRuntime) throw new Error("Office workspace is unavailable.");
           const current = await this.input.commandRuntime.readWorkspaceFile({
             userId: this.input.user.tg_id, threadId: this.input.thread.id,
             virtualPath: attachment.sourceVirtualPath, maxBytes: MAX_FILE_BYTES, signal,
           });
-          if (sha256Hex(current.bytes) !== hash) throw new Error("Office file changed after attachment preparation. Validate the current file and prepare it again.");
+          if (sha256Hex(current.bytes) !== hashes.input) throw new Error("Office file changed after attachment preparation. Validate the current file and prepare it again.");
         }
       } catch (error) {
         if (signal?.aborted) throw signal.reason ?? error;
@@ -177,13 +186,14 @@ export class OutgoingFiles {
 
   private async prepare(load: () => Promise<{
     file: DirectFile;
+    inputHash?: string;
     exported?: { sandboxId: string; sourceCanonicalPath: string | null; size: number; contentSha256: string };
   }>, signal?: AbortSignal): Promise<CreatedFileAttachment> {
     const startedAt = Date.now();
     const reservation = await this.buffers.reserve(MAX_FILE_BYTES, signal);
     let attachment: CreatedFileAttachment | undefined;
     try {
-      const { file, exported } = await load();
+      const { file, exported, inputHash } = await load();
       signal?.throwIfAborted();
       if (file.bytes.length > MAX_FILE_BYTES) throw new Error(file.origin === "generated_image" ? "Generated image exceeds the file delivery limit." : "File exceeds the configured size limit.");
       const office = officeFormat(file.name, file.mime, file.bytes);
@@ -204,7 +214,10 @@ export class OutgoingFiles {
       const stored = await this.input.repos.files.get(attachment.fileId);
       if (!stored) throw new Error(`Created file #${attachment.fileId} disappeared before persistence.`);
       await this.fileResolver.persistFile(stored, file.bytes, signal);
-      if (office) this.officeHashes.set(attachment, sha256Hex(file.bytes));
+      if (office) {
+        const delivery = sha256Hex(file.bytes);
+        this.officeHashes.set(attachment, { input: inputHash ?? delivery, delivery });
+      }
       if (exported) {
         if (!exported.sourceCanonicalPath) throw new Error("E2B export has no durable source path.");
         await this.input.repos.files.rememberSource(attachment.fileId, e2bFileSource(this.input.config, {
