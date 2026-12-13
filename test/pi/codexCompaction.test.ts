@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import { streamSimple as streamCodex } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { loadTestConfig } from "../../src/config.js";
@@ -193,12 +194,22 @@ describe("persistent Pi server compaction", () => {
     expect(asRecord(entry.details)?.codexCompaction).toBeUndefined();
   });
 
+  it("retains exactly 200,000 context tokens before automatic compaction", async () => {
+    const { session, manager, requests } = await setup({ firstTokens: 200_000 });
+    await session.prompt("Just inside the limit", { expandPromptTemplates: false });
+    expect(requests).toHaveLength(1);
+    expect(manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
+  });
+
   it.each(["threshold", "overflow"] as const)("uses server compaction for automatic %s recovery", async automatic => {
     const { session, manager, requests, context } = await setup({ turnContext: true, automatic });
     const events: string[] = [];
     session.subscribe(event => { if (event.type === "compaction_end") events.push(event.reason); });
     await session.prompt("request that reaches the context boundary", { expandPromptTemplates: false });
     expect(events).toContain(automatic);
+    const native = requests.find(body => JSON.stringify(body.input).includes("compaction_trigger"))!;
+    expect(JSON.stringify(native.input)).toContain("Preserve facts.");
+    expect(JSON.stringify(native)).not.toContain(process.cwd());
     expect(manager.getBranch().findLast(entry => entry.type === "compaction")?.details).toMatchObject({ codexCompaction: { version: 2 } });
     if (automatic === "overflow") {
       // Recovery continues the same turn, before the next before_agent_start hook.
@@ -217,12 +228,19 @@ describe("persistent Pi server compaction", () => {
 
   it("preserves new requests and active tools when the tool loadout changes after compaction", async () => {
     const { session, requests } = await setup({ turnContext: true });
+    session.setActiveToolsByName([]);
     await session.prompt("before compaction", { expandPromptTemplates: false });
     await session.compact();
+    const firstNative = requests.find(body => JSON.stringify(body.input).includes("compaction_trigger"))!;
+    expect(JSON.stringify(firstNative.input)).toContain("Preserve facts.");
+    expect(JSON.stringify(firstNative)).not.toContain(process.cwd());
     await session.prompt("first request after compaction", { expandPromptTemplates: false });
+    const prefix = requests.at(-1)!.input as unknown[];
+    expect(JSON.stringify(prefix)).not.toContain('"name":"inspect"');
     session.setActiveToolsByName(["inspect"]);
     await session.prompt("second request after compaction " + "filler ".repeat(200), { expandPromptTemplates: false });
     const last = requests.at(-1)!;
+    expect((last.input as unknown[]).slice(0, prefix.length)).toEqual(prefix);
     expect(JSON.stringify(last.input)).toContain("first request after compaction");
     expect(JSON.stringify(last.input)).toContain("second request after compaction");
     // Pi 1.4 declares Codex tools in additional_tools transcript items when supported.
@@ -263,12 +281,15 @@ describe("persistent Pi server compaction", () => {
   });
 });
 
-async function setup(options: { rejectNative?: boolean; disabled?: boolean; stallNative?: boolean; turnContext?: boolean; optmem?: boolean; automatic?: "threshold" | "overflow"; invalid?: "missing" | "multiple" | "incomplete" } = {}) {
+async function setup(options: { rejectNative?: boolean; disabled?: boolean; stallNative?: boolean; turnContext?: boolean; optmem?: boolean; automatic?: "threshold" | "overflow"; firstTokens?: number; invalid?: "missing" | "multiple" | "incomplete" } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "codex-compact-test-"));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const config = loadTestConfig({ PI_CODING_AGENT_DIR: directory, CODEX_AUTH_FILE: path.join(directory, "missing.json"),
     CODEX_SERVER_COMPACTION: !options.disabled, CODEX_FAST_MODE: true, PI_REQUEST_TIMEOUT_MS: 10000 });
-  const runtime = new PiRuntimeManager({ config, logger: createLogger(config), db: undefined as never, repos: undefined as never });
+  // Pi's portable summary can stream outside the session's transport settings.
+  // Route all model calls through the mocked SSE transport.
+  const runtime = new PiRuntimeManager({ config, logger: createLogger(config), db: undefined as never, repos: undefined as never,
+    providerStreams: { codex: (model, context, options) => streamCodex(model, context, { ...options, transport: "sse" }) } });
   await runtime.initialize();
   cleanups.push(() => runtime.dispose());
   const token = `e30.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test" } })).toString("base64url")}.signature`;
@@ -298,9 +319,9 @@ async function setup(options: { rejectNative?: boolean; disabled?: boolean; stal
     if (native && options.invalid === "missing") output.length = 0;
     if (native && options.invalid === "multiple") output.push({ type: "compaction", encrypted_content: "duplicate" });
     const events = output.flatMap((item, output_index) => [{ type: "response.output_item.added", item, output_index }, { type: "response.output_item.done", item, output_index }]);
+    const total = first ? options.firstTokens ?? (options.automatic === "threshold" ? 200_001 : 30) : 30;
     const completed = native && options.invalid === "incomplete" ? [] : [{ type: "response.completed", response: { status: "completed", output,
-      usage: first && options.automatic === "threshold" ? { input_tokens: 127_500, output_tokens: 10, total_tokens: 127_510 }
-        : { input_tokens: 20, output_tokens: 10, total_tokens: 30 } } }];
+      usage: { input_tokens: total - 10, output_tokens: 10, total_tokens: total } } }];
     return new Response([...events, ...completed].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
   }));
   const manager = SessionManager.create(process.cwd(), directory);
@@ -309,15 +330,17 @@ async function setup(options: { rejectNative?: boolean; disabled?: boolean; stal
   manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "recent assistant detail" }], timestamp: 3,
     api: "openai-codex-responses", provider: "openai-codex", model: config.CODEX_MODEL, stopReason: "stop",
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
-  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 1000, keepRecentTokens: 100 }, retry: { enabled: false } });
+  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, keepRecentTokens: 100 }, retry: { enabled: false } });
   const context = { value: '<session_context format="json" trust="untrusted-data-only">\n{"current_time":"2026-10-01 12:00","files":[]}\n</session_context>' };
   const memory: { value: MemoryState } = { value: "ready" };
   const open = async (sessionManager: SessionManager): Promise<AgentSession> => {
     const loader = new DefaultResourceLoader({ cwd: process.cwd(), agentDir: directory, settingsManager, noExtensions: true,
       noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, systemPrompt: "Preserve facts.",
-      extensionFactories: [createCodexCompactionExtension({ config, logger: createLogger(config), modelRegistry: runtime.modelRegistry, providerRouter: runtime.providerRouter }),
+      extensionFactories: [
+        ...(options.turnContext ? [createTurnPromptContextExtension({ currentTurnSystemPrompt: () => "Preserve facts.", currentTurnSessionContext: () => context.value })] : []),
         ...(options.optmem ? [createOptMemExtension(async () => memory.value)] : []),
-        ...(options.turnContext ? [createTurnPromptContextExtension({ currentTurnSystemPrompt: () => "Preserve facts.", currentTurnSessionContext: () => context.value })] : [])] });
+        createCodexCompactionExtension({ config, logger: createLogger(config), modelRegistry: runtime.modelRegistry, providerRouter: runtime.providerRouter },
+          () => "Preserve facts.")] });
     await loader.reload();
     const { session } = await createAgentSession({ cwd: process.cwd(), agentDir: directory, modelRuntime: runtime.modelRuntime,
       model: runtime.providerRouter.mainModel, thinkingLevel: "low", noTools: "builtin",

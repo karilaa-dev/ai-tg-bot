@@ -99,7 +99,10 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     this.providerRouter = input.providerRouter;
     this.webTools = input.webTools;
     this.browserRuntime = input.browserRuntime;
-    this.officeValidation = new OfficeValidation({runtime: this.commandRuntime, config: this.config, userId: this.user.tg_id, threadId: this.thread.id});
+    this.officeValidation = new OfficeValidation({
+      runtime: this.commandRuntime, config: this.config, userId: this.user.tg_id, threadId: this.thread.id,
+      modelCycle: () => this.turnBudget?.snapshot().modelCycles,
+    });
     this.outgoingFiles = this.createOutgoingFiles();
   }
 
@@ -314,7 +317,7 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
   return {
     name: "chat-file-context",
     factory: (pi) => {
-      pi.on("context", async (event, ctx) => {
+      pi.on("context_with_system", async (event, ctx) => {
         if (ctx.signal?.aborted || !bridge.selectedContextFileIds().size) return;
         const messages = event.messages.map((message) => cloneMessage(message));
         const scope = bridge.currentScope

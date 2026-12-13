@@ -1,21 +1,23 @@
 import { z } from "zod";
+import { OFFICE_REVIEW_BATCH_PAGES } from "../../office/validation.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 export function createRenderOfficePreviewTool(input: ToolBuildInput) {
   return defineBotTool({
     holdsCommandActivity: true,
     description:
-      "Inspect up to four pages or slides of the saved DOCX, PPTX or XLSX as model-only LibreOffice renders. Use page or pages. Check content, clipping, contrast and spacing around wrapped text. In decks also assess image relevance and visual hierarchy. Record findings via validate_office_file for this source_sha256.",
+      "Inspect up to four pages or slides of the saved DOCX, PPTX or XLSX as model-only LibreOffice renders. Use page or pages. Check content, clipping, contrast and spacing around wrapped text. In decks also assess image relevance and visual hierarchy. Record findings via validate_office_file for this source_sha256. Already passed pages reuse their review. Set reinspect=true to see them again.",
     inputSchema: z
       .object({
         path: z.string().startsWith("/"),
         page: z.number().int().positive().optional(),
         pages: z.array(z.number().int().positive()).min(1).max(4).optional(),
+        reinspect: z.boolean().optional(),
       })
       .refine(
         (v) => !(v.page !== undefined && v.pages !== undefined),
         "Use page or pages, not both.",
       ),
-    execute: async ({ path, page, pages }, signal) => {
+    execute: async ({ path, page, pages, reinspect }, signal) => {
       try {
         if (!input.officeValidation)
           throw new Error("Office validation is unavailable.");
@@ -23,6 +25,7 @@ export function createRenderOfficePreviewTool(input: ToolBuildInput) {
           path,
           pages ?? [page ?? 1],
           signal,
+          reinspect,
         );
       } catch (error) {
         if (signal?.aborted) throw signal.reason ?? error;
@@ -31,7 +34,7 @@ export function createRenderOfficePreviewTool(input: ToolBuildInput) {
     },
     toModelOutput: ({ output }) => {
       if ("error" in output) return { type: "error-json", value: output };
-      input.officeValidation!.markSeen(
+      const pending = input.officeValidation!.markSeen(
         output.source_sha256,
         output.images.map((i) => i.page),
       );
@@ -47,6 +50,10 @@ export function createRenderOfficePreviewTool(input: ToolBuildInput) {
               renderer: output.renderer,
               renderer_version: output.renderer_version,
               pages: output.images.map((i) => i.page),
+              previously_passed_pages: output.previously_passed_pages,
+              ...(pending >= OFFICE_REVIEW_BATCH_PAGES ? {
+                review_due: `After inspecting these images, submit visual_reviews for the ${pending} pending pages. You can then request the next preview in the same response.`,
+              } : {}),
             }),
           },
           ...output.images.flatMap((i) => [

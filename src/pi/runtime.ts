@@ -28,7 +28,7 @@ import {
   createApprovedSkillReadTool,
   validateApprovedSkills,
 } from "./officeSkills.js";
-import { createTurnPromptContextExtension } from "./turnContext.js";
+import { botSkillPrompt, createTurnPromptContextExtension } from "./turnContext.js";
 import {
   CODEX_PROVIDER_ID,
   CodexCliCredentialStore,
@@ -268,20 +268,23 @@ export class PiRuntimeManager implements PiRuntimeService {
       providerRouter: this.providerRouter,
     });
     const settingsManager = SettingsManager.create(process.cwd(), this.agentDir, { projectTrusted: true });
-    const resourceLoader = new DefaultResourceLoader({
+    const resourceLoader: DefaultResourceLoader = new DefaultResourceLoader({
       cwd: process.cwd(),
       agentDir: this.agentDir,
       settingsManager,
       extensionFactories: [
-        createCodexCompactionExtension(bridge),
         createFinishResponseGuard(),
         createTurnBudgetExtension(bridge),
         createTurnPromptContextExtension(bridge),
         createOptMemExtension(() => userMemoryState(this.input.db.db, user.tg_id)),
         createChatFileContextExtension(bridge),
+        // Annotate the final projected summary, after metadata and memory notices.
+        createCodexCompactionExtension(bridge, async () =>
+          (bridge.currentTurnSystemPrompt() ?? await renderSystemPrompt(bridge)) + botSkillPrompt(resourceLoader.getSkills().skills)),
         createCodemodeExtension({ mode: "on", inlineBudget: 0, models: false }),
         createBotToolSearchExtension(),
-        createContextPruningExtension(),
+        createContextPruningExtension(bridge.officeValidation, () => this.providerRouter.mainModel.contextWindow
+          - settingsManager.getCompactionReserveTokens(this.providerRouter.mainModel)),
       ],
       additionalSkillPaths: approvedSkillPaths(),
       noSkills: true,

@@ -1,5 +1,7 @@
+import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { formatSkillsForPrompt, type InlineExtension, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { getCurrentTools, type SystemMessage } from "@earendil-works/pi-ai";
+import { formatSkillsForPrompt, type InlineExtension, type SessionEntry, type Skill } from "@earendil-works/pi-coding-agent";
 import { asRecord } from "../util/records.js";
 import { isUuid } from "../utils/uuid.js";
 
@@ -79,25 +81,60 @@ export function projectTurnContext(messages: AgentMessage[], branch: readonly Se
   return output;
 }
 
+// Pi's forced systemPrompt would move every discovered tool to the front on
+// every request. Keep each declaration where Pi added it, using only the current
+// definitions. Never replay old permissions, prompt sections or the host cwd.
+function projectBotPrompt(messages: AgentMessage[], prompt: string): AgentMessage[] {
+  const active = new Set(getCurrentTools(messages));
+  const head: SystemMessage = { role: "system", content: prompt, timestamp: 0 };
+  const result: AgentMessage[] = [head];
+  for (const message of messages) {
+    if (message.role !== "system") {
+      result.push(message);
+      continue;
+    }
+    const added = message.toolsAdded?.filter(tool => active.delete(tool));
+    if (!added?.length) continue;
+    if (result.length === 1) head.toolsAdded = [...(head.toolsAdded ?? []), ...added];
+    else result.push({ role: "system", content: "", timestamp: message.timestamp, toolsAdded: added });
+  }
+  return result;
+}
+
+// The bot's restricted read tool resolves paths relative to the app. Do not
+// couple the reusable instructions to a worker's installation directory.
+export function botSkillPrompt(skills: Skill[]) {
+  return formatSkillsForPrompt(skills.map(skill => ({
+    ...skill, filePath: path.relative(process.cwd(), skill.filePath).split(path.sep).join("/"),
+  })));
+}
+
 export function createTurnPromptContextExtension(source: TurnPromptContextSource): InlineExtension {
   return {
     name: "turn-prompt-context",
     factory: pi => {
+      let skills = "";
       pi.on("before_agent_start", (event, ctx) => {
         const systemPrompt = source.currentTurnSystemPrompt();
         const sessionContext = source.currentTurnSessionContext();
-        if (systemPrompt === undefined && sessionContext === undefined) return;
+        if (systemPrompt !== undefined) {
+          event.systemPromptOptions.customPrompt = systemPrompt;
+          skills = botSkillPrompt(event.systemPromptOptions.skills ?? []);
+        }
+        if (sessionContext === undefined) return;
         const branch = ctx.sessionManager.getBranch();
-        const snapshot = sessionContext === undefined ? undefined : parseSnapshot(sessionContext);
-        const delta = snapshot && update(latestSnapshot(branch), snapshot);
-        return {
-          ...(systemPrompt === undefined ? {} : { systemPrompt: `${systemPrompt}${formatSkillsForPrompt(event.systemPromptOptions.skills ?? [])}` }),
-          ...(delta ? { message: { customType: TURN_CONTEXT_TYPE, display: false, content: render(delta),
-            details: { version: 1, snapshot, epoch: branch.findLast(entry => entry.type === "compaction")?.id ?? null } satisfies SavedContext } } : {}),
-        };
+        const snapshot = parseSnapshot(sessionContext);
+        const delta = update(latestSnapshot(branch), snapshot);
+        if (!delta) return;
+        return { message: { customType: TURN_CONTEXT_TYPE, display: false, content: render(delta),
+          details: { version: 1, snapshot, epoch: branch.findLast(entry => entry.type === "compaction")?.id ?? null } satisfies SavedContext } };
       });
-      pi.on("context", (event, ctx) => {
+      // The conversation-only context hook folds all system messages into
+      // one when a handler changes history. Keep tool additions in place.
+      pi.on("context_with_system", (event, ctx) => {
         const messages = projectTurnContext(event.messages, ctx.sessionManager.getBranch());
+        const prompt = source.currentTurnSystemPrompt();
+        if (prompt !== undefined) return { messages: projectBotPrompt(messages, prompt + skills) };
         return messages === event.messages ? undefined : { messages };
       });
     },

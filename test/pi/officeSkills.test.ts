@@ -28,6 +28,8 @@ describe("approved Pi skills", () => {
 
     expect(text).toBe(await fs.readFile(skillPath, "utf8"));
     expect(result.details).toMatchObject({ truncated: false, start_line: 1 });
+    const relative = await tool.execute("read-relative", { path: path.relative(process.cwd(), skillPath) }, undefined, undefined, {} as never);
+    expect(relative.content).toEqual(result.content);
 
     await expect(tool.execute(
       "read-source",

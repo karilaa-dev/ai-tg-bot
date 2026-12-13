@@ -274,11 +274,12 @@ describe("Pi tool discovery and codemode", () => {
     expect(result(runtime.session.messages, "finish_response").details).toMatchObject({ completed: true, text: "Completed without a cap" });
   });
 
-  it("persists pruning before the next model request without losing raw results or usage", async () => {
-    const { runtime, contexts } = await setup([
+  it("defers a small edit to completion and persists it for the next turn without losing raw results or usage", async () => {
+    const { runtime, contexts, reopen } = await setup([
       { name: "codemode", arguments: { code: "text('old inspection output '.repeat(500));" } },
       ...Array.from({ length: 6 }, () => ({ name: "codemode", arguments: { code: "text('recent result');" } })),
       { name: "finish_response", arguments: { text: "Done" } },
+      { name: "finish_response", arguments: { text: "Follow-up" } },
     ]);
 
     await runtime.session.prompt("Work through a long task", { expandPromptTemplates: false });
@@ -288,11 +289,15 @@ describe("Pi tool discovery and codemode", () => {
     if (!original || original.type !== "message") throw new Error("Missing raw codemode result");
     expect(JSON.stringify(original.message).length).toBeGreaterThan(6000);
     expect(entries.filter((entry) => entry.type === "context_edit").map((entry) => entry.targetId)).toEqual([original.id]);
+    expect(JSON.stringify(contexts.at(-1)!.messages)).toContain("old inspection output");
+    expect(JSON.stringify(contexts.at(-1)!.messages)).not.toContain("Earlier tool result shortened");
+    expect(inferenceUsageFromEntries(entries).totalTokens).toBe(8 * 15);
+    expect(runtime.bridge.currentTurnBudget()!.snapshot()).toMatchObject({ modelCycles: 8, toolCalls: 8 });
+    const resumed = await reopen();
+    await resumed.session.prompt("Continue where you left off", { expandPromptTemplates: false });
     const nextRequest = contexts.at(-1)!.messages.find((message) => message.role === "toolResult" && message.toolName === "codemode");
     expect(JSON.stringify(nextRequest)).toContain("Earlier tool result shortened");
     expect(JSON.stringify(nextRequest).length).toBeLessThan(5000);
-    expect(inferenceUsageFromEntries(entries).totalTokens).toBe(8 * 15);
-    expect(runtime.bridge.currentTurnBudget()!.snapshot()).toMatchObject({ modelCycles: 8, toolCalls: 8 });
   });
 });
 

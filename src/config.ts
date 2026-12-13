@@ -42,7 +42,8 @@ const ConfigSchema = z.object({
   CODEX_SERVER_COMPACTION: z.enum(["true", "false"]).default("true").transform(value => value === "true"),
   WEB_SEARCH_PROVIDER: z.enum(["auto", "codex", "tavily"]).default("auto"),
   CODEX_WEB_SEARCH_MODE: z.enum(["live", "cached"]).default("live"),
-  MODEL_CONTEXT_TOKENS: z.coerce.number().int().positive().default(128_000),
+  // Pi starts automatic compaction above the window minus its 16,384-token reserve.
+  MODEL_CONTEXT_TOKENS: z.coerce.number().int().positive().default(200_000 + 16_384),
   PI_THINKING_LEVEL: PiThinkingLevelSchema.default("low"),
   PI_TURN_TIMEOUT_MS: z.coerce.number().int().min(0).default(0),
   PI_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(900_000),

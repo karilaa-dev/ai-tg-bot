@@ -7,6 +7,9 @@ import { E2B_WORKSPACE, sandboxWorkspaceFile } from "../e2b/paths.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
 import { sha256Hex } from "../files/hash.js";
 
+// Six full four-page previews fit in one visual review batch.
+export const OFFICE_REVIEW_BATCH_PAGES = 24;
+
 export const OfficeCheckSchema = z.object({
   name: z.string(),
   status: z.enum(["passed", "failed", "unavailable", "not_run"]),
@@ -29,7 +32,7 @@ export const VisualReviewSchema = z.object({
   issues: z.array(z.string().min(1)).max(20).default([]),
 });
 export type VisualReview = z.infer<typeof VisualReviewSchema>;
-type PageReview = { phase: "previewed" } | { phase: "reviewed"; review: VisualReview };
+type PageReview = { phase: "previewed"; cycle?: number } | { phase: "reviewed"; review: VisualReview };
 type OfficeReviewState = "checks_blocked" | "needs_preview" | "needs_review" | "changes_requested" | "approved";
 type RenderReport = z.infer<typeof RenderReportSchema>;
 type Entry = {
@@ -80,6 +83,7 @@ export class OfficeValidation {
       config: AppConfig;
       userId: number;
       threadId: string;
+      modelCycle?: () => number | undefined;
     },
   ) {}
   clear(): void {
@@ -231,11 +235,17 @@ export class OfficeValidation {
       );
     if (new Set(reviews.map((r) => r.page)).size !== reviews.length)
       throw new Error("Review page numbers must be unique.");
+    const cycle = this.input.modelCycle?.();
     for (const review of reviews) {
-      if (!entry.pages.has(review.page))
+      const page = entry.pages.get(review.page);
+      if (!page)
         throw new Error(
           `Page ${review.page} has not been returned to the model. Render it before recording review.`,
         );
+      // Sequential tools in one response run before the model can see any
+      // of their outputs. Only earlier previews can have been inspected.
+      if (page.phase === "previewed" && cycle !== undefined && page.cycle === cycle)
+        throw new Error(`Inspect the returned image for page ${review.page} before submitting its review in your next response.`);
       if (review.status === "passed" && review.issues.length)
         throw new Error("A passed review cannot contain unresolved issues.");
     }
@@ -281,7 +291,7 @@ export class OfficeValidation {
     return pendingReview ? "needs_review" : "approved";
   }
 
-  async preview(virtualPath: string, pages: number[], signal?: AbortSignal) {
+  async preview(virtualPath: string, pages: number[], signal?: AbortSignal, reinspect = false) {
     const entry = await this.entry(virtualPath, signal);
     if (!entry.report.pdf_path)
       throw new Error(
@@ -298,17 +308,21 @@ export class OfficeValidation {
       throw new Error(
         `Choose 1 to 4 unique pages between 1 and ${entry.report.page_count}.`,
       );
-    await this.command(
-      [
-        "pages",
-        entry.report.pdf_path,
-        sandboxWorkspaceFile(entry.directory),
-        ...pages.map(String),
-      ],
-      signal,
-    );
+    const passed = reinspect ? [] : pages.filter(page => this.pagesPassed(entry.report.source_sha256, [page]));
+    const requested = pages.filter(page => !passed.includes(page));
+    if (requested.length) {
+      await this.command(
+        [
+          "pages",
+          entry.report.pdf_path,
+          sandboxWorkspaceFile(entry.directory),
+          ...requested.map(String),
+        ],
+        signal,
+      );
+    }
     const images = [];
-    for (const page of pages) {
+    for (const page of requested) {
       const file = await this.input.runtime!.readWorkspaceFile({
         userId: this.input.userId,
         threadId: this.input.threadId,
@@ -330,19 +344,32 @@ export class OfficeValidation {
       page_count: entry.report.page_count,
       renderer: entry.report.renderer,
       renderer_version: entry.report.renderer_version,
+      ...(passed.length ? { previously_passed_pages: passed } : {}),
       images,
     };
   }
 
-  markSeen(hash: string, pages: number[]): void {
+  markSeen(hash: string, pages: number[]): number {
     const entry = this.entries.get(hash);
     if (!entry) throw new Error("Office preview is no longer available.");
     for (const page of pages) {
       if (!Number.isInteger(page) || page < 1 || page > entry.report.page_count) throw new Error("Invalid preview page.");
     }
+    const cycle = this.input.modelCycle?.();
     for (const page of pages) {
-      if (!entry.pages.has(page)) entry.pages.set(page, { phase: "previewed" });
+      if (!entry.pages.has(page)) entry.pages.set(page, { phase: "previewed", cycle });
     }
+    return [...entry.pages.values()].filter(page => page.phase === "previewed").length;
+  }
+
+  // Only release images whose full review is recorded for these exact bytes
+  // in this turn. Mixed batches with a failed or outstanding page stay intact.
+  pagesPassed(hash: string, pages: number[]): boolean {
+    const entry = this.entries.get(hash);
+    return !!entry && pages.length > 0 && pages.every(page => {
+      const result = entry.pages.get(page);
+      return result?.phase === "reviewed" && result.review.status === "passed";
+    });
   }
 
   assertApproved(

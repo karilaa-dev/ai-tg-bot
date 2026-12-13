@@ -12,7 +12,7 @@ export const TEST_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGhoAAAAASUVORK5CYII=",
   "base64",
 );
-export function workspaceRuntime() {
+export function workspaceRuntime(pageCount = 2) {
   const files = new Map<string, Buffer>();
   let checks: Array<{ name: string; status: string; issues: string[] }> = [
     { name: "ooxml_package", status: "passed", issues: [] },
@@ -68,7 +68,7 @@ export function workspaceRuntime() {
         stdout = JSON.stringify({
           source_sha256: sha256Hex(bytes),
           checks,
-          page_count: 2,
+          page_count: pageCount,
           renderer: "LibreOffice",
           renderer_version: "LibreOffice test",
           pdf_path: request.args[2] + "/source.pdf",

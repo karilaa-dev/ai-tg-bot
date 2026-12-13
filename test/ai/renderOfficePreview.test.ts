@@ -88,12 +88,55 @@ describe("actual Office previews", () => {
       output,
     });
     expect(JSON.stringify(details)).not.toContain("image_base64");
+    expect(officeValidation.pagesPassed(output.source_sha256, [1, 2])).toBe(false);
+    await officeValidation.validate("/deck.pptx", output.source_sha256, [
+      { page: 1, status: "passed", issues: [] },
+      { page: 2, status: "failed", issues: ["Text is clipped"] },
+    ]);
+    expect(officeValidation.pagesPassed(output.source_sha256, [1])).toBe(true);
+    expect(officeValidation.pagesPassed(output.source_sha256, [1, 2])).toBe(false);
+    expect(officeValidation.pagesPassed("other-revision", [1])).toBe(false);
     const report = await officeValidation.validate(
       "/deck.pptx",
       output.source_sha256,
       [1, 2].map((page) => ({ page, status: "passed", issues: [] })),
     );
     expect(report.approved).toBe(true);
+    expect(officeValidation.pagesPassed(output.source_sha256, [1, 2])).toBe(true);
+    officeValidation.clear();
+    expect(officeValidation.pagesPassed(output.source_sha256, [1, 2])).toBe(false);
+  });
+  it("reuses only passing reviews of this revision until reinspection, a change, or a new turn", async () => {
+    const { tool, runtime, officeValidation } = officeTestSetup();
+    const input = { path: "/deck.pptx", pages: [1, 2] };
+    const first = await tool.execute(input);
+    if ("error" in first) throw new Error(first.error);
+    await tool.toModelOutput!({ toolCallId: "first", input, output: first });
+    await officeValidation.validate(input.path, first.source_sha256, [
+      { page: 1, status: "passed", issues: [] },
+      { page: 2, status: "failed", issues: ["Title clipped"] },
+    ]);
+    const mixed = await tool.execute(input);
+    expect(mixed).toMatchObject({ images: [{ page: 2 }], previously_passed_pages: [1] });
+    const single = { path: input.path, page: 1 };
+    runtime.execute.mockClear();
+    const reused = await tool.execute(single);
+    expect(runtime.execute).not.toHaveBeenCalled();
+    expect(reused).toMatchObject({ images: [], previously_passed_pages: [1] });
+    const model = await tool.toModelOutput!({ toolCallId: "again", input: single, output: reused });
+    expect(JSON.stringify(model)).toContain("previously_passed_pages");
+    expect(JSON.stringify(model)).not.toContain("image-data");
+    expect(await tool.execute({ ...single, reinspect: true })).toMatchObject({ images: [{ page: 1 }] });
+    expect((await officeValidation.validate(input.path)).approved).toBe(false);
+    officeValidation.clear();
+    const fresh = await tool.execute(single);
+    expect(fresh).toMatchObject({ images: [{ page: 1 }] });
+    await tool.toModelOutput!({ toolCallId: "fresh", input: single, output: fresh });
+    await officeValidation.validate(input.path, first.source_sha256, [{ page: 1, status: "passed", issues: [] }]);
+    runtime.put(input.path, Buffer.from("revised deck with an identical page image"));
+    const revision = await tool.execute(single);
+    expect(revision).toMatchObject({ images: [{ page: 1 }] });
+    expect(revision).not.toHaveProperty("previously_passed_pages");
   });
   it("supports legacy single-page input and rejects missing pages", async () => {
     const { tool } = officeTestSetup();

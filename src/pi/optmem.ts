@@ -54,7 +54,7 @@ export function createOptMemExtension(memoryState: () => Promise<MemoryState> = 
         if (needsCompactionWake(ctx.sessionManager.getBranch())) return;
         return { message: { customType: OPTMEM_WAKE_CONTEXT, content: state === "empty" ? EMPTY : STARTUP, display: false } };
       });
-      pi.on("context", async (event, ctx) => {
+      pi.on("context_with_system", async (event, ctx) => {
         const state = await memoryState();
         if (state === "disabled") {
           // Historical messages and tool pairs stay intact, but an old startup

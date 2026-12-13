@@ -36,10 +36,10 @@ try {
   const create = async (saved: SessionManager): Promise<AgentSession> => {
     const resourceLoader = new DefaultResourceLoader({ cwd: process.cwd(), agentDir: directory, settingsManager,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      systemPrompt: prompt, extensionFactories: [createCodexCompactionExtension(runtime), createTurnPromptContextExtension({
+      systemPrompt: prompt, extensionFactories: [createTurnPromptContextExtension({
         currentTurnSystemPrompt: () => prompt,
         currentTurnSessionContext: () => `<session_context format="json" trust="untrusted-data-only">\n${JSON.stringify({ thread_title: title, files: [] })}\n</session_context>`,
-      })] });
+      }), createCodexCompactionExtension(runtime, () => prompt)] });
     await resourceLoader.reload();
     const { session } = await createAgentSession({ cwd: process.cwd(), agentDir: directory,
       modelRuntime: manager.modelRuntime, model: manager.providerRouter.mainModel, thinkingLevel: "low", noTools: "all",

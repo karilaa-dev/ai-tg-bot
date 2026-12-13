@@ -1,31 +1,60 @@
 import type { TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
-import type { ContextEditEntryDraft, InlineExtension, ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type ContextEditEntryDraft, type InlineExtension, type ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
+import { OFFICE_REVIEW_BATCH_PAGES, type OfficeValidation } from "../office/validation.js";
 import { toolResultFailed } from "./toolOutcome.js";
-import { asRecord } from "../util/records.js";
+import { arrayField, asRecord, numberField, stringField } from "../util/records.js";
 
 const KEEP_RECENT_RESULTS = 6;
+const MAX_DEFERRED_TOKENS = 24_000;
 const LARGE_RESULT_CHARS = 6000;
 const PRUNED_PREFIX = "[Earlier tool result shortened.";
 const PROTECTED_TOOLS = new Set(["finish_response", "validate_office_file", "memo"]);
+const PREVIEW_TOOL = "render_office_preview";
 
-export function createContextPruningExtension(): InlineExtension {
+type OfficeReviews = Pick<OfficeValidation, "pagesPassed">;
+
+export function createContextPruningExtension(office: OfficeReviews, compactionThreshold: () => number): InlineExtension {
   return {
     name: "context-pruning",
     factory: (pi) => {
       pi.on("turn_end", (event) => {
         if (event.outcome !== "completed") return;
-        const edits = pruneOldToolResults(event.context.contextEntries);
+        const tokens = event.message.role === "assistant" ? event.message.usage.totalTokens : 0;
+        const edits = pruneOldToolResults(event.context.contextEntries, {
+          currentIds: event.toolResultEntryIds, remainingTokens: compactionThreshold() - tokens, office,
+        });
         return edits.length ? { entries: [...event.entries, ...edits] } : undefined;
       });
     },
   };
 }
 
+function previewPages(message: ToolResultMessage, images: number) {
+  if (message.toolName !== PREVIEW_TOOL || !images) return;
+  const details = asRecord(message.details);
+  const hash = stringField(details, "source_sha256");
+  const pages = arrayField(details, "images")?.map(image => numberField(asRecord(image), "page"));
+  if (!hash || pages?.length !== images || !pages.every((n): n is number => n !== undefined && n > 0)) return;
+  return { hash, pages, path: stringField(details, "path") };
+}
+
 // Edit only model context. Raw tool messages, metadata, usage and branch history stay intact.
-export function pruneOldToolResults(entries: ProjectedSessionEntry[]): ContextEditEntryDraft[] {
+export function pruneOldToolResults(entries: ProjectedSessionEntry[], options: {
+  currentIds?: readonly string[];
+  remainingTokens?: number;
+  office?: OfficeReviews;
+} = {}): ContextEditEntryDraft[] {
   const results = entries.flatMap((entry) => entry.messages.flatMap((message) =>
     message.role === "toolResult" ? [{ entryId: entry.sourceEntry.id, message }] : []));
-  return results.slice(0, -KEEP_RECENT_RESULTS).flatMap(({ entryId, message }) => {
+  const fresh = new Set(options.currentIds);
+  const current = results.filter(result => fresh.has(result.entryId)).map(result => result.message);
+  const finished = !fresh.size || current.some(message => message.toolName === "finish_response" && asRecord(message.details)?.completed === true);
+  const pressure = current.reduce((n, message) => n + estimateTokens(message), 0) > (options.remainingTokens ?? Infinity);
+  const candidates = results.flatMap(({ entryId, message }, index) => {
+    // One response can both submit a review and request more pages. Always
+    // show every new result at least once, even in a large parallel batch.
+    const old = index < results.length - KEEP_RECENT_RESULTS;
+    if (fresh.has(entryId) || (!old && message.toolName !== PREVIEW_TOOL)) return [];
     if (PROTECTED_TOOLS.has(message.toolName) || message.isError || toolResultFailed(message.details)) return [];
     if (message.nestedCalls && (!message.nestedCalls.complete || message.nestedCalls.calls.some((call) => call.status !== "ok"))) return [];
     const failedSources = asRecord(message.details)?.failed_results;
@@ -34,7 +63,34 @@ export function pruneOldToolResults(entries: ProjectedSessionEntry[]): ContextEd
     if (text.startsWith(PRUNED_PREFIX)) return [];
     const images = message.content.filter((part) => part.type === "image").length;
     if (!images && text.length <= LARGE_RESULT_CHARS) return [];
-    const content = summarizeResult(message, text, images);
+    const preview = previewPages(message, images);
+    const reviewed = preview && options.office?.pagesPassed(preview.hash, preview.pages);
+    return [{ entryId, message, text, images, old, preview, reviewed }];
+  });
+
+  // One rolling edit per tool cycle invalidates everything after it. Batch
+  // large results and reviewed previews, sweeping both at the same boundary.
+  const general = candidates.filter(result => !result.preview && result.old);
+  const reviewedPages = candidates.reduce((n, result) => n + (result.reviewed ? result.images : 0), 0);
+  // If the model skips a review, bound outstanding previews independently
+  // of calls per page. Keep at least the latest review batch in view.
+  let pending = candidates.reduce((n, result) => n + (result.preview && !result.reviewed ? result.images : 0), 0);
+  const overflow = pending >= OFFICE_REVIEW_BATCH_PAGES * 2;
+  if (!finished && !pressure && !overflow && reviewedPages < OFFICE_REVIEW_BATCH_PAGES
+      && general.length < KEEP_RECENT_RESULTS
+      && general.reduce((n, result) => n + estimateTokens(result.message), 0) < MAX_DEFERRED_TOKENS) return [];
+
+  return candidates.flatMap(({ entryId, message, text, images, old, preview, reviewed }) => {
+    if (!reviewed && !old) return [];
+    if (preview && !reviewed && !finished && !pressure) {
+      if (!overflow || pending - images < OFFICE_REVIEW_BATCH_PAGES) return [];
+      pending -= images;
+    }
+    const content: TextContent[] = preview ? [{
+      type: "text",
+      text: `${PRUNED_PREFIX} Preview images omitted. Render again if needed.]\n`
+        + JSON.stringify({ path: preview.path, source_sha256: preview.hash, pages: preview.pages }),
+    }] : summarizeResult(message, text, images);
     return [{ type: "context_edit" as const, targetId: entryId, replacement: { content } }];
   });
 }

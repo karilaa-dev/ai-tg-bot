@@ -40,28 +40,49 @@ describe("turn prompt context extension", () => {
       includeDefaults: false,
     }).skills;
 
-    const first = await handlers.before_agent_start({
-      systemPrompt: "cached base",
-      systemPromptOptions: { skills },
-    });
+    const messages = [{ role: "system", content: "cached base", timestamp: 0, sections: { cwd: "private cwd" } }];
+    const projected = async () => {
+      const event = { systemPromptOptions: { skills } };
+      const start = await handlers.before_agent_start(event);
+      expect(start?.systemPrompt).toBeUndefined();
+      expect(event.systemPromptOptions).toMatchObject({ customPrompt: source.systemPrompt });
+      return (await handlers.context_with_system({ messages })).messages[0].content;
+    };
+    const first = await projected();
     source.systemPrompt = "Russian core";
-    const second = await handlers.before_agent_start({
-      systemPrompt: "cached base",
-      systemPromptOptions: { skills },
-    });
-
-    expect(first.systemPrompt).toContain("English core");
-    expect(first.systemPrompt.match(/<available_skills>/gu)).toHaveLength(1);
-    expect(first.systemPrompt).toContain("<name>docx-cli</name>");
-    expect(first.systemPrompt).toContain("<name>pptxgenjs</name>");
-    expect(second.systemPrompt).toContain("Russian core");
-    expect(second.systemPrompt).not.toContain("English core");
+    const second = await projected();
+    expect(first).toContain("English core");
+    expect(first.match(/<available_skills>/gu)).toHaveLength(1);
+    expect(first).toContain("<name>docx-cli</name>");
+    expect(first).toContain("<location>skills/docx-cli/SKILL.md</location>");
+    expect(first).not.toContain(process.cwd());
+    expect(first).toContain("<name>pptxgenjs</name>");
+    expect(second).toContain("Russian core");
+    expect(second).not.toMatch(/English core|cached base|private cwd/);
     source.systemPrompt = undefined;
     source.sessionContext = undefined;
     expect(await handlers.before_agent_start({
       systemPrompt: "cached",
       systemPromptOptions: { skills: [] },
     })).toBeUndefined();
+  });
+
+  it("keeps discovery order and filters revoked tools, stale schemas and old instructions", async () => {
+    const handlers = await extensionHandlers(mutableSource("Current policy", contextBlock));
+    await handlers.before_agent_start({ systemPromptOptions: { skills: [] } });
+    const read = { name: "read" }, removed = { name: "memo" }, search = { name: "search", description: "current" };
+    const request = { role: "user", content: "Read a file", timestamp: 1 };
+    const messages = [
+      { role: "system", content: "Previous policy", toolsAdded: [read, removed, { name: "search", description: "stale" }] },
+      request,
+      { role: "system", content: "Previous permissions", toolsRemoved: [removed], timestamp: 2 },
+      { role: "system", content: "", toolsAdded: [search], timestamp: 3 },
+    ];
+    expect((await handlers.context_with_system({ messages })).messages).toEqual([
+      { role: "system", content: "Current policy", toolsAdded: [read], timestamp: 0 },
+      request,
+      { role: "system", content: "", toolsAdded: [search], timestamp: 3 },
+    ]);
   });
 
   it("persists bounded snapshots and emits only changes, including explicit file removals", async () => {
@@ -77,7 +98,7 @@ describe("turn prompt context extension", () => {
     const first = (await handlers.before_agent_start(event)).message;
     manager.appendCustomMessageEntry(first.customType, first.content, first.display, first.details);
     expect(JSON.parse(first.content.split("\n").slice(1, -1).join("\n"))).toMatchObject({ kind: "snapshot", thread_title: "Old" });
-    expect((await handlers.before_agent_start(event)).message).toBeUndefined();
+    expect(await handlers.before_agent_start(event)).toBeUndefined();
     source.sessionContext = block({ current_time: "12:01", files: [anotherAdded, kept, added] });
     const second = (await handlers.before_agent_start(event)).message;
     expect(JSON.parse(second.content.split("\n").slice(1, -1).join("\n"))).toEqual({
@@ -92,7 +113,7 @@ describe("turn prompt context extension", () => {
     manager.appendMessage({ role: "user", content: contextBlock, timestamp: 1 });
     const handlers = await extensionHandlers(mutableSource("core", contextBlock), manager);
     const messages = conversation(), copy = structuredClone(messages);
-    expect(await handlers.context({ messages })).toBeUndefined();
+    expect((await handlers.context_with_system({ messages })).messages.slice(1)).toEqual(copy);
     expect(messages).toEqual(copy);
     expect((await handlers.before_agent_start({ systemPromptOptions: {} })).message.content).toContain('"kind": "snapshot"');
   });
@@ -110,7 +131,7 @@ describe("turn prompt context extension", () => {
     expect(baseline.filter(m => m.role === "custom" && m.customType === TURN_CONTEXT_TYPE)).toHaveLength(0);
     expect(baseline[1]).toMatchObject({ role: "custom", content: saved.content });
     source.sessionContext = contextBlock.replace("12:00", "12:01");
-    expect((await handlers.context({ messages })).messages).toEqual(baseline);
+    expect((await handlers.context_with_system({ messages })).messages.slice(1)).toEqual(baseline);
     const update = (await handlers.before_agent_start({ systemPromptOptions: {} })).message;
     manager.appendCustomMessageEntry(update.customType, update.content, false, update.details);
     const projected = projectTurnContext(manager.buildSessionProjection().messages, manager.getBranch());
@@ -226,7 +247,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
       await bridge.beginTurn({ ...turnTransport(), resolveFile: read });
       const scope = vi.spyOn(bridge, "currentScope");
       const handlers = await inlineExtensionHandlers(createChatFileContextExtension(bridge));
-      await handlers.context({ messages: conversation() });
+      await handlers.context_with_system({ messages: conversation() });
       expect(scope).not.toHaveBeenCalled();
       const late = bridge.resolveFile(file);
       await bridge.endTurn();
@@ -246,7 +267,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
       const blocked = vi.fn(() => gate.promise);
       await bridge.beginTurn({ ...turnTransport(), resolveFile: blocked, currentFileIds: [file.id] });
       const extension = await inlineExtensionHandlers(createChatFileContextExtension(bridge), undefined, controller.signal);
-      const injecting = extension.context({ messages: [{ role: "user", content: `[[chat-file:${file.id}]]`, timestamp: 1 }] });
+      const injecting = extension.context_with_system({ messages: [{ role: "user", content: `[[chat-file:${file.id}]]`, timestamp: 1 }] });
       await vi.waitFor(() => expect(blocked).toHaveBeenCalledWith(expect.objectContaining({ id: file.id }), controller.signal));
       controller.abort();
       await expect(injecting).resolves.toBeUndefined();
@@ -328,7 +349,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
       }];
 
       const metadata = (await turnHandlers.before_agent_start({ systemPromptOptions: {} })).message;
-      const withFile = await fileHandlers.context({ messages: [...messages, { ...metadata, role: "custom", timestamp: 1 }] });
+      const withFile = await fileHandlers.context_with_system({ messages: [...messages, { ...metadata, role: "custom", timestamp: 1 }] });
       const latest = withFile.messages[0] as AgentMessage;
       if (latest.role !== "user" || typeof latest.content === "string") throw new Error("unexpected content");
       expect(latest.content[0]).toEqual({ type: "text", text: `Review this [[chat-file:${file.id}]]` });
@@ -369,7 +390,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
         sandbox_file_ids: [file.fileId], materialized_file_ids: [],
       });
       const handlers = await inlineExtensionHandlers(createChatFileContextExtension(bridge));
-      const result = await handlers.context({ messages: [{ role: "user", content: message.text_plain, timestamp: 1 }] });
+      const result = await handlers.context_with_system({ messages: [{ role: "user", content: message.text_plain, timestamp: 1 }] });
       const context = JSON.stringify(result.messages);
       expect(context).toContain("materialize_chat_files");
       expect(context).toContain("sandbox");
@@ -416,7 +437,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
       const resolve = vi.spyOn(bridge, "resolveFile");
       const handlers = await inlineExtensionHandlers(createChatFileContextExtension(bridge));
       const messages: AgentMessage[] = [{ role: "user", content: `Help me plan tomorrow. [[chat-file:${file.id}]] [[chat-file:${video.id}]]`, timestamp: 1 }];
-      const result = await handlers.context({ messages });
+      const result = await handlers.context_with_system({ messages });
       expect(JSON.stringify(result.messages)).toContain("Reuse the transcript");
       expect(JSON.stringify(result.messages)).toContain(`Video attachment #${video.id}. Use video_view`);
       expect(JSON.stringify(result.messages)).toContain(JSON.stringify(`file_id: "${file.id}"`).slice(1, -1));
@@ -473,7 +494,7 @@ describe("ThreadBridge turn prompt lifecycle", () => {
         timestamp: 1,
       }];
 
-      const result = await handlers.context({ messages });
+      const result = await handlers.context_with_system({ messages });
       const latest = result.messages[0] as AgentMessage;
       if (latest.role !== "user" || typeof latest.content === "string") throw new Error("unexpected content");
       expect(latest.content.at(-1)).toEqual({

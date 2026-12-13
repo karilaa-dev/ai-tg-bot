@@ -15,6 +15,20 @@ export function codexCacheModel(model: string) {
   return { trailingInstructions: major > 6 || major === 6 && minor >= 2 };
 }
 
+// GPT-6.2+ appends top-level instructions after all cacheable input. Keep
+// Codex's required instructions field short and put the actual prompt first.
+// Do this before Pi compares WebSocket continuations and before hashing.
+export function cacheCodexInstructions(payload: unknown): unknown {
+  const body = asRecord(payload);
+  if (!body?.prompt_cache_key || typeof body.model !== "string" || !codexCacheModel(body.model)?.trailingInstructions
+    || !Array.isArray(body.input) || typeof body.instructions !== "string" || !body.instructions) return payload;
+  return {
+    ...body,
+    instructions: "Follow the developer instructions in the conversation.",
+    input: [{ role: "developer", content: [{ type: "input_text", text: body.instructions }] }, ...body.input],
+  };
+}
+
 interface PromptPrefix {
   digest: string;
   items: number;
@@ -31,9 +45,17 @@ export function codexPromptPrefix(payload: unknown, context: Pick<TranscriptCont
   if (!body || !model || !body.prompt_cache_key || !Array.isArray(body.input)
     || body.prompt_cache_options !== undefined) return;
   const { input, instructions, ...settings } = body;
-  const last = asRecord(input.at(-1));
+  // Pi may follow a tool result with an incremental declaration. Its
+  // implicit breakpoint is still the end of the tool result. A later
+  // request can cache the new definition along with the next result.
+  let items = input.length;
+  while (items > 1 && asRecord(input[items - 1])?.type === "additional_tools") {
+    items--;
+    if (items > 1 && asRecord(input[items - 1])?.role === "developer") items--;
+  }
+  const last = asRecord(input[items - 1]);
   if (last?.role !== "user" && last?.type !== "function_call_output" && last?.type !== "custom_tool_call_output"
-    && !(last?.role === "developer" && input.every(item => asRecord(item)?.role === "developer"))) return;
+    && !(last?.role === "developer" && input.slice(0, items).every(item => asRecord(item)?.role === "developer"))) return;
   const previous = context.messages.findLast(message => message.role === "assistant") as
     (AssistantMessage & { codexPrefix?: PromptPrefix }) | undefined;
   const prefix = previous?.codexPrefix;
@@ -42,15 +64,16 @@ export function codexPromptPrefix(payload: unknown, context: Pick<TranscriptCont
   if (!model.trailingInstructions) settings.instructions = instructions;
   const hash = createHash("sha256").update(JSON.stringify(settings));
   let matched = 0;
-  for (const [index, item] of input.entries()) {
-    hash.update("\n").update(JSON.stringify(item));
+  for (let index = 0; index < items; index++) {
+    hash.update("\n").update(JSON.stringify(input[index]));
     if (prefix && index + 1 === prefix.items && now >= prefix.at && now - prefix.at < CODEX_CACHE_MS
       && hash.copy().digest("hex") === prefix.digest) matched = prefix.tokens;
   }
   const digest = hash.digest("hex");
-  const items = input.length;
   // Use Pi's chars/4 approximation only for the uncached suffix.
-  const suffix = model.trailingInstructions && typeof instructions === "string" ? Math.ceil(instructions.length / 4) : 0;
+  const trailing = model.trailingInstructions && typeof instructions === "string" ? instructions.length : 0;
+  const additions = items < input.length ? JSON.stringify(input.slice(items)).length : 0;
+  const suffix = Math.ceil((trailing + additions) / 4);
   return (message: AssistantMessage & { codexPrefix?: PromptPrefix }) => {
     const { input: fresh, cacheRead, cacheWrite } = message.usage;
     const eligible = cacheRead + cacheWrite + Math.max(0, fresh - suffix);

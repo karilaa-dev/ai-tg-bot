@@ -67,21 +67,107 @@ describe("Pi context pruning", () => {
     expect(pruneOldToolResults(buildSessionProjection(manager.getBranch()).entries)).toEqual([]);
   });
 
+  it("releases only complete reviewed preview batches and preserves results from the current response", () => {
+    const manager = SessionManager.inMemory();
+    const revision = appendPreview(manager, [1, 2], "other-file");
+    const partial = appendPreview(manager, [2, 25]);
+    const reviewed = Array.from({ length: 6 }, (_, i) => appendPreview(manager, [1, 2, 3, 4].map(page => i * 4 + page)));
+    const validation = appendResult(manager, { toolName: "validate_office_file" });
+    const next = appendPreview(manager, [26, 27]);
+    const recheck = appendPreview(manager, [1]);
+    const options = { currentIds: [validation, next, recheck], office: {
+      pagesPassed: (hash: string, pages: number[]) => hash === "deck" && pages.every(page => page <= 24),
+    } };
+    const edits = pruneOldToolResults(manager.buildSessionProjection().entries, options);
+    expect(edits.map(edit => edit.targetId)).toEqual(reviewed);
+    expect(JSON.stringify(edits[0]?.replacement)).toContain("/deck.pptx");
+    expect(JSON.stringify(edits[0]?.replacement)).toContain("[1,2,3,4]");
+    expect(JSON.stringify(edits)).not.toMatch(/image-data|review_due/);
+    for (const edit of edits) manager.appendContextEdit(edit.targetId, edit.replacement);
+    const projected = manager.buildSessionProjection().entries;
+    for (const id of [revision, partial, next, recheck]) {
+      expect(JSON.stringify(projected.find(entry => entry.sourceEntry.id === id)?.messages)).toContain("image-data");
+    }
+    expect(pruneOldToolResults(projected, options)).toEqual([]);
+  });
+
+  it("batches frequent partial reviews instead of invalidating the prefix for every preview", () => {
+    const manager = SessionManager.inMemory();
+    const office = { pagesPassed: () => true };
+    const ids = [];
+    for (let page = 1; page <= 24; page++) {
+      ids.push(appendPreview(manager, [page]));
+      const review = appendResult(manager, { toolName: "validate_office_file" });
+      const edits = pruneOldToolResults(manager.buildSessionProjection().entries, { currentIds: [review], office });
+      expect(edits.map(edit => edit.targetId)).toEqual(page === 24 ? ids : []);
+    }
+  });
+
+  it("keeps a full review batch in view if the model ignores the review reminder", () => {
+    const manager = SessionManager.inMemory();
+    const ids = Array.from({ length: 48 }, (_, i) => appendPreview(manager, [i + 1]));
+    const entries = manager.buildSessionProjection().entries;
+    expect(pruneOldToolResults(entries, { currentIds: [ids[47]!] })).toEqual([]);
+    const latest = appendPreview(manager, [49]);
+    const edits = pruneOldToolResults(manager.buildSessionProjection().entries, { currentIds: [latest] });
+    expect(edits.map(edit => edit.targetId)).toEqual(ids.slice(0, 24));
+  });
+
+  it("makes room for new images near compaction without hiding the current batch or recording a review", () => {
+    const manager = SessionManager.inMemory();
+    const ids = Array.from({ length: 9 }, (_, i) => appendPreview(manager, [i + 1]));
+    const entries = manager.buildSessionProjection().entries;
+    const currentIds = ids.slice(-2);
+    expect(pruneOldToolResults(entries, { currentIds, remainingTokens: 10_000 })).toEqual([]);
+    const edits = pruneOldToolResults(entries, { currentIds, remainingTokens: 2_000 });
+    expect(edits.map(edit => edit.targetId)).toEqual(ids.slice(0, 3));
+    expect(JSON.stringify(edits)).not.toMatch(/passed|approved/);
+  });
+
+  it("bounds deferred results by count, estimated tokens and available context", () => {
+    const manager = SessionManager.inMemory();
+    const long = { content: [{ type: "text" as const, text: "a".repeat(6200) }] };
+    const ids = Array.from({ length: 11 }, () => appendResult(manager, long));
+    const entries = manager.buildSessionProjection().entries;
+    const options = { currentIds: [ids[10]!] };
+    expect(pruneOldToolResults(entries, options)).toEqual([]);
+    expect(pruneOldToolResults(entries, { ...options, remainingTokens: 500 }).map(edit => edit.targetId)).toEqual(ids.slice(0, 5));
+    const last = appendResult(manager, long);
+    const batch = pruneOldToolResults(manager.buildSessionProjection().entries, { currentIds: [last] });
+    expect(batch.map(edit => edit.targetId)).toEqual(ids.slice(0, 6));
+    const parallel = [...ids, last];
+    expect(pruneOldToolResults(manager.buildSessionProjection().entries, { currentIds: parallel, remainingTokens: 10 })).toEqual([]);
+
+    const huge = SessionManager.inMemory();
+    const large = appendResult(huge, { content: [{ type: "text", text: "b".repeat(100_000) }] });
+    const recent = Array.from({ length: 6 }, () => appendResult(huge, {}));
+    expect(pruneOldToolResults(huge.buildSessionProjection().entries, { currentIds: recent }).map(edit => edit.targetId)).toEqual([large]);
+  });
+
   it("appends edits at the turn boundary without requesting another inference cycle", async () => {
     const manager = SessionManager.inMemory();
     appendResult(manager, { content: [{ type: "image", data: "old", mimeType: "image/png" }] });
     for (let index = 0; index < 6; index++) appendResult(manager, {});
     let handler!: (event: TurnEndEvent) => unknown;
-    const extension = createContextPruningExtension() as Exclude<InlineExtension, Function>;
+    const extension = createContextPruningExtension({ pagesPassed: () => false }, () => 200_000) as Exclude<InlineExtension, Function>;
     await extension.factory({ on: (name: string, fn: typeof handler) => { if (name === "turn_end") handler = fn; } } as never);
     const previous = { type: "custom" as const, customType: "other-extension", data: {} };
-    const event = { outcome: "completed", entries: [previous], context: { contextEntries: buildSessionProjection(manager.getBranch()).entries } } as TurnEndEvent;
+    const event = { outcome: "completed", entries: [previous], message: { role: "assistant", usage: { totalTokens: 100 } },
+      toolResultEntryIds: [], context: { contextEntries: buildSessionProjection(manager.getBranch()).entries } } as unknown as TurnEndEvent;
 
     expect(handler(event)).toMatchObject({ entries: [previous, { type: "context_edit" }] });
     expect(handler(event)).not.toHaveProperty("continue");
     expect(handler({ ...event, outcome: "aborted" })).toBeUndefined();
   });
 });
+
+function appendPreview(manager: SessionManager, pages: number[], hash = "deck") {
+  return appendResult(manager, {
+    toolName: "render_office_preview",
+    details: { rendered: true, path: "/deck.pptx", source_sha256: hash, images: pages.map(page => ({ page })) },
+    content: [{ type: "text", text: "review_due" }, ...pages.map(() => ({ type: "image" as const, data: "image-data", mimeType: "image/png" }))],
+  });
+}
 
 function appendResult(manager: SessionManager, overrides: Partial<ToolResultMessage>): string {
   const toolName = overrides.toolName ?? "web_search";

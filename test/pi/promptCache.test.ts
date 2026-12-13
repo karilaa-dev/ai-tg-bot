@@ -12,9 +12,11 @@ import { createRepos } from "../../src/db/repos/index.js";
 import { createLogger } from "../../src/logger.js";
 import { PiRuntimeManager } from "../../src/pi/runtime.js";
 import { InferenceUsageCollector } from "../../src/pi/usage.js";
-import { codexPromptPrefix } from "../../src/pi/codexCache.js";
+import { cacheCodexInstructions, codexPromptPrefix } from "../../src/pi/codexCache.js";
 import { assertEmptyBenchmarkMemory, resetBenchmarkConversation } from "../../scripts/benchmarkState.js";
 import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
+import { sha256Hex } from "../../src/files/hash.js";
+import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -28,19 +30,24 @@ interface WireRequest {
 }
 
 type FirstTool = "wake" | "discover" | undefined;
+type Call = { name: string; arguments: string };
 
-function responseEvents(codex: boolean, cycle: number, firstTool: FirstTool, input = 2048) {
+function responseEvents(codex: boolean, cycle: number, firstTool: FirstTool, input = 2048, calls?: Call[]) {
   const call = firstTool === "wake" ? { name: "memo", arguments: JSON.stringify({ args: ["wake"] }) }
     : firstTool === "discover" ? { name: "tool_search", arguments: JSON.stringify({ query: "search_in_file", limit: 1 }) }
     : { name: "finish_response", arguments: JSON.stringify({ text: `unique-answer-${cycle}` }) };
   const id = `call_${cycle}`;
-  const item = { type: "function_call", id: `fc_${cycle}`, call_id: id, ...call };
+  const output = (calls ?? [call]).map((tool, i) => ({
+    type: "function_call", id: `fc_${cycle}_${i}`, call_id: i ? `${id}_${i}` : id, ...tool,
+  }));
   // Simulate both a reported miss and a hit through the SDK's actual stream parser.
   const cached = cycle === 1 ? 0 : 1024;
   return codex ? [
-    { type: "response.output_item.added", item, output_index: 0 },
-    { type: "response.output_item.done", item, output_index: 0 },
-    { type: "response.completed", response: { id, status: "completed", output: [item],
+    ...output.flatMap((item, output_index) => [
+      { type: "response.output_item.added", item, output_index },
+      { type: "response.output_item.done", item, output_index },
+    ]),
+    { type: "response.completed", response: { id, status: "completed", output,
       usage: { input_tokens: input, input_tokens_details: { cached_tokens: cached }, output_tokens: 12, total_tokens: input + 12 } } },
   ] : [
     { id, object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant",
@@ -50,7 +57,9 @@ function responseEvents(codex: boolean, cycle: number, firstTool: FirstTool, inp
   ];
 }
 
-async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean, options: { firstTool?: FirstTool; websocket?: boolean; inputTokens?: number } = {}) {
+async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean, options: {
+  firstTool?: FirstTool; websocket?: boolean; inputTokens?: number; workspace?: ReturnType<typeof workspaceRuntime>;
+} = {}) {
   const firstTool = options.firstTool ?? (memory ? "wake" : undefined);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-prompt-cache-"));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
@@ -81,7 +90,7 @@ async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean
       { headers: { "content-type": "text/event-stream" } });
   }, { preconnect: vi.fn() });
   const open = async () => {
-    const pi = new PiRuntimeManager({ config, db, repos, logger: createLogger(config), providerStreams: {
+    const pi = new PiRuntimeManager({ config, db, repos, commandRuntime: options.workspace, logger: createLogger(config), providerStreams: {
       codex: (model, context, stream) => streamCodex(model, context, {
         // A per-test environment keeps Bun's SDK from reusing a previous mock
         // WebSocket constructor and ignores any developer proxy settings.
@@ -101,6 +110,7 @@ async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean
   };
   const prompt = async (pi: PiRuntimeManager, text: string, target = thread) => {
     const { session, bridge } = await pi.runtime(target, user);
+    if (options.workspace) session.setActiveToolsByName([...session.getActiveToolNames(), "render_office_preview", "validate_office_file"]);
     expect(session.settingsManager.getRetrySettings().enabled).toBe(false);
     await bridge.beginTurn({ api: {} as never, chatId: tg_id, resolveFile: async () => { throw new Error("Unexpected file"); } });
     try { await session.prompt(text, { expandPromptTemplates: false, source: "extension" }); }
@@ -110,7 +120,7 @@ async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean
   return { open, prompt, createThread, requests, repos, thread, user, db };
 }
 
-function mockCodexSocket(options: { wake?: boolean; expireFrame?: number } = {}) {
+function mockCodexSocket(options: { firstTool?: FirstTool; expireFrame?: number; calls?: Call[][] } = {}) {
   const frames: Array<{ session: string | null; prompt_cache_key: string; previous_response_id?: string; input: unknown[] }> = [];
   vi.stubGlobal("WebSocket", class extends EventTarget {
     readyState = 1;
@@ -124,7 +134,7 @@ function mockCodexSocket(options: { wake?: boolean; expireFrame?: number } = {})
       frames.push({ session: this.session, ...JSON.parse(raw) });
       const events = frames.length === options.expireFrame
         ? [{ type: "error", code: "previous_response_not_found", message: "Expired continuation" }]
-        : responseEvents(true, frames.length, options.wake && frames.length === 1 ? "wake" : undefined, 10_000);
+        : responseEvents(true, frames.length, frames.length === 1 ? options.firstTool : undefined, 10_000, options.calls?.[frames.length - 1]);
       setImmediate(() => {
         for (const event of events) this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
       });
@@ -156,8 +166,91 @@ it("resends the full context once if a Codex WebSocket continuation has expired"
   expect(replay.split("unique-answer-1")).toHaveLength(2);
 });
 
+it("adds newly discovered tools to a Codex continuation without resending the old prompt", async () => {
+  const frames = mockCodexSocket({ firstTool: "discover" });
+  const { open, prompt, requests } = await setup(true, "web", false, { websocket: true });
+  const pi = await open();
+  const collector = new InferenceUsageCollector();
+  await collector.run(async () => {
+    await prompt(pi, "Find text in a file");
+    await prompt(pi, "Use the same file");
+  });
+  const calls = collector.usage().calls!;
+  expect(calls[1]?.codexCache?.matched).toBeGreaterThan(1_024);
+  expect(calls[1]?.codexCache?.eligible).toBeLessThan(calls[0]?.codexCache?.eligible ?? 0);
+  expect(calls[2]?.codexCache?.matched).toBe(calls[1]?.codexCache?.eligible);
+  expect(requests).toHaveLength(0);
+  expect(frames.map(frame => frame.previous_response_id)).toEqual([undefined, "call_1", "call_2"]);
+  expect(frames[0]!.input[0]).toMatchObject({ role: "developer",
+    content: [{ type: "input_text", text: expect.stringContaining("You are a personal assistant") }] });
+  expect(frames[1]!.input).toContainEqual(expect.objectContaining({
+    type: "additional_tools", tools: [expect.objectContaining({ name: "search_in_file" })],
+  }));
+  expect(JSON.stringify(frames[1])).not.toMatch(/Find text in a file|You are a personal assistant/);
+  expect(JSON.stringify(frames[2])).not.toContain("additional_tools");
+});
+
+it("reviews an Office deck in batches without retransmitting the earlier images", async () => {
+  const workspace = workspaceRuntime(28);
+  const bytes = Buffer.from("deck for cache test");
+  const path = "/deck.pptx";
+  workspace.put(path, bytes);
+  const pages = Array.from({ length: 28 }, (_, i) => i + 1);
+  const preview = (start: number) => ({ name: "render_office_preview", arguments: JSON.stringify({ path, pages: pages.slice(start, start + 4) }) });
+  const review = (batch: number[]) => ({ name: "validate_office_file", arguments: JSON.stringify({
+    path, source_sha256: sha256Hex(bytes), visual_reviews: batch.map(page => ({ page, status: "passed", issues: [] })),
+  }) });
+  const frames = mockCodexSocket({ calls: [
+    [review([])],
+    ...Array.from({ length: 6 }, (_, i) => [preview(i * 4)]),
+    [review(pages.slice(0, 24)), preview(24)],
+    [review(pages.slice(24))],
+  ] });
+  const { open, prompt, requests, thread, user } = await setup(true, "web", false, { websocket: true, workspace });
+  const pi = await open();
+  await prompt(pi, "Review all pages of the deck");
+  const { session } = await pi.runtime(thread, user);
+  const errors = session.messages.filter(message => message.role === "toolResult" && message.isError);
+  expect(errors).toEqual([]);
+  expect(requests).toHaveLength(0);
+  expect(frames).toHaveLength(10);
+  expect(frames.flatMap((frame, i) => frame.previous_response_id ? [] : [i])).toEqual([0, 8]);
+  expect(frames.map(frame => JSON.stringify(frame.input).match(/"type":"input_image"/g)?.length ?? 0))
+    .toEqual([0, 0, 4, 4, 4, 4, 4, 4, 4, 0]);
+  expect(JSON.stringify(frames[7]!.input)).toContain("review_due");
+  expect(JSON.stringify(frames[8]!.input)).not.toContain("review_due");
+  const entries = session.sessionManager.getEntries();
+  const reports = entries.flatMap(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolName === "validate_office_file" ? [e.message.details] : []);
+  expect(reports).toMatchObject([
+    { approved: false }, { approved: false, visual_review: { passed_pages: 24 } },
+    { approved: true, visual_review: { passed_pages: 28, rendered_pages: pages } },
+  ]);
+  expect(entries.filter(entry => entry.type === "context_edit")).toHaveLength(7);
+});
+
+it("blocks reviews submitted before the model receives its preview and reuses a later passing review", async () => {
+  const workspace = workspaceRuntime(1);
+  const bytes = Buffer.from("single page deck");
+  const path = "/deck.pptx";
+  workspace.put(path, bytes);
+  const preview = { name: "render_office_preview", arguments: JSON.stringify({ path, page: 1 }) };
+  const review = { name: "validate_office_file", arguments: JSON.stringify({
+    path, source_sha256: sha256Hex(bytes), visual_reviews: [{ page: 1, status: "passed", issues: [] }],
+  }) };
+  const frames = mockCodexSocket({ calls: [[preview, review], [review], [preview]] });
+  const { open, prompt } = await setup(true, "web", false, { websocket: true, workspace });
+  await prompt(await open(), "Check the first page");
+  expect(frames).toHaveLength(4);
+  expect(JSON.stringify(frames[1]!.input)).toContain("Inspect the returned image");
+  expect(JSON.stringify(frames[1]!.input)).toContain("input_image");
+  expect(JSON.stringify(frames[2]!.input)).toContain("approved");
+  expect(JSON.stringify(frames[3]!.input)).toContain("previously_passed_pages");
+  expect(JSON.stringify(frames[3]!.input)).not.toContain("input_image");
+  expect(frames.slice(1).every(frame => frame.previous_response_id)).toBe(true);
+});
+
 it("uses Codex WebSocket continuation only for an exact prefix on the same connection and thread", async () => {
-  const frames = mockCodexSocket({ wake: true });
+  const frames = mockCodexSocket({ firstTool: "wake" });
   const { open, prompt, repos, user, db, requests, createThread } = await setup(true, "telegram", true, { websocket: true });
   const store = new DatabaseMemoryStore(db.db, user.tg_id);
   await store.initialize();
@@ -186,6 +279,11 @@ it("uses Codex WebSocket continuation only for an exact prefix on the same conne
   await prompt(pi, "Modified permissions");
   expect(frames[3]!.previous_response_id).toBeUndefined();
   expect(JSON.stringify(frames[3]!.input)).not.toContain("Read your permanent memory before other tools");
+  expect(JSON.stringify(frames[3]!.input)).not.toContain("Your memory is OptMem");
+  expect(JSON.stringify(frames[3]!.input)).toContain("Permanent memory is disabled");
+  for (const item of frames[3]!.input as { tools?: { name: string }[] }[]) {
+    expect(item.tools?.some(tool => tool.name === "memo")).toBeFalsy();
+  }
   closeOpenAICodexWebSocketSessions(id);
   await prompt(pi, "Reconnect");
   expect(frames[4]!.previous_response_id).toBeUndefined();
@@ -196,6 +294,21 @@ it("uses Codex WebSocket continuation only for an exact prefix on the same conne
   expect(frames[5]!.session).toBe(other);
   expect(frames[5]!.previous_response_id).toBeUndefined();
   expect(JSON.stringify(frames[5]!.input)).not.toContain("First request");
+});
+
+it("moves only cacheable GPT-6.2+ session instructions into the leading developer message", () => {
+  const first = { role: "user", content: "Hello" };
+  const payload = { model: "gpt-6.2-sol", instructions: "Standing guidance", input: [first], prompt_cache_key: "session" };
+  const request = cacheCodexInstructions(payload);
+  expect(request).toMatchObject({ input: [
+    { role: "developer", content: [{ type: "input_text", text: payload.instructions }] }, first,
+  ] });
+  expect(JSON.stringify(request).match(/Standing guidance/g)).toHaveLength(1);
+  expect(payload.input).toEqual([first]);
+  for (const other of [{ ...payload, model: "gpt-6.1-sol" }, { ...payload, model: "other" },
+    { ...payload, prompt_cache_key: undefined }, { ...payload, instructions: undefined }]) {
+    expect(cacheCodexInstructions(other)).toBe(other);
+  }
 });
 
 it("expires matching prefixes after 30 minutes, refreshes on reuse and excludes trailing instructions", () => {
@@ -313,6 +426,11 @@ describe.each(["Codex", "OpenRouter"])("%s prompt caching", provider => {
     const expanded = requests[1]!;
     expect(JSON.stringify(expanded.tools)).toContain("search_in_file");
     expect(expanded.tools).not.toEqual(requests[0]!.tools);
+    if (provider === "Codex") {
+      const initial = requests[0]!;
+      expect(expanded.messages.slice(0, initial.messages.length)).toEqual(initial.messages);
+      expect(expanded.tools.slice(0, initial.tools.length)).toEqual(initial.tools);
+    }
     await pi.dispose();
     expect(await prompt(await open(), "Continue searching")).toBe(id);
     const resumed = requests[2]!;

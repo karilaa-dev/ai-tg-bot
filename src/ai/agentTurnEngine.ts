@@ -874,6 +874,10 @@ function summarizeToolOutput(toolName: string, value: unknown): string {
   }
 
   if (toolName === "render_office_preview" && record) {
+    if (Array.isArray(record.previously_passed_pages) && record.previously_passed_pages.length) {
+      const reused = `${record.previously_passed_pages.length} already reviewed`;
+      return Array.isArray(record.images) && record.images.length ? `${formatCount(record.images.length, "page")}, ${reused}` : reused;
+    }
     return Array.isArray(record.images) ? formatCount(record.images.length, "page") : "done";
   }
 

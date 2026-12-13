@@ -53,9 +53,19 @@ export function projectCodexCheckpoint(context: TranscriptContext, model: string
   const index = context.messages.findIndex(message => (message as MarkedMessage)[CHECKPOINT]?.entry !== undefined);
   const projection = (context.messages[index] as MarkedMessage | undefined)?.[CHECKPOINT];
   if (!projection || checkpoint(projection.entry)?.model !== model) return { context, replay: payload => payload };
-  const conversation = context.messages.filter(message => message.role !== "system");
-  const suffix = projection.suffixLength ? conversation.slice(-projection.suffixLength) : [];
-  const system = getCurrentSystemMessage(context.messages);
+  // suffixLength counts conversation messages only. Keep tool declarations
+  // interleaved with them, including additions just before the first new turn.
+  let start = context.messages.length;
+  let remaining = projection.suffixLength;
+  while (start > index + 1) {
+    if (context.messages[start - 1]!.role !== "system") {
+      if (!remaining) break;
+      remaining--;
+    }
+    start--;
+  }
+  const suffix = context.messages.slice(start);
+  const system = getCurrentSystemMessage(context.messages.slice(0, start));
   return {
     context: { ...context, messages: [...(system ? [system] : []), context.messages[index]!, ...convertToLlm(projection.baseline), ...suffix] },
     replay: payload => replayCodexCheckpoint(payload, projection.entry),

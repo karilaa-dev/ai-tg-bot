@@ -7,11 +7,15 @@ import { annotateCodexCheckpoint, projectCodexCheckpoint, replayCodexCheckpoint,
 import { projectTurnContext } from "./turnContext.js";
 import { isOptMemNotice } from "./optmem.js";
 import { withModelIdentity } from "./modelIdentity.js";
+import { cacheCodexInstructions } from "./codexCache.js";
 function latestCompaction(entries: readonly SessionEntry[]): CompactionEntry | undefined {
   return entries.findLast((entry): entry is CompactionEntry => entry.type === "compaction");
 }
 
-export function createCodexCompactionExtension(runtime: CodexRequestRuntime & { logger?: Logger }): InlineExtension {
+export function createCodexCompactionExtension(
+  runtime: CodexRequestRuntime & { logger?: Logger },
+  botPrompt: () => string | Promise<string>,
+): InlineExtension {
   return {
     name: "codex-server-compaction",
     factory: pi => {
@@ -40,7 +44,9 @@ export function createCodexCompactionExtension(runtime: CodexRequestRuntime & { 
         const codexModel = runtime.providerRouter.codexModel("main");
         const messages = projectTurnContext(ctx.sessionManager.buildSessionProjection().messages
           .filter(message => message.role !== "system" && !isOptMemNotice(message)), event.branchEntries);
-        const context = normalizeContext({ systemPrompt: ctx.getSystemPrompt(),
+        // Pi resets its session prompt between turns. Manual compaction must
+        // use the same current bot instructions as automatic compaction.
+        const context = normalizeContext({ systemPrompt: await botPrompt(),
           messages: convertToLlm(annotateCodexCheckpoint(messages, ctx.sessionManager)),
           tools: pi.getAllTools().filter(tool => pi.getActiveTools().includes(tool.name)) });
         const projected = projectCodexCheckpoint(withModelIdentity(context, codexModel), codexModel.id);
@@ -54,7 +60,7 @@ export function createCodexCompactionExtension(runtime: CodexRequestRuntime & { 
             reasoning: thinkingLevel === "off" ? "minimal" : thinkingLevel,
             context: projected.context,
             patch: body => {
-              const replayed = replayCodexCheckpoint(projected.replay(body), previous) as Record<string, unknown>;
+              const replayed = replayCodexCheckpoint(projected.replay(cacheCodexInstructions(body)), previous) as Record<string, unknown>;
               retained = retainCodexUserMessages(replayed.input as unknown[], Math.min(64_000, Math.floor(codexModel.contextWindow / 2)));
               return { ...replayed, input: [...replayed.input as unknown[], { type: "compaction_trigger" }] };
             },
