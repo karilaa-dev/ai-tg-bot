@@ -259,6 +259,24 @@ it("shares pricing downloads, refreshes daily, retains stale data, and backs off
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
+it("shares manual refreshes with readers and bypasses both fresh prices and failure backoff", async () => {
+  let now = 1_000;
+  const updated = { "gpt-test": { ...rates, input_cost_per_token: 4 / 1e6 } };
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(catalog))
+    .mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json(updated));
+  const pricing = new UsagePricing(fetcher, () => now);
+  await pricing.load();
+  now += 1_000;
+  expect(await pricing.refresh()).toBeNull();
+  expect(await pricing.load()).toMatchObject({ catalog, fetchedAt: 1_000, stale: false });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  const [first, second, read] = await Promise.all([pricing.refresh(), pricing.refresh(), pricing.load()]);
+  expect([first, second]).toEqual([now, now]);
+  expect(read).toMatchObject({ catalog: updated, fetchedAt: now, stale: false });
+  expect(await pricing.load()).toEqual(read);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
 it.each(["declared", "streamed"])("rejects oversized %s pricing responses and retains the last catalog", async mode => {
   let now = 1_000;
   const cancelled = vi.fn();

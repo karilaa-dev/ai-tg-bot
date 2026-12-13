@@ -245,6 +245,11 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         POST: guard(async () => Response.json(await codexLogin().start(), { headers })),
         DELETE: guard(async () => Response.json(await codexLogin().cancel(), { headers })),
       },
+      "/api/admin/usage/refresh-prices": { POST: guard(async () => {
+        const fetchedAt = await options.repository.refreshPrices();
+        if (fetchedAt === null) throw new HttpError(502, "Could not refresh prices from LiteLLM. Try again.");
+        return Response.json({ fetchedAt }, { headers });
+      }) },
       "/api/usage": read(async request => {
         const query = new URL(request.url).searchParams;
         const days = integer(query.get("days"), 30, true);

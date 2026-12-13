@@ -78,7 +78,7 @@ it("blocks every conversation, attachment and account method before reading priv
       if (method === "HEAD") expect(await response.text()).toBe("");
     }
   }
-  for (const pathname of [`/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}?mode=download&sandbox=start`, "/api/admin/codex/login"]) {
+  for (const pathname of [`/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}?mode=download&sandbox=start`, "/api/admin/codex/login", "/api/admin/usage/refresh-prices"]) {
     expect((await request(pathname, { method: "POST", headers: mutationHeaders })).status).toBe(401);
   }
   expect((await request("/api/admin/codex/login", { method: "DELETE", headers: mutationHeaders })).status).toBe(401);
@@ -94,7 +94,9 @@ it("admits only listed Telegram accounts and tells the client who is an admin", 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: "This Telegram account does not have admin access." });
   }
-  expect((await request("/api/admin/codex/login", { method: "POST", headers: { ...mutationHeaders, Cookie: member } })).status).toBe(403);
+  for (const pathname of ["/api/admin/codex/login", "/api/admin/usage/refresh-prices"]) {
+    expect((await request(pathname, { method: "POST", headers: { ...mutationHeaders, Cookie: member } })).status).toBe(403);
+  }
   for (const method of Object.values(repository)) expect(method).not.toHaveBeenCalled();
   expect(codex.start).not.toHaveBeenCalled();
   expect(await (await request("/api/chat/session", { headers: { Cookie: member } })).json()).toMatchObject({ authenticated: true, user: { id: memberId }, admin: false });
@@ -202,7 +204,7 @@ it("sends a finished admin sign-in back to the admin page", async () => {
 describe("same-origin mutations", () => {
   it("rejects cross-site or same-site requests and requires the custom header", async () => {
     const cookie = await signIn();
-    const paths = [["/api/admin/codex/login", "POST"], ["/api/admin/codex/login", "DELETE"], ["/api/admin/allowed-users", "POST"], ["/api/admin/allowed-users/42", "DELETE"], [`/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}?mode=download&sandbox=start`, "POST"]] as const;
+    const paths = [["/api/admin/usage/refresh-prices", "POST"], ["/api/admin/codex/login", "POST"], ["/api/admin/codex/login", "DELETE"], ["/api/admin/allowed-users", "POST"], ["/api/admin/allowed-users/42", "DELETE"], [`/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}?mode=download&sandbox=start`, "POST"]] as const;
     for (const [pathname, method] of paths) {
       for (const extra of [{ "X-Admin-Request": "" }, { "Sec-Fetch-Site": "cross-site" }, { "Sec-Fetch-Site": "same-site" }, { Origin: "https://attacker.test" }, { Origin: "null" }, { Origin: "https://attacker.test", "X-Forwarded-Host": "attacker.test", "X-Forwarded-Proto": "https" }] as Record<string, string>[]) {
         const response = await request(pathname, { method, headers: { ...mutationHeaders, Cookie: cookie, ...extra } });

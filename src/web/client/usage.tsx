@@ -1,4 +1,4 @@
-import { startPoll, type PollState } from "./request-state.js";
+import { startPoll, type PollState, type RequestState } from "./request-state.js";
 import { useEffect, useId, useRef, useState } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Select } from "@cloudflare/kumo/components/select";
@@ -197,6 +197,31 @@ function useUsageReport(userId: number | null, threadId: string | null, days: nu
   return { report, error, busy, retry: () => setRevision(n => n + 1) };
 }
 
+function PricingControls({ pricing, reload }: { pricing: WebUsageReport["pricing"]; reload: () => void }) {
+  const [refresh, setRefresh] = useState<RequestState<string> | { kind: "success"; fetchedAt: number }>({ kind: "idle" });
+  const pending = refresh.kind === "pending";
+  const refreshed = refresh.kind === "success" && refresh.fetchedAt === pricing.fetchedAt;
+  async function refreshPrices() {
+    setRefresh({ kind: "pending" });
+    try {
+      const { fetchedAt } = await apiJson<{ fetchedAt: number }>("/api/admin/usage/refresh-prices", { method: "POST" });
+      setRefresh({ kind: "success", fetchedAt });
+      reload();
+    } catch (error) {
+      setRefresh({ kind: "failed", error: error instanceof Error ? error.message : "Could not refresh prices." });
+    }
+  }
+  return <div className="usage-pricing">
+    <span role="status">{pricing.fetchedAt === null
+      ? "LiteLLM prices unavailable. Using saved costs where available."
+      : <>{refreshed ? "Prices refreshed for all chats" : "LiteLLM prices fetched"} · {new Date(pricing.fetchedAt).toLocaleString()}{pricing.stale && " · Using older prices"}</>}</span>
+    <Button variant="secondary" onClick={refreshPrices} disabled={pending} icon={<IconRefresh size={16} aria-hidden="true" />}>
+      {pending ? "Refreshing prices…" : "Refresh prices for all chats"}
+    </Button>
+    {refresh.kind === "failed" && <div role="alert" className="failure">{refresh.error}</div>}
+  </div>;
+}
+
 export function UsageDashboard({ userId, title, back, all, openThread }: {
   userId: number | null; title: string; back: () => void; all: () => void;
   openThread: (userId: number, threadId: string, showUsage: boolean) => void;
@@ -206,7 +231,7 @@ export function UsageDashboard({ userId, title, back, all, openThread }: {
   const displayTitle = userId && report?.user?.id === userId ? userLabel(report.user) : title;
   return <>
     <PageHeader leading={<AdminNavigation back={back} />} actions={<Button variant="ghost" icon={<IconRefresh size={16} aria-hidden="true" />}
-      onClick={retry} disabled={busy} aria-label="Refresh usage">Refresh</Button>} />
+      onClick={retry} disabled={busy}>Refresh usage</Button>} />
     <div className="chat-page-scroll usage-scroll"><div className="usage-dashboard">
       <div className="usage-controls">
         <PageTitle title="Usage & estimated cost" description={`${displayTitle} · Daily totals in UTC`} />
@@ -224,6 +249,7 @@ export function UsageDashboard({ userId, title, back, all, openThread }: {
           <div><span>{report.totals.estimatedCacheReadTokens ? "Estimated cache hit rate" : "Cache hit rate"}</span><strong>{percent(report.totals.cacheReadRatio)}</strong></div>
           <div><span>Recorded turns</span><strong>{number(report.totals.recordedTurns)}</strong><small>{report.threads.length} {report.threads.length === 1 ? "thread" : "threads"} in this period</small></div>
         </div>
+        <PricingControls pricing={report.pricing} reload={retry} />
         <section className="usage-token-summary"><h3>Token breakdown</h3><TokenBar usage={report.totals} /><TokenBreakdown usage={report.totals} /><FastModeSummary usage={report.totals} /><CacheExplanation /></section>
         {(report.totals.missingUsageTurns > 0 || report.totals.unpricedTurns > 0) && <p className="usage-coverage">{report.totals.missingUsageTurns > 0 && `${number(report.totals.missingUsageTurns)} replies or turns have no saved usage. `}{report.totals.unpricedTurns > 0 && `${number(report.totals.unpricedTurns)} recorded turns have incomplete pricing. `}Totals include only available data.</p>}
         {report.dailyTruncated && <p className="usage-coverage">Graphs show the latest 365 days of this period. Totals and tables include the entire period.</p>}
@@ -239,7 +265,7 @@ export function UsageDashboard({ userId, title, back, all, openThread }: {
           <p>Fast mode reflects saved request settings. Requested and delivered service tiers can differ; the delivered tier takes precedence when pricing is available. A request without a reported delivery tier uses its requested tier for the estimate. Older records without this metadata show unknown fast mode.</p>
           <p>When Codex reports a cost, we use it directly. Otherwise prices use the current LiteLLM catalog, with saved model costs as a fallback. These USD estimates can differ from subscription charges. Calls with unavailable pricing remain unpriced. Separate tool fees may be missing. Historical estimates may change when model prices change.</p>
           <p>Forked messages keep their original usage. Thread totals include only work performed in that thread. Recorded context-summary and tool tokens are included even when their model is unknown. Combined historical records count as usage records, not individual calls. Failed or cancelled turns are included when usage was saved; older messages and interrupted work may have no usage.</p>
-          <p>{report.pricing.fetchedAt ? `Prices fetched ${new Date(report.pricing.fetchedAt).toLocaleString()}.${report.pricing.stale ? " Refresh unavailable; using the last successful download." : " Refreshed daily."}` : "Pricing catalog unavailable. Saved model costs are used where available."}</p>
+          <p>The server checks for new prices daily. Refreshing prices here updates the rates for all chats, including past conversations.</p>
         </div></Collapsible.Panel></Collapsible.Root>
       </>}
     </div></div>

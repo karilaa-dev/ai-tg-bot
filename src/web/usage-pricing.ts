@@ -75,7 +75,7 @@ const PRICING_TTL_MS = 86_400_000;
 type PricingRefresh =
   | { phase: "empty" }
   | { phase: "fresh" | "backoff"; nextAttemptAt: number }
-  | { phase: "refreshing"; done: Promise<void> };
+  | { phase: "refreshing"; done: Promise<number | null> };
 
 /** One shared daily fetch, retaining the last good catalog during outages. */
 export class UsagePricing {
@@ -86,19 +86,26 @@ export class UsagePricing {
 
   async load() {
     const state = this.state;
-    if (state.phase === "refreshing") await state.done;
-    else if (state.phase === "empty" || this.now() >= state.nextAttemptAt) {
-      const done = this.refresh().then(next => { this.state = next; });
-      this.state = { phase: "refreshing", done };
-      await done;
-    }
+    if (state.phase === "refreshing" || state.phase === "empty" || this.now() >= state.nextAttemptAt) await this.refresh();
     return { catalog: this.catalog, source: "LiteLLM" as const, fetchedAt: this.fetchedAt,
       stale: this.fetchedAt === null || this.now() - this.fetchedAt >= PRICING_TTL_MS };
   }
 
-  private async refresh(): Promise<Extract<PricingRefresh, { nextAttemptAt: number }>> {
+  /** Bypass the daily timer and retry delay, sharing any download already in progress.
+   * A failed attempt returns null even if the previous catalog is still fresh. */
+  refresh(): Promise<number | null> {
+    if (this.state.phase === "refreshing") return this.state.done;
+    const done = this.download().then(next => {
+      this.state = next;
+      return next.phase === "fresh" ? this.fetchedAt : null;
+    });
+    this.state = { phase: "refreshing", done };
+    return done;
+  }
+
+  private async download(): Promise<Extract<PricingRefresh, { nextAttemptAt: number }>> {
     try {
-      const response = await this.fetcher(PRICING_URL, { signal: AbortSignal.timeout(5_000) });
+      const response = await this.fetcher(PRICING_URL, { signal: AbortSignal.timeout(5_000), headers: { "Cache-Control": "no-cache" } });
       if (!response.ok) throw new Error("Pricing download failed");
       const value: unknown = await readPricingJson(response);
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid pricing catalog");

@@ -121,6 +121,15 @@ try {
   });
   await page.getByRole("option", { name: "Last 7 days" }).click();
   assert.equal((await filteredUsage).status(), 200);
+  const refreshPrices = main.getByRole("button", { name: "Refresh prices for all chats" });
+  const priceResponse = page.waitForResponse("**/api/admin/usage/refresh-prices");
+  const reloadedUsage = page.waitForResponse((await filteredUsage).url());
+  await refreshPrices.click();
+  const refreshed = await priceResponse;
+  assert.equal(refreshed.request().method(), "POST");
+  assert.equal(refreshed.status(), 200);
+  assert.equal((await (await reloadedUsage).json()).pricing.fetchedAt, (await refreshed.json()).fetchedAt);
+  await main.getByText(/Prices refreshed for all chats/).waitFor();
   await page.keyboard.press("Control+k");
   await page.waitForFunction(() => document.activeElement?.id === "user-search");
   assert.equal(await search.inputValue(), "@alice_m", "Returning to people keeps the search");

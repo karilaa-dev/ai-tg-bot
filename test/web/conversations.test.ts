@@ -30,6 +30,7 @@ describe("conversation browser", () => {
   let access: AccessControl;
   let repos: Repos;
   let repository: ConversationRepository;
+  const fetchPrices = vi.fn<() => Promise<Response>>();
   let resolver: FileResolver;
   let request: (path: string, init?: RequestInit) => Promise<Response>;
   let controller: AbortController;
@@ -43,10 +44,11 @@ describe("conversation browser", () => {
     access = new AccessControl(database.db);
     await access.initialize();
     repos = createRepos(database.db, database.search);
-    repository = new ConversationRepository(database.db, repos, 99, new UsagePricing(async () => Response.json({
+    fetchPrices.mockReset().mockImplementation(async () => Response.json({
       "gpt-test": { input_cost_per_token: 2 / 1e6, output_cost_per_token: 10 / 1e6,
         cache_read_input_token_cost: 0.2 / 1e6, cache_creation_input_token_cost: 2.5 / 1e6 },
-    })));
+    }));
+    repository = new ConversationRepository(database.db, repos, 99, new UsagePricing(fetchPrices));
     resolver = new FileResolver(repos.files);
     controller = new AbortController();
     const login = await telegram;
@@ -244,6 +246,33 @@ describe("conversation browser", () => {
     expect(report.models).toHaveLength(1);
     expect((await repository.usageReport({ days: 0 })).totals.recordedTurns).toBe(3);
     expect((await repository.usageReport({ userId: 1, days: 0 })).totals.recordedTurns).toBe(2);
+  });
+
+  it("refreshes prices across users, archived chats and past replies and keeps them on failure", async () => {
+    const first = await thread();
+    const second = await thread(2, "Archived");
+    await usageTurn(first.id);
+    const reply = await usageTurn(second.id, { timestamp: Date.now() - 100 * 86_400_000 });
+    await repos.threads.archive(second.id);
+    const initial = await repository.usageReport({ userId: 1, days: 7 });
+    expect(initial.totals.estimatedCostUsd).toBeCloseTo(0.00365, 6);
+    fetchPrices.mockResolvedValueOnce(Response.json({
+      "gpt-test": { input_cost_per_token: 4e-6, output_cost_per_token: 10e-6,
+        cache_read_input_token_cost: 0.2e-6, cache_creation_input_token_cost: 2.5e-6 },
+    }));
+    const refresh = () => request("/api/admin/usage/refresh-prices", { method: "POST" });
+    const response = await refresh();
+    expect(response.status).toBe(200);
+    const report = await repository.usageReport({ days: 0 });
+    expect(await response.json()).toEqual({ fetchedAt: report.pricing.fetchedAt });
+    expect(report.threads).toHaveLength(2);
+    for (const item of report.threads) expect(item.estimatedCostUsd).toBeCloseTo(0.00565, 6);
+    const history = await repository.history(second.id);
+    expect(history.messages.find(m => m.id === reply?.id)?.usage?.estimatedCostUsd).toBeCloseTo(0.00565, 6);
+    fetchPrices.mockRejectedValueOnce(new Error("offline"));
+    expect((await refresh()).status).toBe(502);
+    expect((await repository.usageReport({ days: 0 })).totals).toEqual(report.totals);
+    expect(fetchPrices).toHaveBeenCalledTimes(3);
   });
 
   it("keeps fork costs separate and attaches usage to the correct inherited and own messages", async () => {
