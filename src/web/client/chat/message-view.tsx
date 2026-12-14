@@ -77,7 +77,6 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
   const t = useChatStrings();
   const language = useUiLanguage();
   const format = useMemo(() => chatFormat(language), [language]);
-  const web = history.thread.origin === "web";
   const today = new Date().toDateString();
   return history.messages.map((message, index) => {
     const previous = history.messages[index - 1];
@@ -86,7 +85,7 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
     return <div key={message.id} className="chat-turn">
       {newDay && (index > 0 || new Date(message.createdAt).toDateString() !== today) && <div className="chat-day" role="separator"><span>{format.day(message.createdAt)}</span></div>}
       {boundary && <div className="chat-boundary">{message.threadId === threadId ? t.continuedInFork : t.fromChat(history.chain.find(item => item.id === message.threadId)?.title ?? t.originalChat)}</div>}
-      <MessageView message={message} web={web} format={format} files={message.attachments.length ? files.files : undefined} maxBytes={history.maxFileBytes} autoLoadMaxBytes={history.autoLoadMaxBytes} autoLoad={files.autoLoad} language={language}
+      <MessageView message={message} format={format} files={message.attachments.length ? files.files : undefined} maxBytes={history.maxFileBytes} autoLoadMaxBytes={history.autoLoadMaxBytes} autoLoad={files.autoLoad} language={language}
         imageSource={files.imageSource} load={files.load} onFork={onFork} onAction={onAction} />
       {after?.(message)}
     </div>;
@@ -94,8 +93,8 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
 });
 
 /** Messages re-render only when their own data, files, or language change. */
-const MessageView = memo(function MessageView({ message, web, format, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction }: {
-  message: ChatMessage; web: boolean; format: ReturnType<typeof chatFormat>; files?: Map<string, LoadedAttachment>; maxBytes: number; autoLoadMaxBytes: number; autoLoad: (file: WebAttachment) => void; language: UiLanguage;
+const MessageView = memo(function MessageView({ message, format, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction }: {
+  message: ChatMessage; format: ReturnType<typeof chatFormat>; files?: Map<string, LoadedAttachment>; maxBytes: number; autoLoadMaxBytes: number; autoLoad: (file: WebAttachment) => void; language: UiLanguage;
   imageSource: { threadId: string; source: AttachmentSource };
   load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string) => void;
 }) {
@@ -109,7 +108,7 @@ const MessageView = memo(function MessageView({ message, web, format, files, max
     ? <CompactionStatus action={message.action} messageId={message.id} language={language} />
     : <div className="chat-system" role="note" data-message-id={message.id}><RichText text={message.text} /></div>;
   const assistant = message.role === "assistant";
-  const openui = assistant && web && message.openui ? message.openui : null;
+  const openui = assistant && message.openui ? message.openui : null;
   // Tool-only records (for example a cancelled run) have nothing to copy or fork from.
   const hasContent = Boolean(message.text || message.attachments.length || openui);
   // Generated components speak the answer's language; the surrounding app keeps the reader's locale.

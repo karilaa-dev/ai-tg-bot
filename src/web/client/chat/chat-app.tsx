@@ -4,7 +4,7 @@ import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
-import { IconAlertCircle, IconArrowUpRight, IconBrain, IconBrandTelegram, IconCalendarClock, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
+import { IconAlertCircle, IconArrowUpRight, IconBrain, IconCalendarClock, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
 import type { ChatThread } from "../../chat-types.js";
 import { MAX_FILE_BYTES } from "../../../files/limits.js";
 import { BrandMark } from "../brand.js";
@@ -205,7 +205,7 @@ function Home({ recent, scheduled, name, drafts, maxFileBytes, onStarted, onSear
       {recent.length > 0 && <section className="chat-recents">
         <h2>{t.searchRecent}</h2>
         {recent.map(thread => {
-          const Icon = scheduled.has(thread.id) ? IconCalendarClock : thread.origin === "telegram" ? IconBrandTelegram : IconMessage;
+          const Icon = scheduled.has(thread.id) ? IconCalendarClock : IconMessage;
           return <a key={thread.id} href={routeUrl({ view: "thread", threadId: thread.id })} onClick={event => {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
             event.preventDefault();

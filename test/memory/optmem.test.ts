@@ -234,12 +234,18 @@ describe("OptMem commands", () => {
     const blocked = phase === "open"
       ? vi.spyOn(store, "open").mockImplementation(async () => { entered.resolve(); await release.promise; })
       : vi.spyOn(store, "scan").mockImplementation(async function* () { entered.resolve(); await release.promise; });
+    // A busy runner can spend the entire deadline starting the real worker.
+    // Expire it only once the storage operation under test is blocked.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const search = recallInWorker({ store, settings }, "missing", undefined, { deadlineMs: 200 });
     try {
-      await entered.promise;
+      await Promise.race([entered.promise, search]);
+      expect(blocked).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(200);
       const result = await Promise.race([search, delay(2_000).then(() => "still running")]);
       expect(result).toMatchObject({ exit_code: 1, stderr: expect.stringContaining("Memory search stopped") });
     } finally {
+      vi.useRealTimers();
       release.resolve();
       await search;
       blocked.mockRestore();

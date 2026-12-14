@@ -10,7 +10,7 @@ import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Select } from "@cloudflare/kumo/components/select";
 import { Switch } from "@cloudflare/kumo/components/switch";
-import { IconAlertCircle, IconBrandTelegram, IconCalendarClock, IconDots, IconMessage, IconPencil, IconPlayerPause, IconPlayerPlay, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { IconAlertCircle, IconCalendarClock, IconDots, IconMessage, IconPencil, IconPlayerPause, IconPlayerPlay, IconRefresh, IconTrash } from "@tabler/icons-react";
 import type { ChatSchedule, ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { chatApi, ChatApiError, describeError, type ChatSchedulePatch } from "./api.js";
@@ -320,7 +320,7 @@ export function SchedulesView({ schedules, threads, onOpenThread }: {
               </p>
               <a className="chat-schedule-chat" href={`?thread=${schedule.threadId}`} aria-label={t.scheduleOpenChatNamed(chatTitle)}
                 onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return; event.preventDefault(); onOpenThread(schedule.threadId); }}>
-                {thread?.origin === "telegram" ? <IconBrandTelegram size={14} aria-hidden="true" /> : <IconMessage size={14} aria-hidden="true" />}<span>{chatTitle}</span>
+                <IconMessage size={14} aria-hidden="true" /><span>{chatTitle}</span>
               </a>
             </div>
             <div className="chat-schedule-controls">

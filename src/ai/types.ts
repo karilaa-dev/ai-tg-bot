@@ -44,7 +44,10 @@ export interface TurnInput {
   userMessageContent?: unknown;
   userMessageId?: number;
   turnRunId?: number;
+  /** Transport that started the turn and owns its drafts and placeholder. */
   origin?: TurnRunRow["origin"];
+  /** Most recent client if a follow-up arrived before delivery. */
+  replyOrigin?: TurnRunRow["origin"];
   signal?: AbortSignal;
   steering?: {
     open(): Promise<void>;

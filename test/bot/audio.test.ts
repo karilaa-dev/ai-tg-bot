@@ -130,7 +130,6 @@ describe("Telegram audio prompts", () => {
   });
 
   it("retains non-speech audio for native listening without automatically requesting analysis", async () => {
-    fetchMock.mockResolvedValueOnce(Response.json({ text: "" }));
     const audio = env.bot.server.fileState.storeAudio(4, {
       fileName: "music.mp3", mimeType: "audio/mpeg", content: audioFixture("mp3"),
     });
@@ -139,20 +138,31 @@ describe("Telegram audio prompts", () => {
     const [message] = await env.repos.messages.listThread(thread.id);
     expect(message!.text_plain).toContain("What instrument is this?");
     expect(await env.repos.files.listForMessage(message!.id)).toMatchObject([{ type: "audio", extraction_status: "source_only" }]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("retains a captioned voice prompt when the recording contains no speech", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ text: "" }));
+    await processUpdate(voiceUpdate({ caption: "Identify this sound" }));
+    const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
+    const [message] = await env.repos.messages.listThread(thread.id);
+    expect(message!.text_plain).toContain("Identify this sound");
+    expect(message!.text_plain).toContain("transcribe_audio");
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it("preserves an audio message's caption and detected format", async () => {
+  it("preserves an audio message's caption and detected format without transcribing", async () => {
     const audio = env.bot.server.fileState.storeAudio(4, {
       fileName: "memo.m4a", mimeType: "audio/mp4", content: audioFixture("m4a"),
     });
     await processUpdate(env.bot.server.updateFactory.createAudioMessage(env.user, env.chat, audio, { caption: "Reply in Russian" }));
-    expect(JSON.stringify(env.bot.getApiCalls())).not.toContain("Downloading");
+    expect(fetchMock).not.toHaveBeenCalled();
     const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
     const [message] = await env.repos.messages.listThread(thread.id);
-    expect(message!.text_plain).toContain("Reply in Russian\n\nHelp me plan tomorrow.");
-    expect(JSON.parse(fetchMock.mock.calls[0]![1].body).input_audio.format).toBe("m4a");
+    expect(message!.text_plain).toContain("Reply in Russian\n\n[[chat-file:");
+    expect(message!.text_plain).toContain("transcribe_audio");
     const [file] = await env.repos.files.listForThreads([thread.id]);
+    expect(file).toMatchObject({ name: "memo.m4a", type: "audio", mime_type: "audio/mp4" });
     expect(await env.repos.files.listTelegramFileRefs([file!.id])).toEqual([expect.objectContaining({ media_kind: "audio" })]);
   });
 
@@ -162,11 +172,11 @@ describe("Telegram audio prompts", () => {
     delete update.message!.audio!.file_name;
     delete update.message!.audio!.mime_type;
     const res = await processUpdate(update);
-    expect(JSON.stringify(res.getLastApiCall("sendRichMessage")?.payload)).toContain("Help me plan tomorrow.");
-    expect(JSON.parse(fetchMock.mock.calls[0]![1].body).input_audio.format).toBe(format);
+    expect(JSON.stringify(res.getLastApiCall("sendRichMessage")?.payload)).toContain("Use this recording");
+    expect(fetchMock).not.toHaveBeenCalled();
     const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
     const [message] = await env.repos.messages.listThread(thread.id);
-    expect(message!.text_plain).toContain("Use this recording\n\nHelp me plan tomorrow.");
+    expect(message!.text_plain).toContain("Use this recording\n\n[[chat-file:");
     const [file] = await env.repos.files.listForThreads([thread.id]);
     expect(file!.name).toBe(`${audio.file_unique_id}.${format}`);
     const result = await createTranscribeAudioTool({
@@ -175,7 +185,7 @@ describe("Telegram audio prompts", () => {
       resolveFile: (stored, signal) => env.services.fileResolver.resolveFile(stored, signal),
     }).execute({ file_id: file!.id });
     expect(result).toMatchObject({ text: "Help me plan tomorrow." });
-    expect(JSON.parse(fetchMock.mock.calls[1]![1].body).input_audio.format).toBe(format);
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body).input_audio.format).toBe(format);
   });
 
   it("rejects non-audio bytes even when audio metadata is absent", async () => {
@@ -183,7 +193,10 @@ describe("Telegram audio prompts", () => {
     const update = env.bot.server.updateFactory.createAudioMessage(env.user, env.chat, audio);
     delete update.message!.audio!.file_name;
     delete update.message!.audio!.mime_type;
-    await processUpdate(update);
+    const res = await processUpdate(update);
+    const surface = JSON.stringify([...res.messages, ...res.editedMessages]);
+    expect(surface).toContain("This file type is not supported");
+    expect(surface).not.toContain("could not download");
     expect(fetchMock).not.toHaveBeenCalled();
     await expectNoAudioRecords();
   });
@@ -381,7 +394,7 @@ describe("Telegram audio prompts", () => {
     expect(await env.db.db.query(sql`select id from files`)).toHaveLength(1);
   });
 
-  it("batches an audio album into one prompt with its transcripts and caption", async () => {
+  it("batches an audio album into one prompt with the original tracks and caption", async () => {
     const updates = [1, 2].map((n) => {
       const content = Buffer.concat([audioFixture("mp3"), Buffer.from(`part ${n}`)]);
       const audio = env.bot.server.fileState.storeAudio(4, { fileName: `part-${n}.mp3`, content });
@@ -389,21 +402,18 @@ describe("Telegram audio prompts", () => {
       update.message!.media_group_id = "audio-album";
       return update;
     });
-    fetchMock.mockResolvedValueOnce(Response.json({ text: "First part." })).mockImplementationOnce(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      return Response.json({ text: "Second part." });
-    });
     await env.bot.processUpdatesConcurrently(updates);
     const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
     await vi.waitFor(async () => expect(await env.repos.messages.listThread(thread.id)).toHaveLength(2));
     const [message] = await env.repos.messages.listThread(thread.id);
     expect(message!.text_plain).toContain("Use both parts");
-    expect(message!.text_plain).toContain("First part.");
-    expect(message!.text_plain).toContain("Second part.");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(message!.text_plain).toContain("part-1.mp3");
+    expect(message!.text_plain).toContain("part-2.mp3");
     expect(await env.repos.files.listForMessage(message!.id)).toHaveLength(2);
     const browser = new ConversationRepository(env.db.db, env.repos);
     const history = await browser.history(thread.id);
     expect(history.messages[0]?.text).toBe("Use both parts");
-    expect(history.messages[0]?.attachments.map(file => file.transcription)).toEqual(["First part.", "Second part."]);
+    expect(history.messages[0]?.attachments.every(file => !file.transcription)).toBe(true);
   });
 });

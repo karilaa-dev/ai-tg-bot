@@ -1,8 +1,10 @@
 import { fixtureUuid } from "./uuid.js";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
 import { loadTestConfig } from "../../src/config.js";
 import { OfficeValidation } from "../../src/office/validation.js";
+import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { createValidateOfficeFileTool } from "../../src/ai/tools/validateOfficeFile.js";
 import { createRenderOfficePreviewTool } from "../../src/ai/tools/renderOfficePreview.js";
 import type { ToolBuildInput } from "../../src/ai/tools/types.js";
 
@@ -27,6 +29,7 @@ export function officeTestSetup() {
   return {
     runtime,
     bytes,
+    input,
     officeValidation,
     tool: createRenderOfficePreviewTool(input),
   };
@@ -62,6 +65,40 @@ describe("actual Office previews", () => {
       expect(attempts[0]!.join(" ")).toContain("/.office-qa/");
     },
   );
+  it("never sends raw image data as text when a preview could not be presented", async () => {
+    const { input, officeValidation } = officeTestSetup();
+    const tool = createPiToolAdapters({ buildInput: () => input }).find(tool => tool.name === "render_office_preview")!;
+    vi.spyOn(officeValidation, "markSeen").mockImplementationOnce(() => { throw new Error("Preview expired"); });
+    const output = await tool.execute("preview", { path: "/deck.pptx", pages: [1] }, new AbortController().signal, undefined, {} as never);
+    expect(JSON.stringify(output.content)).toContain("Preview unavailable");
+    expect(JSON.stringify(output)).not.toContain("image_base64");
+    expect(output.details).toMatchObject({ path: "/deck.pptx", images: [{ page: 1 }] });
+    expect((await officeValidation.validate("/deck.pptx")).approved).toBe(false);
+  });
+
+  it("keeps full Office reviews on the host and sends pending pages and failures to the model", async () => {
+    const { tool, officeValidation, input } = officeTestSetup();
+    const args = { path: "/deck.pptx", pages: [1, 2] };
+    const preview = await tool.execute(args);
+    if ("error" in preview) throw new Error(preview.error);
+    await tool.toModelOutput!({ toolCallId: "preview", input: args, output: preview });
+    const validate = createValidateOfficeFileTool(input);
+    const first = await officeValidation.validate(args.path, preview.source_sha256, [{ page: 1, status: "passed", issues: [] }]);
+    const show = (output: typeof first) => validate.toModelOutput!({
+      toolCallId: "check", input: { path: args.path, visual_reviews: [] }, output,
+    });
+    expect(await show(first)).toMatchObject({ value: { approved: false, visual_review: {
+      passed_pages: 1, pending_review_pages: [2], failed_reviews: [],
+    } } });
+    const failed = { page: 2, status: "failed" as const, issues: ["clipped"] };
+    const second = await officeValidation.validate(args.path, preview.source_sha256, [failed]);
+    expect(await show(second)).toMatchObject({ value: { approved: false, visual_review: {
+      passed_pages: 1, pending_review_pages: [], failed_reviews: [failed],
+    } } });
+    expect(JSON.stringify(await show(second))).not.toContain("reviewed_pages");
+    expect(second.visual_review.reviewed_pages).toHaveLength(2);
+  });
+
   it("renders multiple pages without a browser, strips image bytes from details, and requires explicit visual review", async () => {
     const { tool, officeValidation } = officeTestSetup();
     const output = await tool.execute({ path: "/deck.pptx", pages: [1, 2] });

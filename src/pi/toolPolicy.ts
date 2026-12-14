@@ -6,11 +6,12 @@ const RESEARCH_TOOLS = new Set([
 export const INITIAL_ACTIVE_TOOL_NAMES = ["read", "bash", "finish_response", "codemode", "tool_search", "memo"];
 const CORE_TOOLS = new Set(INITIAL_ACTIVE_TOOL_NAMES);
 
-export function botToolPolicy(name: string): Pick<ToolDefinition, "exposure" | "defaultActive" | "namespace" | "annotations"> {
+export function botToolPolicy(name: string): Pick<ToolDefinition, "exposure" | "defaultActive" | "namespace" | "annotations" | "executionMode"> {
   const readOnly = RESEARCH_TOOLS.has(name);
   return {
     exposure: readOnly ? "deferred" : "model-only",
     defaultActive: CORE_TOOLS.has(name),
+    executionMode: readOnly ? undefined : "sequential",
     namespace: name === "schedule_chat"
       ? { name: "scheduling", description: "Scheduled chat checks, reminders, and recurring tasks" }
       : name === "memo"

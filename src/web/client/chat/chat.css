@@ -100,7 +100,6 @@
 .chat-thread-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; color: var(--chat-subtle); font-size: var(--chat-caption-size); font-variant-numeric: tabular-nums; }
 .chat-thread-time { white-space: nowrap; }
 .chat-thread-working { display: inline-flex; color: var(--text-color-kumo-default); }
-.chat-thread-origin { display: inline-flex; flex-shrink: 0; margin-right: -4px; color: var(--chat-subtle); }
 .chat-thread.is-unread .chat-thread-title { font-weight: 600; }
 /* The padding widens the hover target for the tooltip without enlarging the dot. */
 .chat-unread-dot { box-sizing: content-box; width: 7px; height: 7px; margin: -5px; padding: 5px; border-radius: 50%; background: var(--color-kumo-brand); background-clip: content-box; }

@@ -25,13 +25,13 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 describe("finish_response", () => {
-  it("does not expose OpenUI to Telegram-created threads and rejects direct execution bypasses", async () => {
+  it("does not expose OpenUI on Telegram and rejects direct execution bypasses", async () => {
     const { input } = await setup();
     const tool = createPiToolAdapters({ buildInput: () => input }).find(tool => tool.name === "finish_response")!;
     expect(JSON.stringify(tool.parameters)).not.toContain("openui");
     const openui = 'root = Stack([Text("UI")])';
     const bypass = await createFinishResponseTool(input).execute({ text: "Fallback", openui });
-    expect(bypass).toMatchObject({ completed: false, error: expect.stringContaining("threads created on the website") });
+    expect(bypass).toMatchObject({ completed: false, error: expect.stringContaining("messages sent from the website") });
     expect(input.responseDraft?.text).toBe("");
     const accepted = await finish(input, { text: "Fallback", openui });
     expect(accepted.details).toMatchObject({ text: "Fallback", completed: true });
@@ -325,6 +325,26 @@ describe("finish_response", () => {
     expect(currentTurnAssistantResult(runtime.session.messages)).toMatchObject({ completed: true, text: "Ready to print" });
     const stored = await fs.readFile(runtime.session.sessionFile!, "utf8");
     expect(stored).toContain("Ready to print");
+  });
+
+  it.each(["web", "telegram"] as const)("accepts a normal final message after tool use on %s", async origin => {
+    const { input, runtime, contexts, calls } = await setupPi([
+      [{ name: "tool_search", arguments: { query: "search_thread", limit: 1 } }],
+      { text: "A direct reply", stopReason: "stop" },
+    ], origin);
+    const send = vi.fn(async () => ({ message_id: 7 }));
+    await runTurn({ ...input, origin, user: { ...input.user, stream_mode: 0 }, logger: input.logger!,
+      api: { raw: { sendRichMessage: send, editMessageText: async () => true }, sendChatAction: async () => true } as never,
+      chatId: input.user.tg_id, text: "Which tools are available?", pi: { runtime: async () => runtime }, t: key => key,
+    });
+    expect(JSON.stringify(contexts[0])).toContain("For text-only replies, answer directly");
+    expect(calls()).toBe(2);
+    const entries = runtime.session.sessionManager.getEntries();
+    const final = entries.findLast(entry => entry.type === "message" && entry.message.role === "assistant")!;
+    const messages = await input.repos.messages.listForThreadChain([input.thread]);
+    expect(messages.filter(message => message.role === "assistant")).toMatchObject([{ text_plain: "A direct reply", pi_entry_id: final.id }]);
+    // Telegram may also send a separate progress message.
+    expect(send.mock.calls.filter(args => JSON.stringify(args).includes("A direct reply"))).toHaveLength(1);
   });
 
   it("persists final text against the terminal result entry so forks retain a complete exchange", async () => {

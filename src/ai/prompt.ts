@@ -7,10 +7,10 @@ import type { Repos } from "../db/repos/index.js";
 import { isVideoFile } from "../files/mediaType.js";
 import { threadChainScope } from "../memory/retrieval.js";
 import type { MessageSearchScope } from "../db/search.js";
-import { availableWebTools, isBrowserUseConfigured, type AppConfig } from "../config.js";
+import { isBrowserUseConfigured, type AppConfig } from "../config.js";
 import { memoryInstructions } from "../memory/optmem/prompt.js";
 import { MODAL_RESOURCES } from "../modal/resources.js";
-import { threadAllowsOpenUi } from "./openui.js";
+import { turnAllowsOpenUi } from "./openui.js";
 import { openUiInstructions } from "../openui/library.js";
 
 export const MAX_SYSTEM_PROMPT_FILES = 25;
@@ -66,44 +66,38 @@ export async function renderThreadSessionContext(input: {
 
 export async function renderSystemPrompt(input: {
   user: UserRow;
+  origin?: ThreadRow["origin"];
   thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id">>;
   config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
-    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "WEB_SEARCH_PROVIDER" | "TAVILY_API_KEY" | "WEB_ENABLED" | "WEB_PUBLIC_URL">>;
-  webTools?: ReturnType<typeof availableWebTools>;
+    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "TAVILY_API_KEY" | "WEB_ENABLED" | "WEB_PUBLIC_URL">>;
 }): Promise<string> {
-  const web = input.webTools ?? availableWebTools(input.config, false);
-  const webTools = [
-    ...(web.search ? ["web_search for discovery"] : []),
-    ...(web.extract ? ["web_extract for readable pages"] : []),
-    web.extract ? "bash for raw URLs or APIs" : "bash for known URLs and APIs",
-  ];
   const base = renderPromptTemplate(await loadTemplate(), {
     language: englishLanguageNames[input.user.lang],
-    web_guidance: `Use ${new Intl.ListFormat("en").format(webTools)}.`,
+    web_guidance: input.config?.TAVILY_API_KEY
+      ? "Use web_search for discovery, web_extract for readable pages, and bash for raw URLs or APIs."
+      : "Use bash for known URLs and APIs.",
     browser_guidance: browserGuidance(input.config),
   });
   const memory = input.user.memory_enabled === 0
     ? "Permanent memory is disabled for this user. Do not call memo or save permanent memories."
     : [
-      memoryInstructions("memo", "this user's private database across all their chats", input.config?.OPTMEM_ENTRY_CHARS, true),
-      'Use the native memo tool, unavailable in bash. For example, `memo note "fact"` means {"args":["note","fact"]}. Global settings are read-only. Users can switch memory with /memory on or /memory off.',
+      memoryInstructions("memo", "this user's private database", input.config?.OPTMEM_ENTRY_CHARS, true),
+      'Use the memo tool with {"args":["note","fact"]} and similar commands, never bash. Users toggle memory with /memory on or /memory off.',
     ].join("\n\n");
   const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
     base.trimEnd(),
-    `The user's chats share a code sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Answer general hardware questions from these limits without starting the sandbox. For requested measurements, distinguish current guest readings from limits. The model runs separately.`,
-    "For requested reminders or future checks, discover schedule_chat. Use the user’s time zone and clarify ambiguous times. Each chat can have one schedule. Repeats are at least an hour apart and may shift with daylight saving. Confirm the saved time only after success.",
+    `The user's chats share a sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Report these without starting the sandbox. For measurements, distinguish current guest readings from limits. The model runs separately.`,
+    "Use schedule_chat for requested reminders or future checks. Resolve ambiguous times in the user's zone and confirm only saved changes.",
     memory,
     site
-      ? `When asked for this bot’s website, a chat link or where to message you in a browser, give a clickable link to ${site} (New chat). Never substitute ChatGPT or another provider’s website. Signing in with the same Telegram account shows the shared chat history.`
-        + (input.thread?.id ? ` Only when asked to reopen this exact conversation, give its private link ${site}?thread=${input.thread.id}.` : "")
-      : "This bot has no configured web chat available. Never invent a chat link or send users to a model provider’s website to reach this bot.",
-    input.thread?.origin === "telegram"
-      ? "This conversation started in Telegram. If asked for an interactive response, including an interactive animation, briefly explain in the user’s language that Telegram cannot display it inline in this chat. Opening this same conversation in a browser does not change that."
-        + (site ? ` Link to ${site} and suggest starting a new chat there for supported interactive views.` : "")
-        + " Offer a standalone HTML file only as an alternative. Send it only if requested or accepted. Do not promise custom scripts will run in chat."
-      : "",
-    threadAllowsOpenUi(input.thread) ? openUiInstructions() : "",
+      ? `For this bot's website, give a clickable link to ${site} (New chat). Sign in with the same Telegram account.`
+        + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only to reopen this chat.` : "")
+      : "This bot has no configured website. Never invent a chat link or substitute a provider's site.",
+    turnAllowsOpenUi(input) ? openUiInstructions()
+      : "For interactive requests explain that Telegram cannot display it inline."
+        + (site ? " Link to the chat on the website for supported views." : "")
+        + " Offer a standalone HTML file only as an alternative. Send it only on request or acceptance.",
   ].filter(Boolean).join("\n\n");
 }
 
@@ -196,7 +190,7 @@ function browserGuidance(
   if (!config || !isBrowserUseConfigured(config)) return "";
   return [
     "",
-    "Use browser_* for interactive pages, screenshots, login and downloads. Take a fresh snapshot after navigation. Verify actions from the resulting page. Close the session when finished. Leave session_busy to idle cleanup.",
+    "Use browser_* for interactions, screenshots, login and downloads. Refresh snapshots after navigation, verify results and close finished sessions. Leave session_busy to idle cleanup.",
     `New sessions default to ${config.BROWSER_USE_DEFAULT_TIMEOUT_MINUTES} minutes. Extend only for long tasks because extension loses transient form state.\n`,
   ].join("\n");
 }

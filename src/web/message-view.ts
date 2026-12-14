@@ -39,13 +39,17 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
       continue;
     }
     if (attachmentKind(file) === "image") {
-      const start = tail.startsWith(`[image #${file.id}: `) ? `[image #${file.id}: `
-        : tail.startsWith(`[Generated image #${file.id}: `) ? `[Generated image #${file.id}: ` : null;
-      if (!start) continue;
-      const exact = `${start}${file.description ?? file.name}]`;
-      const end = tail.startsWith(exact) ? exact.length : bracketEnd(tail);
+      const generated = tail.startsWith("[Generated image #");
+      const start = generated ? `[Generated image #${file.id}: ` : `[image #${file.id}: `;
+      if (!tail.startsWith(start)) continue;
+      // Legacy descriptions and upload names can contain ']' and match each other's prefix.
+      const candidates = generated ? [file.description] : [file.name, file.description];
+      const exact = candidates.filter((value): value is string => !!value && tail.startsWith(`${start}${value}]`))
+        .sort((a, b) => b.length - a.length)[0];
+      const end = exact ? start.length + exact.length + 1 : bracketEnd(tail);
       if (end === null) continue;
-      file.description = tail.slice(start.length, end - 1);
+      const description = tail.slice(start.length, end - 1);
+      file.description = !generated && description === file.name ? null : description;
       visible.push(prefix);
       cursor = marker.index + marker[0].length + end;
     } else if (attachmentKind(file) === "audio") {

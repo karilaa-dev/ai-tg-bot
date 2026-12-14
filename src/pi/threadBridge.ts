@@ -4,7 +4,7 @@ import type { Api } from "grammy";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { ModelRegistry, type InlineExtension } from "@earendil-works/pi-coding-agent";
-import type { AppConfig, availableWebTools } from "../config.js";
+import type { AppConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import type { Repos } from "../db/repos/index.js";
 import type { FileRow, ThreadRow, UserRow } from "../db/types.js";
@@ -27,7 +27,6 @@ import { TurnBudget, type TurnBudgetSource } from "./turnBudget.js";
 import { OutgoingFiles } from "../files/outgoingFiles.js";
 import { OfficeValidation } from "../office/validation.js";
 import { officeFormat, officeImportTarget } from "../office/formats.js";
-import { searchCodexWeb } from "./codexWebSearch.js";
 import { inspectCodexMedia } from "./media.js";
 import type { FileResolver } from "../files/resolver.js";
 import { raceWithAbort } from "../files/cancel.js";
@@ -45,6 +44,7 @@ interface PiTurnTransport {
 export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptContextSource, TurnBudgetSource {
   user: UserRow;
   thread: ThreadRow;
+  origin: ThreadRow["origin"];
   readonly config: AppConfig;
   readonly db: AppDatabase;
   readonly repos: Repos;
@@ -52,7 +52,7 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
   readonly commandRuntime?: CommandRuntime;
   readonly modelRegistry: ModelRegistry;
   readonly providerRouter: PiProviderRouter;
-  readonly webTools?: ReturnType<typeof availableWebTools>;
+  readonly hasTavily: boolean;
   get activeMessageId(): number | undefined { return this.turn?.transport.userMessageId; }
   outgoingFiles: OutgoingFiles;
   readonly officeValidation: OfficeValidation;
@@ -83,13 +83,14 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     commandRuntime?: CommandRuntime;
     user: UserRow;
     thread: ThreadRow;
+    origin?: ThreadRow["origin"];
     modelRegistry: ModelRegistry;
     providerRouter: PiProviderRouter;
-    webTools?: ReturnType<typeof availableWebTools>;
     browserRuntime?: BrowserUseRuntimeManager;
   }) {
     this.user = input.user;
     this.thread = input.thread;
+    this.origin = input.origin ?? input.thread.origin;
     this.config = input.config;
     this.db = input.db;
     this.repos = input.repos;
@@ -97,7 +98,7 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     this.commandRuntime = input.commandRuntime;
     this.modelRegistry = input.modelRegistry;
     this.providerRouter = input.providerRouter;
-    this.webTools = input.webTools;
+    this.hasTavily = Boolean(input.config.TAVILY_API_KEY);
     this.browserRuntime = input.browserRuntime;
     this.officeValidation = new OfficeValidation({
       runtime: this.commandRuntime, config: this.config, userId: this.user.tg_id, threadId: this.thread.id,
@@ -126,7 +127,7 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     visibility.fileIds = [...new Set([...visibility.fileIds, ...(input.currentFileIds ?? [])])];
     const fileIds = await this.repos.files.listRecoverableIds(visibility.fileIds);
     const [turnSystemPrompt, turnSessionContext] = await Promise.all([
-      renderSystemPrompt({ user: this.user, thread: this.thread, config: this.config, webTools: this.webTools }),
+      renderSystemPrompt(this),
       renderThreadSessionContext({
         repos: this.repos,
         user: this.user,
@@ -152,7 +153,7 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
   }
 
   /** Advance the input cutoff without resetting the sandbox, tools or loop budget. */
-  async applySteering(messageIds: number[]): Promise<void> {
+  async applySteering(messageIds: number[], origin: ThreadRow["origin"]): Promise<void> {
     const turn = this.turn;
     const latest = messageIds.at(-1);
     if (!turn || latest === undefined) throw new Error("Steering requires an active turn and a user message.");
@@ -160,6 +161,10 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
       threadVisibilityScope(this.repos, this.thread, latest),
       this.repos.files.listForMessages(messageIds),
     ]);
+    if (this.origin !== origin) {
+      this.origin = origin;
+      turn.systemPrompt = await renderSystemPrompt(this);
+    }
     turn.transport.userMessageId = latest;
     turn.visibility = visibility;
     this.selectContextFiles(files.map(file => file.id));
@@ -218,6 +223,7 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
       repos: this.repos,
       user: this.user,
       thread: this.thread,
+      origin: this.origin,
       maxMessageId: this.activeMessageId,
       currentScope: () => this.currentScope(),
       outgoingFiles: this.outgoingFiles,
@@ -227,8 +233,6 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
       commandRuntime: this.commandRuntime,
       inspectCodexMedia: this.providerRouter.codexConfigured("main")
         ? (media, signal) => inspectCodexMedia(this, media, signal) : undefined,
-      codexWebSearch: this.providerRouter.codexConfigured("helper")
-        ? (query, maxResults, signal) => searchCodexWeb(this, query, maxResults, signal) : undefined,
       browserRuntime: this.browserRuntime?.forThread(this.user.tg_id, this.thread.id),
       resolveFile: (file, signal) => this.resolveFile(file, signal),
       selectContextFiles: (fileIds) => this.selectContextFiles(fileIds),
@@ -311,8 +315,10 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
     name: "chat-file-context",
     factory: (pi) => {
       pi.on("context_with_system", async (event, ctx) => {
-        if (ctx.signal?.aborted || !bridge.selectedContextFileIds().size) return;
-        const messages = event.messages.map((message) => cloneMessage(message));
+        const selected = bridge.selectedContextFileIds();
+        if (ctx.signal?.aborted || !selected.size) return;
+        // appendMessageContent replaces the one message receiving an attachment.
+        const messages = [...event.messages];
         const scope = bridge.currentScope
           ? await bridge.currentScope()
           : await threadChainScope(bridge.repos, bridge.thread, bridge.activeMessageId);
@@ -322,13 +328,13 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
         ]);
         let changed = false;
         const injectedIds = new Set<string>();
-        for (let index = messages.length - 1; index >= 0; index -= 1) {
+        for (let index = messages.length - 1; index >= 0 && injectedIds.size < selected.size; index -= 1) {
           const message = messages[index];
           if (!message || (message.role !== "user" && message.role !== "toolResult")) continue;
           const textParts = messageTextParts(message);
           const fileIds = [...new Set(textParts.flatMap((part) => chatFileIdsFromText(part.text)))]
             .filter((id) => allowedIds.has(id)
-              && bridge.selectedContextFileIds().has(id)
+              && selected.has(id)
               && !injectedIds.has(id));
           if (!fileIds.length) continue;
           const rows = await bridge.repos.files.listByIds(fileIds, scope.messageScopes);
@@ -338,8 +344,8 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
             if (ctx.signal?.aborted) return;
             let file = byId.get(fileId);
             if (!file) continue;
+            injectedIds.add(fileId);
             if (file.type === "audio") {
-              injectedIds.add(file.id);
               additions.push({
                 type: "text",
                 text: `\n\n[Audio attachment #${file.id}. Reuse the transcript if supplied. For missing words use transcribe_audio with transcript_id and next offset or file_id: "${file.id}". For sound use inspect_media.]`,
@@ -347,29 +353,24 @@ export function createChatFileContextExtension(bridge: ThreadBridge): InlineExte
               continue;
             }
             if (file.type === "other" && isVideoFile(file.name, file.mime_type)) {
-              injectedIds.add(file.id);
               additions.push({ type: "text", text: `\n\n[Video attachment #${file.id}. Use video_view with this file_id only if needed. Request audio explicitly for sound.]` });
               continue;
             }
             if (file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only") {
-              injectedIds.add(file.id);
               additions.push(sandboxDocumentContext(file));
               continue;
             }
             if (file.is_inline && file.content_md && containsInlineAttachment(textParts, file.id)) {
-              injectedIds.add(file.id);
               continue;
             }
             if (file.type !== "image"
               && file.type !== "other"
               && file.extraction_status === "ready"
               && bridge.selectedDurableContextFileIds().has(file.id)) {
-              injectedIds.add(file.id);
               additions.push(durableDocumentContext(file));
               continue;
             }
             try {
-              injectedIds.add(fileId);
               const resolved = await bridge.resolveFile(file, ctx.signal);
               const contentChanged = Boolean(resolved.contentSha256
                 && file.content_sha256 !== resolved.contentSha256);
@@ -490,15 +491,4 @@ function appendMessageContent(
   }
   if (message.role === "toolResult") return { ...message, content: [...message.content, ...additions] };
   return message;
-}
-
-function cloneMessage(message: AgentMessage): AgentMessage {
-  if (message.role === "user") {
-    return {
-      ...message,
-      content: typeof message.content === "string" ? message.content : [...message.content],
-    };
-  }
-  if (message.role === "toolResult") return { ...message, content: [...message.content] };
-  return { ...message };
 }

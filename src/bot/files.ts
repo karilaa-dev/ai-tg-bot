@@ -1,12 +1,12 @@
 import type { FileRow } from "../db/types.js";
-import { isAbortError, raceWithAbort, throwIfAborted } from "../files/cancel.js";
+import { isAbortError, throwIfAborted } from "../files/cancel.js";
 import { sha256Hex } from "../files/hash.js";
-import { cardForFile, classifyFile, ingestFileBytes, type AcceptedFileType, type FileIngestProgress } from "../files/ingest.js";
-import { audioFormat, detectAudioType, EmptyTranscriptError, TranscriptionHttpError, transcribeAudio } from "../audio/transcription.js";
+import { cardForFile, classifyFile, ingestFileBytes, type AcceptedFileType, type FileIngestProgress, type FileIngestResult } from "../files/ingest.js";
+import { audioFormat, detectAudioType, EmptyTranscriptError, InvalidAudioError, TranscriptionHttpError, transcribeAudio } from "../audio/transcription.js";
 import { boundTranscript } from "../audio/transcripts.js";
 import { chatFileMarker } from "../files/contextMarker.js";
 import { FileTooLargeError, TG_DOWNLOAD_MAX_BYTES } from "../files/limits.js";
-import { detectImageMediaType } from "../files/mediaType.js";
+import { uploadMessage } from "../files/uploadMessage.js";
 import { telegramFileSource } from "../files/telegramSource.js";
 import { escapeHtml } from "../util/text.js";
 import { cancelMediaGroup, enqueueMediaGroup, holdPendingMediaGroup, isMediaGroupCancelled } from "./batching.js";
@@ -33,13 +33,6 @@ interface TelegramFileInput {
     size?: number | null;
     primary: boolean;
   }>;
-}
-
-interface PreparedTelegramFile {
-  fileId: FileRow["id"];
-  card: string;
-  inline: boolean;
-  type: AcceptedFileType;
 }
 
 export async function stopActiveFileProcessing(ctx: BotContext, quiet = false): Promise<boolean> {
@@ -133,7 +126,7 @@ function indexingPercent(progress: Extract<FileIngestProgress, { stage: "indexin
 type IngestOutcome = "reused-cached" | "reused-hash" | "ingested";
 
 type IngestTelegramResult =
-  | { outcome: IngestOutcome; prepared: PreparedTelegramFile }
+  | { outcome: IngestOutcome; prepared: FileIngestResult }
   | "too-big"
   | undefined;
 
@@ -203,30 +196,6 @@ async function ingestTelegramFile(
     const hashReused = await prepareCachedTelegramFile(ctx, input, cachedByHash, signal, bytes);
     if (hashReused) return { outcome: "reused-hash", prepared: hashReused };
   }
-  if (input.type === "image") {
-    const mimeType = detectImageMediaType(bytes) ?? input.mime ?? "image/jpeg";
-    // The file cache is shared across users. Keep private attachment captions
-    // in the accepted turn, never in the reusable image description.
-    const summary = await raceWithAbort(ctx.services.pi.captionImage(bytes, mimeType, signal), signal);
-    throwIfAborted(signal);
-    const file = await ctx.services.repos.files.insertFile({
-      userId: ctx.user.tg_id,
-      threadId: ctx.thread.id,
-      type: "image",
-      contentSha256,
-      mimeType,
-      name: input.name,
-      size: bytes.length,
-      summary,
-      isInline: true,
-    });
-    const canonical = await claimTelegramSource(ctx, file, { ...source, mimeType }, input, true);
-    await ctx.services.fileResolver.persistFile(canonical, bytes, signal);
-    return {
-      outcome: "ingested",
-      prepared: await preparedTelegramFile(ctx, input, canonical, signal),
-    };
-  }
   const ingested = await ingestFileBytes({
     config: ctx.services.config,
     repo: ctx.services.repos.files,
@@ -243,7 +212,7 @@ async function ingestTelegramFile(
   throwIfAborted(signal);
   const stored = await ctx.services.repos.files.get(ingested.fileId);
   if (!stored) throw new Error(`Ingested file #${ingested.fileId} disappeared before source registration.`);
-  const canonical = await claimTelegramSource(ctx, stored, source, input, true);
+  const canonical = await claimTelegramSource(ctx, stored, { ...source, mimeType: stored.mime_type }, input, true);
   await ctx.services.fileResolver.persistFile(canonical, bytes, signal);
   return {
     outcome: "ingested",
@@ -294,30 +263,33 @@ export async function handleTelegramFile(ctx: BotContext, input: TelegramFileInp
   try {
     let transcript: Awaited<ReturnType<typeof transcribeAudio>> | undefined;
     let downloadedBytes: Buffer | undefined;
-    // Failed or cancelled transcription must not create or claim durable file records.
-    if (input.mediaKind === "voice" || input.mediaKind === "audio") {
+    // Only voice prompts need speech recognition before acceptance. Uploaded
+    // tracks use the same on-demand tools as documents and website uploads.
+    let format = input.type === "audio" ? audioFormat(input.name, input.mime) : undefined;
+    if (input.mediaKind === "voice" || (input.mediaKind === "audio" && !format)) {
       phase = "downloadingAudio";
       const downloaded = await ctx.services.fileResolver.resolveSource(telegramFileSource({
         fileId: input.fileId, fileUniqueId: input.fileUniqueId, mimeType: input.mime,
       }), controller.signal);
       downloadedBytes = downloaded.bytes;
       input = { ...input, size: downloaded.size };
-      phase = "transcribingAudio";
-      let format = audioFormat(input.name, input.mime);
       if (!format) {
         const detected = await detectAudioType(downloaded.bytes);
         format = detected.format;
         input = { ...input, name: `${input.name}.${format}`, mime: detected.mimeType };
       }
-      if (format === "webm") input = { ...input, mime: "audio/webm" };
+    }
+    if (input.type === "audio" && format === "webm") input = { ...input, mime: "audio/webm" };
+    if (input.mediaKind === "voice" && downloadedBytes && format) {
+      phase = "transcribingAudio";
       await status.updateKey("audio-transcribing");
       try {
         transcript = await transcribeAudio(ctx.services.config, {
-          bytes: downloaded.bytes, format, signal: controller.signal,
+          bytes: downloadedBytes, format, signal: controller.signal,
         });
       } catch (error) {
-        // A song or environmental sound may have no words. Keep it for on-demand listening.
-        if (!(error instanceof EmptyTranscriptError) || (input.mediaKind === "voice" && !input.caption?.trim())) throw error;
+        // A captioned recording is still useful when it contains no speech.
+        if (!(error instanceof EmptyTranscriptError) || !input.caption?.trim()) throw error;
       }
       throwIfAborted(controller.signal);
       await status.clear();
@@ -378,6 +350,7 @@ export async function handleTelegramFile(ctx: BotContext, input: TelegramFileInp
     }
     ctx.services.logger.warn("file ingestion failed", { err: String(err), name: input.name });
     await status.updateText(ctx.t(err instanceof FileTooLargeError ? "file-too-big"
+      : err instanceof InvalidAudioError ? "file-unsupported"
       : err instanceof EmptyTranscriptError ? "audio-no-speech"
       : err instanceof TranscriptionHttpError && err.status === 429 ? "audio-transcription-rate-limited"
       : failureMessages[phase]));
@@ -393,7 +366,7 @@ async function prepareCachedTelegramFile(
   cached: FileRow,
   signal: AbortSignal | undefined,
   bytes?: Buffer,
-): Promise<PreparedTelegramFile> {
+): Promise<FileIngestResult> {
   throwIfAborted(signal);
   const canonical = await claimTelegramSource(ctx, cached, telegramFileSource({
     fileId: input.fileId,
@@ -456,19 +429,10 @@ async function preparedTelegramFile(
   input: TelegramFileInput,
   file: FileRow,
   signal?: AbortSignal,
-): Promise<PreparedTelegramFile> {
+): Promise<FileIngestResult> {
   throwIfAborted(signal);
   assertCompatibleTelegramFile(file, input);
-  if (file.type === "image" && file.user_id !== ctx.user!.tg_id) {
-    // Older cached descriptions (and generated images) may contain the owner's
-    // private prompt. Use a fresh description for this attachment only.
-    const downloaded = await ctx.services.fileResolver.resolveFile(file, signal);
-    const mimeType = detectImageMediaType(downloaded.bytes) ?? input.mime ?? "image/jpeg";
-    const summary = await raceWithAbort(ctx.services.pi.captionImage(downloaded.bytes, mimeType, signal), signal);
-    throwIfAborted(signal);
-    file = { ...file, summary };
-  }
-  const chunks = file.is_inline ? [] : await ctx.services.repos.files.chunks(file.id);
+  const chunks = file.is_inline || file.extraction_status === "source_only" ? [] : await ctx.services.repos.files.chunkOutline(file.id);
   return {
     fileId: file.id,
     card: cardForFile(file, chunks, input.name),
@@ -494,26 +458,22 @@ function isCompatibleStoredFile(file: FileRow, input: TelegramFileInput): boolea
 async function handlePreparedTelegramFile(
   ctx: BotContext,
   input: TelegramFileInput,
-  prepared: PreparedTelegramFile,
+  prepared: FileIngestResult,
   signal: AbortSignal,
 ): Promise<void> {
   throwIfAborted(signal);
+  const item = { ...prepared, name: input.name, caption: input.caption };
   if (input.mediaGroupId) {
     ctx.services.logger.debug("prepared file queued for media group", ctxLogMeta(ctx, {
       groupId: input.mediaGroupId,
       fileId: prepared.fileId,
       type: prepared.type,
     }));
-    enqueueMediaGroup(ctx, input.mediaGroupId, {
-      caption: input.caption,
-      card: prepared.card,
-      file: { id: prepared.fileId, type: prepared.type, name: input.name, inline: prepared.inline },
-    });
+    enqueueMediaGroup(ctx, input.mediaGroupId, item);
     return;
   }
 
-  const kind = input.type === "image" ? "image" : "file";
-  const text = [input.caption, prepared.card].filter((part) => part?.trim()).join("\n\n");
+  const { text, kind, content } = uploadMessage([item]);
   ctx.services.logger.debug("dispatching prepared file as user turn", ctxLogMeta(ctx, {
     fileId: prepared.fileId,
     type: prepared.type,
@@ -522,11 +482,7 @@ async function handlePreparedTelegramFile(
   await handleUserText(ctx, text, {
     signal,
     userMessageKind: kind,
-    userMessageContent: {
-      text,
-      caption: input.caption ?? null,
-      files: [{ id: prepared.fileId, type: prepared.type, name: input.name, inline: prepared.inline }],
-    },
+    userMessageContent: content,
     attachments: [{
       fileId: prepared.fileId,
       displayName: input.name,

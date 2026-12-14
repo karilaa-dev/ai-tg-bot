@@ -1,7 +1,7 @@
 const THIRTY_MINUTES_MS = 30 * 60_000;
 const RESET_GRACE_MS = 60_000;
 const TRANSIENT_RETRY_MS = 30_000;
-type CodexRoute = "main" | "helper" | "image" | "web_search" | "audio" | "video";
+type CodexRoute = "main" | "helper" | "image" | "audio" | "video";
 type CodexFailure = { status?: number; message?: string };
 const ACCOUNT_FAILURE = /rate.?limit|quota|usage limit|refresh token|oauth|unauthori[sz]ed|forbidden/i;
 
@@ -19,15 +19,14 @@ type CircuitState =
 class CooldownGate {
   private circuit: CircuitState = { phase: "closed" };
   private nextAttemptId = 0;
-  private lastSettledAttemptId = 0;
+  private lastSuccessfulAttemptId = 0;
   private failureGeneration = 0;
 
   constructor(private readonly now: () => number, private readonly transient = false) {}
 
   reset(): void {
     // Requests made with the previous login cannot reopen the reset circuit.
-    this.failureGeneration++;
-    this.recordSuccess();
+    this.recordSuccess(this.nextAttemptId);
   }
 
   acquire(): CodexAttempt {
@@ -36,10 +35,19 @@ class CooldownGate {
     if (state.phase === "half_open" || (state.phase === "open" && now < state.cooldown.nextProbeAt)) {
       return { allowed: false, retryAt: state.cooldown.nextProbeAt };
     }
+    return this.startAttempt(state.phase === "open" ? state.cooldown : undefined);
+  }
+
+  // A passive observation shares the login and ordering guards, but never
+  // claims a recovery probe or clears a cooldown on success.
+  observeFailure() {
+    return this.startAttempt().recordFailure;
+  }
+
+  private startAttempt(recovery?: Cooldown): Extract<CodexAttempt, { allowed: true }> {
     const id = ++this.nextAttemptId;
     const generation = this.failureGeneration;
-    const probe = state.phase === "open";
-    if (probe) this.circuit = { phase: "half_open", cooldown: state.cooldown, probeId: id };
+    if (recovery) this.circuit = { phase: "half_open", cooldown: recovery, probeId: id };
     let settled = false;
     const release = () => {
       settled = true;
@@ -47,25 +55,27 @@ class CooldownGate {
         this.circuit = { phase: "open", cooldown: this.circuit.cooldown };
       }
     };
-    const settle = (update: () => void) => {
-      if (settled) return;
-      // A failure invalidates all requests already in flight. Otherwise, a
-      // newer request's settled outcome takes precedence over older requests.
-      const current = generation === this.failureGeneration && id > this.lastSettledAttemptId;
+    const settle = () => {
+      if (settled) return false;
       release();
-      if (!current) return;
-      this.lastSettledAttemptId = id;
-      update();
+      return id > this.lastSuccessfulAttemptId;
     };
     return {
-      allowed: true, probe,
-      recordSuccess: () => settle(() => this.recordSuccess()),
-      recordFailure: resetAt => settle(() => this.recordFailure(resetAt)),
+      allowed: true, probe: !!recovery,
+      recordSuccess: () => {
+        if (settle() && generation === this.failureGeneration) this.recordSuccess(id);
+      },
+      recordFailure: resetAt => {
+        // Overlapping account rejections can extend the shared wait. A
+        // transient route keeps its first failure until a fresh probe.
+        if (settle() && (!this.transient || generation === this.failureGeneration)) this.recordFailure(resetAt);
+      },
       release,
     };
   }
 
-  private recordSuccess(): void {
+  private recordSuccess(id: number): void {
+    this.lastSuccessfulAttemptId = id;
     this.circuit = { phase: "closed" };
   }
 
@@ -83,7 +93,8 @@ class CooldownGate {
     const nextProbeAt = knownReset && effectiveReset - now <= THIRTY_MINUTES_MS
       ? effectiveReset + RESET_GRACE_MS
       : Math.min(effectiveReset, now + THIRTY_MINUTES_MS);
-    this.circuit = { phase: "open", cooldown: { blockedUntil, nextProbeAt } };
+    const existingProbeAt = this.circuit.phase === "closed" ? 0 : this.circuit.cooldown.nextProbeAt;
+    this.circuit = { phase: "open", cooldown: { blockedUntil, nextProbeAt: Math.max(existingProbeAt, nextProbeAt) } };
   }
 
   state(): { open: boolean; blockedUntil: number; nextProbeAt: number; probeActive: boolean } {
@@ -105,7 +116,7 @@ export class CodexCircuitBreaker {
     this.account = new CooldownGate(now);
     this.routes = {
       main: new CooldownGate(now, true), helper: new CooldownGate(now, true),
-      image: new CooldownGate(now, true), web_search: new CooldownGate(now, true),
+      image: new CooldownGate(now, true),
       audio: new CooldownGate(now, true), video: new CooldownGate(now, true),
     };
   }
@@ -118,6 +129,10 @@ export class CodexCircuitBreaker {
   state(route: CodexRoute = "main") {
     const shared = this.account.state();
     return shared.open ? shared : this.routes[route].state();
+  }
+
+  observeAccountRejection(): (resetAt?: number) => void {
+    return this.account.observeFailure();
   }
 
   acquire(route: CodexRoute = "main"): CodexAttempt {

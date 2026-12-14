@@ -78,7 +78,7 @@ export async function sendFinalVisible(
       });
   let deliveredAnswer = visibleAnswer;
   const initialPersistedText = visibleAnswer.trim() ? visibleAnswer : "";
-  const openui = finishResponseOpenUi(input.thread, inference?.openui, initialPersistedText);
+  const openui = finishResponseOpenUi(input, inference?.openui, initialPersistedText);
   const fileResolver = input.fileResolver ?? new FileResolver(input.repos.files, undefined, new LocalFileStore(input.config.FILE_STORAGE_PATH));
   input = { ...input, fileResolver };
   if (openui) await retainOpenUiImages({ ...input, source: openui, fileResolver,

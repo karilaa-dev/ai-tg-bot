@@ -21,7 +21,7 @@ import {
 import { budgetReasonText } from "../pi/turnBudget.js";
 import { currentTurnAssistantResult } from "./currentTurnResult.js";
 import { resolveTurnAnswer } from "./turnOutput.js";
-import { threadAllowsOpenUi } from "./openui.js";
+import { turnAllowsOpenUi } from "./openui.js";
 import { ToolActivityCollector, type ToolActivity } from "./toolActivity.js";
 import { TurnCancelledError } from "./turnFinalizer.js";
 
@@ -82,8 +82,8 @@ export const runTurn: TurnRunner = async (input) => {
     const userMessage = await resolveTurnUserMessage(input);
     const currentFiles = userMessage ? await input.repos.files.listForMessage(userMessage.id) : [];
     const pi: Pick<PiRuntimeService, "runtime"> & Pick<PiRuntimeService, "acquireRuntime"> = input.pi;
-    runtimeLease = await pi.acquireRuntime?.(input.thread, input.user);
-    const runtime = runtimeLease?.runtime ?? await pi.runtime(input.thread, input.user);
+    runtimeLease = await pi.acquireRuntime?.(input.thread, input.user, input.origin);
+    const runtime = runtimeLease?.runtime ?? await pi.runtime(input.thread, input.user, input.origin);
     activeBridge = runtime.bridge;
     await runtime.bridge.beginTurn({
       fileResolver: input.fileResolver,
@@ -247,8 +247,8 @@ export const runTurn: TurnRunner = async (input) => {
         provider: inferenceBackend?.inferenceProvider,
         model: inferenceBackend?.inferenceModel,
         usage: inferenceUsage,
-        openui: !failureCode && threadAllowsOpenUi(input.thread) ? assistantResult.openui : undefined,
-        openuiLanguage: threadAllowsOpenUi(input.thread) ? assistantResult.openuiLanguage : undefined,
+        openui: !failureCode && turnAllowsOpenUi(input) ? assistantResult.openui : undefined,
+        openuiLanguage: turnAllowsOpenUi(input) ? assistantResult.openuiLanguage : undefined,
         toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries),
       },
       () => { deliveryStarted = true; },
@@ -418,7 +418,10 @@ function bindSteering(
     if (!pending.length || signal.aborted || input.signal?.aborted) return;
     resetAnswer();
     const ids = pending.map(item => item.message.id);
-    await runtime.bridge.applySteering(ids);
+    // Preserve the original delivery transport while the newest request
+    // determines which interactive tools the model can use.
+    input.replyOrigin = pending.at(-1)!.run.origin;
+    await runtime.bridge.applySteering(ids, input.replyOrigin);
     input.userMessageId = ids.at(-1);
     input.outgoingBuffers = runtime.bridge.outgoingBuffers;
     if (signal.aborted || input.signal?.aborted) return;

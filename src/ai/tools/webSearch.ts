@@ -6,8 +6,7 @@ import { raceWithAbort } from "../../files/cancel.js";
 
 export function createWebSearchTool(input: ToolBuildInput) {
   return defineBotTool({
-    description:
-      "Find sources with Codex or Tavily. Specify the relevant date and place. Codex returns an answer and all cited URLs even beyond max_results. Tavily returns snippets and can discover images with include_images. Verify key claims and cite supporting URLs returned this turn. Download originals with bash and inspect them. Snippets cannot verify appearance or rights.",
+    description: "Find sources with Tavily. Verify key claims and cite supporting URLs. For image candidates, set include_images, download and inspect originals to verify appearance and rights.",
     inputSchema: z.object({
       query: z.string(),
       max_results: z.number().int().min(1).max(10).default(5),
@@ -16,23 +15,7 @@ export function createWebSearchTool(input: ToolBuildInput) {
     execute: async ({ query, max_results, include_images = false }, signal) => {
       try {
         signal?.throwIfAborted();
-        const provider = input.config.WEB_SEARCH_PROVIDER;
-        const useCodex = provider === "codex" || (provider === "auto" && input.codexWebSearch
-          && !(include_images && input.config.TAVILY_API_KEY));
-        if (useCodex) {
-          try {
-            if (!input.codexWebSearch) throw new Error("Codex web search requires Codex OAuth credentials.");
-            const result = await input.codexWebSearch(query, max_results, signal);
-            return { ...result, ...(include_images ? {
-              images: [], warning: "Codex web search does not return image candidates. Configure Tavily for image discovery.",
-            } : {}) };
-          } catch (error) {
-            signal?.throwIfAborted();
-            if (provider === "codex" || !input.config.TAVILY_API_KEY) throw error;
-            input.logger?.warn("Codex web search failed; trying Tavily", { error: String(error) });
-          }
-        }
-        if (!input.config.TAVILY_API_KEY) throw new Error("Web search requires Codex OAuth credentials or TAVILY_API_KEY.");
+        if (!input.config.TAVILY_API_KEY) throw new Error("Web search requires TAVILY_API_KEY.");
         input.logger?.info("tool web_search starting", {
           maxResults: max_results,
           queryChars: query.length,
@@ -75,6 +58,5 @@ export function createWebSearchTool(input: ToolBuildInput) {
         });
       }
     },
-    usage: output => "usage" in output ? output.usage : undefined,
   });
 }

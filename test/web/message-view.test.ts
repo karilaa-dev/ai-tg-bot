@@ -13,6 +13,25 @@ function message(text: string, content: unknown = {}): MessageRow {
   return { id: 10, thread_id: fixtureUuid(1), role: "user", kind: "file", text_plain: text, content_json: JSON.stringify(content), thinking: null, created_at: 0, tg_message_id: null, pi_entry_id: null };
 }
 
+it("does not turn a filename or a stale cached summary into a new photo description", () => {
+  const file = { ...image, name: "photo] [1.jpg" };
+  const row = message(`Edit it\n\n[[chat-file:${file.id}]] [image #${file.id}: ${file.name}]`);
+  expect(messageView(row, [file])).toMatchObject({ text: "Edit it", attachments: [{ name: file.name, description: null }] });
+});
+
+it.each(["image", "Generated image"])("keeps a full %s description starting with the filename and a closing bracket", kind => {
+  const file = { ...image, description: "photo.jpg] shows a cat" };
+  const row = message(`Before\n\n[[chat-file:${file.id}]] [${kind} #${file.id}: ${file.description}]\n\nAfter`);
+  if (kind === "Generated image") row.role = "assistant";
+  expect(messageView(row, [file])).toMatchObject({ text: "Before\n\nAfter", attachments: [{ description: file.description }] });
+});
+
+it("matches the complete filename even when an old description is a prefix", () => {
+  const file = { ...image, name: "photo] copy.jpg", description: "photo" };
+  const row = message(`Before\n\n[[chat-file:${file.id}]] [image #${file.id}: ${file.name}]`);
+  expect(messageView(row, [file])).toMatchObject({ text: "Before", attachments: [{ description: null }] });
+});
+
 it("projects saved compaction progress only from system messages and preserves the final duration", () => {
   const now = Date.now();
   const action: CompactionAction = { kind: "compaction", status: "succeeded", requestedAt: now - 20_000,

@@ -31,7 +31,6 @@ export async function createGrammyEmulator(options: {
   config?: Partial<AppConfig>;
   turnRunner?: TurnRunner;
   privateTopics?: boolean;
-  imageCaptioner?: { caption(input: { bytes: Buffer; name: string; mime?: string }): Promise<string> };
   pi?: PiRuntimeService;
   downloadFile?: TelegramFileDownloader;
   /** False lets acceptance return before the turn runs, as in production. */
@@ -85,9 +84,6 @@ export async function createGrammyEmulator(options: {
     runtime: async () => { throw new Error("Pi runtime is not used by the echo test runner"); },
     compact: async () => 0,
     fork: async () => undefined,
-    captionImage: async (bytes, mimeType) => options.imageCaptioner
-      ? options.imageCaptioner.caption({ bytes, name: "telegram-image", mime: mimeType })
-      : "Telegram image",
     generateThreadTitle: async () => "Generated Thread Title",
     abort: async () => false,
     dispose: async () => undefined,

@@ -1,6 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { InlineExtension, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { asRecord } from "../util/records.js";
+import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { MemoryState } from "../memory/userMemory.js";
 
 export const OPTMEM_WAKE_CONTEXT = "optmem-wake-context";
@@ -18,52 +17,50 @@ export function isLegacyOptMemNotice(text: unknown): boolean {
   return text === STARTUP || text === EMPTY;
 }
 
-function needsCompactionWake(branch: readonly SessionEntry[]): boolean {
-  const index = branch.findLastIndex(entry => entry.type === "compaction");
-  return index >= 0 && !branch.slice(index + 1).some(entry => entry.type === "message"
-    && entry.message.role === "toolResult" && entry.message.toolName === "memo"
-    && asRecord(entry.message.details)?.command === "wake");
-}
-
-export function projectOptMemWake(messages: AgentMessage[], branch: readonly SessionEntry[], notice = STARTUP): AgentMessage[] {
-  if (!needsCompactionWake(branch)) return messages;
-  const output = messages.filter(message => !isOptMemNotice(message));
-  const position = output.findIndex(message => message.role === "compactionSummary");
-  if (position < 0) return messages;
-  output.splice(position + 1, 0, { role: "custom", customType: OPTMEM_COMPACTION_CONTEXT, display: false,
-    content: `Context was compacted. ${notice}`, timestamp: 0 });
-  return output;
-}
-
-export function createOptMemExtension(memoryState: () => Promise<MemoryState> = async () => "ready"): InlineExtension {
+export function createOptMemExtension(
+  memoryState: () => Promise<MemoryState>,
+  wake: (signal?: AbortSignal) => Promise<string>,
+): InlineExtension {
   return {
     name: "optmem",
     factory: pi => {
-      let starting = true;
-      pi.on("session_start", () => { starting = true; });
-      pi.on("before_agent_start", async (_event, ctx) => {
-        const state = await memoryState();
-        const enabled = state !== "disabled";
+      let cached: { revision: number; boundary?: string; notice: string } | undefined;
+      pi.on("session_start", () => { cached = undefined; });
+      pi.on("before_agent_start", async () => {
+        const enabled = await memoryState() !== "disabled";
         const tools = pi.getActiveTools();
         if (enabled && !tools.includes("memo")) pi.setActiveTools([...tools, "memo"]);
         if (!enabled && tools.includes("memo")) pi.setActiveTools(tools.filter(name => name !== "memo"));
-        if (!enabled) { starting = true; return; }
-        if (!starting) return;
-        starting = false;
-        // A pending checkpoint notice already covers this startup.
-        if (needsCompactionWake(ctx.sessionManager.getBranch())) return;
-        return { message: { customType: OPTMEM_WAKE_CONTEXT, content: state === "empty" ? EMPTY : STARTUP, display: false } };
+        if (!enabled) cached = undefined;
       });
       pi.on("context_with_system", async (event, ctx) => {
+        // Replace old persisted startup notices with one transient projection.
+        // No personal notes are appended to the transcript or retained as user input.
+        const messages = event.messages.filter(message => !isOptMemNotice(message));
         const state = await memoryState();
-        if (state === "disabled") {
-          // Historical messages and tool pairs stay intact, but an old startup
-          // directive must not ask the model to call a now-disabled tool.
-          const messages = event.messages.filter(message => !isOptMemNotice(message));
-          return messages.length === event.messages.length ? undefined : { messages };
+        if (state === "disabled") cached = undefined;
+        else {
+          // Freeze the prefix within a session, including an initially empty
+          // store. Notes added during this turn are already in the transcript.
+          const boundary = ctx.sessionManager.getBranch().findLast(entry => entry.type === "compaction")?.id;
+          if (!cached || cached.revision !== state.revision || cached.boundary !== boundary) {
+            // Run the same wake command before the first model request, including
+            // for empty stores. Preserve OptMem's page cursor and nap instructions.
+            const output = await wake(ctx.signal);
+            const notice = output
+              ? `memo wake output:\n<private_memory>\n${output.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</private_memory>`
+              : STARTUP;
+            cached = { revision: state.revision, boundary, notice };
+          }
         }
-        const messages = projectOptMemWake(event.messages, ctx.sessionManager.getBranch(), state === "empty" ? EMPTY : STARTUP);
-        return messages === event.messages ? undefined : { messages };
+        if (!cached) return messages.length === event.messages.length ? undefined : { messages };
+        const summary = messages.findIndex(message => message.role === "compactionSummary");
+        const index = summary >= 0 ? summary + 1 : messages.findIndex(message => message.role !== "system");
+        messages.splice(index < 0 ? messages.length : index, 0, {
+          role: "custom", customType: summary >= 0 ? OPTMEM_COMPACTION_CONTEXT : OPTMEM_WAKE_CONTEXT, display: false,
+          content: (summary >= 0 ? "Context was compacted. " : "") + cached.notice, timestamp: 0,
+        });
+        return { messages };
       });
     },
   };

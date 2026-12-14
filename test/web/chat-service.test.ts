@@ -8,6 +8,7 @@ import { conditionalJson } from "../../src/web/chat-routes.js";
 import { ConversationRepository } from "../../src/web/repository.js";
 import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
 import { sendFinal } from "../../src/ai/responseDelivery.js";
+import { TEST_PNG } from "../helpers/workspaceRuntime.js";
 import { deferred } from "../helpers/async.js";
 import { savedRestaurantOpenUi } from "./openui-saved-fixture.js";
 import { UploadBudget } from "../../src/web/upload-budget.js";
@@ -336,6 +337,36 @@ describe("shared web and Telegram conversations", () => {
     await expect(chat.send(2345, thread.id, { text: "intrusion", requestId: randomUUID() })).rejects.toThrow();
     await expect(chat.stop(2345, thread.id)).rejects.toThrow();
     await expect(chat.fork(2345, thread.id)).rejects.toThrow();
+  });
+
+  it("presents the same image and user caption from both clients in a shared chat", async () => {
+    const name = "sample [1].png";
+    const text = "Compare these photos";
+    await env.bot.sendDocument(env.user, env.chat, {
+      fileName: name, mimeType: "image/png", content: TEST_PNG,
+    }, { caption: text });
+    const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
+    await chat.send(env.user.id, thread.id, { text, requestId: randomUUID(),
+      files: [new File([new Uint8Array(TEST_PNG)], name, { type: "image/png" })] });
+
+    const rows = (await env.repos.messages.listThread(thread.id)).filter(row => row.role === "user");
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      const [file] = await env.repos.files.listForMessage(row.id);
+      expect(file).toMatchObject({ type: "image", name, mime_type: "image/png", summary: null });
+      expect(row.kind).toBe("image");
+      expect(row.text_plain).toBe(`${text}\n\n[[chat-file:${file!.id}]] [image #${file!.id}: ${name}]`);
+      expect(JSON.parse(row.content_json)).toMatchObject({
+        text: row.text_plain, caption: text, files: [{ id: file!.id, type: "image", name, inline: true }],
+      });
+    }
+    const history = await chat.history(env.user.id, thread.id);
+    const visible = history.messages.filter(row => row.role === "user");
+    expect(visible).toHaveLength(2);
+    for (const row of visible) {
+      expect(row.text).toBe(text);
+      expect(row.attachments[0]?.description).toBeNull();
+    }
   });
 
   it("retains upload bytes and echoes attachments through the same durable turn", async () => {

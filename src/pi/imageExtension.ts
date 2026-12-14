@@ -111,7 +111,6 @@ export function createGenerateImagePiTool(
       },
       { additionalProperties: false },
     ),
-    executionMode: "sequential",
     async execute(_toolCallId, rawParams, signal, onUpdate) {
       const params = rawParams as ImageParams;
       const runtime = bridge.commandRuntime;

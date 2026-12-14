@@ -105,7 +105,7 @@ try {
 
     // A body match shows a highlighted snippet, and the preview opens at the matching message.
     await search.fill("spinach");
-    const grocery = palette.getByRole("option", { name: /Weekly grocery list.*Telegram chat.*started in Telegram/ });
+    const grocery = palette.getByRole("option", { name: /Weekly grocery list/ });
     await grocery.waitFor();
     assert.equal(await grocery.locator(".chat-search-snippet mark").first().textContent(), "spinach");
     assert.equal(await palette.locator(".chat-search-heading").first().textContent().then(text => text?.startsWith("Results")), true);
@@ -113,15 +113,8 @@ try {
     await preview.locator("[data-match]").filter({ hasText: "Milk, eggs, spinach" }).waitFor();
     assert(histories.some(path => path.startsWith(`/api/chat/threads/${fixtureUuid(2)}/messages?after=`)), "Matches load history from the matching message");
 
-    // The origin filter narrows results to one source.
-    await palette.getByRole("button", { name: "Show chats from: Everything" }).click();
-    await page.getByRole("menuitemradio", { name: "Web", exact: true }).click();
-    await palette.getByRole("option", { name: /Recipe for mushroom soup|started on the web/ }).first().waitFor({ state: "attached" }).catch(() => undefined);
-    const names = await palette.locator(".chat-search-item").evaluateAll(items => items.map(item => item.textContent ?? ""));
-    assert(names.every(name => name.includes("started on the web")), `Web filter must hide Telegram chats: ${names.join(" | ")}`);
-    await palette.getByRole("button", { name: "Show chats from: Web" }).click();
-    await page.getByRole("menuitemradio", { name: "Everything", exact: true }).click();
-    await grocery.waitFor();
+    assert.doesNotMatch(await grocery.innerText(), /Telegram chat|Web chat|started in Telegram|started on the web/);
+    assert.equal(await palette.locator(".tabler-icon-brand-telegram, .chat-search-origin, .chat-search-filter").count(), 0);
 
     // Enter opens the highlighted chat.
     await search.fill("laptop");
@@ -132,11 +125,12 @@ try {
     await search.press("Enter");
     await page.getByRole("heading", { name: "Compare two laptop options", exact: true }).waitFor();
     await palette.waitFor({ state: "hidden" });
-    console.log("PASS: wide split search previews without reading, highlights snippets, filters by origin and opens with Enter");
+    console.log("PASS: wide split search previews without reading, highlights snippets, hides chat origins and opens with Enter");
 
     // Telegram chats are never acknowledged from the web.
     await page.locator(".chat-sidebar .chat-thread").filter({ hasText: "Weekly grocery list" }).click();
     await page.getByRole("heading", { name: "Weekly grocery list", exact: true }).waitFor();
+    assert.equal(await page.locator(".chat-view-header .tabler-icon-brand-telegram, .chat-view-header [aria-label^=Telegram]").count(), 0);
     await page.waitForTimeout(600);
     assert(!reads.includes(`/api/chat/threads/${fixtureUuid(2)}/read`), "Telegram chats are not acknowledged");
     console.log("PASS: unread state and acknowledgements apply only to web chats; favicon is rounded");

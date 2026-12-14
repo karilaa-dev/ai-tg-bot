@@ -119,6 +119,11 @@ if (process.argv.includes("--preview")) {
     assert.equal((await saved).status(), 200);
     await page.getByRole("button", { name: /^Language mix/ }).click();
     await verify(page, "en");
+    // A saved web reply remains interactive when the shared chat began in Telegram.
+    thread.origin = "telegram";
+    await page.reload();
+    await verify(page, "en");
+    thread.origin = "web";
     await page.close();
 
     // An undecodable generated image keeps a named download of the exact cached bytes, without restoring its row, and retry recovers.

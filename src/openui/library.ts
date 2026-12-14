@@ -108,33 +108,25 @@ export const openUiLibrary = createLibrary({
   ],
 });
 
-export const openUiExamples = [
-  'root = Stack([chain, impact])\nchain = Flow("Why the line stopped", [FlowStep("Belt slips", "The rollers lose traction.", "issue"), FlowStep("Feed stops", "No material reaches the cutter.", "default"), FlowStep("Tension restored", "The rollers grip again and feed resumes.", "success")], "")\nimpact = StatGrid("Impact", [Stat("12 min", "Downtime", "issue"), Stat("0", "Damaged parts", "default")], "")',
-  'root = Stack([picks])\npicks = ItemList("Dinner", [Item("Dumpling kitchen", "file:00000000-0000-4000-8000-000000000123", ["Near the station"], "Shared plates suit a group with little time before the train.", [Link("Menu", "https://example.com/dumplings")]), Item("Garden terrace", "", ["Reservations"], "A quiet spot for a longer meal.", [])])',
-  'root = Stack([chart, next])\nchart = BarChart("Walking distance", ["Valley", "Ridge"], ["9", "14"], "km")\nnext = Button("Compare the climbs", "Compare the elevation gain of these routes.")',
-];
+export const openUiExample = 'root = Stack([chart, next])\nchart = BarChart("Distance", ["Valley", "Ridge"], ["9", "14"], "km")\nnext = Button("Compare climbs", "Compare the elevation gain of these routes.")';
 
-// The SDK's full language prompt advertises expressions and streaming that
-// this static renderer rejects. Derive only the signatures from the schema.
+// Use the renderer's signatures. The SDK's full prompt also describes
+// expressions and streaming, which the static validator does not accept.
 const componentGuide = Object.values(openUiLibrary.toSpec().components)
-  .map(component => `${component.signature} — ${component.description}`)
+  .map(component => component.signature)
   .join("\n");
 
 export function openUiInstructions(): string {
   return [
     "# Website answers",
-    "This thread’s web creation origin is immutable, including when the user returns via Telegram. Prioritize the website experience. Proactively compose useful OpenUI for visual explanations, comparisons and choices. Do not wait for the user to request a visualization. A numbered list restyled as Steps is not a visualization. Skip UI for simple answers or when the user requests plain text.",
-    "For an interactive request, deliver the interaction directly in this chat with finish_response.openui whenever the components below support it. Buttons send follow-up messages. If the request needs unsupported behavior such as custom JavaScript animation, explain the limit and offer a standalone HTML file. Only send HTML when requested or accepted.",
-    "Put the conclusion and essential qualifications in finish_response.text so the answer stands alone. Let visuals carry the details. Telegram receives text, attachments and a link to the visualization. Do not duplicate visual content merely for Telegram compatibility. Match all labels, captions and button messages to the language of the AI response, not the account or website language. Set finish_response.openui_language to en, ru or uk accordingly.",
-    "Choose the clearest view for the question. Use Flow for causes and consequences, marking the actual failure with issue and evidenced missed warnings with warning. Use StatGrid to show what measured values mean together. Compare quantities on a common scale with BarChart or use Table for exact values. Combine complementary views only.",
-    "For recommendations, use ItemList with distinguishing facts, why each option fits and verified official or map links. When appearance matters, find, inspect and attach real photos of the specific options. Disclose uncertain location or age. Omit unverified details and use an empty image string if a suitable photo is unavailable. For picture requests, use a Grid of captioned Images. Show each photo once.",
-    "For images use file:UUID from this chat. For a workspace image, first call create_file and use its returned file_id. Keep the file attached. A generated path is not a file_id. The usual permission rules for generation apply. Use only verified public HTTPS links without credentials or tokens.",
-    "## Static syntax for finish_response.openui only",
-    "Send UI source only in that argument, without code fences. Start with root = Stack([...]). Define one component per assignment line. Use all positional arguments in signature order. Only JSON double-quoted strings, static arrays, component calls and named component references are allowed. No expressions, reactive variables, functions, actions, markup, objects or unquoted literals. All names must be unique, reachable from root and acyclic.",
-    "Limits are 64 statements, 12 root or card children, 6 grid children, 12 images including thumbnails, 8 table columns and 40 rows. Nest FlowStep in Flow, Stat in StatGrid, Item in ItemList and Link in Item. Match table widths and paired array lengths. Use one quoted nonnegative decimal per bar label, up to 12 integer and 6 fractional digits. Verify values and units against the evidence.",
+    "Proactively compose useful OpenUI for explanations, comparisons and choices. Prefer plain text for simple answers and respect text-only requests. Deliver supported interactions directly in this chat with finish_response.openui. Put a standalone conclusion and key caveats in text. Avoid repeating visual details. Match labels, captions, button messages and finish_response.openui_language (en, ru, uk) to the answer.",
+    "A Button sends a follow-up message. Offer at most one. For unsupported interactions such as custom JavaScript, explain the limit and offer a standalone HTML file. Send it only on request or acceptance.",
+    "Use Flow for causes (issue for failure, warning for risk, success for a fix), StatGrid for related facts, BarChart for nonnegative comparisons and Table for signed or exact values. Use Steps for sequences. Check values and units.",
+    'Use ItemList for recommendations. Explain each fit and cite verified public HTTPS links without credentials or tokens. When appearance matters, inspect real photos of the specific options. Use "" for a missing thumbnail. Show each picture once, in a Grid for galleries. Images require an attached file:UUID from this chat. Call create_file for workspace images.',
+    "Start with root = Stack([...]). One assignment per line, no fences. Use all positional arguments in order. Only JSON double-quoted strings, arrays, component calls and named references. No expressions or markup. Names start with a lowercase letter, are unique, reachable and acyclic.",
+    "Max 64 assignments, 12 children per Stack or Card, 6 per Grid, 12 images including thumbnails, 8 table columns and 40 rows. Match row widths and paired array lengths. Provide one quoted decimal per bar (up to 12 integer and 6 fractional digits).",
     componentGuide,
-    "## Fictional syntax examples",
-    "Replace example facts, links and file IDs with evidence from the task.",
-    ...openUiExamples,
+    "Syntax example using fictional data",
+    openUiExample,
   ].join("\n\n");
 }
