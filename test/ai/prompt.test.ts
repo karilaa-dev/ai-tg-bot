@@ -101,6 +101,27 @@ describe("renderSystemPrompt", () => {
     }
   });
 
+  it.each(["telegram", "web"] as const)("links to the configured bot site and explains inline interaction for %s chats", async origin => {
+    const config = loadTestConfig({ WEB_ENABLED: true, WEB_PUBLIC_URL: "https://bot.example",
+      WEB_TELEGRAM_CLIENT_ID: "123", WEB_TELEGRAM_CLIENT_SECRET: "private-login-secret" });
+    const prompt = await renderSystemPrompt({ user: baseUser, thread: { ...thread, origin }, config });
+    expect(prompt).toContain("clickable link to https://bot.example/ (New chat)");
+    expect(prompt).toContain(`https://bot.example/?thread=${thread.id}`);
+    expect(prompt).not.toContain("private-login-secret");
+    expect(prompt).toContain("standalone HTML file");
+    if (origin === "telegram") {
+      expect(prompt).toContain("Telegram cannot display it inline");
+      expect(prompt).toContain("Link to https://bot.example/ and suggest starting a new chat");
+      expect(prompt).not.toContain("finish_response.openui");
+    } else {
+      expect(prompt).toContain("directly in this chat with finish_response.openui");
+      expect(prompt).not.toContain("This conversation started in Telegram");
+    }
+    const offline = await renderSystemPrompt({ user: baseUser, thread, config: { ...config, WEB_ENABLED: false } });
+    expect(offline).not.toContain("https://bot.example");
+    expect(offline).toContain("Never invent a chat link");
+  });
+
   it("keeps memory limits and trust boundaries separate from optional capabilities", async () => {
     const config = loadTestConfig({ OPTMEM_ENTRY_CHARS: 192 });
     const prompt = await renderSystemPrompt({ user: { ...baseUser, lang: "ru" }, config });

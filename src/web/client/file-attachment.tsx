@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { IconDownload, IconFileText, IconMicrophone, IconMovie, IconPhoto, IconPlayerPauseFilled, IconPlayerPlayFilled, IconAdjustmentsHorizontal } from "@tabler/icons-react";
 import type { WebAttachment } from "../types.js";
-import { attachmentKind, isAudioMime, isVideoMime, imageMimeTypes } from "../media.js";
+import { attachmentKind, attachmentVideoType, isAudioMime, isVideoMime, imageMimeTypes } from "../media.js";
 import { useFirstVisible } from "./authenticated-image.js";
-import type { LoadedAttachment } from "./attachments.js";
+import type { AttachmentAction, LoadedAttachment } from "./attachments.js";
 import { fileSize, localizeServerError, useSharedStrings, useUiLanguage } from "./i18n.js";
 import { RichText } from "./rich-text.js";
 import { Button, buttonVariants } from "./components/ui/button.js";
@@ -28,16 +28,16 @@ export function FileThumbnail({ file, state, autoLoad }: { file: WebAttachment; 
 
 export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview = true, chat = false, messageText = "", messageAttachments = [file], photoPosition }: {
   photoPosition?: string;
-  file: WebAttachment; state?: LoadedAttachment; maxBytes: number; load: (allowSandbox?: boolean) => void; messageText?: string; messageAttachments?: WebAttachment[]; autoLoad?: AutoLoad; preview?: boolean; chat?: boolean;
+  file: WebAttachment; state?: LoadedAttachment; maxBytes: number; load: (action: AttachmentAction) => void; messageText?: string; messageAttachments?: WebAttachment[]; autoLoad?: AutoLoad; preview?: boolean; chat?: boolean;
 }) {
   const language = useUiLanguage();
   const t = useSharedStrings();
   const [decoded, setDecoded] = useState<{ url: string; width: number; height: number }>();
   const [broken, setBroken] = useState<string>();
+  const [show, setShow] = useState(true);
   const size = file.size === null ? t.unknownSize : fileSize(language, file.size);
   const kind = attachmentKind(file);
   const image = kind === "image" && preview;
-  const ref = useVisibleAttachment<HTMLDivElement>(file, preview ? autoLoad : undefined);
   const audio = kind === "audio";
   const caption = file.caption?.trim();
   const fallbackNames = messageAttachments.map(f => f.caption?.trim() || f.name).filter(Boolean).join(", ");
@@ -45,16 +45,32 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
   const showCaption = caption && !fallbackCaption && !`\n\n${messageText.trim()}\n\n`.includes(`\n\n${caption}\n\n`);
   const oversized = file.size !== null && file.size > maxBytes;
   const ready = state?.status === "ready" ? state : undefined;
+  const video = preview && !image && !audio && (kind === "video" || Boolean(ready && isVideoMime(ready.mime)));
+  const videoType = video ? attachmentVideoType(file, ready?.mime) : undefined;
+  const playable = useMemo(() => Boolean(videoType && isVideoMime(videoType) && typeof document !== "undefined"
+    && document.createElement("video").canPlayType(videoType)), [videoType]);
+  const downloadOnly = video && (!playable || Boolean(ready && broken === ready.url));
+  const ref = useVisibleAttachment<HTMLDivElement>(file, preview && !downloadOnly ? autoLoad : undefined);
   const needsSandbox = state?.status === "error" && state.needsSandbox;
-  const readyImage = ready && imageMimeTypes.includes(ready.mime);
-  const readyAudio = ready && isAudioMime(ready.mime);
-  const readyVideo = ready && isVideoMime(ready.mime);
-  const video = preview && !image && !audio && (kind === "video" || readyVideo);
-  const mediaError = Boolean(ready?.url && (broken === ready.url || (image && !readyImage) || (audio && !readyAudio) || (video && !readyVideo)));
+  const readyImage = ready && show && imageMimeTypes.includes(ready.mime);
+  const readyAudio = ready && show && isAudioMime(ready.mime);
+  const mediaError = Boolean(show && ready && !video && (broken === ready.url || (image && !readyImage) || (audio && !readyAudio)));
   const pending = state?.status === "loading";
-  const action = ready?.url
-    ? <a className={buttonVariants({ variant: "ghost", size: image ? "icon-sm" : "sm" })} href={ready.url} download={file.name} aria-label={image ? t.saveImage : t.saveFile(file.name)} title={image ? t.saveImage : undefined}><IconDownload aria-hidden="true" />{!image && t.save}</a>
-    : !oversized && !needsSandbox && <Button variant="outline" size="sm" disabled={pending} onClick={() => load()}>{pending ? t.loading : state?.status === "error" ? t.retry : image ? t.loadImage : audio ? t.loadAudio : video ? t.openVideo : t.loadFile}</Button>;
+  const open = () => {
+    setShow(true);
+    if (!ready) load("open");
+  };
+  const downloadIcon = <><IconDownload aria-hidden="true" />{!image && t.download}</>;
+  const downloadSize = image ? "icon-sm" : "sm";
+  const action = (ready || !oversized && !needsSandbox) && <div className="file-actions">
+    {!downloadOnly && (!ready || !show) && <Button variant="outline" size="sm" disabled={pending} onClick={open}>
+      {pending ? t.loading : state?.status === "error" ? t.retry : image ? t.loadImage : audio ? t.loadAudio : video ? t.openVideo : t.loadFile}
+    </Button>}
+    {ready
+      ? <a className={buttonVariants({ variant: "ghost", size: downloadSize })} href={ready.url} download={file.name} aria-label={image ? t.saveImage : t.downloadFile(file.name)} title={image ? t.saveImage : undefined}>{downloadIcon}</a>
+      : (image || audio || video) && <Button variant="ghost" size={downloadSize} disabled={pending} aria-label={t.downloadFile(file.name)} title={image ? t.download : undefined}
+        onClick={() => { setShow(false); load("save"); }}>{downloadIcon}</Button>}
+  </div>;
   const placeholder = oversized ? t.exceedsLimit(fileSize(language, maxBytes)) : needsSandbox ? t.waitingSandbox
     : state?.status === "error" || mediaError ? t.previewUnavailable : pending ? t.loadingKind(kind) : t.mediaPreview(image ? "image" : "audio");
 
@@ -85,16 +101,31 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
       {file.transcription && <details className="media-details audio-transcription" open={chat}><summary>{t.transcription}{file.transcriptionTruncated ? t.savedPreview : ""}</summary><p className="transcription-text">{file.transcription}</p></details>}
     </div>}
     {!image && !audio && <div className="file-card">
-      {video && readyVideo && !mediaError && <video key={ready.url} className="attachment-video" controls playsInline preload="metadata"
-        width={640} height={360} src={ready.url} aria-label={file.caption || file.name} onError={() => setBroken(ready.url)} />}
+      {video && !downloadOnly && ready && show && <VideoPlayer key={ready.url} url={ready.url} label={file.caption || file.name} onError={() => setBroken(ready.url)} />}
       {video ? <IconMovie aria-hidden="true" /> : <IconFileText aria-hidden="true" />}
       <div className="file-info"><strong>{file.name}</strong><small>{size}{pending ? t.loadingSuffix : oversized ? t.exceedsLimitShort(fileSize(language, maxBytes)) : ""}</small></div>{action}
     </div>}
-    {needsSandbox && <div className="sandbox-prompt" role="status"><p>{t.sandboxPrompt}</p><Button variant="outline" size="sm" onClick={() => load(true)}>{t.sandboxLoad}</Button></div>}
+    {needsSandbox && <div className="sandbox-prompt" role="status"><p>{t.sandboxPrompt}</p><Button variant="outline" size="sm" onClick={() => load("sandbox")}>{t.sandboxLoad}</Button></div>}
     {state?.status === "error" && state.error && <p role="status" className="file-error">{localizeServerError(state.error, language)}</p>}
-    {mediaError && <p role="status" className="file-error">{t.mediaErrorBefore}<button className="underline" onClick={() => load()}>{t.mediaErrorRetry}</button>{t.mediaErrorAfter}</p>}
+    {mediaError && <p role="status" className="file-error">{t.mediaErrorBefore}<button className="underline" onClick={() => load("open")}>{t.mediaErrorRetry}</button>{t.mediaErrorAfter}</p>}
     {ready?.text !== undefined && !image && !audio && <details className="text-preview" open><summary>{t.textPreview}{file.size !== null && file.size > 65536 ? t.firstKilobytes : ""}</summary><pre>{ready.text}</pre></details>}
     {showCaption && <p className="file-caption">{caption}</p>}
+  </div>;
+}
+
+function VideoPlayer({ url, label, onError }: { url: string; label: string; onError: () => void }) {
+  const t = useSharedStrings();
+  const [ratio, setRatio] = useState<number>();
+  // A container can be supported even when only its audio decodes. Wait for the first video frame.
+  return <div className="video-preview">
+    {!ratio && <span role="status">{t.loadingKind("video")}</span>}
+    <video className="attachment-video" controls={Boolean(ratio)} playsInline preload="auto" src={url}
+      hidden={!ratio} style={{ width: `min(100%, calc(min(70dvh, 680px) * ${ratio ?? 1}))` }}
+      aria-label={label} onError={onError}
+      onLoadedData={({ currentTarget: player }) => {
+        if (!player.videoWidth || !player.videoHeight) onError();
+        else setRatio(player.videoWidth / player.videoHeight);
+      }} />
   </div>;
 }
 

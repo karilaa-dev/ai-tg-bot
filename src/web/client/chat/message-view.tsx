@@ -6,7 +6,7 @@ import { resolveOpenUiLanguage } from "../../../openui/language.js";
 import { attachmentKind } from "../../media.js";
 import type { WebAttachment } from "../../types.js";
 import type { ChatHistory } from "../../chat-types.js";
-import { AttachmentLoader, type AttachmentSource, type LoadedAttachment } from "../attachments.js";
+import { AttachmentLoader, type AttachmentAction, type AttachmentSource, type LoadedAttachment } from "../attachments.js";
 import { FileAttachment, FileThumbnail } from "../file-attachment.js";
 import { PhotoGallery } from "../components/ui/panorama.js";
 import { useUiLanguage, type UiLanguage } from "../i18n.js";
@@ -23,7 +23,7 @@ interface TranscriptFiles {
   files: Map<string, LoadedAttachment>;
   imageSource: { threadId: string; source: AttachmentSource };
   autoLoad: (file: WebAttachment) => void;
-  load: (file: WebAttachment, sandbox: boolean) => void;
+  load: (file: WebAttachment, action: AttachmentAction) => void;
 }
 
 function loadsWhenVisible(file: WebAttachment) {
@@ -52,7 +52,10 @@ export function TranscriptBody({ history, threadId, source, live, children, ...a
   useEffect(() => () => loader.dispose(), [loader]);
   const imageSource = useMemo(() => ({ threadId, source }), [threadId, source]);
   const autoLoad = useCallback((file: WebAttachment) => loader.load(file, "auto"), [loader]);
-  const load = useCallback((file: WebAttachment, sandbox: boolean) => loader.load(file, "download", true, sandbox), [loader]);
+  const load = useCallback((file: WebAttachment, action: AttachmentAction) => {
+    if (action === "save") loader.save(file);
+    else loader.load(file, "download", true, action === "sandbox");
+  }, [loader]);
   const resources = useMemo(() => ({ files, imageSource, autoLoad, load }), [files, imageSource, autoLoad, load]);
   const { messages, autoLoadMaxBytes } = history;
   useEffect(() => {
@@ -94,7 +97,7 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
 const MessageView = memo(function MessageView({ message, web, format, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction }: {
   message: ChatMessage; web: boolean; format: ReturnType<typeof chatFormat>; files?: Map<string, LoadedAttachment>; maxBytes: number; autoLoadMaxBytes: number; autoLoad: (file: WebAttachment) => void; language: UiLanguage;
   imageSource: { threadId: string; source: AttachmentSource };
-  load: (file: WebAttachment, sandbox: boolean) => void; onFork?: (message: ChatMessage) => void; onAction?: (text: string) => void;
+  load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string) => void;
 }) {
   const t = useChatStrings();
   const [renderedImages, setRenderedImages] = useState<{ source: ChatMessage["openui"]; ids: ReadonlySet<string> }>();
@@ -117,7 +120,7 @@ const MessageView = memo(function MessageView({ message, web, format, files, max
   const photos = attachments.filter(file => attachmentKind(file) === "image");
   const visibleLoader = (file: WebAttachment) => loadsWhenVisible(file) && autoLoadMaxBytes > 0 && file.size !== null && file.size <= autoLoadMaxBytes ? autoLoad : undefined;
   const renderFile = (file: WebAttachment, photoPosition?: string) => <FileAttachment chat key={file.id} file={file} photoPosition={photoPosition} messageText={message.text} messageAttachments={message.attachments}
-    state={files?.get(file.id)} maxBytes={maxBytes} autoLoad={visibleLoader(file)} load={(allowSandbox = false) => load(file, allowSandbox)} />;
+    state={files?.get(file.id)} maxBytes={maxBytes} autoLoad={visibleLoader(file)} load={action => load(file, action)} />;
   const stopped = assistant && !hasContent && Boolean(message.toolActivity?.calls.some(call => call.status === "cancelled"));
   return <article className="chat-message" data-role={message.role} data-message-id={message.id}>
     {assistant && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}

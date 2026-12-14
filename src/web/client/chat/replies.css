@@ -79,7 +79,7 @@
 .file-gallery [role=tab] img { width: 100%; height: 100%; object-fit: cover; min-height: 0; }
 .chat-attachments .file-block:not(.image-attachment, .audio-attachment) { width: 100%; }
 .chat-attachments .file-card { padding: 12px; width: 100%; border-radius: 14px; gap: 12px; }
-.chat-attachments .file-card .file-info { flex: 1; }
+.chat-attachments .file-card .file-info { flex: 1 0 min(8rem, 60%); }
 .chat-attachments .file-card > svg { flex-shrink: 0; width: 40px; height: 40px; padding: 9px; color: var(--text-color-kumo-link); background: var(--chat-highlight); }
 .chat-attachments .file-info small { font-size: var(--chat-caption-size); }
 .chat-attachments .audio-card { border-radius: 18px; background: var(--chat-bubble); border: none; }

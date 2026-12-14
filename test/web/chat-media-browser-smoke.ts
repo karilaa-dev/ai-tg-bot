@@ -220,6 +220,36 @@ if (process.argv.includes("--preview")) {
     assert(await page.evaluate(() => { const blobs = Reflect.get(window, "mediaBlobs"); return blobs.created.every((url: string) => blobs.revoked.includes(url)); }));
     assert.deepEqual(errors.filter(error => !error.includes("Fixture image render failure")), []);
     await page.close();
+
+    // A manual download belongs to the selected file even if its panel unmounts before the bytes arrive.
+    userId = 1001;
+    const albumPage = await browser.newPage();
+    albumPage.on("pageerror", error => errors.push(error.message));
+    const album = albumPage.locator(".chat-attachments .file-gallery");
+    const releasePhoto = deferred<void>();
+    const photoUrl = `**/files/${fixtureUuid(168)}?mode=download`;
+    await albumPage.route("**/messages*", route => {
+      const data = history(fixtureUuid(157));
+      data.messages[0]!.openui = undefined;
+      return route.fulfill({ json: { ...data, autoLoadMaxBytes: 0 } });
+    });
+    await albumPage.route(photoUrl, async route => {
+      await releasePhoto.promise;
+      await route.fulfill({ body: png, contentType: "image/png" });
+    });
+    await albumPage.goto(`${server.url}?thread=${fixtureUuid(157)}`);
+    const photoRequest = albumPage.waitForRequest(photoUrl);
+    await album.getByRole("button", { name: "Download restaurant-168.png" }).click();
+    await photoRequest;
+    await album.getByRole("button", { name: "Next photo" }).click();
+    await album.getByRole("button", { name: "Download restaurant-169.png" }).waitFor();
+    const saving = albumPage.waitForEvent("download", { timeout: 5_000 });
+    releasePhoto.resolve();
+    const downloaded = await saving;
+    assert.equal(downloaded.suggestedFilename(), "restaurant-168.png");
+    assert.deepEqual(Buffer.from(await Bun.file(await downloaded.path()).arrayBuffer()), png);
+    await albumPage.close();
+
     const recoveries: RecoveryScenario[] = [
       { name: "ordinary retry", view: "ordinary", failure: "temporary", trigger: "attachment" },
       { name: "ordinary consent", view: "ordinary", failure: "sandbox", trigger: "attachment" },

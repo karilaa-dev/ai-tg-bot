@@ -204,6 +204,18 @@ describe("shared web and Telegram conversations", () => {
     for (const call of env.bot.getApiCalls().filter(call => call.method === "sendChatAction")) expect(call.payload).not.toHaveProperty("disable_notification");
   });
 
+  it("disables link previews on every part of the website echo only", async () => {
+    const thread = await chat.createThread(env.user.id, "Links");
+    const first = "https://example.com/one ".padEnd(1800, "x");
+    const second = " https://example.com/two";
+    await chat.send(env.user.id, thread.id, { text: first + second, requestId: randomUUID() });
+    const outbound = calls.filter(call => ["sendMessage", "sendRichMessage"].includes(call.method));
+    expect(outbound[0]?.payload).toMatchObject({ text: `🌐 ${first}`, link_preview_options: { is_disabled: true } });
+    expect(outbound[1]?.payload).toMatchObject({ text: second, link_preview_options: { is_disabled: true } });
+    expect(outbound.length).toBeGreaterThan(2);
+    for (const reply of outbound.slice(2)) expect(reply.payload).not.toHaveProperty("link_preview_options");
+  });
+
   it("escapes and localizes quoted web input without changing its saved text", async () => {
     await chat.updateSettings(env.user.id, { language: "ru" });
     const thread = await chat.createThread(env.user.id, "Разговор");
@@ -256,13 +268,14 @@ describe("shared web and Telegram conversations", () => {
       }
       return previous(method, payload, signal);
     });
-    const sent = await chat.send(env.user.id, thread.id, { text: "Still answer", requestId: randomUUID(),
+    const sent = await chat.send(env.user.id, thread.id, { text: "Still answer https://example.com", requestId: randomUUID(),
       files: [new File(["available"], "note.txt", { type: "text/plain" })] });
     const history = await chat.history(env.user.id, thread.id);
     expect(history.messages).toHaveLength(2);
     expect(history.messages[0]?.telegramSyncFailed).toBeUndefined();
     expect((await env.repos.turnRuns.get(sent.turnId))?.status).toBe("succeeded");
     const outbound = calls.filter(call => ["sendMessage", "sendDocument", "sendRichMessage"].includes(call.method));
+    expect(outbound[0]?.payload).toMatchObject({ text: expect.stringContaining("https://example.com"), link_preview_options: { is_disabled: true } });
     expect(outbound.some(call => call.method === "sendDocument")).toBe(true);
     for (const call of outbound) {
       expect(call.payload).toMatchObject({ disable_notification: true });

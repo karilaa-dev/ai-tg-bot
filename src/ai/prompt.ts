@@ -66,9 +66,9 @@ export async function renderThreadSessionContext(input: {
 
 export async function renderSystemPrompt(input: {
   user: UserRow;
-  thread?: Pick<ThreadRow, "origin">;
+  thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id">>;
   config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
-    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "WEB_SEARCH_PROVIDER" | "TAVILY_API_KEY">>;
+    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "WEB_SEARCH_PROVIDER" | "TAVILY_API_KEY" | "WEB_ENABLED" | "WEB_PUBLIC_URL">>;
   webTools?: ReturnType<typeof availableWebTools>;
 }): Promise<string> {
   const web = input.webTools ?? availableWebTools(input.config, false);
@@ -88,11 +88,21 @@ export async function renderSystemPrompt(input: {
       memoryInstructions("memo", "this user's private database across all their chats", input.config?.OPTMEM_ENTRY_CHARS, true),
       'Use the native memo tool, unavailable in bash. For example, `memo note "fact"` means {"args":["note","fact"]}. Global settings are read-only. Users can switch memory with /memory on or /memory off.',
     ].join("\n\n");
+  const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
     base.trimEnd(),
     `The user's chats share a code sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Answer general hardware questions from these limits without starting the sandbox. For requested measurements, distinguish current guest readings from limits. The model runs separately.`,
     "For requested reminders or future checks, discover schedule_chat. Use the user’s time zone and clarify ambiguous times. Each chat can have one schedule. Repeats are at least an hour apart and may shift with daylight saving. Confirm the saved time only after success.",
     memory,
+    site
+      ? `When asked for this bot’s website, a chat link or where to message you in a browser, give a clickable link to ${site} (New chat). Never substitute ChatGPT or another provider’s website. Signing in with the same Telegram account shows the shared chat history.`
+        + (input.thread?.id ? ` Only when asked to reopen this exact conversation, give its private link ${site}?thread=${input.thread.id}.` : "")
+      : "This bot has no configured web chat available. Never invent a chat link or send users to a model provider’s website to reach this bot.",
+    input.thread?.origin === "telegram"
+      ? "This conversation started in Telegram. If asked for an interactive response, including an interactive animation, briefly explain in the user’s language that Telegram cannot display it inline in this chat. Opening this same conversation in a browser does not change that."
+        + (site ? ` Link to ${site} and suggest starting a new chat there for supported interactive views.` : "")
+        + " Offer a standalone HTML file only as an alternative. Send it only if requested or accepted. Do not promise custom scripts will run in chat."
+      : "",
     threadAllowsOpenUi(input.thread) ? openUiInstructions() : "",
   ].filter(Boolean).join("\n\n");
 }
