@@ -60,6 +60,13 @@ function browserConfig(defaultMinutes = 5) {
 }
 
 describe("renderSystemPrompt", () => {
+  it.each(["telegram", "web"] as const)("routes %s motion graphics to FFrames and preserves video analysis", async origin => {
+    const prompt = await renderSystemPrompt({ user: baseUser, thread: { origin } });
+    expect(prompt).toMatch(/motion graphics, animated charts.*read the fframes-video skill and use fframes-run by default/);
+    expect(prompt).toContain("FFmpeg directly for simple trims and conversions");
+    expect(prompt).toContain("video (video_view) analysis uses Codex only");
+  });
+
   it("explains elastic limits without asking the agent to boot a VM for general hardware questions", async () => {
     const prompt = await renderSystemPrompt({ user: baseUser, thread });
     expect(prompt).toContain("elastic limits of 4 physical CPU cores and 8 GiB RAM");

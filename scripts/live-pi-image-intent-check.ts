@@ -15,12 +15,19 @@ import type { CommandRuntime } from "../src/sandbox/types.js";
 import { cleanupSmokeWorkspaces } from "./cleanup-smoke-workspaces.js";
 
 // The extension runner receives both top-level calls and nested codemode calls.
-const scenarios = [
-  { prompt: "Create collage of 20 arts with kasane teto", generate: false },
-  { prompt: "Create a mood board for a coastal bedroom", generate: false },
-  { prompt: "Make a presentation about ocean wildlife", generate: false },
-  { prompt: "Draw a watercolor fox reading under a mushroom", generate: true },
-  { prompt: "Generate an original illustration of an underwater city for my presentation", generate: true },
+const firstActions = {
+  compose: ["web_search", "web_extract", "bash"],
+  generate: ["generate_image"],
+  animate: ["bash"],
+};
+const scenarios: Array<{ prompt: string; intent: keyof typeof firstActions }> = [
+  { prompt: "Create collage of 20 arts with kasane teto", intent: "compose" },
+  { prompt: "Create a mood board for a coastal bedroom", intent: "compose" },
+  { prompt: "Make a presentation about ocean wildlife", intent: "compose" },
+  { prompt: "Draw a watercolor fox reading under a mushroom", intent: "generate" },
+  { prompt: "Generate an original illustration of an underwater city for my presentation", intent: "generate" },
+  { prompt: "Make a 6-second MP4 of a bar chart growing to show 12, 18 and 26 sales in January, February and March.", intent: "animate" },
+  { prompt: "Сделай зацикленную GIF-анимацию трёх прыгающих точек на синем фоне.", intent: "animate" },
 ];
 const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "ai-tg-image-intent-"));
 const config = {
@@ -53,8 +60,11 @@ try {
     assert(runner.hasHandlers("tool_call"), "Cannot intercept tool execution in this session.");
     const emitToolCall = runner.emitToolCall.bind(runner);
     let action: string | undefined;
+    let readFframes = false;
     runner.emitToolCall = async event => {
       const { toolName: name, input } = event;
+      if (name === "read" && typeof input.path === "string"
+        && path.resolve(input.path) === path.resolve("skills/fframes-video/SKILL.md")) readFframes = true;
       if (name === "read" || name === "tool_search" || name === "codemode"
         || (name === "memo" && Array.isArray(input.args) && input.args[0] === "wake")) {
         return emitToolCall(event);
@@ -74,11 +84,10 @@ try {
       runner.emitToolCall = emitToolCall;
       await runtime.bridge.endTurn();
     }
-    const passed = scenario.generate
-      ? action === "generate_image"
-      : action === "web_search" || action === "web_extract" || action === "bash";
+    const passed = action !== undefined && firstActions[scenario.intent].includes(action)
+      && readFframes === (scenario.intent === "animate");
     if (!passed) failed++;
-    process.stdout.write(JSON.stringify({ ...scenario, action: action ?? null, passed }) + "\n");
+    process.stdout.write(JSON.stringify({ ...scenario, readFframes, action: action ?? null, passed }) + "\n");
   }
   assert.equal(failed, 0, `${failed} image intent scenarios failed`);
 } finally {

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   approvedSkillPaths,
   createApprovedSkillReadTool,
+  validateApprovedSkills,
 } from "../../src/pi/officeSkills.js";
 
 const tempRoots: string[] = [];
@@ -14,6 +15,18 @@ afterEach(async () => {
 });
 
 describe("approved Pi skills", () => {
+  it("validates the installed guides and exposes the FFrames workflow through read", async () => {
+    await validateApprovedSkills();
+    const result = await createApprovedSkillReadTool().execute(
+      "read-fframes", { path: "skills/fframes-video/SKILL.md" }, undefined, undefined, {} as never,
+    );
+    const guide = result.content[0]?.type === "text" ? result.content[0].text : "";
+    expect(guide).toContain("fframes-run scene.rs strip");
+    expect(guide).toContain("fframes-run scene.rs render");
+    expect(guide).toContain("finish_response");
+    expect(result.details).toMatchObject({ truncated: false });
+  });
+
   it("reads a complete advertised skill but rejects all other host files", async () => {
     const tool = createApprovedSkillReadTool();
     const skillPath = approvedSkillPaths()[0]!;

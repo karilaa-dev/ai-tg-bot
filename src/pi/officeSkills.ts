@@ -36,6 +36,11 @@ export const APPROVED_PI_SKILLS = [
     relativePath: "skills/openscad/SKILL.md",
     sha256: "5f335e3641f792d24434249e7560fbebb806cfefeb1065728dea1f7703637322",
   },
+  {
+    name: "fframes-video",
+    relativePath: "skills/fframes-video/SKILL.md",
+    sha256: "2a8c27acb429c385b346db68cd9a7da2cf81900db5572d7f1d23d70ca459a7c3",
+  },
 ] as const;
 
 const MAX_SKILL_READ_LINES = 2_000;
