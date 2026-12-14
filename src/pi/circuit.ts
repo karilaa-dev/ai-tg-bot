@@ -19,15 +19,14 @@ type CircuitState =
 class CooldownGate {
   private circuit: CircuitState = { phase: "closed" };
   private nextAttemptId = 0;
-  private lastSettledAttemptId = 0;
+  private lastSuccessfulAttemptId = 0;
   private failureGeneration = 0;
 
   constructor(private readonly now: () => number, private readonly transient = false) {}
 
   reset(): void {
     // Requests made with the previous login cannot reopen the reset circuit.
-    this.failureGeneration++;
-    this.recordSuccess();
+    this.recordSuccess(this.nextAttemptId);
   }
 
   acquire(): CodexAttempt {
@@ -56,25 +55,27 @@ class CooldownGate {
         this.circuit = { phase: "open", cooldown: this.circuit.cooldown };
       }
     };
-    const settle = (update: () => void) => {
-      if (settled) return;
-      // A failure invalidates all requests already in flight. Otherwise, a
-      // newer request's settled outcome takes precedence over older requests.
-      const current = generation === this.failureGeneration && id > this.lastSettledAttemptId;
+    const settle = () => {
+      if (settled) return false;
       release();
-      if (!current) return;
-      this.lastSettledAttemptId = id;
-      update();
+      return id > this.lastSuccessfulAttemptId;
     };
     return {
       allowed: true, probe: !!recovery,
-      recordSuccess: () => settle(() => this.recordSuccess()),
-      recordFailure: resetAt => settle(() => this.recordFailure(resetAt)),
+      recordSuccess: () => {
+        if (settle() && generation === this.failureGeneration) this.recordSuccess(id);
+      },
+      recordFailure: resetAt => {
+        // Overlapping account rejections can extend the shared wait. A
+        // transient route keeps its first failure until a fresh probe.
+        if (settle() && (!this.transient || generation === this.failureGeneration)) this.recordFailure(resetAt);
+      },
       release,
     };
   }
 
-  private recordSuccess(): void {
+  private recordSuccess(id: number): void {
+    this.lastSuccessfulAttemptId = id;
     this.circuit = { phase: "closed" };
   }
 

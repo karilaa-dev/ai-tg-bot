@@ -71,6 +71,43 @@ describe("CodexCircuitBreaker", () => {
     expect(circuit.acquire("helper")).toEqual({ allowed: false, retryAt: now + 120_000 });
   });
 
+  it.each([
+    { probeSeconds: 10, compactionSeconds: 900, probeFirst: true },
+    { probeSeconds: 10, compactionSeconds: 900, probeFirst: false },
+    { probeSeconds: 900, compactionSeconds: 10, probeFirst: true },
+    { probeSeconds: 900, compactionSeconds: 10, probeFirst: false },
+  ])("keeps the longer overlapping account rejection for %j", ({ probeSeconds, compactionSeconds, probeFirst }) => {
+    let now = 1_000;
+    const circuit = new CodexCircuitBreaker(() => now);
+    acquire(circuit).recordFailure(now + 10_000);
+    now = circuit.state().nextProbeAt;
+    const probe = acquire(circuit);
+    const reject = circuit.observeAccountRejection();
+    const rejectProbe = () => probe.recordFailure(now + probeSeconds * 1_000, { status: 429 });
+    if (probeFirst) rejectProbe();
+    reject(now + compactionSeconds * 1_000);
+    if (!probeFirst) rejectProbe();
+    const retryAt = now + 960_000;
+    expect(circuit.state()).toMatchObject({ blockedUntil: now + 900_000, nextProbeAt: retryAt });
+    now += 70_000;
+    expect(circuit.acquire("helper")).toEqual({ allowed: false, retryAt });
+    now = retryAt;
+    expect(acquire(circuit).probe).toBe(true);
+  });
+
+  it.each(["recovery", "login"])("ignores a longer outstanding rejection after %s", reason => {
+    let now = 1_000;
+    const circuit = new CodexCircuitBreaker(() => now);
+    const reject = circuit.observeAccountRejection();
+    acquire(circuit).recordFailure(now + 10_000);
+    now = circuit.state().nextProbeAt;
+    if (reason === "login") circuit.reset();
+    else acquire(circuit).recordSuccess();
+    acquire(circuit).recordFailure(now + 20_000);
+    reject(now + 900_000);
+    expect(circuit.state().nextProbeAt).toBe(now + 80_000);
+  });
+
   it("waits until a near reset plus one minute and permits one probe", () => {
     let now = 1_000_000;
     const circuit = new CodexCircuitBreaker(() => now);
