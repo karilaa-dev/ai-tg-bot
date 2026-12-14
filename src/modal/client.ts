@@ -2,18 +2,21 @@ import { AlreadyExistsError, ModalClient, NotFoundError, type Sandbox, type Sand
 import type { AppConfig } from "../config.js";
 import type { ModalWorkspacesRepo, UserVolume } from "../db/repos/modalWorkspaces.js";
 import { SandboxConsentRequired } from "../files/source.js";
+import { MODAL_RESOURCES } from "./resources.js";
 
 export const IDLE_MS = 180_000;
 export const MAX_LIFETIME_MS = 24 * 60 * 60_000;
 export const RUNNER = ["/usr/bin/python3", "-I", "/usr/local/libexec/workspace.py"];
 export const MACHINE_SETTINGS = {
   runtime: "vm",
-  // The JS SDK requires the request alongside a limit. Keep Modal's default
-  // minimums while allowing up to two physical cores (four vCPUs) and 4 GiB.
-  cpu: 0.125, cpuLimit: 2, memoryMiB: 128, memoryLimitMiB: 4096,
+  ...MODAL_RESOURCES,
   timeoutMs: MAX_LIFETIME_MS, idleTimeoutMs: IDLE_MS,
   blockNetwork: false, includeOidcIdentityToken: false, workdir: "/",
 } satisfies SandboxCreateParams;
+
+// A worker restart can leave a named VM alive with the same image and older limits.
+const { cpu, cpuLimit, memoryMiB, memoryLimitMiB } = MODAL_RESOURCES;
+const RESOURCE_TAG = `${cpu * 1000}m-${cpuLimit * 1000}m-${memoryMiB}Mi-${memoryLimitMiB}Mi`;
 
 export interface RemoteResult {
   stdout: Buffer;
@@ -171,12 +174,14 @@ export class ModalProvider implements Provider {
           throw new Error("Running Modal VM does not match the expected volume or creation time.");
         }
         const machine = new SdkMachine(existing, startedAt);
-        if (tags.image === imageId && startedAt + MAX_LIFETIME_MS > Date.now() + requiredMs) {
+        if (tags.image === imageId && tags.resources === RESOURCE_TAG
+          && startedAt + MAX_LIFETIME_MS > Date.now() + requiredMs) {
           return { machine, created: false };
         }
         if (!allowStart) { machine.detach(); throw new SandboxConsentRequired(); }
         // Called under the user's lifecycle lock, after outstanding jobs drain.
-        await syncVolume(machine);
+        try { await syncVolume(machine); }
+        catch (error) { machine.detach(); throw error; }
         await machine.stop();
       }
       if (!allowStart) throw new SandboxConsentRequired();
@@ -185,7 +190,7 @@ export class ModalProvider implements Provider {
       try {
         const sandbox = await this.client.sandboxes.create(app, image, {
           ...MACHINE_SETTINGS, name: row.volume_name, volumes: { "/workspace": volume },
-          tags: { image: imageId, volume: volume.volumeId, started: String(startedAt) },
+          tags: { image: imageId, volume: volume.volumeId, resources: RESOURCE_TAG, started: String(startedAt) },
         });
         return { machine: new SdkMachine(sandbox, startedAt), created: true };
       } catch (error) {

@@ -31,7 +31,9 @@ async function setup() {
   return { sdk, provider, config, getVolume, create, find, user, repos };
 }
 
-function running(image = "im-built", volume = "vo-test") {
+const currentResources = "125m-4000m-128Mi-8192Mi";
+
+function running(image = "im-built", volume = "vo-test", resources: string | null = currentResources) {
   const writes: Buffer[] = [];
   const close = vi.fn();
   const closeStdin = vi.fn(async () => {});
@@ -41,7 +43,8 @@ function running(image = "im-built", volume = "vo-test") {
     stderr: { readText: async () => "" }, stdin: stream, closeStdin,
   }));
   const sandbox = {
-    sandboxId: "sb-running", getTags: async () => ({ volume, image, started: String(Date.now()) }),
+    sandboxId: "sb-running",
+    getTags: async () => ({ volume, image, started: String(Date.now()), ...(resources ? { resources } : {}) }),
     terminate: vi.fn(async () => {}), detach: vi.fn(), exec,
   };
   return { ...sandbox, writes, close, closeStdin, handle: sandbox as unknown as Sandbox };
@@ -56,9 +59,10 @@ it("serializes a named network-enabled VM with a single v2 volume, no tunnels, s
   }));
   expect(create.mock.calls[0]![0]).toMatchObject({
     appId: "ap-test", secretSources: [],
+    tags: expect.arrayContaining([{ tagName: "resources", tagValue: currentResources }]),
     definition: {
       name: row?.volume_name, imageId: "im-built", runtime: "vm",
-      resources: { milliCpu: 125, milliCpuMax: 2000, memoryMb: 128, memoryMbMax: 4096 },
+      resources: { milliCpu: 125, milliCpuMax: 4000, memoryMb: 128, memoryMbMax: 8192 },
       timeoutSecs: 86400, idleTimeoutSecs: IDLE_MS / 1000, blockNetwork: false,
       openPorts: { ports: [] }, secretIds: [], includeOidcIdentityToken: false,
       networkAccess: { allowedCidrs: [], allowedDomains: [] },
@@ -100,17 +104,55 @@ it("denies unapproved starts, and refuses silent replacement of persistent stora
   expect(create).not.toHaveBeenCalled();
 });
 
-it("commits and replaces an outdated image with the same mount only on authorized use", async () => {
+it.each([
+  { reason: "outdated image", image: "im-old", resources: currentResources },
+  { reason: "missing resource tag", image: "im-built", resources: null },
+  { reason: "old CPU limit", image: "im-built", resources: "125m-2000m-128Mi-8192Mi" },
+  { reason: "old memory limit", image: "im-built", resources: "125m-4000m-128Mi-4096Mi" },
+])("syncs and replaces a VM on the same mount only on authorized use ($reason)", async ({ image, resources }) => {
   const { provider, user, find, create } = await setup();
-  const old = running("im-old");
+  const old = running(image, "vo-test", resources);
   await provider.volume(user, true);
   find.mockResolvedValue(old.handle);
   await expect(provider.connect(user, false, 500)).rejects.toThrow(SandboxConsentRequired);
+  expect(old.exec).not.toHaveBeenCalled();
   expect(old.terminate).not.toHaveBeenCalled();
-  const { machine } = await provider.connect(user, true, 500);
+  expect(create).not.toHaveBeenCalled();
+  const { machine, created } = await provider.connect(user, true, 500);
+  expect(created).toBe(true);
   expect(old.exec).toHaveBeenCalledWith(["sync", "/workspace"], expect.anything());
   expect(old.terminate).toHaveBeenCalledWith({ wait: true });
+  expect(old.exec).toHaveBeenCalledBefore(old.terminate);
+  expect(old.terminate).toHaveBeenCalledBefore(create);
   expect(create).toHaveBeenCalledTimes(1);
+  expect(create.mock.calls[0]![0]).toMatchObject({
+    definition: { volumeMounts: [{ mountPath: "/workspace", volumeId: "vo-test" }] },
+  });
+  machine.detach();
+});
+
+it("keeps the old VM running if its workspace cannot be synced before a resource change", async () => {
+  const { provider, user, find, create } = await setup();
+  await provider.volume(user, true);
+  const old = running("im-built", "vo-test", null);
+  old.exec.mockRejectedValueOnce(new Error("sync failed"));
+  find.mockResolvedValue(old.handle);
+  await expect(provider.connect(user, true, 500)).rejects.toThrow("sync failed");
+  expect(old.detach).toHaveBeenCalledOnce();
+  expect(old.terminate).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("reuses a VM with matching limits without requiring start permission", async () => {
+  const { provider, user, find, create } = await setup();
+  await provider.volume(user, true);
+  const live = running();
+  find.mockResolvedValue(live.handle);
+  const { machine, created } = await provider.connect(user, false, 500);
+  expect(created).toBe(false);
+  expect(machine.id).toBe(live.sandboxId);
+  expect(live.terminate).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
   machine.detach();
 });
 

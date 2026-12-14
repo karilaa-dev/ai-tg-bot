@@ -58,6 +58,19 @@ async function timed<T>(label: string, fn: () => Promise<T>) {
   return result;
 }
 
+async function verifyReconnect() {
+  // Exercise the provider's image, volume and resource tag checks without
+  // using the runtime's cached handle or authorizing a replacement.
+  assert(current);
+  const { machine, created } = await provider.connect(userId, false, 30_000);
+  try {
+    assert.equal(created, false);
+    assert.equal(machine.id, current.id);
+  } finally {
+    machine.detach();
+  }
+}
+
 async function check() {
   await db.initialize();
   await repos.users.ensure({ tgId: userId });
@@ -113,7 +126,12 @@ async function check() {
   assert.equal(starts - before, 1);
   assert.equal(await timed("Warm command", () => bash(first.threadId, "cat shared.txt")), "first");
   assert.equal(await bash(second.threadId, "cat shared.txt"), "second");
-  if (values.live) await bash(first.threadId, "curl -fsS --max-time 15 https://example.com/ >/dev/null");
+  if (values.live) {
+    await verifyReconnect();
+    const cpuCount = await bash(first.threadId, "nproc");
+    console.log(`Reconnected to the same VM. Guest reports ${cpuCount.trim()} CPUs.`);
+    await bash(first.threadId, "curl -fsS --max-time 15 https://example.com/ >/dev/null");
+  }
 
   const input = { ...first, virtualPath: `${SANDBOX_WORKSPACE}/nested/input.bin`, bytes: payload };
   await runtime.writeWorkspaceFile(input);
