@@ -1,6 +1,6 @@
 ---
 name: sandbox-files
-description: "Use for reading or analyzing Telegram attachments in E2B, including PDF, DOCX, PPTX, XLSX, legacy Office, OpenDocument, TXT and CSV files."
+description: "Use for reading or analyzing Telegram attachments in the sandbox, including PDF, DOCX, PPTX, XLSX, legacy Office, OpenDocument, TXT and CSV files."
 ---
 
 # Sandbox files

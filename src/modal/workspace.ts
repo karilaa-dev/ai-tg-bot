@@ -1,0 +1,136 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import type { ChatWorkspace } from "../db/repos/modalWorkspaces.js";
+import { throwIfAborted } from "../files/cancel.js";
+import { sha256Hex } from "../files/hash.js";
+import { SANDBOX_FILE_SOURCES, sandboxWorkspaceFile } from "../sandbox/paths.js";
+import type { SandboxStorage } from "../sandbox/storage.js";
+import type {
+  SandboxCommandRequest, SandboxCommandResult, SandboxFileReadRequest, SandboxFileReadResult,
+  SandboxFileWriteRequest, SandboxSourceFileReadRequest, SandboxThreadFileSyncResult,
+} from "../sandbox/types.js";
+import { checked, RUNNER, type Machine } from "./client.js";
+
+const text = (base64: string, limit: number) => {
+  const bytes = Buffer.from(base64, "base64");
+  const decoded = bytes.toString("utf8");
+  return { value: decoded.slice(0, limit), truncated: decoded.length > limit || bytes.length >= limit * 4 + 4 };
+};
+
+export class ModalWorkspace implements SandboxStorage {
+  constructor(
+    readonly machine: Machine, private readonly row: ChatWorkspace,
+    private readonly requestMs: number, private readonly transferMs: number,
+  ) {}
+
+  get id() { return this.row.workspace_id; }
+
+  private argv(operation: string, ...args: string[]) {
+    return [...RUNNER, operation, this.row.thread_id, this.id, ...args];
+  }
+
+  async prepare(create: boolean) {
+    checked(await this.machine.run(this.argv(create ? "initialize" : "check"), this.requestMs));
+  }
+
+  async execute(
+    request: SandboxCommandRequest, timeoutMs: number, threadFiles: SandboxThreadFileSyncResult,
+  ): Promise<SandboxCommandResult> {
+    const { signal, maxOutputChars: limit } = request;
+    throwIfAborted(signal);
+    const token = randomUUID();
+    const args = this.argv("command", token, String(timeoutMs), String(limit), request.workingDir,
+      JSON.stringify(request.env), request.stdin ? "1" : "0", request.command, ...request.args);
+    // Cancellation targets this command's PID namespace. Killing a shared VM
+    // here would also cancel unrelated turns in the user's other chats.
+    const cancel = () => {
+      void this.machine.run([...RUNNER, "cancel", token], this.requestMs).catch(() => undefined);
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      const response = await this.machine.run(args, timeoutMs + 15_000, request.stdin ? Buffer.from(request.stdin) : undefined);
+      throwIfAborted(signal);
+      const result = JSON.parse(checked(response).toString()) as {
+        exitCode: number | null; timedOut: boolean; stdout: string; stderr: string;
+      };
+      const stdout = text(result.stdout, limit);
+      const stderr = text(result.stderr, limit);
+      return {
+        stdout: stdout.value, stderr: stderr.value, stdoutTruncated: stdout.truncated,
+        stderrTruncated: stderr.truncated, exitCode: result.exitCode, timedOut: result.timedOut, threadFiles,
+        ...(result.timedOut ? { error: "Sandbox command timed out" } : {}),
+      };
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+
+  async read(request: SandboxFileReadRequest): Promise<SandboxFileReadResult> {
+    const file = sandboxWorkspaceFile(request.virtualPath);
+    const response = await this.machine.run(this.argv("read-workspace", file, String(request.maxBytes)), this.transferMs);
+    const bytes = checked(response);
+    throwIfAborted(request.signal);
+    const canonicalPath = JSON.parse(response.stderr) as string;
+    if (bytes.length > request.maxBytes || sandboxWorkspaceFile(canonicalPath) !== canonicalPath) {
+      throw new Error("Invalid Modal workspace file");
+    }
+    const contentSha256 = sha256Hex(bytes);
+    const preserve = typeof request.preserveSource === "function" ? request.preserveSource(contentSha256) : request.preserveSource;
+    if (preserve) {
+      checked(await this.machine.run(this.argv("snapshot", String(bytes.length), contentSha256), this.transferMs, bytes));
+    }
+    return {
+      sandboxId: this.id, canonicalPath, contentSha256, bytes, size: bytes.length,
+      sourceCanonicalPath: preserve ? path.posix.join(SANDBOX_FILE_SOURCES, contentSha256) : null,
+    };
+  }
+
+  async write(request: SandboxFileWriteRequest) {
+    const file = sandboxWorkspaceFile(request.virtualPath);
+    const data = request.bytes;
+    checked(await this.machine.run(this.argv("write-workspace", file, String(data.length), sha256Hex(data)), this.transferMs, data));
+  }
+
+  async readSource(request: SandboxSourceFileReadRequest) {
+    const digest = path.posix.basename(request.canonicalPath);
+    if (!/^[a-f0-9]{64}$/.test(digest) || request.canonicalPath !== path.posix.join(SANDBOX_FILE_SOURCES, digest)) {
+      throw new Error("Invalid Modal snapshot path");
+    }
+    const bytes = checked(await this.machine.run(this.argv("source", digest, String(request.maxBytes)), this.transferMs));
+    if (bytes.length > request.maxBytes || sha256Hex(bytes) !== digest) throw new Error("Modal file snapshot failed verification");
+    return bytes;
+  }
+
+  // Trusted attachment reconciliation runs in a separate mount namespace.
+  // Only sealed inputs, immutable snapshots and the staging directory exist there.
+  private async control(args: string[], signal?: AbortSignal, timeoutMs = this.requestMs, bytes?: Uint8Array) {
+    throwIfAborted(signal);
+    const result = await this.machine.run(this.argv("control", ...args), timeoutMs, bytes);
+    throwIfAborted(signal);
+    return result;
+  }
+
+  async run(command: string, options: { timeoutMs: number; signal?: AbortSignal; user: string }) {
+    if (options.user !== "root") throw new Error("Expected an internal control operation");
+    const result = await this.control(["bash", "-ec", command], options.signal, options.timeoutMs);
+    return { ...result, stdout: checked(result).toString() };
+  }
+
+  async writeFile(file: string, data: string | Uint8Array, _user: string, signal?: AbortSignal, timeoutMs?: number) {
+    const bytes = Buffer.from(data);
+    const script = 'umask 077; cat > "$1"; test "$(sha256sum < "$1" | cut -d" " -f1)" = "$2"';
+    checked(await this.control(["bash", "-ec", script, "stage", file, sha256Hex(bytes)], signal, timeoutMs, bytes));
+  }
+
+  async readText(file: string, _user: string, signal?: AbortSignal) {
+    return checked(await this.control(["cat", "--", file], signal)).toString();
+  }
+
+  async fileExists(file: string, _user: string, signal?: AbortSignal) {
+    return (await this.control(["test", "-f", file], signal)).exitCode === 0;
+  }
+
+  async removeFile(file: string, _user: string, signal?: AbortSignal) {
+    checked(await this.control(["rm", "-f", "--", file], signal));
+  }
+}

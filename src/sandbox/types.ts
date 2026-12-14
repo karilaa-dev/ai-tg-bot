@@ -103,25 +103,6 @@ export interface SandboxSourceFileReadRequest {
   signal?: AbortSignal;
 }
 
-export interface PublishWebsiteRequest {
-  userId: number;
-  threadId: string;
-  port: number;
-  siteDirectory: string;
-  path?: string;
-  threadFiles?: SandboxThreadFile[];
-  signal?: AbortSignal;
-}
-
-export interface PublishedWebsite {
-  sandboxId: string;
-  port: number;
-  siteDirectory: string;
-  path: string;
-  url: string;
-  pausesAfterMinutes: number;
-}
-
 export interface SandboxActivityLease {
   release(): void | Promise<void>;
 }
@@ -133,6 +114,5 @@ export interface CommandRuntime {
   readWorkspaceFile(request: SandboxFileReadRequest): Promise<SandboxFileReadResult>;
   writeWorkspaceFile?(request: SandboxFileWriteRequest): Promise<void>;
   readSourceFile(request: SandboxSourceFileReadRequest): Promise<Buffer>;
-  publishWebsite(request: PublishWebsiteRequest): Promise<PublishedWebsite>;
   dispose(): Promise<void>;
 }

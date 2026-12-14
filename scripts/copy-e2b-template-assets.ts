@@ -26,3 +26,8 @@ for (const name of [
   const info = await fs.stat(path.join(destination, name));
   if (!info.isFile() || info.size === 0) throw new Error(`Failed to package E2B template asset: ${name}`);
 }
+
+await fs.mkdir("dist/modal-template", { recursive: true });
+await fs.copyFile("modal-template/workspace.py", "dist/modal-template/workspace.py");
+await fs.mkdir("dist/src/modal/migration", { recursive: true });
+await fs.copyFile("src/modal/migration/transfer.py", "dist/src/modal/migration/transfer.py");

@@ -294,6 +294,31 @@ async function initializeCommonTables(
     )
   `));
   await db.execute(sql.raw(`
+    create table if not exists modal_user_volumes (
+      deployment_id text not null,
+      user_id ${intType} not null references users(tg_id),
+      app_name text not null,
+      volume_name text not null unique,
+      volume_id text unique,
+      primary key(deployment_id, user_id)
+    )
+  `));
+  await db.execute(sql.raw(`
+    create table if not exists modal_workspaces (
+      deployment_id text not null,
+      user_id ${intType} not null,
+      thread_id text not null references threads(id) on delete cascade,
+      workspace_id text not null unique,
+      source_sandbox_id text unique,
+      manifest_sha256 text,
+      file_count ${intType},
+      byte_count ${intType},
+      verified_at ${intType},
+      primary key(deployment_id, thread_id),
+      foreign key(deployment_id, user_id) references modal_user_volumes(deployment_id, user_id)
+    )
+  `));
+  await db.execute(sql.raw(`
     create table if not exists browser_use_profiles (
       deployment_id text not null,
       user_id ${intType} not null references users(tg_id) on delete cascade,

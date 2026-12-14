@@ -4,7 +4,7 @@ import { loadTestConfig } from "../../src/config.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { e2bFileSource } from "../../src/e2b/fileSource.js";
-import { resolveThreadFileDescriptors } from "../../src/e2b/threadFiles.js";
+import { resolveThreadFileDescriptors } from "../../src/sandbox/threadFiles.js";
 import { webFileSource } from "../../src/web/file-source.js";
 
 describe("E2B thread file descriptors", () => {

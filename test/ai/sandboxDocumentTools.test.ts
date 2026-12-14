@@ -300,7 +300,6 @@ function fakeRuntime(fileId: string): CommandRuntime {
       sourceCanonicalPath: null,
     })),
     readSourceFile: vi.fn(async () => Buffer.alloc(0)),
-    publishWebsite: vi.fn(async () => { throw new Error("not used"); }),
     dispose: vi.fn(async () => undefined),
   };
 }

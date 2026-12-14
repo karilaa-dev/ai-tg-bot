@@ -163,7 +163,7 @@ export async function e2bToolboxFingerprint(template?: TemplateClass): Promise<s
   return sha256Hex(JSON.stringify([E2B_TOOLBOX_CPU_COUNT, E2B_TOOLBOX_MEMORY_MB, recipe]));
 }
 
-function installOpenScadCommand(): string {
+export function installOpenScadCommand(): string {
   return `set -euo pipefail
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -179,7 +179,7 @@ grep -Fxq 'OpenSCAD version ${OPENSCAD_VERSION}' <<<"$openscad_version"
 dpkg-query -W -f='\${Version}\n' povray | grep -F '${POVRAY_VERSION}'`;
 }
 
-function installImageMagickCommand(): string {
+export function installImageMagickCommand(): string {
   return `set -euo pipefail
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -195,7 +195,7 @@ ldconfig
 magick -version | grep -F 'ImageMagick ${IMAGEMAGICK_VERSION}'`;
 }
 
-function installPdfInspectorCommand(): string {
+export function installPdfInspectorCommand(): string {
   return `set -euo pipefail
 npm install -g --omit=dev --no-audit --no-fund '@firecrawl/pdf-inspector@${PDF_INSPECTOR_VERSION}'
 [[ "$(pdf-inspector --version)" == '${PDF_INSPECTOR_VERSION}' ]]`;

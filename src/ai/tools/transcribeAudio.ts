@@ -61,7 +61,7 @@ export function createTranscribeAudioTool(input: ToolBuildInput) {
           bytes = (await input.resolveFile(file, signal)).bytes;
         } else {
           if (!path) return { error: "Supply exactly one of file_id or path." };
-          if (!input.commandRuntime) return { error: "E2B command runtime is unavailable." };
+          if (!input.commandRuntime) return { error: "Sandbox command runtime is unavailable." };
           name = normalizeBashCwd(path);
           if (!format && !audioFormat(name)) return { error: "Unsupported audio format." };
           bytes = (await input.commandRuntime.readWorkspaceFile({

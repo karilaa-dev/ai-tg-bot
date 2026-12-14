@@ -1,0 +1,270 @@
+import type { ChatWorkspace, WorkspaceScope } from "../db/repos/modalWorkspaces.js";
+import { raceWithAbort, throwIfAborted } from "../files/cancel.js";
+import { SandboxConsentRequired, type FileReadPolicy } from "../files/source.js";
+import { fileMaterializer, type RuntimeInput } from "../sandbox/files.js";
+import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
+import { requestedFileSyncResult, syncThreadFiles, type ThreadFileSync } from "../sandbox/telegramFileMaterializer.js";
+import type {
+  CommandRuntime, SandboxActivityLease, SandboxCommandRequest, SandboxFileMaterializeRequest, SandboxFileReadRequest,
+  SandboxFileWriteRequest, SandboxSourceFileReadRequest, SandboxThreadFile, SandboxThreadFileSyncResult,
+} from "../sandbox/types.js";
+import { checked, IDLE_MS, MAX_LIFETIME_MS, ModalProvider, syncVolume, type Machine, type Provider } from "./client.js";
+import { ModalWorkspace } from "./workspace.js";
+
+const MAX_COMMAND_MS = 45 * 60_000;
+const ROTATION_GUARD_MS = 5 * 60_000;
+const emptyFiles = (): SandboxThreadFileSyncResult => ({ directory: SANDBOX_TELEGRAM_FILES, available: 0, files: [] });
+
+type Scope = { userId: number; threadId: string; signal?: AbortSignal };
+type Lease = { threadId: string; used: boolean };
+interface UserState {
+  lifecycle: Promise<void>;
+  machine?: Machine;
+  retrievalOnly?: Machine;
+  active: Set<Promise<void>>;
+  leases: Set<Lease>;
+  queues: Map<string, Promise<void>>;
+  files: Map<string, { threadFilesSync?: ThreadFileSync }>;
+  heartbeat?: NodeJS.Timeout;
+  forget?: NodeJS.Timeout;
+}
+
+function locked<T>(state: UserState, action: () => Promise<T>): Promise<T> {
+  const result = state.lifecycle.then(action);
+  state.lifecycle = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+function busy(state: UserState) {
+  return state.active.size > 0 || [...state.leases].some(lease => lease.used);
+}
+
+export class ModalRuntime implements CommandRuntime {
+  private readonly users = new Map<number, UserState>();
+  private readonly provider: Provider;
+  private readonly materializer: ReturnType<typeof fileMaterializer>;
+  private closing = false;
+
+  constructor(private readonly input: RuntimeInput & { provider?: Provider }) {
+    this.provider = input.provider ?? new ModalProvider(input.config, input.repos.modalWorkspaces);
+    this.materializer = fileMaterializer(input);
+  }
+
+  private state(userId: number) {
+    if (this.closing) throw new Error("Modal runtime is shutting down.");
+    let state = this.users.get(userId);
+    if (!state) {
+      state = { lifecycle: Promise.resolve(), active: new Set(), leases: new Set(), queues: new Map(), files: new Map() };
+      this.users.set(userId, state);
+    }
+    clearTimeout(state.forget);
+    return state;
+  }
+
+  // finish_response and several conditional tools can hold a lease without
+  // touching a file. Only a lease actually used for VM work can renew it.
+  acquireActivityLease(userId: number, threadId: string): SandboxActivityLease {
+    const state = this.state(userId);
+    const lease = { threadId, used: false };
+    state.leases.add(lease);
+    return { release: async () => {
+      if (!state.leases.delete(lease) || this.closing) return;
+      if (lease.used && !busy(state)) {
+        await locked(state, async () => {
+          if (state.machine && !busy(state)) await this.pulse(state.machine);
+        });
+      }
+      this.scheduleCleanup(userId, state);
+    } };
+  }
+
+  private async pulse(machine: Machine) {
+    try { checked(await machine.run(["true"], this.input.config.MODAL_REQUEST_TIMEOUT_MS)); }
+    catch (error) { this.input.logger?.warn("Modal activity renewal failed", { id: machine.id, error: String(error) }); }
+  }
+
+  private scheduleCleanup(userId: number, state: UserState) {
+    if (busy(state)) return;
+    clearInterval(state.heartbeat);
+    state.heartbeat = undefined;
+    if (this.closing || state.leases.size || state.queues.size) return;
+    clearTimeout(state.forget);
+    const forget = () => {
+      if (state.queues.size || state.leases.size || busy(state)) return;
+      state.machine?.detach();
+      this.users.delete(userId);
+    };
+    // Modal's idle timer terminates the VM, including if the bot crashes.
+    // Drop only our local handle so a successor worker can safely reconnect.
+    if (!state.machine) forget();
+    else {
+      state.forget = setTimeout(forget, IDLE_MS);
+      state.forget.unref?.();
+    }
+  }
+
+  private async workspace(scope: WorkspaceScope, source?: SandboxSourceFileReadRequest) {
+    const { repos, config } = this.input;
+    const { userId, threadId, deploymentId } = scope;
+    const [thread, legacy, workspace] = await Promise.all([
+      repos.threads.get(threadId), repos.threadSandboxes.get(deploymentId, threadId), repos.modalWorkspaces.get(scope),
+    ]);
+    if (thread?.user_id !== userId) throw new Error("Sandbox thread does not belong to this user.");
+    if (legacy && (legacy.user_id !== userId || legacy.sandbox_id !== workspace?.source_sandbox_id || !workspace.verified_at)) {
+      throw new Error("This thread requires verified E2B migration.");
+    }
+    if (workspace?.source_sandbox_id && !workspace.verified_at) throw new Error("Modal workspace migration is incomplete.");
+    if (source && (!workspace?.verified_at || source.sandboxId !== workspace.workspace_id)) {
+      throw new Error("Modal file source does not belong to this workspace.");
+    }
+    if (workspace) return workspace;
+    await repos.modalWorkspaces.reserveVolume(deploymentId, userId, config.MODAL_APP_NAME);
+    return repos.modalWorkspaces.reserve(scope, null);
+  }
+
+  private acquire(state: UserState, scope: Scope, requiredMs: number, policy?: FileReadPolicy) {
+    return locked(state, async () => {
+      const allowStart = policy?.allowSandboxResume !== false;
+      throwIfAborted(scope.signal);
+      let machine = state.machine;
+      if (machine && !await machine.running()) {
+        machine.detach();
+        state.machine = machine = undefined;
+      }
+      if (machine && Date.now() + requiredMs >= machine.startedAt + MAX_LIFETIME_MS) {
+        if (!allowStart) throw new SandboxConsentRequired();
+        await Promise.all(state.active);
+        throwIfAborted(scope.signal);
+        await syncVolume(machine);
+        await machine.stop();
+        state.machine = machine = undefined;
+      }
+      if (!machine) {
+        const start = Date.now();
+        const opened = await this.provider.connect(scope.userId, allowStart, requiredMs);
+        state.machine = machine = opened.machine;
+        state.retrievalOnly = opened.created && policy?.pauseAfterRead ? machine : undefined;
+        state.files.clear();
+        this.input.logger?.info("Modal VM acquired", {
+          userId: scope.userId, sandboxId: machine.id, created: opened.created, elapsedMs: Date.now() - start,
+        });
+      }
+      // A command can adopt a VM that was created solely for a browser
+      // download. The earlier download must then leave its idle timer alone.
+      if (!policy?.pauseAfterRead) {
+        state.retrievalOnly = undefined;
+        for (const lease of state.leases) if (lease.threadId === scope.threadId) lease.used = true;
+      }
+      if (!state.heartbeat) {
+        state.heartbeat = setInterval(() => {
+          if (!this.closing && state.machine && busy(state)) void this.pulse(state.machine);
+        }, IDLE_MS / 3);
+        state.heartbeat.unref?.();
+      }
+      let finish!: () => void;
+      const active = new Promise<void>(resolve => { finish = resolve; });
+      state.active.add(active);
+      return { machine, release: async () => {
+        state.active.delete(active);
+        finish();
+        if (state.retrievalOnly === machine && !busy(state)) {
+          await locked(state, async () => {
+            if (state.machine !== machine || state.retrievalOnly !== machine || busy(state)) return;
+            await machine.stop();
+            state.retrievalOnly = undefined;
+            state.machine = undefined;
+          });
+        }
+      } };
+    });
+  }
+
+  private enqueue<T>(
+    request: Scope,
+    files: SandboxThreadFile[],
+    operation: (workspace: ModalWorkspace, synced: SandboxThreadFileSyncResult) => Promise<T>,
+    options: { durationMs?: number; source?: SandboxSourceFileReadRequest; writes?: boolean } = {},
+  ): Promise<T> {
+    const { userId, threadId, signal } = request;
+    const { config, repos } = this.input;
+    const state = this.state(userId);
+    const scope = { userId, threadId, deploymentId: config.SANDBOX_DEPLOYMENT_ID };
+    const previous = state.queues.get(threadId) ?? Promise.resolve();
+    const result = previous.then(async () => {
+      throwIfAborted(signal);
+      const row: ChatWorkspace = await this.workspace(scope, options.source);
+      const batches = Math.ceil(files.length / config.TELEGRAM_FILE_RESTORE_CONCURRENCY);
+      const requiredMs = Math.min(MAX_LIFETIME_MS / 2, ROTATION_GUARD_MS
+        + (options.durationMs ?? config.TELEGRAM_FILE_RESTORE_TIMEOUT_MS) + batches * config.TELEGRAM_FILE_RESTORE_TIMEOUT_MS);
+      const { machine, release } = await this.acquire(state, request, requiredMs, options.source?.policy);
+      const workspace = new ModalWorkspace(machine, row, config.MODAL_REQUEST_TIMEOUT_MS, config.TELEGRAM_FILE_RESTORE_TIMEOUT_MS);
+      try {
+        throwIfAborted(signal);
+        if (row.verified_at === null) {
+          await workspace.prepare(true);
+          await syncVolume(machine);
+          await repos.modalWorkspaces.initialized(row);
+        }
+        const cache = state.files.get(threadId) ?? {};
+        state.files.set(threadId, cache);
+        try {
+          const synced = files.length
+            ? await syncThreadFiles(this.materializer, cache, scope, workspace, files, signal)
+            : emptyFiles();
+          throwIfAborted(signal);
+          return await operation(workspace, synced);
+        } finally {
+          // Persist partial progress even on timeout or cancellation. Never retry
+          // a command after an ambiguous response or a failed commit.
+          if (options.writes || files.length) await syncVolume(machine);
+        }
+      } finally {
+        await release();
+      }
+    });
+    const tail = result.then(() => undefined, () => undefined);
+    state.queues.set(threadId, tail);
+    void tail.then(() => {
+      if (state.queues.get(threadId) === tail) state.queues.delete(threadId);
+      this.scheduleCleanup(userId, state);
+    });
+    return raceWithAbort(result, signal);
+  }
+
+  execute(request: SandboxCommandRequest) {
+    const durationMs = Math.min(MAX_COMMAND_MS, request.timeoutMs);
+    return this.enqueue(request, request.threadFiles ?? [],
+      (workspace, files) => workspace.execute(request, durationMs, files), { durationMs, writes: true });
+  }
+
+  materializeFiles(request: SandboxFileMaterializeRequest) {
+    if (!request.files.length) return Promise.resolve(emptyFiles());
+    return this.enqueue(request, request.files, async (_, files) => requestedFileSyncResult(files, request.files));
+  }
+
+  readWorkspaceFile(request: SandboxFileReadRequest) {
+    return this.enqueue(request, request.threadFiles ?? [], workspace => workspace.read(request), { writes: !!request.preserveSource });
+  }
+
+  writeWorkspaceFile(request: SandboxFileWriteRequest) {
+    return this.enqueue(request, [], workspace => workspace.write(request), { writes: true });
+  }
+
+  readSourceFile(request: SandboxSourceFileReadRequest) {
+    if (request.policy?.excludeSandbox) return Promise.reject(new SandboxConsentRequired());
+    return this.enqueue(request, [], workspace => workspace.readSource(request), { source: request });
+  }
+
+  async dispose() {
+    this.closing = true;
+    for (const state of this.users.values()) {
+      await Promise.all(state.queues.values());
+      await state.lifecycle;
+      clearInterval(state.heartbeat);
+      clearTimeout(state.forget);
+      state.machine?.detach();
+    }
+    this.users.clear();
+    this.provider.close();
+  }
+}

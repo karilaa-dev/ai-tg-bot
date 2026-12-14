@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { E2B_WORKSPACE, sandboxWorkspaceFile } from "../../e2b/paths.js";
+import { SANDBOX_WORKSPACE, sandboxWorkspaceFile } from "../../sandbox/paths.js";
 import { createMaterializeChatFilesTool } from "./materializeChatFiles.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
@@ -28,7 +28,7 @@ export function createInspectOfficeFileTool(input: ToolBuildInput) {
     }).refine(v => Boolean(v.file_id) !== Boolean(v.path), "Use either file_id or path.")
       .refine(v => !(v.slide && v.sheet), "Choose either slide or sheet."),
     execute: async ({ file_id, path, slide, sheet, query, offset = 0, limit = 40 }, signal) => {
-      if (!input.commandRuntime) return { error: "E2B command runtime is unavailable." };
+      if (!input.commandRuntime) return { error: "Sandbox command runtime is unavailable." };
       try {
         let source: string;
         if (file_id) {
@@ -47,7 +47,7 @@ export function createInspectOfficeFileTool(input: ToolBuildInput) {
         if (query) args.push(`--query=${query}`);
         const result = await input.commandRuntime.execute({
           userId: input.user.tg_id, threadId: input.thread.id, command: "office-files", args,
-          env: {}, stdin: "", workingDir: E2B_WORKSPACE,
+          env: {}, stdin: "", workingDir: SANDBOX_WORKSPACE,
           timeoutMs: input.config.BASH_TIMEOUT_MS, maxOutputChars: 24_000, signal,
         });
         if (result.timedOut || result.exitCode !== 0 || result.error)

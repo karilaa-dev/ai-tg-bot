@@ -4,6 +4,7 @@ import { FilesRepo } from "./files.js";
 import { MessagesRepo } from "./messages.js";
 import { ThreadsRepo } from "./threads.js";
 import { UsersRepo } from "./users.js";
+import { ModalWorkspacesRepo } from "./modalWorkspaces.js";
 import { ThreadSandboxesRepo } from "./threadSandboxes.js";
 import { SandboxFileRestoresRepo } from "./sandboxFileRestores.js";
 import { BrowserUseProfilesRepo } from "./browserUseProfiles.js";
@@ -21,6 +22,7 @@ export interface Repos {
   messages: MessagesRepo;
   files: FilesRepo;
   threadSandboxes: ThreadSandboxesRepo;
+  modalWorkspaces: ModalWorkspacesRepo;
   sandboxFileRestores: SandboxFileRestoresRepo;
   browserUseProfiles: BrowserUseProfilesRepo;
   turnRuns: TurnRunsRepo;
@@ -37,6 +39,7 @@ export function createRepos(db: SqlExecutor, search: TextSearch): Repos {
     messages: new MessagesRepo(db),
     files: new FilesRepo(db, search),
     threadSandboxes: new ThreadSandboxesRepo(db),
+    modalWorkspaces: new ModalWorkspacesRepo(db),
     sandboxFileRestores: new SandboxFileRestoresRepo(db),
     browserUseProfiles: new BrowserUseProfilesRepo(db),
     turnRuns: new TurnRunsRepo(db, search),

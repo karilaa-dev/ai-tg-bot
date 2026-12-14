@@ -1,7 +1,7 @@
 import { officeFormat, officeImportTarget } from "../../office/formats.js";
 import { MAX_FILE_BYTES } from "../../files/limits.js";
 import { z } from "zod";
-import { resolveThreadFiles } from "../../e2b/threadFiles.js";
+import { resolveThreadFiles } from "../../sandbox/threadFiles.js";
 import type { FileRow } from "../../db/types.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
@@ -11,13 +11,13 @@ export function createMaterializeChatFilesTool(input: ToolBuildInput) {
   return defineBotTool({
     holdsCommandActivity: true,
     description:
-      "Restore selected chat attachments in E2B before running sandbox commands on them. Use IDs from chat-file markers, session context or load_message. Check each status and use the exact returned read-only path. Retry only unavailable files when recovery is possible.",
+      "Restore selected chat attachments in the sandbox before running sandbox commands on them. Use IDs from chat-file markers, session context or load_message. Check each status and use the exact returned read-only path. Retry only unavailable files when recovery is possible.",
     inputSchema: z.object({
       file_ids: z.array(z.string().uuid()).min(1).max(MAX_FILES_PER_CALL),
     }),
     execute: async ({ file_ids }, signal) => {
       const startedAt = Date.now();
-      if (!input.commandRuntime) return { error: "E2B command runtime is unavailable." };
+      if (!input.commandRuntime) return { error: "Sandbox command runtime is unavailable." };
       const requestedIds = [...new Set(file_ids)];
       const { files: scopedFiles, descriptors } = await resolveThreadFiles(input, signal, requestedIds);
       const sync = descriptors.length

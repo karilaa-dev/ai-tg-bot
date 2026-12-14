@@ -5,7 +5,7 @@ import type {
   SandboxFileReadRequest,
   SandboxFileWriteRequest,
 } from "../../src/sandbox/types.js";
-import { sandboxWorkspaceFile } from "../../src/e2b/paths.js";
+import { sandboxWorkspaceFile } from "../../src/sandbox/paths.js";
 import { sha256Hex } from "../../src/files/hash.js";
 
 export const TEST_PNG = Buffer.from(
@@ -107,9 +107,6 @@ export function workspaceRuntime(pageCount = 2) {
       };
     }),
     readSourceFile: vi.fn(async () => TEST_PNG),
-    publishWebsite: vi.fn(async () => {
-      throw new Error("not used");
-    }),
     dispose: vi.fn(async () => {}),
   } satisfies CommandRuntime & Record<string, unknown>;
   return runtime;

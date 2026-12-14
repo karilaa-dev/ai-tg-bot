@@ -16,8 +16,8 @@ import { createDatabase } from "./db/index.js";
 import { createRepos } from "./db/repos/index.js";
 import { createLogger, type Logger } from "./logger.js";
 import { PiRuntimeManager } from "./pi/runtime.js";
-import { ThreadE2BSandboxRuntimeManager } from "./e2b/threadRuntimeManager.js";
-import { checkManagedE2BTemplate } from "./e2b/templateNotFound.js";
+import { createCommandRuntime } from "./sandbox/runtime.js";
+import type { CommandRuntime } from "./sandbox/types.js";
 import type { ThreadTurnCoordinator } from "./ai/threadTurnCoordinator.js";
 import { AccessControl } from "./access/control.js";
 import { FileResolver } from "./files/resolver.js";
@@ -31,7 +31,7 @@ const db = createDatabase(config, logger);
 let web: Awaited<ReturnType<typeof startWebServer>>;
 let pi: PiRuntimeManager | undefined;
 let codexLogin: CodexLoginManager | undefined;
-let sandboxRuntime: ThreadE2BSandboxRuntimeManager | undefined;
+let sandboxRuntime: CommandRuntime | undefined;
 let scheduler: ChatScheduler | undefined;
 let uploadRecovery: UploadRecovery | undefined;
 let turnCoordinator: ThreadTurnCoordinator | undefined;
@@ -40,6 +40,7 @@ logger.info("bot process starting", {
   logLevel: logger.level,
   db: db.dialect,
   inferenceProvider: "pi",
+  sandboxProvider: config.SANDBOX_PROVIDER,
   model: config.CODEX_MODEL,
   fallbackModel: config.OPENROUTER_MAIN_MODEL,
 });
@@ -54,11 +55,11 @@ try {
   await db.initialize();
   const access = new AccessControl(db.db);
   await access.initialize();
-  await checkManagedE2BTemplate(config, logger);
   await checkConfiguredBrowserUse(config, logger);
   const repos = createRepos(db.db, db.search);
   const fileResolver = new FileResolver(repos.files, undefined, new LocalFileStore(config.FILE_STORAGE_PATH, maxStoredFileBytes(config)));
   fileResolver.registry.register(new WebFileSourceAdapter(db.db));
+  sandboxRuntime = await createCommandRuntime({ config, repos, logger, fileResolver });
   // Uploads abandoned by a crash are reclaimed now and then periodically, so their quota and bytes come back.
   const recovery = uploadRecovery = new UploadRecovery({
     db: db.db, config, logger, revokeFile: fileId => fileResolver.revokeLocalFile(fileId),
@@ -67,12 +68,6 @@ try {
   });
   await recovery.drain().catch((err) => logger.warn("upload recovery at startup failed", { err: String(err) }));
   recovery.start();
-  sandboxRuntime = new ThreadE2BSandboxRuntimeManager({
-    config,
-    repos,
-    logger,
-    fileResolver,
-  });
   pi = new PiRuntimeManager({ config, db, repos, logger, commandRuntime: sandboxRuntime });
   await pi.initialize();
   const piRuntime = pi;
@@ -138,7 +133,7 @@ try {
   await pi?.dispose().catch((err) => logger.warn("Pi runtime disposal failed", { err: String(err) }));
   await sandboxRuntime?.dispose().catch((err) => {
     process.exitCode = 1;
-    logger.warn("E2B runtime disposal failed", { err: String(err) });
+    logger.warn("Sandbox runtime disposal failed", { err: String(err) });
   });
   logger.debug("destroying database connection");
   await db.destroy().catch((err) => logger.warn("database destroy failed", { err: String(err) }));

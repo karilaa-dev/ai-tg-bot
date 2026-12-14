@@ -11,7 +11,7 @@ import type { Repos } from "../db/repos/index.js";
 import type { FileRow, ThreadRow, UserRow } from "../db/types.js";
 import type { Logger } from "../logger.js";
 import type { CommandRuntime } from "../sandbox/types.js";
-import { E2B_WORKSPACE, sandboxWorkspaceFile } from "../e2b/paths.js";
+import { SANDBOX_WORKSPACE, sandboxWorkspaceFile } from "../sandbox/paths.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
 import { detectImageMediaType } from "../files/mediaType.js";
 import { createInspectWorkspaceImagesTool } from "../ai/tools/inspectWorkspaceImages.js";
@@ -116,7 +116,7 @@ export function createGenerateImagePiTool(
       const params = rawParams as ImageParams;
       const runtime = bridge.commandRuntime;
       if (!runtime?.writeWorkspaceFile)
-        throw new Error("E2B image workspace support is unavailable.");
+        throw new Error("Sandbox image workspace support is unavailable.");
       const prompt = params.prompt.trim();
       if (!prompt) throw new Error("Image prompt is empty.");
       const referenceIds = [...new Set(params.reference_file_ids ?? [])];
@@ -144,7 +144,7 @@ export function createGenerateImagePiTool(
           args,
           env: { TZ: "UTC" },
           stdin: "",
-          workingDir: E2B_WORKSPACE,
+          workingDir: SANDBOX_WORKSPACE,
           timeoutMs: bridge.config.BASH_TIMEOUT_MS,
           maxOutputChars: 2000,
           signal,
@@ -154,7 +154,7 @@ export function createGenerateImagePiTool(
         throw new Error(
           "Image inspection is unavailable in this sandbox. Generation was not started.",
         );
-      const writable = await command("test", ["-w", E2B_WORKSPACE]);
+      const writable = await command("test", ["-w", SANDBOX_WORKSPACE]);
       if (writable.exitCode !== 0 || writable.timedOut || writable.error)
         throw new Error(
           "Image workspace is not writable. Generation was not started.",

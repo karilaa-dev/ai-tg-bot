@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
-import { resolveThreadFileDescriptors } from "../../e2b/threadFiles.js";
-import { E2B_WORKSPACE } from "../../e2b/paths.js";
+import { resolveThreadFileDescriptors } from "../../sandbox/threadFiles.js";
+import { SANDBOX_WORKSPACE } from "../../sandbox/paths.js";
 import { MAX_FILE_BYTES } from "../../files/limits.js";
 import { getScopedFile } from "./helpers.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
@@ -35,7 +35,7 @@ export function createRenderPdfPagesTool(input: ToolBuildInput) {
     }),
     execute: async ({ file_id, pages }, signal): Promise<RenderedPdfPages> => {
       const startedAt = Date.now();
-      if (!input.commandRuntime) return { error: "E2B command runtime is unavailable.", error_code: "runtime_unavailable" };
+      if (!input.commandRuntime) return { error: "Sandbox command runtime is unavailable.", error_code: "runtime_unavailable" };
       const file = await getScopedFile(input, file_id);
       if (!file) return { error: "PDF was not found in this thread.", error_code: "file_not_found" };
       if (file.type !== "pdf" && file.mime_type !== "application/pdf") {
@@ -62,7 +62,7 @@ export function createRenderPdfPagesTool(input: ToolBuildInput) {
         };
       }
 
-      const outputDir = path.posix.join(E2B_WORKSPACE, `.pdf-pages-${randomUUID()}`);
+      const outputDir = path.posix.join(SANDBOX_WORKSPACE, `.pdf-pages-${randomUUID()}`);
       const script = pdfRenderScript();
       try {
         const rendered = await input.commandRuntime.execute({
@@ -72,7 +72,7 @@ export function createRenderPdfPagesTool(input: ToolBuildInput) {
           args: ["-c", script, "bash", restored.path, outputDir, ...requestedPages.map(String)],
           env: { TZ: "UTC" },
           stdin: "",
-          workingDir: E2B_WORKSPACE,
+          workingDir: SANDBOX_WORKSPACE,
           timeoutMs: input.config.BASH_TIMEOUT_MS,
           maxOutputChars: input.config.BASH_MAX_OUTPUT_CHARS,
           signal,
@@ -117,7 +117,7 @@ export function createRenderPdfPagesTool(input: ToolBuildInput) {
           args: ["-rf", "--", outputDir],
           env: { TZ: "UTC" },
           stdin: "",
-          workingDir: E2B_WORKSPACE,
+          workingDir: SANDBOX_WORKSPACE,
           timeoutMs: Math.min(input.config.BASH_TIMEOUT_MS, 10_000),
           maxOutputChars: 1_000,
           signal: AbortSignal.timeout(10_000),

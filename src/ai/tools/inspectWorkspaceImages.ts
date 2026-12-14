@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
-import { E2B_WORKSPACE, sandboxWorkspaceFile } from "../../e2b/paths.js";
+import { SANDBOX_WORKSPACE, sandboxWorkspaceFile } from "../../sandbox/paths.js";
 import { MAX_FILE_BYTES } from "../../files/limits.js";
 import { normalizeBashCwd } from "./helpers.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
@@ -41,12 +41,12 @@ export function createInspectWorkspaceImagesTool(input: Pick<ToolBuildInput, "co
     inputSchema: z.object({ paths: ImagePathsSchema }),
     execute: async ({ paths }, signal): Promise<InspectWorkspaceImagesResult> => {
       if (!input.commandRuntime) {
-        return { error: "E2B command runtime is unavailable.", error_code: "runtime_unavailable" };
+        return { error: "Sandbox command runtime is unavailable.", error_code: "runtime_unavailable" };
       }
       const normalizedPaths = paths.map(normalizeBashCwd);
       const sourcePaths = normalizedPaths.map(sandboxWorkspaceFile);
       const outputName = `.image-inspection-${randomUUID()}`;
-      const outputDir = path.posix.join(E2B_WORKSPACE, outputName);
+      const outputDir = path.posix.join(SANDBOX_WORKSPACE, outputName);
       const startedAt = Date.now();
       try {
         input.logger?.info("tool inspect_workspace_images starting", {
@@ -60,7 +60,7 @@ export function createInspectWorkspaceImagesTool(input: Pick<ToolBuildInput, "co
           args: ["-c", inspectionScript(), "bash", outputDir, ...sourcePaths],
           env: { TZ: "UTC" },
           stdin: "",
-          workingDir: E2B_WORKSPACE,
+          workingDir: SANDBOX_WORKSPACE,
           timeoutMs: input.config.BASH_TIMEOUT_MS,
           maxOutputChars: input.config.BASH_MAX_OUTPUT_CHARS,
           signal,
@@ -70,7 +70,7 @@ export function createInspectWorkspaceImagesTool(input: Pick<ToolBuildInput, "co
             error: "tool_unavailable",
             error_code: "tool_unavailable",
             missing: ["magick"],
-            template: input.config.E2B_TEMPLATE,
+            template: input.config.SANDBOX_PROVIDER === "modal" ? input.config.MODAL_IMAGE_ID : input.config.E2B_TEMPLATE,
           };
         }
         if (rendered.exitCode !== 0 || rendered.timedOut || rendered.error) {
@@ -125,7 +125,7 @@ export function createInspectWorkspaceImagesTool(input: Pick<ToolBuildInput, "co
           args: ["-rf", "--", outputDir],
           env: { TZ: "UTC" },
           stdin: "",
-          workingDir: E2B_WORKSPACE,
+          workingDir: SANDBOX_WORKSPACE,
           timeoutMs: Math.min(input.config.BASH_TIMEOUT_MS, 10_000),
           maxOutputChars: 1_000,
           signal: AbortSignal.timeout(10_000),

@@ -10,12 +10,13 @@ import { TelegramFileSourceAdapter } from "../src/files/telegramSource.js";
 import { downloadTelegramFile } from "../src/files/telegram.js";
 import { WebFileSourceAdapter } from "../src/web/file-source.js";
 import { prepareWithTwoWorkers } from "../src/files/outgoingBuffers.js";
-import { ThreadE2BSandboxRuntimeManager } from "../src/e2b/threadRuntimeManager.js";
-import { E2BFileSourceAdapter } from "../src/e2b/fileSource.js";
+import { createCommandRuntime } from "../src/sandbox/runtime.js";
+import type { CommandRuntime } from "../src/sandbox/types.js";
+import { SandboxFileSourceAdapter } from "../src/sandbox/fileSource.js";
 
 const config = loadConfig();
 const database = createDatabase(config);
-let sandboxRuntime: ThreadE2BSandboxRuntimeManager | undefined;
+let sandboxRuntime: CommandRuntime | undefined;
 try {
   const repos = createRepos(database.db, database.search);
   const resolver = new FileResolver(repos.files, undefined, new LocalFileStore(config.FILE_STORAGE_PATH));
@@ -23,8 +24,8 @@ try {
   resolver.registry.register(new WebFileSourceAdapter(database.db));
   const recoverSandboxes = process.argv.includes("--recover-sandbox-sources");
   if (recoverSandboxes) {
-    sandboxRuntime = new ThreadE2BSandboxRuntimeManager({ config, repos, fileResolver: resolver });
-    resolver.registry.register(new E2BFileSourceAdapter(config, sandboxRuntime));
+    sandboxRuntime = await createCommandRuntime({ config, repos, fileResolver: resolver });
+    resolver.registry.register(new SandboxFileSourceAdapter(config, sandboxRuntime));
   }
   const files = await database.db.query<FileRow>(sql`
     select f.* from files f where f.message_id is not null

@@ -29,12 +29,12 @@ export const APPROVED_PI_SKILLS = [
   {
     name: "sandbox-files",
     relativePath: "skills/sandbox-files/SKILL.md",
-    sha256: "d86b35b82d8188772ba92bdf0de3ca71a8d05c371fcec50f1585b7e99c5bae6c",
+    sha256: "bd1744bdfa0eb6ae29fb78e358fc9eb722aa14706180885e6e4ef46dc8370dd4",
   },
   {
     name: "openscad",
     relativePath: "skills/openscad/SKILL.md",
-    sha256: "6d6627a26ccc7e9410e6550bd9736f9a2f65bc85d4f926b78c3967590254e7cc",
+    sha256: "5f335e3641f792d24434249e7560fbebb806cfefeb1065728dea1f7703637322",
   },
 ] as const;
 

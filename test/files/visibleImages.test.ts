@@ -21,9 +21,9 @@ async function setup() {
   const file = await env.repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, type: "image",
     name: "original.png", mimeType: "image/png", size: TEST_PNG.length, contentSha256: sha256Hex(TEST_PNG), isInline: false });
   await env.repos.files.setMessageId(file.id, original.id);
-  await env.repos.files.rememberSource(file.id, { transport: "e2b", connectionKey: env.config.E2B_DEPLOYMENT_ID, remoteKey: file.id, locator: {} });
+  await env.repos.files.rememberSource(file.id, { transport: "e2b", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, remoteKey: file.id, locator: {} });
   const sandboxRead = vi.fn(async () => TEST_PNG);
-  env.services.fileResolver.registry.register({ transport: "e2b", connectionKey: env.config.E2B_DEPLOYMENT_ID, fetch: sandboxRead });
+  env.services.fileResolver.registry.register({ transport: "e2b", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, fetch: sandboxRead });
   const input = { config: env.config, db: env.db, repos: env.repos, user, thread, logger: env.services.logger,
     api: env.bot.api, chatId: user.tg_id, text: "Show this picture", t: (key: string) => key,
     fileResolver: env.services.fileResolver,
@@ -52,7 +52,7 @@ it.each(["gallery", "thumbnail"] as const)("retains a reused %s before completio
   expect(sandboxRead).toHaveBeenCalledOnce();
   const restarted = new FileResolver(env.repos.files, undefined, new LocalFileStore(env.config.FILE_STORAGE_PATH));
   const forbidden = vi.fn(async () => { throw new Error("A website read must not touch the sandbox"); });
-  restarted.registry.register({ transport: "e2b", connectionKey: env.config.E2B_DEPLOYMENT_ID, fetch: forbidden });
+  restarted.registry.register({ transport: "e2b", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, fetch: forbidden });
   const repository = new ConversationRepository(env.db.db, env.repos, 99);
   const chat = new BotChatService({ services: env.services, api: env.bot.api, repository });
   const login = await fakeTelegramLogin();

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sandboxWorkingDirectory } from "../../e2b/paths.js";
+import { sandboxWorkingDirectory } from "../../sandbox/paths.js";
 import type { SandboxThreadFileSyncResult } from "../../sandbox/types.js";
 import { asRecord } from "../../util/records.js";
 import { bashModelHint, normalizeBashCwd } from "./helpers.js";
@@ -31,7 +31,7 @@ export function createBashTool(input: ToolBuildInput) {
   return defineBotTool({
     holdsCommandActivity: true,
     description:
-      "Run Bash in the persistent thread workspace. Logical cwd / maps to /home/user/workspace. Use relative paths in scripts. Bind diagnostics to 127.0.0.1 and requested public sites to 0.0.0.0. Check exit status and truncation. inspect_images returns up to four workspace images on success. If only inspection failed, retry with inspect_workspace_images.",
+      "Run Bash in the persistent thread workspace. Logical cwd / maps to /home/user/workspace. Use relative paths in scripts. Test services on 127.0.0.1 within the same command. Check exit status and truncation. inspect_images returns up to four workspace images on success. If only inspection failed, retry with inspect_workspace_images.",
     inputSchema: z.object({
       script: z.string().min(1).max(20_000),
       cwd: z.string().regex(/^\//, "cwd must be an absolute virtual path").default("/"),
@@ -49,7 +49,7 @@ export function createBashTool(input: ToolBuildInput) {
       });
       let result: BashToolResult;
       try {
-        if (!input.commandRuntime) throw new Error("E2B command runtime is unavailable.");
+        if (!input.commandRuntime) throw new Error("Sandbox command runtime is unavailable.");
         const executed = await input.commandRuntime.execute({
           userId: input.user.tg_id,
           threadId: input.thread.id,

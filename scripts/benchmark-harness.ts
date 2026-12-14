@@ -34,7 +34,7 @@ const { E2BFileSourceAdapter }: typeof import("../src/e2b/fileSource.js") = awai
 const { PiRuntimeManager }: typeof import("../src/pi/runtime.js") = await moduleAt("src/pi/runtime.ts");
 const { currentTurnAssistantResult }: typeof import("../src/ai/currentTurnResult.js") = await moduleAt("src/ai/currentTurnResult.ts");
 const { sendFinal }: typeof import("../src/ai/responseDelivery.js") = await moduleAt(await fs.access(path.join(root, "src/ai/responseDelivery.ts")).then(() => "src/ai/responseDelivery.ts", () => "src/ai/agentTurnEngine.ts"));
-const base = loadConfig();
+const base = loadConfig({ ...process.env, SANDBOX_PROVIDER: "e2b" });
 const prompt = "Create a 100 mm long hollow tube adapter for 3D printing. One end should have a 57.1 mm inner diameter, the other a 44.6 mm inner diameter. Use 3 mm wall thickness everywhere. Keep both ends straight, with the size transition centered in the middle of the tube and make that transition smooth.";
 const namespace = `harness-${version}-${values.provider}-${randomUUID().slice(0, 8)}`;
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ai-tg-benchmark-"));
@@ -43,7 +43,7 @@ const logger: Logger = { level: "error", isLevelEnabled: () => false, debug() {}
 let failed = false;
 try {
   for (let pair = 1; pair <= runs; pair++) {
-    const config = { ...base, DB_URL: "sqlite::memory:", E2B_DEPLOYMENT_ID: `${namespace}-${pair}`, E2B_TEMPLATE: `ai-tg-bot-tools:v${version}`,
+    const config = { ...base, DB_URL: "sqlite::memory:", SANDBOX_DEPLOYMENT_ID: `${namespace}-${pair}`, E2B_DEPLOYMENT_ID: `${namespace}-${pair}`, E2B_TEMPLATE: `ai-tg-bot-tools:v${version}`,
       PI_CODING_AGENT_DIR: path.join(directory, String(pair)),
       FILE_STORAGE_PATH: path.join(directory, String(pair), "files"),
     };

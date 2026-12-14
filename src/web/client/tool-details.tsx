@@ -2,7 +2,7 @@ import { Loader } from "@cloudflare/kumo/components/loader";
 import {
   IconArrowsVertical, IconBrain, IconBrowser, IconCamera, IconChevronRight, IconClick, IconCode, IconDownload, IconFileCheck,
   IconFileDescription, IconFilePlus, IconFileSearch, IconFileText, IconKeyboard, IconMessageSearch, IconMicrophone, IconPaperclip,
-  IconPencil, IconPhoto, IconTerminal2, IconTool, IconWorldSearch, IconWorldUpload, IconWorldWww, type Icon,
+  IconPencil, IconPhoto, IconTerminal2, IconTool, IconWorldSearch, IconWorldWww, type Icon,
 } from "@tabler/icons-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import type { ToolActivity, ToolCallDetail, ToolPayload } from "../../ai/toolActivity.js";
@@ -59,7 +59,6 @@ const toolNames: Record<string, Record<Language, string>> = {
   validate_office_file: { en: "Check a document", ru: "Проверка документа", uk: "Перевірка документа" },
   inspect_workspace_images: { en: "Look at images", ru: "Просмотр изображений", uk: "Перегляд зображень" },
   create_file: { en: "Create a file", ru: "Создание файла", uk: "Створення файлу" },
-  publish_website: { en: "Publish a website", ru: "Публикация сайта", uk: "Публікація сайту" },
   transcribe_audio: { en: "Transcribe audio", ru: "Расшифровка аудио", uk: "Розпізнавання мовлення" },
   inspect_media: { en: "Analyze audio", ru: "Анализ аудио", uk: "Аналіз аудіо" },
   video_view: { en: "View video", ru: "Просмотр видео", uk: "Перегляд відео" },
@@ -93,7 +92,7 @@ const toolIcons: Record<string, Icon> = {
   web_search: IconWorldSearch, web_extract: IconWorldWww, bash: IconTerminal2, codemode: IconCode, read: IconFileText, read_file_section: IconFileText,
   write: IconFilePlus, create_file: IconFilePlus, edit: IconPencil, memo: IconBrain, search_thread: IconMessageSearch, load_message: IconMessageSearch,
   search_in_file: IconFileSearch, materialize_chat_files: IconPaperclip, render_pdf_pages: IconFileDescription, render_office_preview: IconFileDescription,
-  inspect_office_file: IconFileSearch, validate_office_file: IconFileCheck, inspect_workspace_images: IconPhoto, generate_image: IconPhoto, publish_website: IconWorldUpload,
+  inspect_office_file: IconFileSearch, validate_office_file: IconFileCheck, inspect_workspace_images: IconPhoto, generate_image: IconPhoto,
   transcribe_audio: IconMicrophone, inspect_media: IconMicrophone, generate_speech: IconMicrophone, video_view: IconCamera,
   browser_click: IconClick, browser_type: IconKeyboard, browser_press: IconKeyboard, browser_screenshot: IconCamera,
   browser_scroll: IconArrowsVertical, browser_list_downloads: IconDownload, browser_send_file: IconDownload,

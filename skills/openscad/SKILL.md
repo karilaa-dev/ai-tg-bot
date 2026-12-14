@@ -5,7 +5,7 @@ description: Create or edit parametric OpenSCAD models and deliver a print-ready
 
 # OpenSCAD models
 
-`openscad-build` is already installed in the thread's E2B toolbox. Work under `/home/user/workspace`. Do not probe for, install, or replace OpenSCAD, POV-Ray, CAD libraries, slicers, or printer profiles. Do not generate the mesh with Python or another CAD tool. Use `openscad-build`, not its internal `openscad` or `povray` commands.
+`openscad-build` is already installed in the thread's sandbox toolbox. Work under `/home/user/workspace`. Do not probe for, install, or replace OpenSCAD, POV-Ray, CAD libraries, slicers, or printer profiles. Do not generate the mesh with Python or another CAD tool. Use `openscad-build`, not its internal `openscad` or `povray` commands.
 
 ## Build and inspect
 

@@ -2,14 +2,15 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { Sandbox } from "e2b";
 import { loadConfig } from "../src/config.js";
 import { createDatabase } from "../src/db/index.js";
 import { createRepos } from "../src/db/repos/index.js";
 import { createLogger } from "../src/logger.js";
 import { PiRuntimeManager } from "../src/pi/runtime.js";
-import { ThreadE2BSandboxRuntimeManager } from "../src/e2b/threadRuntimeManager.js";
-import { sandboxWorkspaceFile } from "../src/e2b/paths.js";
+import { createCommandRuntime } from "../src/sandbox/runtime.js";
+import type { CommandRuntime } from "../src/sandbox/types.js";
+import { cleanupSmokeWorkspaces } from "./cleanup-smoke-workspaces.js";
+import { sandboxWorkspaceFile } from "../src/sandbox/paths.js";
 import { asRecord } from "../src/util/records.js";
 
 const agentDir = await fs.mkdtemp(
@@ -20,15 +21,13 @@ const config = {
   ...base,
   DB_URL: "sqlite::memory:",
   PI_CODING_AGENT_DIR: agentDir,
-  E2B_DEPLOYMENT_ID: `office-image-smoke-${randomUUID()}`,
+  SANDBOX_DEPLOYMENT_ID: `office-image-smoke-${randomUUID()}`,
   BROWSER_USE_API_KEY: undefined,
 };
 const logger = createLogger(config);
 const db = createDatabase(config, logger);
 let pi: PiRuntimeManager | undefined;
-let commands: ThreadE2BSandboxRuntimeManager | undefined;
-let sandboxId: string | undefined;
-let threadId: string | undefined;
+let commands: CommandRuntime | undefined;
 try {
   await db.initialize();
   const repos = createRepos(db.db, db.search);
@@ -42,8 +41,7 @@ try {
     topicId: null,
     title: "Office image smoke",
   });
-  threadId = thread.id;
-  commands = new ThreadE2BSandboxRuntimeManager({ config, repos, logger });
+  commands = await createCommandRuntime({ config, repos, logger });
   pi = new PiRuntimeManager({
     config,
     db,
@@ -155,9 +153,6 @@ try {
             embedded.stderr,
         );
     }
-    sandboxId = (
-      await repos.threadSandboxes.get(config.E2B_DEPLOYMENT_ID, thread.id)
-    )?.sandbox_id;
     results.push({
       scenario: scenario.name,
       toolCalls: toolResults.length,
@@ -171,18 +166,7 @@ try {
 } finally {
   await pi?.dispose();
   await commands?.dispose();
-  // Locate a sandbox even if the workflow failed before producing an attachment.
-  if (!sandboxId && threadId !== undefined) {
-    const repos = createRepos(db.db, db.search);
-    const rows = await repos.threadSandboxes
-      .get(config.E2B_DEPLOYMENT_ID, threadId)
-      .catch(() => undefined);
-    sandboxId = rows?.sandbox_id;
-  }
-  if (sandboxId)
-    await Sandbox.kill(sandboxId, { apiKey: config.E2B_API_KEY }).catch(
-      () => undefined,
-    );
+  if (commands) await cleanupSmokeWorkspaces(config, db.db);
   await db.destroy();
   await fs.rm(agentDir, { recursive: true, force: true });
 }

@@ -216,7 +216,7 @@ export const runTurn: TurnRunner = async (input) => {
     });
     if (resolvedAnswer.usedEmptyFallback) failureCode ??= "empty_answer";
     if (failureCode) await input.onExecutionFailure?.(failureCode);
-    let finalAnswer = resolvedAnswer.answer;
+    const finalAnswer = resolvedAnswer.answer;
     if (resolvedAnswer.usedEmptyFallback) {
       input.logger.warn("turn produced empty final answer", {
         threadId: input.thread.id,
@@ -224,11 +224,6 @@ export const runTurn: TurnRunner = async (input) => {
         toolStatus: shaper.toolStatusMd(),
       });
     }
-    finalAnswer = appendPublishedWebsiteNotice(
-      finalAnswer,
-      runtime.bridge.publishedWebsites.map((website) => website.url),
-      input.user.lang,
-    );
     let finalThinking = buildFinalThinkingSummary({
       t: input.t,
       shaper,
@@ -441,34 +436,6 @@ function bindSteering(
     unsubscribe();
     agent.clearSteeringQueue();
   };
-}
-
-export function appendPublishedWebsiteNotice(
-  answer: string,
-  urls: string[],
-  locale: UserRow["lang"],
-): string {
-  const unique = [...new Set(urls.map((url) => url.trim()).filter(Boolean))];
-  if (!unique.length) return answer;
-  const links = unique.map((url) => `- ${url}`).join("\n");
-  const notice = locale === "uk"
-    ? [
-        "Сайт опубліковано за загальнодоступним посиланням",
-        links,
-        "Кожен, хто має посилання, може відкрити сайт. Через 15 хвилин після цієї відповіді пісочницю буде призупинено й посилання перестане працювати. Щоб відновити роботу й знову опублікувати сайт, напишіть мені в цьому чаті. Якщо сервер працює справно, адреса не зміниться.",
-      ].join("\n\n")
-    : locale === "ru"
-    ? [
-        "Сайт опубликован по публичной ссылке:",
-        links,
-        "Любой, у кого есть ссылка, сможет открыть сайт. Песочница останется активной 15 минут после этого ответа, затем будет приостановлена и ссылка перестанет отвечать. Попросите меня в этой ветке возобновить и снова опубликовать сайт; если сервер всё ещё исправен, адрес останется тем же.",
-      ].join("\n\n")
-    : [
-        "The website is available at this public link:",
-        links,
-        "Anyone with the link can access it. The sandbox will remain active for 15 minutes after this response, then pause and the link will stop responding. Ask me in this thread to resume and publish it again; if the server is still healthy, the URL will stay the same.",
-      ].join("\n\n");
-  return answer.trim() ? `${answer.trimEnd()}\n\n${notice}` : notice;
 }
 
 export async function runPiPromptWithTimeout(

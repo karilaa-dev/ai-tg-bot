@@ -35,7 +35,7 @@ describe("turn streaming", () => {
       pi: { runtime: async () => ({
         bridge: { beginTurn: async () => undefined, endTurn: async () => undefined,
           currentTurnBudget: () => undefined,
-          attachments: [], publishedWebsites: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
+          attachments: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
         session: {
           sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
           subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
@@ -81,7 +81,7 @@ describe("turn streaming", () => {
     const runtime = {
       bridge: { beginTurn: async () => { events.push("beginTurn"); }, endTurn: async () => { events.push("endTurn"); },
         currentTurnBudget: () => undefined, releaseCommandActivity: async () => undefined,
-        attachments: [], publishedWebsites: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
+        attachments: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
       session: {
         sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
         subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
@@ -233,7 +233,7 @@ describe("turn streaming", () => {
           beginTurn: async () => undefined,
           endTurn: async () => undefined,
           releaseCommandActivity: async () => { releaseStarted.resolve(); await releaseCommandActivity.promise; },
-          attachments: [], publishedWebsites: [],
+          attachments: [],
           outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] },
           currentTurnBudget: () => undefined,
         },

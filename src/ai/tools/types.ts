@@ -6,7 +6,6 @@ import type { FileRow, StoredFileType, ThreadRow, UserRow } from "../../db/types
 import type { Logger } from "../../logger.js";
 import type { ResolvedChatFile } from "../../files/source.js";
 import type { CommandRuntime } from "../../sandbox/types.js";
-import type { PublishedWebsite } from "../../sandbox/types.js";
 import { MAX_FILE_BYTES } from "../../files/limits.js";
 import type { BrowserUseToolRuntime } from "../../browserUse/runtime.js";
 import type { OutgoingFiles } from "../../files/outgoingFiles.js";
@@ -35,8 +34,6 @@ export interface ToolBuildInput {
   resolveFile?: (file: FileRow, signal?: AbortSignal) => Promise<ResolvedChatFile>;
   selectContextFiles?: (fileIds: string[]) => void;
   selectDurableContextFiles?: (fileIds: string[]) => void;
-  publishedWebsites?: PublishedWebsite[];
-  registerPublishedWebsite?: (website: PublishedWebsite) => void;
 }
 
 export const MAX_LOADED_MESSAGE_CHARS = 8000;

@@ -19,7 +19,7 @@ export function botToolPolicy(name: string): Pick<ToolDefinition, "exposure" | "
       ? { name: "browser", description: "Interactive browser tabs, navigation, screenshots, downloads and session management" }
       : readOnly
         ? { name: "research", description: "Web search and extraction, chat recall, attachment searches and bulk reads" }
-        : { name: "workspace", description: "Files, PDF previews, Office inspection and validation, audio and video analysis, image and speech generation, transcription and publishing" },
+        : { name: "workspace", description: "Files, PDF previews, Office inspection and validation, audio and video analysis, image and speech generation and transcription" },
     annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly },
   };
 }

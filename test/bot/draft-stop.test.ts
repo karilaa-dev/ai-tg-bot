@@ -79,7 +79,7 @@ it.each([
   const pi = {
     runtime: async () => ({
       bridge: { beginTurn: async () => undefined, endTurn: async () => undefined, currentTurnBudget: () => undefined,
-        attachments: [], publishedWebsites: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
+        attachments: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
       session: {
         sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
         subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },

@@ -48,7 +48,6 @@ it.each([
     },
     async execute() { throw new Error("Attachments must never be executed."); },
     async materializeFiles() { throw new Error("Not needed for a created file."); },
-    async publishWebsite() { throw new Error("Not needed for file delivery."); },
     async dispose() {},
   };
   try {
@@ -97,7 +96,7 @@ it.each([
     expect(file).toMatchObject({ message_id: assistant.id, type: "other", extraction_status: "source_only", content_md: null });
     env.services.fileResolver.registry.register({ transport: "telegram", connectionKey: "default", fetch: async () => { throw new Error("Telegram offline"); } });
     const e2bFetch = vi.fn(async () => { throw new Error("Sandbox expired after send"); });
-    env.services.fileResolver.registry.register({ transport: "e2b", connectionKey: env.config.E2B_DEPLOYMENT_ID, fetch: e2bFetch });
+    env.services.fileResolver.registry.register({ transport: "e2b", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, fetch: e2bFetch });
     const resolved = await env.services.fileResolver.resolveFile(file);
     expect(resolved.source.transport).toBe("local");
     expect(resolved.bytes.equals(original)).toBe(true);

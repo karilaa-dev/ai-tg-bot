@@ -28,7 +28,7 @@ export async function readRecording(
     bytes = (await input.resolveFile(file, signal)).bytes;
   } else {
     if (kind === "audio" && path && isVideoFile(path) && !/\.webm$/i.test(path)) throw new Error(videoHint);
-    if (!path || !input.commandRuntime) throw new Error("A workspace path and E2B runtime are required.");
+    if (!path || !input.commandRuntime) throw new Error("A workspace path and sandbox runtime are required.");
     bytes = (await input.commandRuntime.readWorkspaceFile({
       userId: input.user.tg_id, threadId: input.thread.id, virtualPath: normalizeBashCwd(path), maxBytes: MAX_FILE_BYTES, signal,
     })).bytes;

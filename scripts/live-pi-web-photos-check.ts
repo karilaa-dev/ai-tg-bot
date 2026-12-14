@@ -7,14 +7,15 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { createParser } from "@openuidev/lang-core";
 import { Api } from "grammy";
-import { Sandbox } from "e2b";
 import { z } from "zod";
 import { loadConfig } from "../src/config.js";
 import { createDatabase } from "../src/db/index.js";
 import { createRepos } from "../src/db/repos/index.js";
 import { createLogger } from "../src/logger.js";
-import { ThreadE2BSandboxRuntimeManager } from "../src/e2b/threadRuntimeManager.js";
-import { sandboxWorkspaceFile } from "../src/e2b/paths.js";
+import { createCommandRuntime } from "../src/sandbox/runtime.js";
+import type { CommandRuntime } from "../src/sandbox/types.js";
+import { cleanupSmokeWorkspaces } from "./cleanup-smoke-workspaces.js";
+import { sandboxWorkspaceFile } from "../src/sandbox/paths.js";
 import { detectImageMediaType } from "../src/files/mediaType.js";
 import { sha256Hex } from "../src/files/hash.js";
 import type { CreatedFileAttachment } from "../src/files/types.js";
@@ -36,7 +37,7 @@ const config = {
   BOT_TOKEN: "999999999:disposable-photo-smoke",
   PI_CODING_AGENT_DIR: directory,
   CODEX_AUTH_FILE: path.join(directory, "codex-auth.json"),
-  E2B_DEPLOYMENT_ID: `web-photos-smoke-${randomUUID()}`,
+  SANDBOX_DEPLOYMENT_ID: `web-photos-smoke-${randomUUID()}`,
   BROWSER_USE_API_KEY: undefined,
 };
 const logger = createLogger(config);
@@ -47,15 +48,13 @@ const evidence: Record<string, unknown> = {
   prompt: "Show some pictures",
   fixture: "Synthetic prior restaurant recommendation, with an official reference photo supplied to avoid repeating web search.",
   referencePhotoUrl: photoUrl,
-  template: config.E2B_TEMPLATE,
-  deployment: config.E2B_DEPLOYMENT_ID,
+  template: config.SANDBOX_PROVIDER === "modal" ? config.MODAL_IMAGE_ID : config.E2B_TEMPLATE,
+  deployment: config.SANDBOX_DEPLOYMENT_ID,
   database: config.DB_URL,
 };
 let pi: PiRuntimeManager | undefined;
-let commands: ThreadE2BSandboxRuntimeManager | undefined;
+let commands: CommandRuntime | undefined;
 let runtime: Awaited<ReturnType<PiRuntimeManager["runtime"]>> | undefined;
-let threadId: string | undefined;
-let sandboxId: string | undefined;
 let telegramRequests = 0;
 let failure: unknown;
 let turnStart = 0;
@@ -68,7 +67,6 @@ try {
   const repos = createRepos(db.db, db.search);
   const user = await repos.users.ensure({ tgId: 9_999_156, firstName: "Web photos smoke", lang: "en" });
   const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, origin: "web", title: "Restaurant photos smoke" });
-  threadId = thread.id;
   const priorQuestion = "Recommend somewhere for dumplings. If I ask for pictures, use the supplied official restaurant photo; one verified photo is enough for now.";
   const priorAnswer = `I recommend Din Tai Fung for xiao long bao and a dumpling-focused meal. Official restaurant photo available from the prior search: ${photoUrl}. This is a source reference, not an attached file yet.`;
   const sessionDirectory = path.join(directory, "sessions", "smoke");
@@ -87,7 +85,7 @@ try {
   await repos.messages.insert({ threadId: thread.id, role: "user", content: priorQuestion, textPlain: priorQuestion });
   await repos.messages.insert({ threadId: thread.id, role: "assistant", content: priorAnswer, textPlain: priorAnswer });
   const current = await repos.messages.insert({ threadId: thread.id, role: "user", content: "Show some pictures", textPlain: "Show some pictures" });
-  commands = new ThreadE2BSandboxRuntimeManager({ config, repos, logger });
+  commands = await createCommandRuntime({ config, repos, logger });
   pi = new PiRuntimeManager({ config, db, repos, logger, commandRuntime: commands });
   runtime = await pi.runtime(thread, user);
   assert(pi.providerRouter.codexConfigured(), "Real Codex credentials must be available.");
@@ -154,7 +152,7 @@ try {
     });
     assert(inspection && messages.indexOf(inspection) < messages.indexOf(createCall.message), "The model must see this exact image before issuing create_file.");
     assert(downloads.some(download => messages.indexOf(download) <= messages.indexOf(inspection)), "Photo download must precede inspection.");
-    const saved: Awaited<ReturnType<ThreadE2BSandboxRuntimeManager["readWorkspaceFile"]>> = await commands.readWorkspaceFile({ userId: user.tg_id, threadId: thread.id, virtualPath: attachment.sourceVirtualPath, maxBytes: 20 * 1024 * 1024 });
+    const saved: Awaited<ReturnType<CommandRuntime["readWorkspaceFile"]>> = await commands.readWorkspaceFile({ userId: user.tg_id, threadId: thread.id, virtualPath: attachment.sourceVirtualPath, maxBytes: 20 * 1024 * 1024 });
     assert(detectImageMediaType(saved.bytes), "The attached workspace file must contain real image bytes.");
     assert.equal(saved.size, attachment.size, "Verified image bytes must match the registered attachment size.");
     attachmentEvidence.push({ fileId, name: attachment.name, path: attachment.sourceVirtualPath, bytes: saved.size, mediaType: detectImageMediaType(saved.bytes), sha256: sha256Hex(saved.bytes), alt: picture.alt, caption: picture.caption });
@@ -166,19 +164,12 @@ try {
   Object.assign(evidence, { ok: false, error: String(error) });
 } finally {
   if (runtime) Object.assign(evidence, transcriptEvidence(runtime.session.messages.slice(turnStart)));
-  if (threadId !== undefined) {
-    try { sandboxId = (await createRepos(db.db, db.search).threadSandboxes.get(config.E2B_DEPLOYMENT_ID, threadId))?.sandbox_id; }
-    catch (error) { cleanupErrors.push(`Locate disposable sandbox: ${String(error)}`); }
-  }
   await pi?.dispose().catch(error => { cleanupErrors.push(`Pi disposal: ${String(error)}`); });
   await commands?.dispose().catch(error => { cleanupErrors.push(`Runtime disposal: ${String(error)}`); });
-  if (sandboxId) {
-    try { await Sandbox.kill(sandboxId, { apiKey: config.E2B_API_KEY }); }
-    catch (error) { cleanupErrors.push(`Kill disposable sandbox: ${String(error)}`); }
-  }
+  if (commands) await cleanupSmokeWorkspaces(config, db.db).catch(error => { cleanupErrors.push(`Workspace disposal: ${String(error)}`); });
   await db.destroy().catch(error => { cleanupErrors.push(`Database disposal: ${String(error)}`); });
   await fs.rm(directory, { recursive: true, force: true }).catch(error => { cleanupErrors.push(`Session disposal: ${String(error)}`); });
-  Object.assign(evidence, { elapsedMs: Date.now() - startedAt, telegramRequests, cleanup: { sandboxId, sessionDirectoryRemoved: !await fs.access(directory).then(() => true, () => false), errors: cleanupErrors }, deliveryScope: "Real model/tool/attachment preparation and OpenUI output. Final web persistence and Telegram delivery are outside this smoke; no Telegram API requests are allowed." });
+  Object.assign(evidence, { elapsedMs: Date.now() - startedAt, telegramRequests, cleanup: { provider: config.SANDBOX_PROVIDER, sessionDirectoryRemoved: !await fs.access(directory).then(() => true, () => false), errors: cleanupErrors }, deliveryScope: "Real model/tool/attachment preparation and OpenUI output. Final web persistence and Telegram delivery are outside this smoke; no Telegram API requests are allowed." });
   if (cleanupErrors.length) evidence.ok = false;
   const json = JSON.stringify(evidence, null, 2);
   await fs.writeFile(reportPath, `# Disposable web restaurant photo live smoke\n\n\`\`\`json\n${json}\n\`\`\`\n`, { mode: 0o600 });

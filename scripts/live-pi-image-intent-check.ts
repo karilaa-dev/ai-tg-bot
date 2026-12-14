@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -9,7 +10,9 @@ import { createDatabase } from "../src/db/index.js";
 import { createRepos } from "../src/db/repos/index.js";
 import { createLogger } from "../src/logger.js";
 import { PiRuntimeManager } from "../src/pi/runtime.js";
-import { ThreadE2BSandboxRuntimeManager } from "../src/e2b/threadRuntimeManager.js";
+import { createCommandRuntime } from "../src/sandbox/runtime.js";
+import type { CommandRuntime } from "../src/sandbox/types.js";
+import { cleanupSmokeWorkspaces } from "./cleanup-smoke-workspaces.js";
 
 // The extension runner receives both top-level calls and nested codemode calls.
 const scenarios = [
@@ -22,18 +25,18 @@ const scenarios = [
 const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "ai-tg-image-intent-"));
 const config = {
   ...loadConfig(),
-  DB_URL: "sqlite::memory:",
+  SANDBOX_DEPLOYMENT_ID: `pi-smoke-${randomUUID()}`, DB_URL: "sqlite::memory:",
   PI_CODING_AGENT_DIR: agentDir,
   BROWSER_USE_API_KEY: undefined,
 };
 const logger = createLogger(config);
 const db = createDatabase(config, logger);
-let commands: ThreadE2BSandboxRuntimeManager | undefined;
+let commands: CommandRuntime | undefined;
 let pi: PiRuntimeManager | undefined;
 try {
   await db.initialize();
   const repos = createRepos(db.db, db.search);
-  commands = new ThreadE2BSandboxRuntimeManager({ config, repos, logger });
+  commands = await createCommandRuntime({ config, repos, logger });
   pi = new PiRuntimeManager({ config, db, repos, logger, commandRuntime: commands });
   const user = await repos.users.ensure({ tgId: 9_999_005, firstName: "Image intent check", lang: "en" });
   let failed = 0;
@@ -81,6 +84,7 @@ try {
 } finally {
   await pi?.dispose();
   await commands?.dispose();
+  if (commands) await cleanupSmokeWorkspaces(config, db.db);
   await db.destroy();
   await fs.rm(agentDir, { recursive: true, force: true });
   closeOpenAICodexWebSocketSessions();

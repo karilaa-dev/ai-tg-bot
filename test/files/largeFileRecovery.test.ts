@@ -70,7 +70,7 @@ afterEach(async () => {
 it.each(["source read", "source integrity", "backup registration"])("isolates a large-file %s failure while delivering text and a healthy sibling", async failure => {
   if (failure === "source integrity") {
     input.resolveFile = vi.fn(async () => ({ bytes: Buffer.from("wrong"), size: 5, mimeType: null, contentSha256: "wrong",
-      source: { transport: "e2b", connectionKey: env.config.E2B_DEPLOYMENT_ID, remoteKey: "expired", locator: {} } }));
+      source: { transport: "e2b", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, remoteKey: "expired", locator: {} } }));
   }
   if (failure === "backup registration") {
     large.data = Buffer.alloc(large.size);
@@ -104,7 +104,7 @@ it("recovers a legacy source without a live outgoing buffer owner before deliver
   const bytes = healthy.data!;
   healthy.data = undefined;
   input.resolveFile = vi.fn(async () => ({ bytes, size: bytes.length, mimeType: null, contentSha256: sha256Hex(bytes),
-    source: { transport: "e2b", connectionKey: env.config.E2B_DEPLOYMENT_ID, remoteKey: "legacy", locator: {} } }));
+    source: { transport: "e2b", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, remoteKey: "legacy", locator: {} } }));
   await sendFinal(input, "", "Your file", 0, [healthy]);
   expect(uploads).toEqual(["healthy.bin"]);
   expect(await readFile(path.join(env.config.FILE_STORAGE_PATH, healthy.fileId))).toEqual(bytes);

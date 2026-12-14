@@ -1,0 +1,238 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { loadConfig, loadTestConfig } from "../../src/config.js";
+import { createDatabase } from "../../src/db/index.js";
+import { createRepos } from "../../src/db/repos/index.js";
+import { sha256Hex } from "../../src/files/hash.js";
+import { SandboxConsentRequired } from "../../src/files/source.js";
+import { createLogger } from "../../src/logger.js";
+import { MAX_LIFETIME_MS, type Machine, type RemoteResult, RUNNER } from "../../src/modal/client.js";
+import { ModalRuntime } from "../../src/modal/runtime.js";
+import { ThreadBridge } from "../../src/pi/threadBridge.js";
+import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { SANDBOX_FILE_SOURCES, SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
+import { deferred } from "../helpers/async.js";
+
+const cleanup: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const close of cleanup.splice(0).reverse()) await close();
+});
+
+const ok = (stdout = ""): RemoteResult => ({ stdout: Buffer.from(stdout), stderr: "", exitCode: 0 });
+const output = ok(JSON.stringify({ stdout: Buffer.from("result").toString("base64"), stderr: "", exitCode: 0, timedOut: false }));
+
+async function setup() {
+  const config = loadTestConfig({ SANDBOX_PROVIDER: "modal", MODAL_IMAGE_ID: "im-first", E2B_API_KEY: "" });
+  const db = createDatabase(config);
+  cleanup.push(() => db.destroy());
+  await db.initialize();
+  const repos = createRepos(db.db, db.search);
+  const user = await repos.users.ensure({ tgId: 1234, firstName: "Test", lang: "ru" });
+  const thread = await repos.threads.activeForUserTopic(user.tg_id, null);
+  const second = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Other" });
+  const machines: Machine[] = [];
+  const run = vi.fn(async (argv: string[]) => argv[RUNNER.length] === "command" ? output : ok());
+  const connect = vi.fn(async (_user: number, allow: boolean) => {
+    if (!allow) throw new SandboxConsentRequired();
+    const machine = {
+      id: `sb-${machines.length}`, startedAt: Date.now(), run,
+      running: vi.fn(async () => true), stop: vi.fn(async () => {}), detach: vi.fn(),
+    };
+    machines.push(machine);
+    return { machine, created: true };
+  });
+  const runtime = new ModalRuntime({ config, repos, provider: { connect, close: vi.fn() } });
+  cleanup.push(() => runtime.dispose());
+  const request = {
+    userId: user.tg_id, threadId: thread.id, args: ["-c", "echo result"], command: "bash", env: {},
+    stdin: "", workingDir: SANDBOX_WORKSPACE, timeoutMs: 1000, maxOutputChars: 100,
+  };
+  return { runtime, db, repos, config, request, user, thread, second, run, connect, machines };
+}
+
+it("requires a prebuilt image and Modal credentials only in Modal mode", () => {
+  const env = { BOT_TOKEN: "test", OPENROUTER_API_KEY: "test", SANDBOX_PROVIDER: "modal", MODAL_TOKEN_ID: "ak-test", MODAL_TOKEN_SECRET: "as-test", MODAL_IMAGE_ID: "im-test" };
+  expect(loadConfig(env).E2B_API_KEY).toBe("");
+  expect(loadConfig({ ...env, E2B_DEPLOYMENT_ID: "existing" }).SANDBOX_DEPLOYMENT_ID).toBe("existing");
+  expect(() => loadConfig({ ...env, E2B_DEPLOYMENT_ID: "existing", SANDBOX_DEPLOYMENT_ID: "other" }))
+    .toThrow(/must match/);
+  for (const field of ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "MODAL_IMAGE_ID"]) {
+    expect(() => loadConfig({ ...env, [field]: "" })).toThrow(field);
+  }
+  expect(() => loadConfig({ ...env, SANDBOX_PROVIDER: "e2b" })).toThrow("E2B_API_KEY");
+});
+
+it("opens a Pi turn and sends text without a VM, volume, attachment sync or lease", async () => {
+  const { runtime, connect, config, db, repos, user, thread, request } = await setup();
+  const hold = vi.spyOn(runtime, "acquireActivityLease");
+  const bridge = new ThreadBridge({
+    config, db, repos, user, thread, logger: createLogger(config), commandRuntime: runtime,
+    modelRegistry: {} as never, providerRouter: { codexConfigured: () => false } as never,
+  });
+  await bridge.beginTurn({ api: {} as never, chatId: 1, resolveFile: async () => { throw new Error("unexpected"); } });
+  expect(bridge.currentTurnSystemPrompt()).toContain("Skip sandbox setup");
+  const tools = createPiToolAdapters(bridge);
+  const final = tools.find(t => t.name === "finish_response")!;
+  expect(await final.execute("text", { text: "Привет" }, undefined, undefined, {} as never)).toMatchObject({ details: { completed: true } });
+  await bridge.endTurn();
+  expect(hold).not.toHaveBeenCalled();
+  await runtime.materializeFiles({ ...request, files: [] });
+  expect(connect).not.toHaveBeenCalled();
+  expect(await repos.modalWorkspaces.getVolume(config.SANDBOX_DEPLOYMENT_ID, user.tg_id)).toBeUndefined();
+});
+
+it("shares one VM across simultaneous chats but serializes work in a single chat", async () => {
+  const { request, second, run, runtime, connect, machines } = await setup();
+  const entered = deferred<void>();
+  const unblock = deferred<void>();
+  let calls = 0;
+  run.mockImplementation(async argv => {
+    if (argv[3] !== "command") return ok();
+    calls++;
+    if (calls === 1) { entered.resolve(); await unblock.promise; }
+    return output;
+  });
+  const first = runtime.execute(request);
+  await entered.promise;
+  const queued = runtime.execute(request);
+  try {
+    expect(await runtime.execute({ ...request, threadId: second.id })).toMatchObject({ stdout: "result" });
+    expect(calls).toBe(2);
+    expect(connect).toHaveBeenCalledOnce();
+  } finally { unblock.resolve(); }
+  await Promise.all([first, queued]);
+  const commands = run.mock.calls.map(([argv]) => argv).filter(argv => argv[3] === "command");
+  expect(commands.map(c => c[4])).toEqual([request.threadId, second.id, request.threadId]);
+  expect(commands[0]![5]).not.toBe(commands[1]![5]);
+  expect(commands[0]![5]).toBe(commands[2]![5]);
+  const unused = runtime.acquireActivityLease(request.userId, request.threadId);
+  run.mockClear();
+  await unused.release();
+  expect(run).not.toHaveBeenCalled();
+  machines[0]!.startedAt = Date.now() - MAX_LIFETIME_MS + 100;
+  await runtime.execute(request);
+  expect(machines[0]!.stop).toHaveBeenCalledOnce();
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(run.mock.calls.some(([args]) => args[3] === "initialize")).toBe(false);
+});
+
+it("keeps separate user volumes and refuses the wrong owner or a stale mapping before VM creation", async () => {
+  const { runtime, request, repos, config, connect } = await setup();
+  const other = await repos.users.ensure({ tgId: 987, firstName: "Another", lang: "en" });
+  await expect(runtime.execute({ ...request, userId: other.tg_id })).rejects.toThrow("does not belong");
+  expect(connect).not.toHaveBeenCalled();
+  const thread = await repos.threads.activeForUserTopic(other.tg_id, null);
+  await Promise.all([runtime.execute(request), runtime.execute({ ...request, threadId: thread.id, userId: other.tg_id })]);
+  expect(connect).toHaveBeenCalledTimes(2);
+  const deploymentId = config.SANDBOX_DEPLOYMENT_ID;
+  expect((await repos.modalWorkspaces.getVolume(deploymentId, other.tg_id))!.volume_name)
+    .not.toBe((await repos.modalWorkspaces.getVolume(deploymentId, request.userId))!.volume_name);
+  await repos.threadSandboxes.insertIfAbsent({ ...request, deploymentId, sandboxId: "original" });
+  await expect(runtime.execute(request)).rejects.toThrow("migration");
+  await expect(repos.modalWorkspaces.assertReady(deploymentId, "modal", config.MODAL_APP_NAME)).rejects.toThrow("incomplete");
+  await expect(repos.modalWorkspaces.assertReady(deploymentId, "e2b", config.MODAL_APP_NAME)).rejects.toThrow("stale");
+});
+
+it("never replays a command on a failed volume commit", async () => {
+  const { run, runtime, request } = await setup();
+  await runtime.execute(request);
+  run.mockClear().mockImplementation(async argv => {
+    if (argv[0] === "sync") return { ...ok(), exitCode: 1, stderr: "sync failure" };
+    return output;
+  });
+  await expect(runtime.execute(request)).rejects.toThrow("sync failure");
+  expect(run.mock.calls.filter(([args]) => args[3] === "command")).toHaveLength(1);
+});
+
+it("aborts just the requesting process and waits for its cleanup before the next command", async () => {
+  const { run, runtime, request, machines } = await setup();
+  const started = deferred<void>();
+  const cancelled = deferred<void>();
+  const controller = new AbortController();
+  run.mockImplementation(async args => {
+    if (args[3] === "cancel") cancelled.resolve();
+    if (args[3] !== "command") return ok();
+    started.resolve();
+    await cancelled.promise;
+    return output;
+  });
+  const pending = runtime.execute({ ...request, signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  await expect(pending).rejects.toThrow();
+  await runtime.execute(request);
+  const original = run.mock.calls.find(([args]) => args[3] === "command")![0];
+  expect(run.mock.calls.find(([args]) => args[3] === "cancel")![0][4]).toBe(original[6]);
+  expect(machines[0]!.stop).not.toHaveBeenCalled();
+});
+
+async function savedWorkspace() {
+  const test = await setup();
+  const { repos, request, config, run } = test;
+  const { threadId, userId } = request;
+  const deploymentId = config.SANDBOX_DEPLOYMENT_ID;
+  const volume = await repos.modalWorkspaces.reserveVolume(deploymentId, userId, config.MODAL_APP_NAME);
+  await repos.modalWorkspaces.bindVolume(volume, "vo-test");
+  const workspace = await repos.modalWorkspaces.reserve({ deploymentId, userId, threadId }, null);
+  await repos.modalWorkspaces.initialized(workspace);
+  const data = "stored bytes";
+  const source = {
+    userId, threadId, sandboxId: workspace.workspace_id, maxBytes: 1000,
+    canonicalPath: SANDBOX_FILE_SOURCES + "/" + sha256Hex(data),
+    policy: { allowSandboxResume: true, pauseAfterRead: true },
+  };
+  run.mockResolvedValue(ok(data));
+  return { ...test, data, source };
+}
+
+it("requires download consent before a cold start, validates source identity and stops a retrieval-only VM", async () => {
+  const { runtime, source, data, connect, run, machines } = await savedWorkspace();
+  await expect(runtime.readSourceFile({ ...source, sandboxId: "wrong" })).rejects.toThrow(/belong/);
+  await expect(runtime.readSourceFile({ ...source, policy: { ...source.policy, excludeSandbox: true } }))
+    .rejects.toThrow(SandboxConsentRequired);
+  expect(connect).not.toHaveBeenCalled();
+  await expect(runtime.readSourceFile({ ...source, policy: { ...source.policy, allowSandboxResume: false } }))
+    .rejects.toThrow(SandboxConsentRequired);
+  expect(machines).toHaveLength(0);
+  expect(await runtime.readSourceFile(source)).toEqual(Buffer.from(data));
+  expect(machines[0]!.stop).toHaveBeenCalledOnce();
+  run.mockResolvedValueOnce(ok("corrupt"));
+  await expect(runtime.readSourceFile(source)).rejects.toThrow(/verification/);
+  expect(machines[1]!.stop).toHaveBeenCalledOnce();
+});
+
+it("keeps a download VM when another chat has started working, even if the download finishes last", async () => {
+  const { runtime, source, data, connect, run, machines, second, request } = await savedWorkspace();
+  const started = deferred<void>();
+  const finish = deferred<void>();
+  run.mockImplementation(async args => {
+    if (args[3] === "source") { started.resolve(); await finish.promise; return ok(data); }
+    return args[3] === "command" ? output : ok();
+  });
+  const download = runtime.readSourceFile(source);
+  await started.promise;
+  try {
+    await runtime.execute({ ...request, threadId: second.id });
+  } finally { finish.resolve(); }
+  expect(await download).toEqual(Buffer.from(data));
+  expect(connect).toHaveBeenCalledOnce();
+  expect(machines[0]!.stop).not.toHaveBeenCalled();
+});
+
+it("does not extend the idle window for a text turn and retains a VM through active tool work", async () => {
+  const { runtime, run, request, machines } = await setup();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+  const lease = runtime.acquireActivityLease(request.userId, request.threadId);
+  await runtime.execute(request);
+  run.mockClear();
+  await vi.advanceTimersByTimeAsync(181_000);
+  expect(run.mock.calls.map(([argv]) => argv)).toEqual([["true"], ["true"], ["true"]]);
+  await lease.release();
+  await Promise.resolve();
+  run.mockClear();
+  await vi.advanceTimersByTimeAsync(120_000);
+  await runtime.acquireActivityLease(request.userId, request.threadId).release();
+  await vi.advanceTimersByTimeAsync(181_000);
+  expect(run).not.toHaveBeenCalled();
+  expect(machines[0]!.detach).toHaveBeenCalledOnce();
+});

@@ -1,26 +1,18 @@
+import { runControl, runCommandResult } from "../sandbox/storage.js";
+import { fileMaterializer, type RuntimeInput } from "../sandbox/files.js";
 import { SandboxConsentRequired } from "../files/source.js";
 import { TG_DOWNLOAD_MAX_BYTES } from "../files/limits.js";
 import { officeBundle, OFFICE_BUNDLE_PATH } from "./officeBundle.js";
-import { executeSandboxCommand, runControl, runCommandResult } from "./sandboxCommandExecutor.js";
-import { threadFilesRevision, syncThreadFiles, requestedFileSyncResult, type ThreadFileSync } from "./telegramFileMaterializer.js";
-import { publishWebsite, websiteTarget } from "./websitePublisher.js";
+import { executeSandboxCommand } from "./sandboxCommandExecutor.js";
+import { threadFilesRevision, syncThreadFiles, requestedFileSyncResult, type ThreadFileSync } from "../sandbox/telegramFileMaterializer.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { SandboxNotFoundError } from "e2b";
-import { autoRetry } from "@grammyjs/auto-retry";
-import { Api } from "grammy";
 import type { AppConfig } from "../config.js";
-import type { Repos } from "../db/repos/index.js";
 import { throwIfAborted, raceWithAbort } from "../files/cancel.js";
 import { sha256Hex } from "../files/hash.js";
-import { downloadTelegramFile } from "../files/telegram.js";
-import type { Logger } from "../logger.js";
-import type { WebFileSourceAdapter } from "../web/file-source.js";
-import type { FileResolver } from "../files/resolver.js";
 import type {
   CommandRuntime,
-  PublishWebsiteRequest,
-  PublishedWebsite,
   SandboxActivityLease,
   SandboxCommandRequest,
   SandboxCommandResult,
@@ -33,16 +25,13 @@ import type {
   SandboxThreadFileSyncResult,
 } from "../sandbox/types.js";
 import { quoteShellToken, shellJoin } from "../util/shell.js";
-import { createE2BClient, E2B_IDLE_PAUSE_MS, E2B_WEBSITE_IDLE_PAUSE_MS, FileType, type E2BClient, type E2BSandbox } from "./client.js";
-import { E2B_CONTROL_TMP, E2B_FILE_SOURCES, E2B_RUNTIME_TMP, E2B_TELEGRAM_FILES, E2B_WORKSPACE, isSameOrDescendant, sandboxWorkspaceFile } from "./paths.js";
+import { createE2BClient, E2B_IDLE_PAUSE_MS, FileType, type E2BClient, type E2BSandbox } from "./client.js";
+import { SANDBOX_CONTROL_TMP, SANDBOX_FILE_SOURCES, SANDBOX_RUNTIME_TMP, SANDBOX_TELEGRAM_FILES, SANDBOX_WORKSPACE, isSameOrDescendant, sandboxWorkspaceFile } from "../sandbox/paths.js";
 
 type SandboxScope = { userId: number; threadId: string };
 type RuntimeState = {
   tail: Promise<void>;
   leases: number;
-  websiteWindow?:
-    | { phase: "awaiting_release"; sandboxId: string }
-    | { phase: "countdown"; sandboxId: string; until: number };
   threadFilesSync?: ThreadFileSync;
   connection?: { sandbox: E2BSandbox; continuousStartedAt: number };
   toolboxValidatedSandboxId?: string;
@@ -68,7 +57,7 @@ function e2bSnapshotPath(locatorJson: string): string | undefined {
     const candidate = (locator as Record<string, unknown>).path;
     if (typeof candidate !== "string") return undefined;
     const normalized = path.posix.normalize(candidate);
-    if (path.posix.dirname(normalized) !== E2B_FILE_SOURCES) return undefined;
+    if (path.posix.dirname(normalized) !== SANDBOX_FILE_SOURCES) return undefined;
     if (!/^[a-f0-9]{64}$/i.test(path.posix.basename(normalized))) return undefined;
     return normalized;
   } catch {
@@ -81,37 +70,19 @@ const CONTINUOUS_ROTATE_MS = 55 * 60_000;
 const ROTATION_GUARD_MS = 5 * 60_000;
 const MAX_FOREGROUND_COMMAND_MS = 45 * 60_000;
 
-interface ThreadE2BSandboxRuntimeInput {
-  config: AppConfig;
-  repos: Repos;
-  logger?: Logger;
+interface ThreadE2BSandboxRuntimeInput extends RuntimeInput {
   client?: E2BClient;
-  downloadTelegramBytes?: (fileId: string, signal?: AbortSignal) => Promise<Buffer>;
-  webFileSource?: Pick<WebFileSourceAdapter, "fetch">;
-  fileResolver?: FileResolver;
 }
 
 export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
   private readonly states = new Map<string, RuntimeState>();
   private readonly client: E2BClient;
-  private readonly downloadTelegramBytes: (fileId: string, signal?: AbortSignal) => Promise<Buffer>;
+  private readonly materializer: ReturnType<typeof fileMaterializer>;
   private shuttingDown = false;
 
   constructor(private readonly input: ThreadE2BSandboxRuntimeInput) {
     this.client = input.client ?? createE2BClient(input.config);
-    if (input.downloadTelegramBytes) {
-      this.downloadTelegramBytes = input.downloadTelegramBytes;
-    } else {
-      const telegramApi = new Api(input.config.BOT_TOKEN);
-      telegramApi.config.use(autoRetry());
-      this.downloadTelegramBytes = async (fileId, signal) =>
-        (await downloadTelegramFile({
-          api: telegramApi,
-          config: input.config,
-          fileId,
-          signal,
-        })).bytes;
-    }
+    this.materializer = fileMaterializer(input);
   }
 
   acquireActivityLease(userId: number, threadId: string): SandboxActivityLease {
@@ -132,14 +103,11 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
         return this.enqueue(scope, undefined, async () => {
           if (this.shuttingDown || state.leases !== 0 || !state.connection) return;
           const sandboxId = state.connection.sandbox.id;
-          const idle = this.idleTimeout(state, sandboxId, true);
-          await state.connection.sandbox.setTimeout(idle.timeoutMs);
-          this.commitIdleTimeout(state, sandboxId, idle);
+          await state.connection.sandbox.setTimeout(E2B_IDLE_PAUSE_MS);
           this.input.logger?.info("E2B sandbox idle timeout armed", {
             ...scope,
             sandboxId,
-            timeoutMs: idle.timeoutMs,
-            website: idle.website,
+            timeoutMs: E2B_IDLE_PAUSE_MS,
           });
         }).catch((error) => {
           this.input.logger?.warn("failed to arm E2B sandbox idle timeout", {
@@ -214,7 +182,7 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
       const created = await runCommandResult(sandbox, shellJoin(["mkdir", "-p", "--", parent]), this.input.config.E2B_REQUEST_TIMEOUT_MS, request.signal, "user");
       if (created.exitCode !== 0) throw new Error(created.stderr || "Workspace directory creation failed");
       const canonical = await runCommandResult(sandbox, shellJoin(["realpath", "--", parent]), this.input.config.E2B_REQUEST_TIMEOUT_MS, request.signal, "user");
-      if (canonical.exitCode !== 0 || !isSameOrDescendant(canonical.stdout.trim(), E2B_WORKSPACE)) throw new Error("write path escapes this thread's workspace");
+      if (canonical.exitCode !== 0 || !isSameOrDescendant(canonical.stdout.trim(), SANDBOX_WORKSPACE)) throw new Error("write path escapes this thread's workspace");
       const staging = path.posix.join(canonical.stdout.trim(), `.write-${randomUUID()}`);
       try {
         await sandbox.writeFile(staging, request.bytes, "user", request.signal, this.input.config.TELEGRAM_FILE_RESTORE_TIMEOUT_MS);
@@ -230,13 +198,13 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
     const scope = { userId: request.userId, threadId: request.threadId };
     return this.enqueue(scope, request.signal, async (state) => {
       if (
-        !isSameOrDescendant(request.canonicalPath, E2B_WORKSPACE)
-        && !isSameOrDescendant(request.canonicalPath, E2B_FILE_SOURCES)
+        !isSameOrDescendant(request.canonicalPath, SANDBOX_WORKSPACE)
+        && !isSameOrDescendant(request.canonicalPath, SANDBOX_FILE_SOURCES)
       ) {
         throw new Error("E2B file source path is outside this thread's durable file roots");
       }
       const mapping = await this.input.repos.threadSandboxes.get(
-        this.input.config.E2B_DEPLOYMENT_ID,
+        this.input.config.SANDBOX_DEPLOYMENT_ID,
         request.threadId,
       );
       if (
@@ -275,7 +243,7 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
           request.canonicalPath,
           request.maxBytes,
           request.signal,
-          [E2B_WORKSPACE, E2B_FILE_SOURCES],
+          [SANDBOX_WORKSPACE, SANDBOX_FILE_SOURCES],
           "root",
         )).bytes;
       } finally {
@@ -287,28 +255,9 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
             this.input.logger?.warn("failed to pause attachment sandbox", { sandboxId: sandbox.id, error: String(error) });
           }
         } else {
-          const idle = this.idleTimeout(state, sandbox.id, false);
-          await sandbox.setTimeout(idle.timeoutMs).catch(() => undefined);
+          await sandbox.setTimeout(E2B_IDLE_PAUSE_MS).catch(() => undefined);
         }
       }
-    });
-  }
-
-  publishWebsite(request: PublishWebsiteRequest): Promise<PublishedWebsite> {
-    const target = websiteTarget(request);
-    const scope = { userId: request.userId, threadId: request.threadId };
-    return this.enqueue(scope, request.signal, async (state) => {
-      const prepared = await this.prepareSandbox(
-        state,
-        scope,
-        request.threadFiles ?? [],
-        ROTATION_GUARD_MS,
-        request.signal,
-      );
-      const published = await publishWebsite(prepared.sandbox, target, this.input.config.E2B_REQUEST_TIMEOUT_MS, request.signal);
-      state.websiteWindow = { phase: "awaiting_release", sandboxId: prepared.sandbox.id };
-      this.input.logger?.info("E2B website published", { ...scope, ...published });
-      return published;
     });
   }
 
@@ -357,24 +306,12 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
           + ROTATION_GUARD_MS,
       ),
     );
-    const connectionWindowMs = Math.max(
-      operationWindowMs,
-      this.idleTimeout(state, state.connection?.sandbox.id, false).timeoutMs,
-    );
-    let sandbox = await this.acquireConnection(state, scope, connectionWindowMs, signal);
-    let effectiveWindowMs = Math.max(
-      operationWindowMs,
-      this.idleTimeout(state, sandbox.id, false).timeoutMs,
-    );
-    sandbox = await this.rotateIfNeeded(state, scope, sandbox, effectiveWindowMs, signal);
-    effectiveWindowMs = Math.max(
-      operationWindowMs,
-      this.idleTimeout(state, sandbox.id, false).timeoutMs,
-    );
-    await sandbox.setTimeout(effectiveWindowMs, signal);
+    let sandbox = await this.acquireConnection(state, scope, operationWindowMs, signal);
+    sandbox = await this.rotateIfNeeded(state, scope, sandbox, operationWindowMs, signal);
+    await sandbox.setTimeout(operationWindowMs, signal);
     await this.ensureSandboxToolbox(state, scope, sandbox, signal);
     await this.ensureLayout(sandbox, signal);
-    const threadFiles = await syncThreadFiles({ ...this.input, downloadTelegramBytes: this.downloadTelegramBytes }, state, scope, sandbox, files, signal);
+    const threadFiles = await syncThreadFiles(this.materializer, state, scope, sandbox, files, signal);
     if (forcePrune || state.sourcePruning?.sandboxId !== sandbox.id || Date.now() - state.sourcePruning.at >= 60_000) {
       state.sourcePruning = { sandboxId: sandbox.id, at: Date.now() };
       await this.pruneFileSources(scope, sandbox, signal).catch((error) => {
@@ -398,7 +335,7 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
       return state.connection.sandbox;
     }
 
-    const deploymentId = this.input.config.E2B_DEPLOYMENT_ID;
+    const deploymentId = this.input.config.SANDBOX_DEPLOYMENT_ID;
     const repo = this.input.repos.threadSandboxes;
     const metadata = sandboxMetadata(this.input.config, scope);
     let acquired: {
@@ -543,7 +480,7 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
 
   private async retireSandboxFileSources(scope: SandboxScope, sandboxId: string): Promise<void> {
     const removed = await this.input.repos.files.deleteE2BSourcesForSandbox(
-      this.input.config.E2B_DEPLOYMENT_ID,
+      this.input.config.SANDBOX_DEPLOYMENT_ID,
       sandboxId,
     );
     if (!removed) return;
@@ -560,7 +497,7 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
     signal?: AbortSignal,
   ): Promise<void> {
     const sources = await this.input.repos.files.listE2BSourcesForSandbox(
-      this.input.config.E2B_DEPLOYMENT_ID,
+      this.input.config.SANDBOX_DEPLOYMENT_ID,
       sandbox.id,
     );
     const refs = await this.input.repos.files.listTelegramFileRefs(
@@ -686,15 +623,15 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
 
   private async ensureLayout(sandbox: E2BSandbox, signal?: AbortSignal): Promise<void> {
     const command = [
-      `mkdir -p ${quoteShellToken(E2B_WORKSPACE)} ${quoteShellToken(E2B_TELEGRAM_FILES)} ${quoteShellToken(E2B_FILE_SOURCES)} ${quoteShellToken(E2B_RUNTIME_TMP)} ${quoteShellToken(E2B_CONTROL_TMP)}`,
-      `chown user ${quoteShellToken(E2B_WORKSPACE)} ${quoteShellToken(E2B_RUNTIME_TMP)}`,
-      `chmod 700 ${quoteShellToken(E2B_WORKSPACE)} ${quoteShellToken(E2B_RUNTIME_TMP)}`,
-      `chown root ${quoteShellToken(E2B_CONTROL_TMP)}`,
-      `chmod 700 ${quoteShellToken(E2B_CONTROL_TMP)}`,
-      `chown root ${quoteShellToken(path.posix.dirname(E2B_FILE_SOURCES))} ${quoteShellToken(E2B_FILE_SOURCES)}`,
-      `chmod 700 ${quoteShellToken(path.posix.dirname(E2B_FILE_SOURCES))} ${quoteShellToken(E2B_FILE_SOURCES)}`,
-      `chown root ${quoteShellToken(E2B_TELEGRAM_FILES)}`,
-      `chmod 555 ${quoteShellToken(E2B_TELEGRAM_FILES)}`,
+      `mkdir -p ${quoteShellToken(SANDBOX_WORKSPACE)} ${quoteShellToken(SANDBOX_TELEGRAM_FILES)} ${quoteShellToken(SANDBOX_FILE_SOURCES)} ${quoteShellToken(SANDBOX_RUNTIME_TMP)} ${quoteShellToken(SANDBOX_CONTROL_TMP)}`,
+      `chown user ${quoteShellToken(SANDBOX_WORKSPACE)} ${quoteShellToken(SANDBOX_RUNTIME_TMP)}`,
+      `chmod 700 ${quoteShellToken(SANDBOX_WORKSPACE)} ${quoteShellToken(SANDBOX_RUNTIME_TMP)}`,
+      `chown root ${quoteShellToken(SANDBOX_CONTROL_TMP)}`,
+      `chmod 700 ${quoteShellToken(SANDBOX_CONTROL_TMP)}`,
+      `chown root ${quoteShellToken(path.posix.dirname(SANDBOX_FILE_SOURCES))} ${quoteShellToken(SANDBOX_FILE_SOURCES)}`,
+      `chmod 700 ${quoteShellToken(path.posix.dirname(SANDBOX_FILE_SOURCES))} ${quoteShellToken(SANDBOX_FILE_SOURCES)}`,
+      `chown root ${quoteShellToken(SANDBOX_TELEGRAM_FILES)}`,
+      `chmod 555 ${quoteShellToken(SANDBOX_TELEGRAM_FILES)}`,
     ].join(" && ");
     await runControl(sandbox, command, this.input.config.E2B_REQUEST_TIMEOUT_MS, signal);
   }
@@ -772,7 +709,7 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
     candidate: string,
     maxBytes: number,
     signal?: AbortSignal,
-    allowedRoots: string[] = [E2B_WORKSPACE],
+    allowedRoots: string[] = [SANDBOX_WORKSPACE],
     realpathUser = "user",
   ): Promise<{ canonicalPath: string; bytes: Buffer }> {
     const canonicalResult = await runCommandResult(
@@ -809,7 +746,7 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
     contentSha256: string,
     signal?: AbortSignal,
   ): Promise<string> {
-    const destination = path.posix.join(E2B_FILE_SOURCES, contentSha256);
+    const destination = path.posix.join(SANDBOX_FILE_SOURCES, contentSha256);
     try {
       const info = await sandbox.fileInfo(destination, "root", signal);
       if (info.type === FileType.FILE && !info.symlinkTarget && info.size === bytes.length) {
@@ -825,7 +762,7 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
       // Missing or invalid snapshots are replaced atomically below.
     }
 
-    const stagingPath = path.posix.join(E2B_CONTROL_TMP, `source-${randomUUID()}`);
+    const stagingPath = path.posix.join(SANDBOX_CONTROL_TMP, `source-${randomUUID()}`);
     await sandbox.writeFile(
       stagingPath,
       bytes,
@@ -857,49 +794,9 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
   ): void {
     if (state.connection?.sandbox.id !== sandbox.id) {
       state.toolboxValidatedSandboxId = undefined;
-      state.websiteWindow = undefined;
       state.threadFilesSync = undefined;
     }
     state.connection = { sandbox, continuousStartedAt };
-  }
-
-  private idleTimeout(
-    state: RuntimeState,
-    sandboxId: string | undefined,
-    startPendingWindow: boolean,
-  ): { timeoutMs: number; website: boolean; startPendingWindow?: boolean } {
-    const window = state.websiteWindow;
-    if (!window || window.sandboxId !== sandboxId) {
-      state.websiteWindow = undefined;
-      return { timeoutMs: E2B_IDLE_PAUSE_MS, website: false };
-    }
-    if (window.phase === "awaiting_release") {
-      return {
-        timeoutMs: E2B_WEBSITE_IDLE_PAUSE_MS,
-        website: true,
-        ...(startPendingWindow ? { startPendingWindow: true } : {}),
-      };
-    }
-    const remainingMs = window.until - Date.now();
-    if (remainingMs > 0) {
-      return { timeoutMs: Math.max(E2B_IDLE_PAUSE_MS, remainingMs), website: true };
-    }
-    state.websiteWindow = undefined;
-    return { timeoutMs: E2B_IDLE_PAUSE_MS, website: false };
-  }
-
-  private commitIdleTimeout(
-    state: RuntimeState,
-    sandboxId: string | undefined,
-    idle: { startPendingWindow?: boolean },
-  ): void {
-    if (
-      !idle.startPendingWindow
-      || sandboxId === undefined
-      || state.websiteWindow?.phase !== "awaiting_release"
-      || state.websiteWindow.sandboxId !== sandboxId
-    ) return;
-    state.websiteWindow = { phase: "countdown", sandboxId, until: Date.now() + E2B_WEBSITE_IDLE_PAUSE_MS };
   }
 
   private scheduleRenewal(scope: SandboxScope, state: RuntimeState): void {
@@ -909,21 +806,8 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
       if (state.leases === 0 || this.shuttingDown) return;
       void this.enqueue(scope, undefined, async () => {
         if (this.shuttingDown || state.leases === 0 || !state.connection) return;
-        const requestedRenewalMs = Math.max(
-          E2B_IDLE_PAUSE_MS,
-          this.idleTimeout(state, state.connection.sandbox.id, false).timeoutMs,
-        );
-        const sandbox = await this.rotateIfNeeded(
-          state,
-          scope,
-          state.connection.sandbox,
-          requestedRenewalMs,
-        );
-        const renewalWindowMs = Math.max(
-          E2B_IDLE_PAUSE_MS,
-          this.idleTimeout(state, sandbox.id, false).timeoutMs,
-        );
-        await sandbox.setTimeout(renewalWindowMs);
+        const sandbox = await this.rotateIfNeeded(state, scope, state.connection.sandbox, E2B_IDLE_PAUSE_MS);
+        await sandbox.setTimeout(E2B_IDLE_PAUSE_MS);
       }).catch((error) => {
         this.input.logger?.warn("E2B activity renewal failed", {
           ...scope,
@@ -969,7 +853,7 @@ export class ThreadE2BSandboxRuntimeManager implements CommandRuntime {
 function sandboxMetadata(config: AppConfig, scope: SandboxScope): Record<string, string> {
   return {
     app: "ai-tg-bot",
-    deployment: config.E2B_DEPLOYMENT_ID,
+    deployment: config.SANDBOX_DEPLOYMENT_ID,
     template_ref: config.E2B_TEMPLATE,
     telegram_user_id: String(scope.userId),
     thread_id: scope.threadId,
@@ -1005,7 +889,7 @@ async function inspectFileSourceInventory(
   ].join("\n");
   const result = await runCommandResult(
     sandbox,
-    shellJoin(["python3", "-c", script, E2B_FILE_SOURCES]),
+    shellJoin(["python3", "-c", script, SANDBOX_FILE_SOURCES]),
     timeoutMs,
     signal,
     "root",
@@ -1023,7 +907,7 @@ async function inspectFileSourceInventory(
       ? record.mtime_ms
       : 0;
     return [{
-      canonicalPath: path.posix.join(E2B_FILE_SOURCES, record.name),
+      canonicalPath: path.posix.join(SANDBOX_FILE_SOURCES, record.name),
       size: record.size,
       modifiedAtMs,
     }];

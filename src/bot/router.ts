@@ -51,7 +51,7 @@ import { initializeUserAndThread, isStopCommand, privateOnly } from "./auth.js";
 import { sendWelcome, timezoneConversation } from "./onboarding.js";
 import { FileResolver } from "../files/resolver.js";
 import { TELEGRAM_CONNECTION_KEY, TelegramFileSourceAdapter } from "../files/telegramSource.js";
-import { E2BFileSourceAdapter } from "../e2b/fileSource.js";
+import { SandboxFileSourceAdapter } from "../sandbox/fileSource.js";
 import { ThreadTitleCoordinator } from "./threadTitles.js";
 import type { CommandRuntime } from "../sandbox/types.js";
 import { audioFormat } from "../audio/transcription.js";
@@ -112,11 +112,11 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
   if (
     options.commandRuntime
     && !fileResolver.registry.get({
-      transport: "e2b",
-      connectionKey: options.config.E2B_DEPLOYMENT_ID,
+      transport: options.config.SANDBOX_PROVIDER,
+      connectionKey: options.config.SANDBOX_DEPLOYMENT_ID,
     })
   ) {
-    fileResolver.registry.register(new E2BFileSourceAdapter(options.config, options.commandRuntime));
+    fileResolver.registry.register(new SandboxFileSourceAdapter(options.config, options.commandRuntime));
   }
   const threadTitles = new ThreadTitleCoordinator({ repos, pi, logger: options.logger });
   fileResolver.registry.register(new WebFileSourceAdapter(options.db.db));

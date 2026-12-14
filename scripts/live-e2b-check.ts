@@ -12,12 +12,12 @@ import { createRenderOfficePreviewTool } from "../src/ai/tools/renderOfficePrevi
 import { createLogger } from "../src/logger.js";
 import type { SandboxThreadFile } from "../src/sandbox/types.js";
 
-const baseConfig = loadConfig();
+const baseConfig = loadConfig({ ...process.env, SANDBOX_PROVIDER: "e2b" });
 const deploymentSuffix = randomUUID().slice(0, 8);
 const config = {
   ...baseConfig,
   DB_URL: "sqlite::memory:",
-  E2B_DEPLOYMENT_ID: `${baseConfig.E2B_DEPLOYMENT_ID}-smoke-${deploymentSuffix}`,
+  SANDBOX_DEPLOYMENT_ID: `${baseConfig.SANDBOX_DEPLOYMENT_ID}-smoke-${deploymentSuffix}`,
   BROWSER_USE_API_KEY: undefined,
 };
 const logger = createLogger(config);
@@ -49,7 +49,7 @@ try {
       secure: true,
       metadata: {
         app: "ai-tg-bot",
-        deployment: config.E2B_DEPLOYMENT_ID,
+        deployment: config.SANDBOX_DEPLOYMENT_ID,
         template_ref: upgradeFrom,
         telegram_user_id: String(user.tg_id),
         thread_id: String(thread.id),
@@ -74,7 +74,7 @@ try {
       { user: "root" },
     );
     await repos.threadSandboxes.insertIfAbsent({
-      deploymentId: config.E2B_DEPLOYMENT_ID,
+      deploymentId: config.SANDBOX_DEPLOYMENT_ID,
       userId: user.tg_id,
       threadId: thread.id,
       sandboxId,
@@ -153,7 +153,7 @@ try {
     );
   }
   const initialMapping = await repos.threadSandboxes.get(
-    config.E2B_DEPLOYMENT_ID,
+    config.SANDBOX_DEPLOYMENT_ID,
     thread.id,
   );
   if (!initialMapping)
@@ -316,7 +316,7 @@ try {
     throw new Error("Telegram attachment did not sync into the sandbox");
   }
   const mapping = await repos.threadSandboxes.get(
-    config.E2B_DEPLOYMENT_ID,
+    config.SANDBOX_DEPLOYMENT_ID,
     thread.id,
   );
   if (!mapping) throw new Error("sandbox mapping was not persisted");
@@ -487,7 +487,7 @@ try {
     );
   }
   const after = await repos.threadSandboxes.get(
-    config.E2B_DEPLOYMENT_ID,
+    config.SANDBOX_DEPLOYMENT_ID,
     thread.id,
   );
   if (after?.sandbox_id !== sandboxId)
@@ -527,7 +527,7 @@ try {
       );
     }
     const recreatedMapping = await repos.threadSandboxes.get(
-      config.E2B_DEPLOYMENT_ID,
+      config.SANDBOX_DEPLOYMENT_ID,
       thread.id,
     );
     if (!recreatedMapping || recreatedMapping.sandbox_id === lostSandboxId) {
@@ -535,62 +535,6 @@ try {
     }
     sandboxId = recreatedMapping.sandbox_id;
     recreatedAfterLoss = true;
-  }
-
-  const websiteMarker = `website-smoke-${randomUUID()}`;
-  const lease = runtime.acquireActivityLease(user.tg_id, thread.id);
-  let publishedUrl: string;
-  try {
-    const server = await runtime.execute(
-      commandRequest(
-        user.tg_id,
-        thread.id,
-        [
-          "command -v python3 >/dev/null",
-          "mkdir -p website-smoke",
-          "cd website-smoke",
-          "printf '%s' \"$1\" > index.html",
-          "nohup python3 -m http.server 3000 --bind 0.0.0.0 > website.log 2>&1 &",
-          "for attempt in 1 2 3 4 5 6 7 8 9 10; do",
-          "  python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", 3000), 1).close()' && break",
-          "  sleep 0.2",
-          "done",
-          "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", 3000), 1).close()'",
-        ].join("\n"),
-        [websiteMarker],
-        threadFiles,
-      ),
-    );
-    if (server.exitCode !== 0) {
-      throw new Error(
-        server.error || server.stderr || "website server failed to start",
-      );
-    }
-    const published = await runtime.publishWebsite({
-      userId: user.tg_id,
-      threadId: thread.id,
-      port: 3000,
-      siteDirectory: "/website-smoke",
-      path: "/",
-      threadFiles,
-    });
-    if (
-      published.sandboxId !== sandboxId ||
-      published.pausesAfterMinutes !== 15
-    ) {
-      throw new Error(
-        "published website did not retain the thread sandbox or 15-minute idle policy",
-      );
-    }
-    const response = await fetch(published.url, {
-      signal: AbortSignal.timeout(config.E2B_REQUEST_TIMEOUT_MS),
-    });
-    if (!response.ok || (await response.text()) !== websiteMarker) {
-      throw new Error(`published website returned HTTP ${response.status}`);
-    }
-    publishedUrl = published.url;
-  } finally {
-    await lease.release();
   }
 
   process.stdout.write(
@@ -622,9 +566,6 @@ try {
         cpuCount: sandboxInfo.cpuCount,
         memoryMB: sandboxInfo.memoryMB,
         unrestrictedEgress: true,
-        websitePublished: true,
-        websiteUrl: publishedUrl!,
-        websiteIdlePauseMinutes: 15,
       },
       null,
       2,

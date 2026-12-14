@@ -21,7 +21,7 @@ it("saves usage from dropped attempts without double-counting the persisted repl
     text: "test", t: (key: string) => key, onInferenceUsage,
     pi: { runtime: async () => ({
       bridge: { beginTurn: async () => undefined, endTurn: async () => undefined,
-        currentTurnBudget: () => undefined, attachments: [], publishedWebsites: [] },
+        currentTurnBudget: () => undefined, attachments: [] },
       session: {
         sessionManager: { getEntryCount: () => entries.length, getEntries: () => entries },
         subscribe: () => () => undefined,

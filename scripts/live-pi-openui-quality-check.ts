@@ -26,7 +26,7 @@ const logger = createLogger(config);
 const db = createDatabase(config, logger);
 const unavailable = async (): Promise<never> => { throw new Error("This supplied-evidence check has no sandbox or external actions."); };
 const commands: CommandRuntime = { materializeFiles: unavailable, execute: unavailable, readWorkspaceFile: unavailable,
-  readSourceFile: unavailable, publishWebsite: unavailable, dispose: async () => {} };
+  readSourceFile: unavailable, dispose: async () => {} };
 const pi = new PiRuntimeManager({ config, db, logger, repos: createRepos(db.db, db.search), commandRuntime: commands });
 const results: Array<Record<string, unknown>> = [];
 let telegramCalls = 0;

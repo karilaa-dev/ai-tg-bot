@@ -6,8 +6,8 @@ import type { Repos } from "../db/repos/index.js";
 import type { FileRow, ThreadRow, UserRow } from "../db/types.js";
 import type { Logger } from "../logger.js";
 import type { CommandRuntime } from "../sandbox/types.js";
-import { E2B_WORKSPACE, sandboxWorkspaceFile } from "../e2b/paths.js";
-import { e2bFileSource } from "../e2b/fileSource.js";
+import { SANDBOX_WORKSPACE, sandboxWorkspaceFile } from "../sandbox/paths.js";
+import { sandboxFileSource } from "../sandbox/fileSource.js";
 import { cardForFile, classifyFile, ingestFileBytes } from "./ingest.js";
 import { chatFileMarker } from "./contextMarker.js";
 import { sha256Hex } from "./hash.js";
@@ -66,7 +66,7 @@ export class OutgoingFiles {
     this.assertCapacity(added.length);
     for (const key of added) this.slots.set(key, { phase: "reserved" });
     const results = await prepareWithTwoWorkers(files, (file, index) => this.prepare(async () => {
-      if (!this.input.commandRuntime) throw new Error("E2B command runtime is unavailable.");
+      if (!this.input.commandRuntime) throw new Error("Sandbox command runtime is unavailable.");
       const virtualPath = paths[index]!;
       const name = file.name ?? path.posix.basename(virtualPath);
       const validation = this.input.officeValidation;
@@ -219,8 +219,8 @@ export class OutgoingFiles {
         this.officeHashes.set(attachment, { input: inputHash ?? delivery, delivery });
       }
       if (exported) {
-        if (!exported.sourceCanonicalPath) throw new Error("E2B export has no durable source path.");
-        await this.input.repos.files.rememberSource(attachment.fileId, e2bFileSource(this.input.config, {
+        if (!exported.sourceCanonicalPath) throw new Error("Sandbox export has no durable source path.");
+        await this.input.repos.files.rememberSource(attachment.fileId, sandboxFileSource(this.input.config, {
           ...exported, sourceCanonicalPath: exported.sourceCanonicalPath, fileId: attachment.fileId,
           userId: this.input.user.tg_id, threadId: this.input.thread.id, mimeType: file.mime,
         }));
@@ -297,7 +297,7 @@ function fileKey(file: CreatedFileAttachment): string { return file.sourceVirtua
 
 function normalizeCreatedFilePath(value: string): string {
   const normalized = path.posix.normalize(value);
-  return `/${path.posix.relative(E2B_WORKSPACE, sandboxWorkspaceFile(normalized.startsWith("/") ? normalized : `/${normalized}`))}`;
+  return `/${path.posix.relative(SANDBOX_WORKSPACE, sandboxWorkspaceFile(normalized.startsWith("/") ? normalized : `/${normalized}`))}`;
 }
 function normalizeCreatedFileName(value: string): string {
   const normalized = value.replace(/[\r\n\0]/g, " ").trim();

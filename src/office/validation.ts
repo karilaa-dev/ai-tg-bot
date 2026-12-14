@@ -3,7 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import type { AppConfig } from "../config.js";
 import type { CommandRuntime } from "../sandbox/types.js";
-import { E2B_WORKSPACE, sandboxWorkspaceFile } from "../e2b/paths.js";
+import { SANDBOX_WORKSPACE, sandboxWorkspaceFile } from "../sandbox/paths.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
 import { sha256Hex } from "../files/hash.js";
 import { OFFICE_MIME, officeFormat, type OfficeFormat } from "./formats.js";
@@ -105,7 +105,7 @@ export class OfficeValidation {
       args: ["-rf", "--", ...directories.map(sandboxWorkspaceFile)],
       env: {},
       stdin: "",
-      workingDir: E2B_WORKSPACE,
+      workingDir: SANDBOX_WORKSPACE,
       timeoutMs: this.input.config.BASH_TIMEOUT_MS,
       maxOutputChars: 1000,
     });
@@ -117,7 +117,7 @@ export class OfficeValidation {
 
   private async command(args: string[], signal?: AbortSignal) {
     const runtime = this.input.runtime;
-    if (!runtime) throw new Error("E2B command runtime is unavailable.");
+    if (!runtime) throw new Error("Sandbox command runtime is unavailable.");
     const result = await runtime.execute({
       userId: this.input.userId,
       threadId: this.input.threadId,
@@ -125,7 +125,7 @@ export class OfficeValidation {
       args,
       env: { TZ: "UTC" },
       stdin: "",
-      workingDir: E2B_WORKSPACE,
+      workingDir: SANDBOX_WORKSPACE,
       timeoutMs: this.input.config.BASH_TIMEOUT_MS,
       maxOutputChars: 32_000,
       signal,
@@ -148,7 +148,7 @@ export class OfficeValidation {
   ): Promise<Entry> {
     const runtime = this.input.runtime;
     if (!runtime?.writeWorkspaceFile)
-      throw new Error("E2B Office workspace support is unavailable.");
+      throw new Error("Sandbox Office workspace support is unavailable.");
     const source = await runtime.readWorkspaceFile({
       userId: this.input.userId,
       threadId: this.input.threadId,

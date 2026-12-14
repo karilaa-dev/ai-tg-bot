@@ -17,7 +17,7 @@ import { type ChatImageBridge } from "./imageExtension.js";
 import { type PiProviderRouter } from "./provider.js";
 import { type PiToolBridge } from "./toolAdapter.js";
 import type { ResolvedChatFile } from "../files/source.js";
-import type { CommandRuntime, PublishedWebsite, SandboxActivityLease } from "../sandbox/types.js";
+import type { CommandRuntime, SandboxActivityLease } from "../sandbox/types.js";
 import { chatFileIdsFromText } from "../files/contextMarker.js";
 import { threadChainScope, threadVisibilityScope, type ThreadScope } from "../memory/retrieval.js";
 import { refreshExtractedFileBytes } from "../files/ingest.js";
@@ -53,7 +53,6 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
   readonly modelRegistry: ModelRegistry;
   readonly providerRouter: PiProviderRouter;
   readonly webTools?: ReturnType<typeof availableWebTools>;
-  publishedWebsites: PublishedWebsite[] = [];
   get activeMessageId(): number | undefined { return this.turn?.transport.userMessageId; }
   outgoingFiles: OutgoingFiles;
   readonly officeValidation: OfficeValidation;
@@ -140,7 +139,6 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
     await this.browserRuntime?.beginTurn(this.user.tg_id, this.thread.id);
     this.turn = { transport: input, visibility, systemPrompt: turnSystemPrompt, sessionContext: turnSessionContext, fileCache: new Map() };
     this.outgoingFiles = this.createOutgoingFiles();
-    this.publishedWebsites = [];
     this.responseDraft = { text: "" };
     this.turnBudget = new TurnBudget({
       maxModelCycles: this.config.PI_MAX_MODEL_CYCLES,
@@ -235,12 +233,6 @@ export class ThreadBridge implements PiToolBridge, ChatImageBridge, TurnPromptCo
       resolveFile: (file, signal) => this.resolveFile(file, signal),
       selectContextFiles: (fileIds) => this.selectContextFiles(fileIds),
       selectDurableContextFiles: (fileIds) => this.selectDurableContextFiles(fileIds),
-      publishedWebsites: this.publishedWebsites,
-      registerPublishedWebsite: (website) => {
-        if (!this.publishedWebsites.some((existing) => existing.url === website.url)) {
-          this.publishedWebsites.push(website);
-        }
-      },
     };
   }
 

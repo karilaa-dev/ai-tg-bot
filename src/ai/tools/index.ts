@@ -8,7 +8,6 @@ import { createFinishResponseTool } from "./finishResponse.js";
 import { createBashTool } from "./bash.js";
 import { createWebSearchTool } from "./webSearch.js";
 import { createWebExtractTool } from "./webExtract.js";
-import { createPublishWebsiteTool } from "./publishWebsite.js";
 import { createBrowserTools } from "./browser.js";
 import { availableWebTools, isBrowserUseConfigured } from "../../config.js";
 import { createInspectOfficeFileTool } from "./inspectOfficeFile.js";
@@ -46,7 +45,6 @@ export function buildToolRegistry(input: ToolBuildInput): BotToolRegistry {
     inspect_workspace_images: createInspectWorkspaceImagesTool(input),
     create_file: createCreateFileTool(input),
     finish_response: createFinishResponseTool(input),
-    publish_website: createPublishWebsiteTool(input),
     bash: createBashTool(input),
     ...(web.search ? { web_search: createWebSearchTool(input) } : {}),
     ...(web.extract ? { web_extract: createWebExtractTool(input) } : {}),

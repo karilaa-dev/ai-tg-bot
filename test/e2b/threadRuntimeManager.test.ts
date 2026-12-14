@@ -11,15 +11,14 @@ import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos, type Repos } from "../../src/db/repos/index.js";
 import {
   E2B_IDLE_PAUSE_MS,
-  E2B_WEBSITE_IDLE_PAUSE_MS,
   type E2BClient,
   type E2BCommandHandle,
   type E2BSandbox,
 } from "../../src/e2b/client.js";
-import { E2B_FILE_SOURCES, E2B_TELEGRAM_FILES, E2B_WORKSPACE } from "../../src/e2b/paths.js";
+import { SANDBOX_FILE_SOURCES, SANDBOX_TELEGRAM_FILES, SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
 import { E2BFileSourceAdapter, e2bFileSource } from "../../src/e2b/fileSource.js";
 import { ThreadE2BSandboxRuntimeManager } from "../../src/e2b/threadRuntimeManager.js";
-import { resolveThreadFileDescriptors } from "../../src/e2b/threadFiles.js";
+import { resolveThreadFileDescriptors } from "../../src/sandbox/threadFiles.js";
 import { MAX_FILE_BYTES, TG_DOWNLOAD_MAX_BYTES } from "../../src/files/limits.js";
 import { LocalFileStore } from "../../src/files/localStore.js";
 import { FileResolver } from "../../src/files/resolver.js";
@@ -70,7 +69,7 @@ describe("thread E2B runtime manager", () => {
 
     await runtime.execute(commandRequest(userId, threadId));
     expect(scans()).toHaveLength(1);
-    sandbox.files.set(`${E2B_WORKSPACE}/export.stl`, Buffer.from("export"));
+    sandbox.files.set(`${SANDBOX_WORKSPACE}/export.stl`, Buffer.from("export"));
     const exported = await runtime.readWorkspaceFile({
       userId, threadId, virtualPath: "/export.stl", maxBytes: 100, preserveSource: true,
     });
@@ -206,13 +205,13 @@ describe("thread E2B runtime manager", () => {
     const first = await runtime.execute(commandRequest(userId, threadId, [file]));
     const second = await runtime.execute(commandRequest(userId, threadId, [file]));
     const sandbox = client.onlySandbox();
-    const restoredPath = `${E2B_TELEGRAM_FILES}/${stored.id}--draft_.txt`;
+    const restoredPath = `${SANDBOX_TELEGRAM_FILES}/${stored.id}--draft_.txt`;
     sandbox.files.set(restoredPath, Buffer.from("x"));
     await runtime.dispose();
     runtime = createRuntime();
     const repaired = await runtime.execute(commandRequest(userId, threadId, [file]));
 
-    expect(first.threadFiles).toMatchObject({ directory: E2B_TELEGRAM_FILES, available: 1 });
+    expect(first.threadFiles).toMatchObject({ directory: SANDBOX_TELEGRAM_FILES, available: 1 });
     expect(second.threadFiles.available).toBe(1);
     expect(repaired.threadFiles.available).toBe(1);
     expect(client.createCalls).toBe(1);
@@ -229,9 +228,9 @@ describe("thread E2B runtime manager", () => {
     expect(sandbox.controlCommands.some((command) =>
       command.includes("chown root '/home/user/telegram-files'")))
       .toBe(true);
-    expect(await repos.threadSandboxes.get(config.E2B_DEPLOYMENT_ID, threadId))
+    expect(await repos.threadSandboxes.get(config.SANDBOX_DEPLOYMENT_ID, threadId))
       .toMatchObject({ sandbox_id: sandbox.id, thread_id: threadId, user_id: userId });
-    expect(await repos.sandboxFileRestores.listForSandbox(config.E2B_DEPLOYMENT_ID, sandbox.id))
+    expect(await repos.sandboxFileRestores.listForSandbox(config.SANDBOX_DEPLOYMENT_ID, sandbox.id))
       .toMatchObject([{
         file_id: stored.id,
         telegram_file_ref_id: telegramRef!.id,
@@ -248,7 +247,7 @@ describe("thread E2B runtime manager", () => {
     const bytes = Buffer.from([0, 255, 12, 7]);
     await runtime.writeWorkspaceFile({userId,threadId,virtualPath:"/assets/generated.png",bytes});
     const sandbox = client.onlySandbox();
-    expect(sandbox.files.get(`${E2B_WORKSPACE}/assets/generated.png`)).toEqual(bytes);
+    expect(sandbox.files.get(`${SANDBOX_WORKSPACE}/assets/generated.png`)).toEqual(bytes);
     expect([...sandbox.files.keys()].some(name=>name.includes("/.write-"))).toBe(false);
     expect(sandbox.writeFileCalls.some(call=>call.user === "user" && call.path.includes("/.write-"))).toBe(true);
   });
@@ -265,7 +264,7 @@ describe("thread E2B runtime manager", () => {
   it("upgrades Office once without replacing the sandbox or touching user files", async () => {
     await runtime.execute(commandRequest(userId,threadId));
     const sandbox=client.onlySandbox();
-    sandbox.files.set(`${E2B_WORKSPACE}/keep.txt`,Buffer.from("keep"));
+    sandbox.files.set(`${SANDBOX_WORKSPACE}/keep.txt`,Buffer.from("keep"));
     await runtime.execute(commandRequest(userId,threadId));
     expect(sandbox.controlCommands.filter(command=>command.includes(".staging-") && command.includes("/install.sh'"))).toHaveLength(1);
     const toolboxChecks = () => sandbox.controlCommands.filter(command => command.includes("/tmp/ai-tg-bot-toolbox-upgrade.lock"));
@@ -277,7 +276,7 @@ describe("thread E2B runtime manager", () => {
     await runtime.execute(commandRequest(userId, threadId));
     expect(sandbox.controlCommands.filter(command=>command.includes(".staging-") && command.includes("/install.sh'"))).toHaveLength(1);
     expect(toolboxChecks()).toHaveLength(2);
-    expect(sandbox.files.get(`${E2B_WORKSPACE}/keep.txt`)?.toString()).toBe("keep");
+    expect(sandbox.files.get(`${SANDBOX_WORKSPACE}/keep.txt`)?.toString()).toBe("keep");
     expect(client.createCalls).toBe(1);
     expect(client.killCalls).toBe(0);
   });
@@ -341,9 +340,9 @@ describe("thread E2B runtime manager", () => {
     expect(second.files).toEqual([expect.objectContaining({ fileId: SECOND_FILE_ID, status: "available" })]);
     expect(client.telegramDownloadCalls).toBe(2);
     const sandbox = client.onlySandbox();
-    expect(sandbox.files.get(`${E2B_TELEGRAM_FILES}/${FIRST_FILE_ID}--first.txt`)?.toString()).toBe("first");
-    expect(sandbox.files.get(`${E2B_TELEGRAM_FILES}/${SECOND_FILE_ID}--second.txt`)?.toString()).toBe("second");
-    const index = JSON.parse(await sandbox.readText(`${E2B_TELEGRAM_FILES}/INDEX.json`));
+    expect(sandbox.files.get(`${SANDBOX_TELEGRAM_FILES}/${FIRST_FILE_ID}--first.txt`)?.toString()).toBe("first");
+    expect(sandbox.files.get(`${SANDBOX_TELEGRAM_FILES}/${SECOND_FILE_ID}--second.txt`)?.toString()).toBe("second");
+    const index = JSON.parse(await sandbox.readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`));
     expect(index.files.map((file: { file_id: string }) => file.file_id)).toEqual([SECOND_FILE_ID, FIRST_FILE_ID]);
     expect(command.threadFiles.available).toBe(2);
   });
@@ -357,7 +356,7 @@ describe("thread E2B runtime manager", () => {
     const fetch = vi.spyOn(WebFileSourceAdapter.prototype, "fetch");
     const first = await runtime.materializeFiles({ userId, threadId, files: [file] });
     expect(first.files).toEqual([expect.objectContaining({ fileId: file.fileId, status: "available" })]);
-    const destination = `${E2B_TELEGRAM_FILES}/${file.fileId}--upload_.sh`;
+    const destination = `${SANDBOX_TELEGRAM_FILES}/${file.fileId}--upload_.sh`;
     expect(client.onlySandbox().files.get(destination)).toEqual(bytes);
     expect(client.onlySandbox().backgroundCalls).toBe(0);
     expect(fetch).toHaveBeenCalledWith(webFileSource(file.fileId, "text/plain"), expect.any(AbortSignal), MAX_FILE_BYTES);
@@ -377,9 +376,9 @@ describe("thread E2B runtime manager", () => {
     const writes = sandbox.writeFileCalls.filter(call => call.path.includes("/restore-"));
     expect(writes).toEqual([expect.objectContaining({ user: "root" })]);
     expect(sandbox.controlCommands.some(command => command.includes(`chmod 444 '${writes[0]?.path}'`))).toBe(true);
-    expect(sandbox.controlCommands.some(command => command.includes(`chmod 555 '${E2B_TELEGRAM_FILES}'`))).toBe(true);
+    expect(sandbox.controlCommands.some(command => command.includes(`chmod 555 '${SANDBOX_TELEGRAM_FILES}'`))).toBe(true);
     expect([...sandbox.files.keys()].some(name => name.includes("/restore-"))).toBe(false);
-    expect(await repos.sandboxFileRestores.listForSandbox(config.E2B_DEPLOYMENT_ID, sandbox.id))
+    expect(await repos.sandboxFileRestores.listForSandbox(config.SANDBOX_DEPLOYMENT_ID, sandbox.id))
       .toMatchObject([{ file_id: file.fileId, status: "available", telegram_file_ref_id: null, restored_size: bytes.length }]);
   });
 
@@ -406,8 +405,8 @@ describe("thread E2B runtime manager", () => {
     expect(result.available).toBe(1);
     expect(fetch).toHaveBeenCalledOnce();
     expect(client.telegramDownloadCalls).toBe(1);
-    expect(sandbox.files.get(`${E2B_TELEGRAM_FILES}/${file.fileId}--fallback.txt`)).toEqual(bytes);
-    expect(await repos.sandboxFileRestores.listForSandbox(config.E2B_DEPLOYMENT_ID, sandbox.id))
+    expect(sandbox.files.get(`${SANDBOX_TELEGRAM_FILES}/${file.fileId}--fallback.txt`)).toEqual(bytes);
+    expect(await repos.sandboxFileRestores.listForSandbox(config.SANDBOX_DEPLOYMENT_ID, sandbox.id))
       .toMatchObject([{ file_id: file.fileId, status: "available", telegram_file_ref_id: file.telegramRefs[0]?.id,
         restored_size: bytes.length, restored_sha256: file.expectedSha256 }]);
     expect([...sandbox.files.keys()].some(name => name.includes("/restore-"))).toBe(false);
@@ -424,7 +423,7 @@ describe("thread E2B runtime manager", () => {
     expect(result.files).toEqual([expect.objectContaining({ fileId: file.fileId, path: null, errorCode: "file_unavailable" })]);
     expect(client.telegramDownloadCalls).toBe(1);
     expect(sandbox.writeFileCalls.filter(call => call.path.includes("/restore-"))).toEqual([]);
-    expect(sandbox.files.has(`${E2B_TELEGRAM_FILES}/${file.fileId}--corrupt.txt`)).toBe(false);
+    expect(sandbox.files.has(`${SANDBOX_TELEGRAM_FILES}/${file.fileId}--corrupt.txt`)).toBe(false);
   });
 
   it("does not download an oversized Telegram fallback after web failure", async () => {
@@ -454,7 +453,7 @@ describe("thread E2B runtime manager", () => {
       const files = await resolveThreadFileDescriptors({ repos, thread });
       expect(files).toEqual([expect.objectContaining({ fileId: file.id, telegramRefs: [] })]);
       expect((await runtime.materializeFiles({ userId, threadId, files })).available).toBe(1);
-      expect(client.onlySandbox().files.get(`${E2B_TELEGRAM_FILES}/${file.id}--original.custom`)).toEqual(bytes);
+      expect(client.onlySandbox().files.get(`${SANDBOX_TELEGRAM_FILES}/${file.id}--original.custom`)).toEqual(bytes);
       expect(client.telegramDownloadCalls).toBe(0);
     } finally {
       await runtime.dispose();
@@ -465,7 +464,7 @@ describe("thread E2B runtime manager", () => {
   it("restores a valid empty web attachment", async () => {
     const file = await storeWebDescriptor("empty.txt", Buffer.alloc(0));
     expect((await runtime.materializeFiles({ userId, threadId, files: [file] })).available).toBe(1);
-    expect(client.onlySandbox().files.get(`${E2B_TELEGRAM_FILES}/${file.fileId}--empty.txt`)).toEqual(Buffer.alloc(0));
+    expect(client.onlySandbox().files.get(`${SANDBOX_TELEGRAM_FILES}/${file.fileId}--empty.txt`)).toEqual(Buffer.alloc(0));
   });
 
   it("materializes a web source above the Telegram limit after sandbox replacement", async () => {
@@ -476,7 +475,7 @@ describe("thread E2B runtime manager", () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const restored = await runtime.materializeFiles({ userId, threadId, files: [file] });
       expect(restored.available).toBe(1);
-      expect(client.onlySandbox().files.get(`${E2B_TELEGRAM_FILES}/${file.fileId}--maximum.bin`)?.equals(bytes)).toBe(true);
+      expect(client.onlySandbox().files.get(`${SANDBOX_TELEGRAM_FILES}/${file.fileId}--maximum.bin`)?.equals(bytes)).toBe(true);
       expect(client.telegramDownloadCalls).toBe(0);
       await runtime.dispose();
       client.sandboxes.clear();
@@ -489,7 +488,7 @@ describe("thread E2B runtime manager", () => {
     const sandbox = client.onlySandbox();
     const bytes = Buffer.alloc(TG_DOWNLOAD_MAX_BYTES + 1, 0xa5);
     const hash = createHash("sha256").update(bytes).digest("hex");
-    const canonicalPath = `${E2B_FILE_SOURCES}/${hash}`;
+    const canonicalPath = `${SANDBOX_FILE_SOURCES}/${hash}`;
     sandbox.files.set(canonicalPath, bytes);
     const file = await repos.files.insertFile({ userId, threadId, type: "other", name: "large.bin",
       size: bytes.length, contentSha256: hash, isInline: false });
@@ -519,7 +518,7 @@ describe("thread E2B runtime manager", () => {
     expect(result.available).toBe(0);
     expect(result.files).toEqual([expect.objectContaining({ fileId: file.fileId, path: null, errorCode: "file_unavailable" })]);
     expect(sandbox.writeFileCalls.filter(call => call.path.includes("/restore-"))).toEqual([]);
-    expect(sandbox.files.has(`${E2B_TELEGRAM_FILES}/${file.fileId}--broken.txt`)).toBe(false);
+    expect(sandbox.files.has(`${SANDBOX_TELEGRAM_FILES}/${file.fileId}--broken.txt`)).toBe(false);
     if (failure === "declared limit") expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -550,8 +549,8 @@ describe("thread E2B runtime manager", () => {
     expect(result.files).toEqual([expect.objectContaining({ fileId: privateFile.fileId, originalName: "shared.txt", status: "available" })]);
     expect(fetch).toHaveBeenCalledOnce();
     const sandbox = client.onlySandbox();
-    expect(sandbox.files.get(`${E2B_TELEGRAM_FILES}/${privateFile.fileId}--shared.txt`)).toEqual(Buffer.from("hello"));
-    expect(await sandbox.readText(`${E2B_TELEGRAM_FILES}/INDEX.json`)).not.toContain("private-original");
+    expect(sandbox.files.get(`${SANDBOX_TELEGRAM_FILES}/${privateFile.fileId}--shared.txt`)).toEqual(Buffer.from("hello"));
+    expect(await sandbox.readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`)).not.toContain("private-original");
   });
 
   it.each([true, false])("does not bypass a private web file's scope with forged Telegram fallback refs (web adapter: %s)", async (webAdapter) => {
@@ -569,7 +568,7 @@ describe("thread E2B runtime manager", () => {
     expect(result.available).toBe(0);
     expect(fetch).not.toHaveBeenCalled();
     expect(client.telegramDownloadCalls).toBe(0);
-    expect(client.onlySandbox().files.has(`${E2B_TELEGRAM_FILES}/${file.fileId}--private.txt`)).toBe(false);
+    expect(client.onlySandbox().files.has(`${SANDBOX_TELEGRAM_FILES}/${file.fileId}--private.txt`)).toBe(false);
     expect(client.onlySandbox().writeFileCalls.filter(call => call.path.includes("/restore-"))).toEqual([]);
   });
 
@@ -623,7 +622,7 @@ describe("thread E2B runtime manager", () => {
     expect(client.telegramDownloadCalls).toBe(0);
     const sandbox = client.onlySandbox();
     expect(sandbox.writeFileCalls.filter(call => call.path.includes("/restore-"))).toEqual([]);
-    expect(sandbox.controlCommands.some(command => command.includes(`chmod 555 '${E2B_TELEGRAM_FILES}'`))).toBe(true);
+    expect(sandbox.controlCommands.some(command => command.includes(`chmod 555 '${SANDBOX_TELEGRAM_FILES}'`))).toBe(true);
   });
 
   it("propagates a standalone web AbortError without Telegram fallback", async () => {
@@ -638,7 +637,7 @@ describe("thread E2B runtime manager", () => {
     expect(client.telegramDownloadCalls).toBe(0);
     const sandbox = client.onlySandbox();
     expect(sandbox.writeFileCalls.filter(call => call.path.includes("/restore-"))).toEqual([]);
-    expect(sandbox.controlCommands.some(command => command.includes(`chmod 555 '${E2B_TELEGRAM_FILES}'`))).toBe(true);
+    expect(sandbox.controlCommands.some(command => command.includes(`chmod 555 '${SANDBOX_TELEGRAM_FILES}'`))).toBe(true);
   });
 
   it.each([true, false])("distinguishes staging control cancellation from recoverable failure (cancelled: %s)", async (cancelled) => {
@@ -663,15 +662,15 @@ describe("thread E2B runtime manager", () => {
     if (cancelled) {
       await expect(restoration).rejects.toBe(failure);
       expect(client.telegramDownloadCalls).toBe(0);
-      expect(sandbox.files.has(`${E2B_TELEGRAM_FILES}/${file.fileId}--staging.txt`)).toBe(false);
+      expect(sandbox.files.has(`${SANDBOX_TELEGRAM_FILES}/${file.fileId}--staging.txt`)).toBe(false);
     } else {
       expect((await restoration).available).toBe(1);
       expect(client.telegramDownloadCalls).toBe(1);
-      expect(sandbox.files.get(`${E2B_TELEGRAM_FILES}/${file.fileId}--staging.txt`)).toEqual(bytes);
+      expect(sandbox.files.get(`${SANDBOX_TELEGRAM_FILES}/${file.fileId}--staging.txt`)).toEqual(bytes);
     }
     await runtime.dispose();
     expect([...sandbox.files.keys()].some(name => name.includes("/restore-"))).toBe(false);
-    expect(sandbox.controlCommands.some(command => command.includes(`chmod 555 '${E2B_TELEGRAM_FILES}'`))).toBe(true);
+    expect(sandbox.controlCommands.some(command => command.includes(`chmod 555 '${SANDBOX_TELEGRAM_FILES}'`))).toBe(true);
   });
 
   it("keeps adapter failure details out of the sandbox index and persisted restore status", async () => {
@@ -679,8 +678,8 @@ describe("thread E2B runtime manager", () => {
     vi.spyOn(WebFileSourceAdapter.prototype, "fetch").mockRejectedValueOnce(new Error("private-db-detail-and-credentials"));
     expect((await runtime.materializeFiles({ userId, threadId, files: [file] })).available).toBe(0);
     const sandbox = client.onlySandbox();
-    expect(await sandbox.readText(`${E2B_TELEGRAM_FILES}/INDEX.json`)).not.toContain("private-db-detail-and-credentials");
-    expect(JSON.stringify(await repos.sandboxFileRestores.listForSandbox(config.E2B_DEPLOYMENT_ID, sandbox.id)))
+    expect(await sandbox.readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`)).not.toContain("private-db-detail-and-credentials");
+    expect(JSON.stringify(await repos.sandboxFileRestores.listForSandbox(config.SANDBOX_DEPLOYMENT_ID, sandbox.id)))
       .not.toContain("private-db-detail-and-credentials");
   });
 
@@ -701,8 +700,8 @@ describe("thread E2B runtime manager", () => {
       .rejects.toThrow("web staging cancelled");
     await runtime.dispose();
     expect([...sandbox.files.keys()].some(name => name.includes("/restore-"))).toBe(false);
-    expect(sandbox.files.has(`${E2B_TELEGRAM_FILES}/${file.fileId}--cancelled.txt`)).toBe(false);
-    expect(sandbox.controlCommands.at(-1)).toContain(`chmod 555 '${E2B_TELEGRAM_FILES}'`);
+    expect(sandbox.files.has(`${SANDBOX_TELEGRAM_FILES}/${file.fileId}--cancelled.txt`)).toBe(false);
+    expect(sandbox.controlCommands.at(-1)).toContain(`chmod 555 '${SANDBOX_TELEGRAM_FILES}'`);
   });
 
   it("ignores traversal names read from a tampered sandbox index", async () => {
@@ -710,7 +709,7 @@ describe("thread E2B runtime manager", () => {
     const sandbox = client.onlySandbox();
     const outsidePath = "/home/etc/hosts";
     sandbox.files.set(outsidePath, Buffer.from("must survive"));
-    sandbox.files.set(`${E2B_TELEGRAM_FILES}/INDEX.json`, Buffer.from(JSON.stringify({
+    sandbox.files.set(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`, Buffer.from(JSON.stringify({
       version: 2,
       generated_at: new Date().toISOString(),
       files: [{
@@ -730,7 +729,7 @@ describe("thread E2B runtime manager", () => {
     await runtime.execute(commandRequest(userId, threadId));
 
     expect(sandbox.files.get(outsidePath)?.toString()).toBe("must survive");
-    const rewritten = JSON.parse(await sandbox.readText(`${E2B_TELEGRAM_FILES}/INDEX.json`));
+    const rewritten = JSON.parse(await sandbox.readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`));
     expect(rewritten.files).toEqual([]);
   });
 
@@ -739,7 +738,7 @@ describe("thread E2B runtime manager", () => {
     const file = descriptor(FIRST_FILE_ID, "first.txt", "tg-first", 9_001, 5);
     await runtime.materializeFiles({ userId, threadId, files: [file] });
     const sandbox = client.onlySandbox();
-    const indexPath = `${E2B_TELEGRAM_FILES}/INDEX.json`;
+    const indexPath = `${SANDBOX_TELEGRAM_FILES}/INDEX.json`;
     const index = JSON.parse(await sandbox.readText(indexPath));
     const valid = index.files[0];
     index.files.push(
@@ -805,9 +804,9 @@ describe("thread E2B runtime manager", () => {
     }]));
 
     expect(result.exitCode).toBe(0);
-    expect(result.threadFiles).toMatchObject({ directory: E2B_TELEGRAM_FILES, available: 0 });
+    expect(result.threadFiles).toMatchObject({ directory: SANDBOX_TELEGRAM_FILES, available: 0 });
     expect(result.threadFiles).not.toHaveProperty("failed");
-    const index = JSON.parse(await client.onlySandbox().readText(`${E2B_TELEGRAM_FILES}/INDEX.json`));
+    const index = JSON.parse(await client.onlySandbox().readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`));
     expect(index).toMatchObject({
       version: 2,
       files: [{
@@ -817,7 +816,7 @@ describe("thread E2B runtime manager", () => {
       }],
     });
     expect(await repos.sandboxFileRestores.listForSandbox(
-      config.E2B_DEPLOYMENT_ID,
+      config.SANDBOX_DEPLOYMENT_ID,
       client.onlySandbox().id,
     )).toMatchObject([{
       file_id: stored.id,
@@ -912,12 +911,12 @@ describe("thread E2B runtime manager", () => {
       }],
     }]));
 
-    const indexText = await client.onlySandbox().readText(`${E2B_TELEGRAM_FILES}/INDEX.json`);
+    const indexText = await client.onlySandbox().readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`);
     expect(indexText).not.toContain(config.BOT_TOKEN);
     expect(indexText).not.toContain(encodedToken);
     expect(indexText).toContain("[redacted]");
     const records = await repos.sandboxFileRestores.listForSandbox(
-      config.E2B_DEPLOYMENT_ID,
+      config.SANDBOX_DEPLOYMENT_ID,
       client.onlySandbox().id,
     );
     expect(records[0]?.error_detail).not.toContain(config.BOT_TOKEN);
@@ -946,7 +945,7 @@ describe("thread E2B runtime manager", () => {
       }],
     };
     await runtime.execute(commandRequest(userId, threadId, [base]));
-    const sandboxPath = `${E2B_TELEGRAM_FILES}/${base.fileId}--changing.txt`;
+    const sandboxPath = `${SANDBOX_TELEGRAM_FILES}/${base.fileId}--changing.txt`;
     expect(client.onlySandbox().files.get(sandboxPath)).toEqual(original);
 
     client.telegramFiles.set("tg-changing", updated);
@@ -960,7 +959,7 @@ describe("thread E2B runtime manager", () => {
 
     expect(client.telegramDownloadCalls).toBe(2);
     expect(client.onlySandbox().files.get(sandboxPath)).toEqual(updated);
-    const index = JSON.parse(await client.onlySandbox().readText(`${E2B_TELEGRAM_FILES}/INDEX.json`));
+    const index = JSON.parse(await client.onlySandbox().readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`));
     expect(index.files).toContainEqual(expect.objectContaining({
       file_id: base.fileId,
       descriptor_size: updated.length,
@@ -979,7 +978,7 @@ describe("thread E2B runtime manager", () => {
     await runtime.execute(commandRequest(userId, threadId, [unavailable]));
 
     expect(client.onlySandbox().files.has(sandboxPath)).toBe(false);
-    const failedIndex = JSON.parse(await client.onlySandbox().readText(`${E2B_TELEGRAM_FILES}/INDEX.json`));
+    const failedIndex = JSON.parse(await client.onlySandbox().readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`));
     expect(failedIndex.files).toContainEqual(expect.objectContaining({
       file_id: base.fileId,
       descriptor_sha256: unavailable.expectedSha256,
@@ -1113,77 +1112,6 @@ describe("thread E2B runtime manager", () => {
     });
   });
 
-  it("preserves the publication window without resetting it after later turns", async () => {
-    let now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("ok")));
-    const lease = runtime.acquireActivityLease(userId, threadId);
-    await runtime.execute(commandRequest(userId, threadId));
-    const published = await runtime.publishWebsite({
-      userId,
-      threadId,
-      port: 3000,
-      siteDirectory: "/site",
-      path: "/demo",
-    });
-    await lease.release();
-    expect(client.onlySandbox().timeoutCalls.at(-1)).toBe(E2B_WEBSITE_IDLE_PAUSE_MS);
-    expect(published).toMatchObject({
-      url: "https://3000-sandbox-1.e2b.test/demo",
-      siteDirectory: `${E2B_WORKSPACE}/site`,
-      pausesAfterMinutes: 15,
-    });
-
-    now += 5 * 60_000;
-    const sourcePath = `${E2B_FILE_SOURCES}/published-source`;
-    client.onlySandbox().files.set(sourcePath, Buffer.from("source"));
-    await expect(runtime.readSourceFile({
-      sandboxId: client.onlySandbox().id,
-      userId,
-      threadId,
-      canonicalPath: sourcePath,
-      maxBytes: 100,
-    })).resolves.toEqual(Buffer.from("source"));
-    expect(client.onlySandbox().timeoutCalls.at(-1)).toBe(10 * 60_000);
-
-    const followUpLease = runtime.acquireActivityLease(userId, threadId);
-    await runtime.execute(commandRequest(userId, threadId));
-    expect(client.onlySandbox().timeoutCalls.at(-1)).toBe(10 * 60_000);
-    await followUpLease.release();
-    expect(client.onlySandbox().timeoutCalls.at(-1)).toBe(10 * 60_000);
-
-    now += 8 * 60_000;
-    const lateFollowUpLease = runtime.acquireActivityLease(userId, threadId);
-    await runtime.execute(commandRequest(userId, threadId));
-    await lateFollowUpLease.release();
-    expect(client.onlySandbox().timeoutCalls.at(-1)).toBe(E2B_IDLE_PAUSE_MS);
-  });
-
-  it("starts the website idle window only after E2B accepts the timeout", async () => {
-    let now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("ok")));
-    const lease = runtime.acquireActivityLease(userId, threadId);
-    await runtime.execute(commandRequest(userId, threadId));
-    await runtime.publishWebsite({
-      userId,
-      threadId,
-      port: 3000,
-      siteDirectory: "/site",
-      path: "/",
-    });
-    const sandbox = client.onlySandbox();
-    const attemptsBeforeRelease = sandbox.timeoutAttempts;
-    sandbox.nextSetTimeoutError = new Error("timeout arm failed");
-    await expect(lease.release()).resolves.toBeUndefined();
-    expect(sandbox.timeoutAttempts).toBeGreaterThan(attemptsBeforeRelease);
-
-    now += 5 * 60_000;
-    const retryLease = runtime.acquireActivityLease(userId, threadId);
-    await retryLease.release();
-    expect(sandbox.timeoutCalls.at(-1)).toBe(E2B_WEBSITE_IDLE_PAUSE_MS);
-  });
-
   it("can read a draft without promoting it to a durable file source", async () => {
     await runtime.execute(commandRequest(userId, threadId));
     const sandbox = client.onlySandbox();
@@ -1192,9 +1120,9 @@ describe("thread E2B runtime manager", () => {
     const approved = Buffer.from("approved");
     const approvedHash = createHash("sha256").update(approved).digest("hex");
     const request = { userId, threadId, virtualPath, maxBytes: 100, preserveSource: (hash: string) => hash === approvedHash };
-    sandbox.files.set(E2B_WORKSPACE + virtualPath, draft);
+    sandbox.files.set(SANDBOX_WORKSPACE + virtualPath, draft);
     expect(await runtime.readWorkspaceFile(request)).toMatchObject({ bytes: draft, sourceCanonicalPath: null });
-    sandbox.files.set(E2B_WORKSPACE + virtualPath, approved);
+    sandbox.files.set(SANDBOX_WORKSPACE + virtualPath, approved);
     const result = await runtime.readWorkspaceFile(request);
     expect(result.sourceCanonicalPath).toContain(approvedHash);
     expect(sandbox.files.get(result.sourceCanonicalPath!)).toEqual(approved);
@@ -1203,7 +1131,7 @@ describe("thread E2B runtime manager", () => {
   it("preserves immutable versions when the same workspace path is overwritten", async () => {
     await runtime.execute(commandRequest(userId, threadId));
     const sandbox = client.onlySandbox();
-    const workspacePath = `${E2B_WORKSPACE}/report.txt`;
+    const workspacePath = `${SANDBOX_WORKSPACE}/report.txt`;
     sandbox.files.set(workspacePath, Buffer.from("version one"));
     const first = await runtime.readWorkspaceFile({
       userId,
@@ -1257,8 +1185,8 @@ describe("thread E2B runtime manager", () => {
       mimeType: "text/plain",
     }));
 
-    expect(first.sourceCanonicalPath).toBe(`${E2B_FILE_SOURCES}/${first.contentSha256}`);
-    expect(second.sourceCanonicalPath).toBe(`${E2B_FILE_SOURCES}/${second.contentSha256}`);
+    expect(first.sourceCanonicalPath).toBe(`${SANDBOX_FILE_SOURCES}/${first.contentSha256}`);
+    expect(second.sourceCanonicalPath).toBe(`${SANDBOX_FILE_SOURCES}/${second.contentSha256}`);
     expect(first.sourceCanonicalPath).not.toBe(second.sourceCanonicalPath);
     expect(sandbox.files.get(first.sourceCanonicalPath!)?.toString()).toBe("version one");
     expect(sandbox.files.get(second.sourceCanonicalPath!)?.toString()).toBe("version two");
@@ -1281,7 +1209,7 @@ describe("thread E2B runtime manager", () => {
   it("does not prune a fresh immutable source before its file row is registered", async () => {
     await runtime.execute(commandRequest(userId, threadId));
     const sandbox = client.onlySandbox();
-    const workspacePath = `${E2B_WORKSPACE}/pending.txt`;
+    const workspacePath = `${SANDBOX_WORKSPACE}/pending.txt`;
     sandbox.files.set(workspacePath, Buffer.from("pending registration"));
 
     const exported = await runtime.readWorkspaceFile({
@@ -1310,7 +1238,7 @@ describe("thread E2B runtime manager", () => {
     for (const [index, value] of ["first!", "second"].entries()) {
       const bytes = Buffer.from(value);
       const hash = createHash("sha256").update(bytes).digest("hex");
-      const sourcePath = `${E2B_FILE_SOURCES}/${hash}`;
+      const sourcePath = `${SANDBOX_FILE_SOURCES}/${hash}`;
       sandbox.files.set(sourcePath, bytes);
       const stored = await repos.files.insertFile({
         userId,
@@ -1336,7 +1264,7 @@ describe("thread E2B runtime manager", () => {
       now += 1;
     }
     const orphanHash = "f".repeat(64);
-    const orphanPath = `${E2B_FILE_SOURCES}/${orphanHash}`;
+    const orphanPath = `${SANDBOX_FILE_SOURCES}/${orphanHash}`;
     sandbox.files.set(orphanPath, Buffer.from("orphan"));
     now += 60_000;
 
@@ -1388,11 +1316,11 @@ describe("thread E2B runtime manager", () => {
 
     await runtime.execute(commandRequest(userId, threadId));
     const original = client.onlySandbox();
-    original.files.set(`${E2B_FILE_SOURCES}/${hash}`, bytes);
+    original.files.set(`${SANDBOX_FILE_SOURCES}/${hash}`, bytes);
     await repos.files.rememberSource(stored.id, e2bFileSource(config, {
       sandboxId: original.id,
       fileId: stored.id,
-      sourceCanonicalPath: `${E2B_FILE_SOURCES}/${hash}`,
+      sourceCanonicalPath: `${SANDBOX_FILE_SOURCES}/${hash}`,
       userId,
       threadId,
       size: bytes.length,
@@ -1402,11 +1330,11 @@ describe("thread E2B runtime manager", () => {
     await runtime.execute(commandRequest(userId, threadId, [descriptor]));
 
     expect(client.telegramDownloadCalls).toBe(0);
-    expect(original.files.get(`${E2B_TELEGRAM_FILES}/${stored.id}--outbound.txt`)).toEqual(bytes);
+    expect(original.files.get(`${SANDBOX_TELEGRAM_FILES}/${stored.id}--outbound.txt`)).toEqual(bytes);
     // An ordinary scan runs after the one-minute throttle window.
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
     await runtime.execute(commandRequest(userId, threadId, [descriptor]));
-    expect(original.files.has(`${E2B_FILE_SOURCES}/${hash}`)).toBe(false);
+    expect(original.files.has(`${SANDBOX_FILE_SOURCES}/${hash}`)).toBe(false);
     await expect(repos.files.listSources(stored.id)).resolves.toEqual([]);
 
     await runtime.dispose();
@@ -1415,7 +1343,7 @@ describe("thread E2B runtime manager", () => {
     await runtime.execute(commandRequest(userId, threadId, [descriptor]));
 
     expect(client.telegramDownloadCalls).toBe(1);
-    expect(client.onlySandbox().files.get(`${E2B_TELEGRAM_FILES}/${stored.id}--outbound.txt`)).toEqual(bytes);
+    expect(client.onlySandbox().files.get(`${SANDBOX_TELEGRAM_FILES}/${stored.id}--outbound.txt`)).toEqual(bytes);
     await expect(repos.files.listSources(stored.id)).resolves.toEqual([]);
     await expect(repos.files.listRecoverableIds([stored.id])).resolves.toEqual([]);
   });
@@ -1451,7 +1379,7 @@ describe("thread E2B runtime manager", () => {
 
     await runtime.execute(commandRequest(userId, threadId));
     const sandbox = client.onlySandbox();
-    const sourcePath = `${E2B_FILE_SOURCES}/${hash}`;
+    const sourcePath = `${SANDBOX_FILE_SOURCES}/${hash}`;
     sandbox.files.set(sourcePath, bytes);
     for (const file of [first, second]) {
       await repos.files.rememberSource(file.id, e2bFileSource(config, {
@@ -1519,8 +1447,8 @@ describe("thread E2B runtime manager", () => {
     const sandbox = client.onlySandbox();
     expect(fetch).toHaveBeenCalledTimes(webFailure ? 1 : 0);
     expect(client.telegramDownloadCalls).toBe(1);
-    expect(sandbox.files.get(`${E2B_TELEGRAM_FILES}/${stored.id}--photo.jpg`)).toEqual(recovered);
-    const index = JSON.parse(await sandbox.readText(`${E2B_TELEGRAM_FILES}/INDEX.json`));
+    expect(sandbox.files.get(`${SANDBOX_TELEGRAM_FILES}/${stored.id}--photo.jpg`)).toEqual(recovered);
+    const index = JSON.parse(await sandbox.readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`));
     expect(index.files[0]).toMatchObject({
       file_id: stored.id,
       status: "available",
@@ -1580,7 +1508,7 @@ describe("thread E2B runtime manager", () => {
     }]));
 
     expect(client.telegramDownloadCalls).toBe(1);
-    const index = JSON.parse(await client.onlySandbox().readText(`${E2B_TELEGRAM_FILES}/INDEX.json`));
+    const index = JSON.parse(await client.onlySandbox().readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`));
     expect(index.files[0]).toMatchObject({
       file_id: stored.id,
       status: "error",
@@ -1624,7 +1552,7 @@ describe("thread E2B runtime manager", () => {
       }],
     }]));
 
-    const index = JSON.parse(await client.onlySandbox().readText(`${E2B_TELEGRAM_FILES}/INDEX.json`));
+    const index = JSON.parse(await client.onlySandbox().readText(`${SANDBOX_TELEGRAM_FILES}/INDEX.json`));
     expect(index.files[0].original_name).toBe(stored.name);
     expect(index.files[0].sandbox_name).toMatch(new RegExp(`^${stored.id}--[A-Za-z0-9][A-Za-z0-9._-]*$`));
     expect(index.files[0].sandbox_name).not.toMatch(/[$`;'"&\u202E]/u);
@@ -1645,65 +1573,13 @@ describe("thread E2B runtime manager", () => {
     expect(sandboxTimeout.timedOut).toBe(true);
   });
 
-  it("does not publish a website until its endpoint returns a successful status", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response("starting", { status: 503 }))
-      .mockResolvedValueOnce(new Response("ok", { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    await runtime.execute(commandRequest(userId, threadId));
-
-    await expect(runtime.publishWebsite({ userId, threadId, port: 3000, siteDirectory: "/site" }))
-      .resolves.toMatchObject({ url: "https://3000-sandbox-1.e2b.test/" });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("rejects publication outside a dedicated workspace site directory", async () => {
-    expect(() => runtime.publishWebsite({
-      userId,
-      threadId,
-      port: 3000,
-      siteDirectory: "/",
-    })).toThrow("dedicated subdirectory");
-    expect(() => runtime.publishWebsite({
-      userId,
-      threadId,
-      port: 3000,
-      siteDirectory: E2B_TELEGRAM_FILES,
-    })).toThrow("cannot contain Telegram files");
-
-    expect(client.createCalls).toBe(0);
-  });
-
-  it("rejects website paths that normalize to another host", () => {
-    expect(() => runtime.publishWebsite({
-      userId,
-      threadId,
-      port: 3000,
-      siteDirectory: "/site",
-      path: "/..//attacker.example/x",
-    })).toThrow("remain relative after normalization");
-    expect(client.createCalls).toBe(0);
-  });
-
-  it("rejects a listener that is not running from its declared site directory", async () => {
-    await runtime.execute(commandRequest(userId, threadId));
-    client.onlySandbox().failWebsiteScope = true;
-
-    await expect(runtime.publishWebsite({
-      userId,
-      threadId,
-      port: 3000,
-      siteDirectory: "/site",
-    })).rejects.toThrow("listener is outside the declared site directory");
-  });
-
   it("rejects an E2B file source from another sandbox or outside the workspace", async () => {
     await runtime.execute(commandRequest(userId, threadId));
     await expect(runtime.readSourceFile({
       sandboxId: "somebody-else",
       userId,
       threadId,
-      canonicalPath: `${E2B_WORKSPACE}/secret.txt`,
+      canonicalPath: `${SANDBOX_WORKSPACE}/secret.txt`,
       maxBytes: 100,
     })).rejects.toThrow("does not belong");
     await expect(runtime.readSourceFile({
@@ -1719,7 +1595,7 @@ describe("thread E2B runtime manager", () => {
     await runtime.execute(commandRequest(userId, threadId));
     const sandbox = client.onlySandbox();
     const bytes = Buffer.from("saved");
-    const canonicalPath = `${E2B_WORKSPACE}/saved.txt`;
+    const canonicalPath = `${SANDBOX_WORKSPACE}/saved.txt`;
     sandbox.files.set(canonicalPath, bytes);
     const source = e2bFileSource(config, {
       fileId: FIRST_FILE_ID,
@@ -1735,14 +1611,14 @@ describe("thread E2B runtime manager", () => {
     await expect(adapter.fetch(source)).resolves.toEqual(bytes);
     for (const invalidId of [123, "123", "not-a-uuid", null]) {
       expect(() => adapter.fetch({ ...source, locator: { ...source.locator, thread_id: invalidId } }))
-        .toThrow("E2B source has no valid thread_id.");
+        .toThrow("Sandbox source has no valid thread_id.");
     }
   });
 
   it("requires browser consent before reconnecting and immediately pauses after retrieval", async () => {
     await runtime.execute(commandRequest(userId, threadId));
     const sandbox = client.onlySandbox();
-    const canonicalPath = `${E2B_WORKSPACE}/saved.txt`;
+    const canonicalPath = `${SANDBOX_WORKSPACE}/saved.txt`;
     sandbox.files.set(canonicalPath, Buffer.from("saved"));
     await sandbox.pause();
     await runtime.dispose();
@@ -1765,7 +1641,7 @@ describe("thread E2B runtime manager", () => {
     await runtime.dispose();
     runtime = createRuntime();
     const controller = new AbortController();
-    const request = { sandboxId: sandbox.id, userId, threadId, canonicalPath: `${E2B_WORKSPACE}/missing.txt`, maxBytes: 100,
+    const request = { sandboxId: sandbox.id, userId, threadId, canonicalPath: `${SANDBOX_WORKSPACE}/missing.txt`, maxBytes: 100,
       policy: { allowSandboxResume: true, pauseAfterRead: true }, signal: controller.signal };
     await expect(runtime.readSourceFile(request)).rejects.toThrow();
     expect(sandbox.running).toBe(false);
@@ -1783,7 +1659,7 @@ describe("thread E2B runtime manager", () => {
   it("does not pause a running sandbox used by the bot when the browser reads a file", async () => {
     await runtime.execute(commandRequest(userId, threadId));
     const sandbox = client.onlySandbox();
-    const canonicalPath = `${E2B_WORKSPACE}/saved.txt`;
+    const canonicalPath = `${SANDBOX_WORKSPACE}/saved.txt`;
     sandbox.files.set(canonicalPath, Buffer.from("saved"));
     await expect(runtime.readSourceFile({ sandboxId: sandbox.id, userId, threadId, canonicalPath, maxBytes: 100,
       policy: { allowSandboxResume: false, pauseAfterRead: true } })).resolves.toEqual(Buffer.from("saved"));
@@ -1795,7 +1671,7 @@ describe("thread E2B runtime manager", () => {
   it("caches a source-file reconnection when it is the first operation after restart", async () => {
     await runtime.execute(commandRequest(userId, threadId));
     const sandbox = client.onlySandbox();
-    const sourcePath = `${E2B_WORKSPACE}/saved.txt`;
+    const sourcePath = `${SANDBOX_WORKSPACE}/saved.txt`;
     sandbox.files.set(sourcePath, Buffer.from("saved"));
     await runtime.dispose();
     runtime = createRuntime();
@@ -1974,7 +1850,7 @@ describe("thread E2B runtime manager", () => {
       expect(client.killCalls).toBe(1);
       expect(client.sandboxes.size).toBe(1);
       const sandbox = client.onlySandbox();
-      await expect(repos.threadSandboxes.get(config.E2B_DEPLOYMENT_ID, threadId))
+      await expect(repos.threadSandboxes.get(config.SANDBOX_DEPLOYMENT_ID, threadId))
         .resolves.toMatchObject({ sandbox_id: sandbox.id });
     } finally {
       await secondRuntime.dispose();
@@ -1984,7 +1860,7 @@ describe("thread E2B runtime manager", () => {
   it("pauses and preserves a discovered sandbox that loses an ambiguous mapping race", async () => {
     const metadata = {
       app: "ai-tg-bot",
-      deployment: config.E2B_DEPLOYMENT_ID,
+      deployment: config.SANDBOX_DEPLOYMENT_ID,
       template_ref: config.E2B_TEMPLATE,
       telegram_user_id: String(userId),
       thread_id: threadId,
@@ -1995,7 +1871,7 @@ describe("thread E2B runtime manager", () => {
       const winner = await client.create(metadata);
       winnerId = winner.id;
       await repos.threadSandboxes.insertIfAbsent({
-        deploymentId: config.E2B_DEPLOYMENT_ID,
+        deploymentId: config.SANDBOX_DEPLOYMENT_ID,
         userId,
         threadId,
         sandboxId: winner.id,
@@ -2009,7 +1885,7 @@ describe("thread E2B runtime manager", () => {
     expect(client.sandboxes.get(discovered.id)?.pauseCalls).toBe(1);
     expect(client.sandboxes.has(winnerId)).toBe(true);
     expect(client.killCalls).toBe(0);
-    await expect(repos.threadSandboxes.get(config.E2B_DEPLOYMENT_ID, threadId))
+    await expect(repos.threadSandboxes.get(config.SANDBOX_DEPLOYMENT_ID, threadId))
       .resolves.toMatchObject({ sandbox_id: winnerId });
   });
 
@@ -2022,7 +1898,7 @@ describe("thread E2B runtime manager", () => {
 
     await expect(runtime.execute(commandRequest(userId, threadId)))
       .rejects.toThrow("unrelated /404 route");
-    await expect(repos.threadSandboxes.get(config.E2B_DEPLOYMENT_ID, threadId))
+    await expect(repos.threadSandboxes.get(config.SANDBOX_DEPLOYMENT_ID, threadId))
       .resolves.toMatchObject({ sandbox_id: sandboxId });
     expect(client.createCalls).toBe(1);
 
@@ -2084,7 +1960,7 @@ function commandRequest(
     args: ["-c", "printf ok"],
     env: {},
     stdin: "",
-    workingDir: E2B_WORKSPACE,
+    workingDir: SANDBOX_WORKSPACE,
     timeoutMs: 30_000,
     maxOutputChars: 1000,
     threadFiles,
@@ -2206,7 +2082,6 @@ class FakeSandbox implements E2BSandbox {
   inventoryCalls = 0;
   failSeal = false;
   failIndexWrite = false;
-  failWebsiteScope = false;
   nextWaitError?: unknown;
   nextSetTimeoutError?: unknown;
   nextPauseError?: unknown;
@@ -2258,14 +2133,10 @@ class FakeSandbox implements E2BSandbox {
       const candidate = realpath;
       return { stdout: `${candidate}\n`, stderr: "", exitCode: 0 };
     }
-    if (command.startsWith("'python3' '-c' ") && command.includes("server_site=os.path.realpath")) {
-      if (this.failWebsiteScope) throw new Error("listener is outside the declared site directory");
-      return { stdout: `${E2B_WORKSPACE}/site\n`, stderr: "", exitCode: 0 };
-    }
     if (command.startsWith("'python3' '-c' ")) {
       const candidate = command.match(/ '([^']+)'$/)?.[1];
       if (command.includes("source_root=sys.argv[1]")) {
-        const prefix = `${E2B_FILE_SOURCES}/`;
+        const prefix = `${SANDBOX_FILE_SOURCES}/`;
         const inventory = [...this.files.entries()].flatMap(([filePath, bytes]) => {
           if (!filePath.startsWith(prefix)) return [];
           const name = filePath.slice(prefix.length);
@@ -2282,7 +2153,7 @@ class FakeSandbox implements E2BSandbox {
           : { files: [] };
         const inventory = (index.files ?? []).flatMap((entry) => {
           if (!entry.sandbox_name) return [];
-          const filePath = `${E2B_TELEGRAM_FILES}/${entry.sandbox_name}`;
+          const filePath = `${SANDBOX_TELEGRAM_FILES}/${entry.sandbox_name}`;
           const bytes = this.files.get(filePath);
           return [{
             sandbox_name: entry.sandbox_name,
@@ -2402,10 +2273,6 @@ class FakeSandbox implements E2BSandbox {
 
   async removeFile(filePath: string): Promise<void> {
     this.files.delete(filePath);
-  }
-
-  getHost(port: number): string {
-    return `${port}-${this.id}.e2b.test`;
   }
 
   async getInfo() {

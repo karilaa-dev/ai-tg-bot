@@ -10,8 +10,6 @@ import type { AppConfig } from "../config.js";
 import { createWithTemplateNotFoundError } from "./templateNotFound.js";
 
 export const E2B_IDLE_PAUSE_MS = 3 * 60_000;
-export const E2B_WEBSITE_IDLE_PAUSE_MS = 15 * 60_000;
-export const E2B_WEBSITE_IDLE_PAUSE_MINUTES = E2B_WEBSITE_IDLE_PAUSE_MS / 60_000;
 
 export interface E2BCommandHandle {
   readonly pid: number;
@@ -54,7 +52,6 @@ export interface E2BSandbox {
   fileInfo(path: string, user?: string, signal?: AbortSignal): Promise<EntryInfo>;
   fileExists(path: string, user?: string, signal?: AbortSignal): Promise<boolean>;
   removeFile(path: string, user?: string, signal?: AbortSignal): Promise<void>;
-  getHost(port: number): string;
   isRunning(signal?: AbortSignal): Promise<boolean>;
   setTimeout(timeoutMs: number, signal?: AbortSignal): Promise<void>;
   pause(signal?: AbortSignal): Promise<boolean>;
@@ -114,7 +111,7 @@ class SdkE2BClient implements E2BClient {
         autoResume: false,
       },
       network: {
-        allowPublicTraffic: true,
+        allowPublicTraffic: false,
       },
     });
     const sandbox = await createWithTemplateNotFoundError(this.config.E2B_TEMPLATE, create);
@@ -229,10 +226,6 @@ class SdkE2BSandbox implements E2BSandbox {
       signal,
       requestTimeoutMs: this.config.E2B_REQUEST_TIMEOUT_MS,
     });
-  }
-
-  getHost(port: number): string {
-    return this.sandbox.getHost(port);
   }
 
   isRunning(signal?: AbortSignal): Promise<boolean> {

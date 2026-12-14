@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { synthesizeSpeech } from "../../audio/speech.js";
-import { sandboxWorkspaceFile } from "../../e2b/paths.js";
+import { sandboxWorkspaceFile } from "../../sandbox/paths.js";
 import { toToolError } from "./helpers.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
@@ -21,7 +21,7 @@ export function createGenerateSpeechTool(input: ToolBuildInput) {
         const generate = () => synthesizeSpeech(input.config, { text, voice, signal });
         const metadata = { provider: "openrouter", model: input.config.OPENROUTER_SPEECH_MODEL, media_type: "audio/mpeg", delivery };
         if (delivery === "workspace") {
-          if (!input.commandRuntime?.writeWorkspaceFile) return { error: "E2B workspace is unavailable." };
+          if (!input.commandRuntime?.writeWorkspaceFile) return { error: "Sandbox workspace is unavailable." };
           const bytes = await generate();
           const virtualPath = `/assets/${name}`;
           await input.commandRuntime.writeWorkspaceFile({

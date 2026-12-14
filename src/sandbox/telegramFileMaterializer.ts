@@ -1,30 +1,22 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import type { AppConfig } from "../config.js";
-import type { Repos } from "../db/repos/index.js";
 import { isAbortError, throwIfAborted } from "../files/cancel.js";
 import { sha256Hex } from "../files/hash.js";
-import type { Logger } from "../logger.js";
 import { threadChainScope } from "../memory/retrieval.js";
 import type { SandboxThreadFile, SandboxThreadFileSyncResult } from "../sandbox/types.js";
-import { webFileSource, type WebFileSourceAdapter } from "../web/file-source.js";
-import type { FileResolver } from "../files/resolver.js";
+import { webFileSource } from "../web/file-source.js";
 import { quoteShellToken, shellJoin } from "../util/shell.js";
 import { isUuid } from "../utils/uuid.js";
-import { type E2BSandbox } from "./client.js";
-import { E2B_CONTROL_TMP, E2B_FILE_SOURCES, E2B_TELEGRAM_FILES } from "./paths.js";
+import type { fileMaterializer } from "./files.js";
+import type { SandboxStorage } from "./storage.js";
+import { SANDBOX_CONTROL_TMP, SANDBOX_FILE_SOURCES, SANDBOX_TELEGRAM_FILES } from "./paths.js";
 import { MAX_FILE_BYTES, maxStoredFileBytes, TG_DOWNLOAD_MAX_BYTES } from "../files/limits.js";
 
-import { runControl, runCommandResult } from "./sandboxCommandExecutor.js";
+import { runControl, runCommandResult } from "./storage.js";
 export type ThreadFileSync = {
   sandboxId: string; revision: string; result: SandboxThreadFileSyncResult; retryAt?: number; failureAttempts?: number;
 };
-type MaterializerInput = {
-  config: AppConfig; repos: Repos; logger?: Logger;
-  downloadTelegramBytes(fileId: string, signal?: AbortSignal): Promise<Buffer>;
-  webFileSource?: Pick<WebFileSourceAdapter, "fetch">;
-  fileResolver?: FileResolver;
-};
+type MaterializerInput = ReturnType<typeof fileMaterializer>;
 const FILE_RESTORE_RETRY_BASE_MS = 5 * 60_000;
 const FILE_RESTORE_RETRY_MAX_MS = 60 * 60_000;
 
@@ -69,7 +61,7 @@ type ThreadFileInventoryEntry = {
 export async function syncThreadFiles(context: MaterializerInput,
   state: { threadFilesSync?: ThreadFileSync },
   scope: { userId: number; threadId: string },
-  sandbox: E2BSandbox,
+  sandbox: SandboxStorage,
   files: SandboxThreadFile[],
   signal?: AbortSignal,
 ): Promise<SandboxThreadFileSyncResult> {
@@ -84,10 +76,10 @@ export async function syncThreadFiles(context: MaterializerInput,
   const failureAttempts = previousSync?.sandboxId === sandbox.id && previousSync.revision === revision
     ? previousSync.failureAttempts ?? 0
     : 0;
-  const indexPath = path.posix.join(E2B_TELEGRAM_FILES, "INDEX.json");
+  const indexPath = path.posix.join(SANDBOX_TELEGRAM_FILES, "INDEX.json");
   const previous = await readThreadFileIndex(sandbox, indexPath, signal);
   const previousById = new Map(previous.files.map((entry) => [entry.file_id, entry]));
-  const inventory = await inspectThreadFileIndex(sandbox, indexPath, context.config.E2B_REQUEST_TIMEOUT_MS, signal);
+  const inventory = await inspectThreadFileIndex(sandbox, indexPath, context.requestTimeoutMs, signal);
   const inventoryByName = new Map(inventory.map((entry) => [entry.sandbox_name, entry]));
   const nextById = new Map(previous.files.map((entry) => [entry.file_id, entry]));
   const pending: Array<{
@@ -99,8 +91,8 @@ export async function syncThreadFiles(context: MaterializerInput,
   // and traverse it but grants write permission only to root during reconciliation.
   await runControl(
     sandbox,
-    `chmod 755 ${quoteShellToken(E2B_TELEGRAM_FILES)}`,
-    context.config.E2B_REQUEST_TIMEOUT_MS,
+    `chmod 755 ${quoteShellToken(SANDBOX_TELEGRAM_FILES)}`,
+    context.requestTimeoutMs,
     signal,
   );
   let syncFailed = false;
@@ -153,7 +145,7 @@ export async function syncThreadFiles(context: MaterializerInput,
       };
       if (result.status === "available") {
         if (old?.sandbox_name !== item.sandboxName && old && isSandboxThreadFileName(old.sandbox_name)) {
-          await sandbox.removeFile(path.posix.join(E2B_TELEGRAM_FILES, old.sandbox_name), "root", signal)
+          await sandbox.removeFile(path.posix.join(SANDBOX_TELEGRAM_FILES, old.sandbox_name), "root", signal)
             .catch(() => undefined);
         }
         nextById.set(item.file.fileId, {
@@ -185,8 +177,8 @@ export async function syncThreadFiles(context: MaterializerInput,
         const errorDetail = sanitizeRestoreDetail(result.error_detail, context.config.BOT_TOKEN);
         await runControl(
           sandbox,
-          `rm -f ${quoteShellToken(path.posix.join(E2B_TELEGRAM_FILES, item.sandboxName))}`,
-          context.config.E2B_REQUEST_TIMEOUT_MS,
+          `rm -f ${quoteShellToken(path.posix.join(SANDBOX_TELEGRAM_FILES, item.sandboxName))}`,
+          context.requestTimeoutMs,
           signal,
         );
         nextById.set(item.file.fileId, {
@@ -214,7 +206,7 @@ export async function syncThreadFiles(context: MaterializerInput,
           errorDetail,
           attemptedAt,
         });
-        context.logger?.warn("E2B Telegram file restore failed", {
+        context.logger?.warn("Telegram file restore failed", {
           sandboxId: sandbox.id,
           fileId: item.file.fileId,
           errorCode,
@@ -231,7 +223,7 @@ export async function syncThreadFiles(context: MaterializerInput,
       generated_at: new Date().toISOString(),
       files: next,
     };
-    const stagingIndex = path.posix.join(E2B_CONTROL_TMP, `index-${randomUUID()}.json`);
+    const stagingIndex = path.posix.join(SANDBOX_CONTROL_TMP, `index-${randomUUID()}.json`);
     await sandbox.writeFile(stagingIndex, `${JSON.stringify(index, null, 2)}\n`, "root", signal);
     await runControl(
       sandbox,
@@ -240,7 +232,7 @@ export async function syncThreadFiles(context: MaterializerInput,
         `chmod 444 ${quoteShellToken(stagingIndex)}`,
         `mv -f ${quoteShellToken(stagingIndex)} ${quoteShellToken(indexPath)}`,
       ].join(" && "),
-      context.config.E2B_REQUEST_TIMEOUT_MS,
+      context.requestTimeoutMs,
       signal,
     );
   } catch (error) {
@@ -251,11 +243,11 @@ export async function syncThreadFiles(context: MaterializerInput,
     try {
       await runControl(
         sandbox,
-        `chown -R root ${quoteShellToken(E2B_TELEGRAM_FILES)} && find ${quoteShellToken(E2B_TELEGRAM_FILES)} -type f -exec chmod 444 {} + && chmod 555 ${quoteShellToken(E2B_TELEGRAM_FILES)}`,
-        context.config.E2B_REQUEST_TIMEOUT_MS,
+        `chown -R root ${quoteShellToken(SANDBOX_TELEGRAM_FILES)} && find ${quoteShellToken(SANDBOX_TELEGRAM_FILES)} -type f -exec chmod 444 {} + && chmod 555 ${quoteShellToken(SANDBOX_TELEGRAM_FILES)}`,
+        context.requestTimeoutMs,
       );
     } catch (error) {
-      context.logger?.warn("failed to seal E2B Telegram files directory", {
+      context.logger?.warn("failed to seal Telegram files directory", {
         sandboxId: sandbox.id,
         syncFailed,
         error: String(error),
@@ -273,7 +265,7 @@ export async function syncThreadFiles(context: MaterializerInput,
     .filter((entry) => isSandboxThreadFileName(entry.sandbox_name))
     .sort((left, right) => left.file_id.localeCompare(right.file_id));
   const result: SandboxThreadFileSyncResult = {
-    directory: E2B_TELEGRAM_FILES,
+    directory: SANDBOX_TELEGRAM_FILES,
     available: next.filter((entry) => entry.status === "available").length,
     files: next.map(materializedFileFromIndex),
   };
@@ -295,7 +287,7 @@ export async function syncThreadFiles(context: MaterializerInput,
 
 async function restoreTelegramFiles(context: MaterializerInput,
   scope: { userId: number; threadId: string },
-  sandbox: E2BSandbox,
+  sandbox: SandboxStorage,
   pending: Array<{ file: SandboxThreadFile; sandboxName: string }>,
   signal?: AbortSignal,
 ): Promise<TelegramRestoreResult[]> {
@@ -329,7 +321,7 @@ async function restoreTelegramFiles(context: MaterializerInput,
 }
 
 async function restoreTelegramFile(context: MaterializerInput,
-  sandbox: E2BSandbox,
+  sandbox: SandboxStorage,
   item: { file: SandboxThreadFile; sandboxName: string },
   webFileIds: Set<string>,
   signal?: AbortSignal,
@@ -446,13 +438,13 @@ async function restoreTelegramFile(context: MaterializerInput,
 }
 
 async function stageRestoredBytes(context: MaterializerInput,
-  sandbox: E2BSandbox,
+  sandbox: SandboxStorage,
   sandboxName: string,
   bytes: Buffer,
   signal: AbortSignal,
 ): Promise<void> {
-  const stagingPath = path.posix.join(E2B_CONTROL_TMP, `restore-${randomUUID()}`);
-  const destination = path.posix.join(E2B_TELEGRAM_FILES, sandboxName);
+  const stagingPath = path.posix.join(SANDBOX_CONTROL_TMP, `restore-${randomUUID()}`);
+  const destination = path.posix.join(SANDBOX_TELEGRAM_FILES, sandboxName);
   try {
     await sandbox.writeFile(stagingPath, bytes, "root", signal, context.config.TELEGRAM_FILE_RESTORE_TIMEOUT_MS);
     await runControl(
@@ -471,7 +463,7 @@ async function stageRestoredBytes(context: MaterializerInput,
 }
 
 async function restoreLocalFileSource(context: MaterializerInput,
-  sandbox: E2BSandbox,
+  sandbox: SandboxStorage,
   item: { file: SandboxThreadFile; sandboxName: string },
   signal?: AbortSignal,
 ): Promise<TelegramRestoreResult | undefined> {
@@ -479,12 +471,12 @@ async function restoreLocalFileSource(context: MaterializerInput,
   if (!item.file.telegramRefs.some((ref) => ref.isPrimary && ref.direction === "outbound")) {
     return undefined;
   }
-  const source = path.posix.join(E2B_FILE_SOURCES, item.file.expectedSha256);
+  const source = path.posix.join(SANDBOX_FILE_SOURCES, item.file.expectedSha256);
   try {
     const inspected = await inspectSandboxFile(
       sandbox,
       source,
-      context.config.E2B_REQUEST_TIMEOUT_MS,
+      context.requestTimeoutMs,
       signal,
     );
     if (
@@ -494,8 +486,8 @@ async function restoreLocalFileSource(context: MaterializerInput,
     ) {
       return undefined;
     }
-    const stagingPath = path.posix.join(E2B_TELEGRAM_FILES, `.restore-${randomUUID()}`);
-    const destination = path.posix.join(E2B_TELEGRAM_FILES, item.sandboxName);
+    const stagingPath = path.posix.join(SANDBOX_TELEGRAM_FILES, `.restore-${randomUUID()}`);
+    const destination = path.posix.join(SANDBOX_TELEGRAM_FILES, item.sandboxName);
     try {
       await runControl(
         sandbox,
@@ -505,7 +497,7 @@ async function restoreLocalFileSource(context: MaterializerInput,
           `chmod 444 ${quoteShellToken(stagingPath)}`,
           `mv -f ${quoteShellToken(stagingPath)} ${quoteShellToken(destination)}`,
         ].join(" && "),
-        context.config.E2B_REQUEST_TIMEOUT_MS,
+        context.requestTimeoutMs,
         signal,
       );
     } finally {
@@ -526,7 +518,7 @@ async function restoreLocalFileSource(context: MaterializerInput,
 
 async function recordRestoreStatus(context: MaterializerInput, input: {
   threadId: string;
-  sandbox: E2BSandbox;
+  sandbox: SandboxStorage;
   file: SandboxThreadFile;
   sandboxName: string;
   telegramFileRefId?: number | null;
@@ -539,7 +531,7 @@ async function recordRestoreStatus(context: MaterializerInput, input: {
   completedAt?: number | null;
 }): Promise<void> {
   await context.repos.sandboxFileRestores.upsert({
-    deploymentId: context.config.E2B_DEPLOYMENT_ID,
+    deploymentId: context.config.SANDBOX_DEPLOYMENT_ID,
     threadId: input.threadId,
     sandboxId: input.sandbox.id,
     fileId: input.file.fileId,
@@ -553,7 +545,7 @@ async function recordRestoreStatus(context: MaterializerInput, input: {
     attemptedAt: input.attemptedAt,
     completedAt: input.completedAt,
   }).catch((error) => {
-    context.logger?.warn("failed to persist E2B Telegram restore status", {
+    context.logger?.warn("failed to persist Telegram restore status", {
       sandboxId: input.sandbox.id,
       fileId: input.file.fileId,
       error: String(error),
@@ -590,7 +582,7 @@ function materializedFileFromIndex(entry: ThreadFileIndexEntry) {
     originalName: entry.original_name,
     mimeType: entry.mime_type,
     path: entry.status === "available"
-      ? path.posix.join(E2B_TELEGRAM_FILES, entry.sandbox_name)
+      ? path.posix.join(SANDBOX_TELEGRAM_FILES, entry.sandbox_name)
       : null,
     status: entry.status === "available"
       ? "available" as const
@@ -654,7 +646,7 @@ function primaryTelegramRestoreCandidates(
 }
 
 async function inspectThreadFileIndex(
-  sandbox: E2BSandbox,
+  sandbox: SandboxStorage,
   indexPath: string,
   timeoutMs: number,
   signal?: AbortSignal,
@@ -710,7 +702,7 @@ async function inspectThreadFileIndex(
 }
 
 async function inspectSandboxFile(
-  sandbox: E2BSandbox,
+  sandbox: SandboxStorage,
   filePath: string,
   timeoutMs: number,
   signal?: AbortSignal,
@@ -740,7 +732,7 @@ async function inspectSandboxFile(
 }
 
 async function readThreadFileIndex(
-  sandbox: E2BSandbox,
+  sandbox: SandboxStorage,
   path: string,
   signal?: AbortSignal,
 ): Promise<ThreadFileIndex> {
@@ -804,8 +796,8 @@ function sanitizeFileName(value: string): string {
 function sandboxThreadFileName(fileId: string, originalName: string): string {
   if (!isUuid(fileId)) throw new Error("invalid Telegram file id");
   const sandboxName = `${fileId}--${sanitizeFileName(originalName)}`;
-  const candidate = path.posix.resolve(E2B_TELEGRAM_FILES, sandboxName);
-  if (path.posix.dirname(candidate) !== E2B_TELEGRAM_FILES) {
+  const candidate = path.posix.resolve(SANDBOX_TELEGRAM_FILES, sandboxName);
+  if (path.posix.dirname(candidate) !== SANDBOX_TELEGRAM_FILES) {
     throw new Error("unsafe Telegram file sandbox path");
   }
   return sandboxName;
@@ -816,8 +808,8 @@ function isSandboxThreadFileName(value: string): boolean {
   const match = /^(.{36})--([A-Za-z0-9][A-Za-z0-9._-]{0,119})$/.exec(value);
   if (!match) return false;
   if (!isUuid(match[1])) return false;
-  const candidate = path.posix.resolve(E2B_TELEGRAM_FILES, value);
-  return path.posix.dirname(candidate) === E2B_TELEGRAM_FILES;
+  const candidate = path.posix.resolve(SANDBOX_TELEGRAM_FILES, value);
+  return path.posix.dirname(candidate) === SANDBOX_TELEGRAM_FILES;
 }
 
 function sanitizeRestoreCode(value: unknown): string {

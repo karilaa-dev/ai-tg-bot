@@ -9,7 +9,7 @@ import { ConversationRepository } from "../../src/web/repository.js";
 import { createWebRoutes } from "../../src/web/server.js";
 import { maxChatBodyBytes } from "../../src/web/chat-upload.js";
 import { MAX_FILE_BYTES } from "../../src/files/limits.js";
-import { resolveThreadFileDescriptors } from "../../src/e2b/threadFiles.js";
+import { resolveThreadFileDescriptors } from "../../src/sandbox/threadFiles.js";
 import type { StoredFileType } from "../../src/db/types.js";
 import { createGrammyEmulator, type GrammyEmulator } from "../helpers/grammy-emulate.js";
 import { TEST_PNG } from "../helpers/workspaceRuntime.js";

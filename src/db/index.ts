@@ -21,7 +21,7 @@ export interface AppDatabase {
   destroy(): Promise<void>;
 }
 
-export function createDatabase(config: Pick<AppConfig, "DB_URL">, logger?: Logger): AppDatabase {
+export function createDatabase(config: Pick<AppConfig, "DB_URL">, logger?: Logger, options: { readOnly?: boolean } = {}): AppDatabase {
   const dialect = config.DB_URL.startsWith("postgres://") || config.DB_URL.startsWith("postgresql://")
     ? "postgres"
     : "sqlite";
@@ -31,10 +31,11 @@ export function createDatabase(config: Pick<AppConfig, "DB_URL">, logger?: Logge
   if (dialect === "sqlite") {
     const target = config.DB_URL.replace(/^sqlite:/, "");
     const sqlitePath = target === ":memory:" ? ":memory:" : path.resolve(target);
-    if (sqlitePath !== ":memory:") fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });
+    if (!options.readOnly && sqlitePath !== ":memory:") fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });
     logger?.debug("opening sqlite database", { path: sqlitePath });
     // Bun's node:sqlite implementation supports the Unicode search function.
-    const sqlite = new DatabaseSync(sqlitePath);
+    const sqlite = new DatabaseSync(sqlitePath, { readOnly: options.readOnly ?? false });
+    if (options.readOnly) sqlite.exec("pragma query_only = on");
     // Yield while another process/connection holds the writer lock. A blocking
     // busy timeout would prevent another connection in this process from committing.
     sqlite.exec("pragma busy_timeout = 0");
@@ -117,7 +118,9 @@ export function createDatabase(config: Pick<AppConfig, "DB_URL">, logger?: Logge
   } else {
     pg.types.setTypeParser(20, (value) => Number(value));
     logger?.debug("opening postgres database");
-    const postgres = drizzlePg(config.DB_URL);
+    const postgres = drizzlePg(new pg.Pool({ connectionString: config.DB_URL,
+      ...(options.readOnly ? { options: "-c default_transaction_read_only=on" } : {}),
+    }));
     db = postgresExecutor(postgres as unknown as PgDrizzleExecutor, async () => {
       logger?.debug("closing postgres database");
       await postgres.$client.end();

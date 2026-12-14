@@ -1,13 +1,14 @@
+import { runControl } from "../sandbox/storage.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { TimeoutError } from "e2b";
-import { throwIfAborted, raceWithAbort, isAbortError } from "../files/cancel.js";
+import { throwIfAborted, raceWithAbort } from "../files/cancel.js";
 import type { Logger } from "../logger.js";
 import type { SandboxCommandRequest, SandboxCommandResult, SandboxThreadFileSyncResult } from "../sandbox/types.js";
 import { quoteShellToken } from "../util/shell.js";
 import { buildBoundedCommandCapture, commandOutputReadLimit } from "./commandCapture.js";
 import { type E2BSandbox } from "./client.js";
-import { E2B_RUNTIME_TMP, E2B_TELEGRAM_FILES, E2B_WORKSPACE } from "./paths.js";
+import { SANDBOX_RUNTIME_TMP, SANDBOX_TELEGRAM_FILES, SANDBOX_WORKSPACE } from "../sandbox/paths.js";
 
 export async function executeSandboxCommand(
   sandbox: E2BSandbox,
@@ -18,7 +19,7 @@ export async function executeSandboxCommand(
   logger?: Logger,
 ): Promise<SandboxCommandResult> {
   throwIfAborted(request.signal);
-  const runRoot = path.posix.join(E2B_RUNTIME_TMP, randomUUID());
+  const runRoot = path.posix.join(SANDBOX_RUNTIME_TMP, randomUUID());
   const stdinPath = path.posix.join(runRoot, "stdin");
   const stdoutPath = path.posix.join(runRoot, "stdout");
   const stderrPath = path.posix.join(runRoot, "stderr");
@@ -45,8 +46,8 @@ export async function executeSandboxCommand(
       cwd: request.workingDir,
       envs: {
         ...request.env,
-        AGENT_WORKSPACE: E2B_WORKSPACE,
-        TELEGRAM_FILES_DIR: E2B_TELEGRAM_FILES,
+        AGENT_WORKSPACE: SANDBOX_WORKSPACE,
+        TELEGRAM_FILES_DIR: SANDBOX_TELEGRAM_FILES,
       },
       user: "user",
       timeoutMs,
@@ -96,33 +97,6 @@ export async function executeSandboxCommand(
         error: String(error),
       });
     });
-  }
-}
-
-export async function runControl(
-  sandbox: E2BSandbox,
-  command: string,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  await runCommandResult(sandbox, command, timeoutMs, signal, "root");
-}
-
-export async function runCommandResult(
-  sandbox: E2BSandbox,
-  command: string,
-  timeoutMs: number,
-  signal?: AbortSignal,
-  user = "root",
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  try {
-    const result = await sandbox.run(command, { timeoutMs, signal, user });
-    return result;
-  } catch (error) {
-    throwIfAborted(signal);
-    if (isAbortError(error)) throw error;
-    const result = commandErrorResult(error);
-    throw new Error(result.error || `sandbox command failed with exit code ${String(result.exitCode)}`);
   }
 }
 

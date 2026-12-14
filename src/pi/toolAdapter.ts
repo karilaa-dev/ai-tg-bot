@@ -24,7 +24,6 @@ const BASE_BOT_TOOL_NAMES = [
   "inspect_workspace_images",
   "create_file",
   "finish_response",
-  "publish_website",
   "bash",
   "transcribe_audio",
   "inspect_media",
@@ -84,7 +83,6 @@ export function createPiToolAdapters(bridge: PiToolBridge): ToolDefinition[] {
         || name === "generate_speech"
         || name === "create_file"
         || name === "finish_response"
-        || name === "publish_website"
         || name === "inspect_office_file"
         || name === "render_office_preview"
         || name === "validate_office_file"
@@ -96,7 +94,9 @@ export function createPiToolAdapters(bridge: PiToolBridge): ToolDefinition[] {
         if (!liveDefinition) throw new Error(`Missing bot tool ${name}`);
         const parsed = await liveDefinition.inputSchema.safeParseAsync(rawInput);
         if (!parsed.success) throw new Error(`Invalid ${name} input: ${parsed.error.message}`);
-        if (liveDefinition.holdsCommandActivity) bridge.holdCommandActivity?.();
+        const needsWorkspace = name !== "finish_response"
+          || ("files" in parsed.data && Array.isArray(parsed.data.files) && parsed.data.files.length > 0);
+        if (liveDefinition.holdsCommandActivity && needsWorkspace) bridge.holdCommandActivity?.();
         const output = await raceWithAbort(liveDefinition.execute(parsed.data, signal), signal);
         let content: Array<TextContent | ImageContent> = [];
         if (liveDefinition.toModelOutput) {

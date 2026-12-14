@@ -1,6 +1,6 @@
 # ai-tg-bot
 
-`ai-tg-bot` is a private Telegram assistant built on persistent Pi sessions. Each Telegram thread gets its own persistent E2B sandbox when it first needs shell access.
+`ai-tg-bot` is a private Telegram assistant built on persistent Pi sessions. With Modal, each user shares one on-demand VM across their chats. Each chat has its own persistent working directory.
 
 ## Runtime model
 
@@ -9,7 +9,7 @@
 | Telegram | Receives messages and files, streams a live preview, and sends generated files. |
 | Pi | Keeps one conversation session per Telegram thread. |
 | Database | Uses SQLite by default. Set `DB_URL` for PostgreSQL. |
-| E2B | Gives each thread one isolated toolbox sandbox with a persistent filesystem and memory. |
+| Modal | Runs tools on demand and persists chat files on a separate volume for each user. |
 | Browser Use Cloud | Adds optional interactive browsing, screenshots, and downloads. |
 | Web search | Codex hosted search through the existing Codex login. Optional Tavily fallback, image discovery, and stateless `web_extract`. |
 
@@ -45,11 +45,11 @@ Audio and video stay out of the conversation context by default. Telegram voice 
 
 - Bun 1.4.4
 - A Telegram BotFather token
-- E2B and OpenRouter API keys. Web search needs Codex login or an optional Tavily key.
+- An OpenRouter API key and a Modal token for new installations. Web search needs Codex login or an optional Tavily key.
 - Optional Codex CLI OAuth credentials for primary inference
 - `ffmpeg` and `ffprobe` on the bot host for `video_view`. Web dictation with the default MAI model also uses FFmpeg with `libmp3lame` to convert WebM, Ogg and MP4 recordings to mono MP3 in memory. The Railpack deployment installs the `ffmpeg` package via `railpack.json`.
 - Optional Browser Use Cloud API key
-- An E2B API key that can build the versioned toolbox template
+- Existing E2B deployments keep their original key and deployment ID until [offline migration](docs/modal-migration.md) is complete.
 
 ## Local setup
 
@@ -59,8 +59,11 @@ Bun loads `.env` automatically; environment variables supplied by your deploymen
 
 ```bash
 cp .env.example .env
-# Set BOT_TOKEN, E2B_API_KEY, and OPENROUTER_API_KEY.
+# Set BOT_TOKEN, MODAL_TOKEN_ID, MODAL_TOKEN_SECRET and OPENROUTER_API_KEY.
 bun install --frozen-lockfile
+bun run modal:build
+# Copy the printed MODAL_IMAGE_ID into .env.
+bun run modal:check --live
 bun run dev
 ```
 
@@ -88,7 +91,7 @@ Dokploy can deploy this repository with Railpack auto-detection. The `packageMan
 
 Mount persistent storage at `/app/data`. SQLite remains the default; leave `DB_URL` unset or set it to `sqlite:/app/data/bot.db`, and set `PI_CODING_AGENT_DIR=/app/data/pi` and `FILE_STORAGE_PATH=/app/data/files`. To use PostgreSQL, set `DB_URL` to an explicit `postgres://` or `postgresql://` URL.
 
-Set the required Telegram, E2B, and OpenRouter keys in Dokploy. Tavily and Browser Use remain optional. For Codex primary inference and search, keep the credential directory on persistent storage and make it writable so token refresh can replace `auth.json`.
+Set the Telegram, sandbox and OpenRouter credentials in Dokploy. Use one bot worker and the same sandbox configuration for maintenance commands. Tavily and Browser Use remain optional. For Codex primary inference and search, keep the credential directory on persistent storage and make it writable so token refresh can replace `auth.json`.
 
 ## Scheduled chats
 
@@ -98,10 +101,15 @@ Schedules are stored in the database and run while the bot process is online, ev
 
 Chat search shows message snippets and a conversation preview without marking the chat read. Unread indicators apply only to conversations originally created on the website.
 
-## E2B sandbox behavior
+## Modal sandboxes
 
-- The bot creates a sandbox only when a thread calls a shell-backed tool.
-- `/home/user/workspace` is writable and persists across pause and resume.
+For a database with existing E2B mappings, follow the [manual migration and rollback guide](docs/modal-migration.md) before switching. An existing environment without `SANDBOX_PROVIDER` continues using E2B. New installations should set it to `modal` explicitly.
+
+- Pi sessions, messages, search, memory and the attachment store stay on the bot host. Text responses, indexed reads and web search can complete without contacting Modal. The agent is prompted to skip unnecessary shell work and use tools whenever they improve the answer.
+- The first workspace operation acquires a named VM for this user and deployment. Chats can run concurrently. Operations within a single chat run in order. Only active workspace work renews the three-minute idle timeout. Processes and temporary files end with their command.
+- The bot sets limits of two physical CPU cores (four vCPUs) and 4096 MiB of RAM. The minimum requests are 0.125 core and 128 MiB. Public outbound networking is enabled. The bot requests no public ports and has no site-publishing tool.
+- A user owns one Modal Volume v2 mounted at `/workspace`. The trusted runner exposes only the active chat under `/workspace/chats/<thread UUID>/` through its own mount and PID namespaces. The user's simultaneous commands share CPU, memory and networking, including loopback.
+- The writable `/home/user/workspace` persists independently of the image. For a toolbox upgrade, build the image once, update `MODAL_IMAGE_ID` and restart the worker after draining turns. A VM with the previous image is replaced on the next authorized use of that user's workspace. The volume stays attached to the user's identity.
 - `/home/user/telegram-files` contains only the attachments restored for sandbox tools, including `materialize_chat_files` and `inspect_office_file`. The bot keeps previous restorations additive and makes the directory read-only to agent commands. Copy a file into the workspace before editing it.
 - `generate_image` synthesizes or generatively edits one workspace asset when the user clearly requests it. Finding or arranging existing images uses retrieval and installed editing tools. A request for a document or presentation alone does not request generated artwork. The tool returns a model-only image preview, path, dimensions, and provider metadata. It neither queues delivery nor ends inference. Use chat-file IDs or workspace paths as references, five total. Explicitly requested artwork can be embedded in an Office file or sent through normal file delivery. Both Codex OAuth and OpenRouter image requests use `moderation: "low"` globally for generation and edits; provider safety restrictions still apply.
 - `inspect_office_file` reads DOCX, PPTX and XLSX by chat file ID or workspace path. It supports literal search, pagination and a slide or worksheet filter. Results locate Word paragraphs, revisions and comments, presentation shapes, speaker notes, native chart series, and worksheet formulas. Inspection does not grant approval.
@@ -110,22 +118,20 @@ Chat search shows message snippets and a conversation preview without marking th
 - Validation removes generator properties and known library defaults on a separate delivery copy before rendering. This includes embedded Office workbooks. It preserves the workspace draft, document text, comments, media and genuine author credits. The model submits the same workspace path. The host verifies both the draft and reviewed bytes and stores only the approved export as the attachment.
 - Office delivery requires every applicable check and every page review to pass for the exact exported bytes. Edits invalidate approval. Unvalidated browser downloads are staged in the workspace for review. Failed or incomplete checks withhold the file; successful delivery preserves the requested caption and keeps validation metadata internal. These checks do not certify Microsoft Office rendering, animations, or external workbook connections.
 - `web_search` defaults to Codex hosted search when Codex is configured, including during OpenRouter inference. It returns a sourced answer, a complete `citations` list, and up to `max_results` discovery results. `CODEX_WEB_SEARCH_MODE=live` is the default and enables live web access; set `cached` for cache-only search. This app setting is independent of the Codex CLI search mode. With `WEB_SEARCH_PROVIDER=auto`, Tavily can take over while Codex search is unavailable. Setting `codex` or `tavily` forces that provider. Tavily requires `TAVILY_API_KEY` and also supplies image candidates for `include_images: true` in auto mode. Codex search reports that image discovery is unavailable instead of inventing image URLs. The bot offers `web_search` only when a configured provider can serve it and `web_extract` only with Tavily. A credential change updates the available tools on the next turn.
-- The database stores sandbox IDs. Recovery can also use deployment and thread metadata after a restart.
-- A normal shell-backed turn arms a three-minute idle pause. A successful `publish_website` call uses 15 minutes for that turn.
-- E2B Base allows one hour of continuous runtime. The manager pauses and reconnects near 55 minutes during long work, which resets that runtime window without discarding filesystem or memory state.
-- Public traffic does not resume a paused sandbox. A later bot operation reconnects it.
 
-Sandbox workspaces are isolated and have no host bind mount or shared E2B volume. User-visible attachment bytes are retained separately in the bot's local file store. Temporary outgoing spools last only for the current turn.
+### Toolbox
 
-### Toolbox template
-
-The default sandbox image is `ai-tg-bot-tools:v<app version>`, using the version in `package.json`. See the [toolbox release guide](e2b-template/README.md) for image setup and verification.
+Both images use the same pinned tools and capability checks. Modal adds the chat runner from `modal-template/`. Build the image in the same Modal environment as the bot.
 
 The [Office toolbox](e2b-template/README.md#office-toolbox) includes Word authoring and document composition, editable slides and charts, worksheet editing and recalculation, and conversions from legacy Office and OpenDocument formats. Its `office-files export-pdf` command removes the exporter’s information dictionary and XMP metadata from the new PDF.
 
 Default `python` and `python3` scripts can use Pillow, Requests, NumPy, pandas, Matplotlib, Beautiful Soup, and PyYAML without setup. Their versions and dependencies are pinned in the image and exercised by the live toolbox contract.
 
-Release the versioned image before deploying a bot version that can create new sandboxes:
+### Legacy E2B configuration
+
+These settings and release commands are specific to installations that still use `SANDBOX_PROVIDER=e2b`. Existing sandboxes are keyed by thread and use the three-minute idle timeout. The default template is `ai-tg-bot-tools:v<app version>`. See the [legacy template guide](e2b-template/README.md).
+
+Release the versioned E2B image before deploying a bot version that can create new E2B sandboxes.
 
 ```bash
 bun run e2b:release
@@ -133,9 +139,8 @@ bun run e2b:release
 
 The command runs the local checks, builds or verifies the versioned image, runs the live smoke test, and prints the exact deployment reference. A tag with different or unrecorded build inputs requires a new application version.
 
-### E2B settings
-
 ```dotenv
+SANDBOX_PROVIDER=e2b
 E2B_API_KEY=<secret>
 # Optional override. By default the tag follows package.json.
 # E2B_TEMPLATE=ai-tg-bot-tools:v<app-version>
@@ -155,7 +160,7 @@ Process shutdown drains local sandbox work and stops local renewal timers. It le
 
 `E2B_REQUEST_TIMEOUT_MS` covers short control requests. `TELEGRAM_FILE_RESTORE_TIMEOUT_MS` covers Telegram restoration and large E2B file transfers. `E2B_FILE_SOURCE_MAX_BYTES` caps immutable snapshots for files that do not yet have a Telegram recovery source. `BASH_TIMEOUT_MS` allows exact OpenSCAD renders and other sandbox commands to run for up to two minutes. The bot removes or evicts old snapshots without touching the workspace copy.
 
-The bot creates secure sandboxes with outbound internet and public port traffic enabled. Their lifecycle action is `pause`, memory is kept, and automatic resume is disabled. Ordinary services should bind to `127.0.0.1`. A requested public site may bind to `0.0.0.0` and must pass through `publish_website`.
+E2B runs with outbound internet enabled and public port traffic disabled. It pauses with memory preserved and automatic resume disabled.
 
 ## Files and retrieval
 
@@ -186,27 +191,9 @@ Browser creation passes no custom proxy, sets `proxyCountryCode` to `null`, and 
 
 `browser_open` accepts 5 to 240 minutes for a new session. `browser_extend_session` replaces the active session with a longer one, using the same profile and restoring owned URLs, scroll positions, and tab IDs. Form values and other transient JavaScript state do not survive that replacement. `browser_close_session` stops billing and saves profile state.
 
-Browser screenshots normally go to Telegram as photos. Browser downloads bypass E2B and honor the request's tab ownership and file-size limits. A download may be unavailable when more than one tab downloads a file with the same name.
+Browser screenshots normally go to Telegram as photos. Browser downloads bypass the sandbox and honor the request's tab ownership and file-size limits. A download may be unavailable when more than one tab downloads a file with the same name.
 
 Keep the Browser Use key in `.env`. Client errors redact it.
-
-## Public websites
-
-Build each site in its own workspace subdirectory. Start the server from that directory, bind to `0.0.0.0`, and detach all input and output so command capture can finish:
-
-```bash
-mkdir -p /home/user/workspace/site
-cd /home/user/workspace/site
-nohup python3 -m http.server 3000 --bind 0.0.0.0 </dev/null >server.log 2>&1 &
-```
-
-Then call `publish_website` with:
-
-```json
-{"port": 3000, "site_dir": "/site", "path": "/"}
-```
-
-The bot rejects the workspace root and Telegram-file directory. It also verifies the listener's working directory and the public HTTPS URL. Published URLs are public and unauthenticated. They stop responding while the sandbox is paused.
 
 ## Provider controls
 
@@ -216,7 +203,7 @@ Run `bun run live:codex-tools-check` with Codex credentials to verify hosted sea
 
 The bot includes a native TypeScript port of [OptMem](https://github.com/VictorTaelin/OptMem/tree/1fb164cf39028047781f72ac3bb1e5a691c1dcb0). Each Telegram user has one permanent memory shared across their threads, forks, model changes, and conversation compactions. Other users have separate stores. The main agent records facts with `memo note`, supplies summaries through `memo nap`, and reads its memory with `wake`, `recall`, and `zoom`. Helpers do not receive the memory tool. Existing thread-history search remains available.
 
-Notes and summaries are stored in the application database selected by `DB_URL`, with support for SQLite and PostgreSQL. One global set of `OPTMEM_*` environment settings applies to everyone, using the original OptMem defaults when unset. Users can enable or disable their own memory with `/memory on` or `/memory off`, and browse saved notes with `/memory view`. The admin website also offers **Memories for this person** after selecting a user. Both views show dated notes, oldest first, with pagination and remain available when memory is disabled. Disabling keeps saved notes. Memory runs on the bot host, independently of E2B, with no Python process or background summarizer.
+Notes and summaries are stored in the application database selected by `DB_URL`, with support for SQLite and PostgreSQL. One global set of `OPTMEM_*` environment settings applies to everyone, using the original OptMem defaults when unset. Users can enable or disable their own memory with `/memory on` or `/memory off`, and browse saved notes with `/memory view`. The admin website also offers **Memories for this person** after selecting a user. Both views show dated notes, oldest first, with pagination and remain available when memory is disabled. Disabling keeps saved notes. Memory runs on the bot host, independently of sandbox execution, with no Python process or background summarizer.
 
 At startup and after compaction, the host checks whether memory is empty. Empty stores skip the initial `memo wake` call. With memory disabled the bot removes the tool and wake instructions. Earlier messages and tool results remain in that conversation's history.
 
@@ -268,7 +255,7 @@ bun run test
 bun run build
 ```
 
-Use `bun run test` to run the Vitest suite under Bun. `bun test` invokes Bun's separate test runner. The E2B toolbox contract tests also need Node.js 24 to exercise the scripts that run inside the sandbox.
+Use `bun run test` to run the Vitest suite under Bun. `bun test` invokes Bun's separate test runner. The toolbox contract tests also need Node.js 24 to exercise the scripts that run inside the sandbox.
 
 Provider checks require live credentials:
 
@@ -277,13 +264,14 @@ bun run live:pi-check
 bun run live:pi-fallback
 ```
 
-`bun run live:pi-image-intent-check` checks the model's first action for retrieval and synthesis requests using the current prompts and tool schemas. It allows memory startup, skill reads and tool discovery, then intercepts the first action, including research calls inside codemode. It makes live model calls without generating images, creating E2B sandboxes or sending Telegram messages. It does not check later tool choices or finished deliverables.
+`bun run live:pi-image-intent-check` checks the model's first action for retrieval and synthesis requests using the current prompts and tool schemas. It allows memory startup, skill reads and tool discovery, then intercepts the first action, including research calls inside codemode. It makes live model calls without generating images, creating sandboxes or sending Telegram messages. It does not check later tool choices or finished deliverables.
 
-`bun scripts/live-pi-presentation-check.ts` exercises a plain Russian request for a Tokyo presentation, without adding instructions about imagery or tools. It saves the PPTX, PDF, rendered slides, and trace to a temporary directory (or `PRESENTATION_OUTPUT_DIR`), checks substantial imagery on at least two slides, and verifies delivery approval without a technical caption. This live check uses the configured model, search, and E2B accounts and sends no Telegram messages. Review its rendered slides separately; image counts do not measure design quality.
+`bun scripts/live-pi-presentation-check.ts` exercises a plain Russian request for a Tokyo presentation, without adding instructions about imagery or tools. It saves the PPTX, PDF, rendered slides, and trace to a temporary directory (or `PRESENTATION_OUTPUT_DIR`), checks substantial imagery on at least two slides, and verifies delivery approval without a technical caption. This live check uses the configured model, search, and sandbox accounts and sends no Telegram messages. Review its rendered slides separately; image counts do not measure design quality.
 
-E2B and Browser Use each have an opt-in live check:
+Modal, legacy E2B and Browser Use each have an opt-in live check. They consume provider resources.
 
 ```bash
+bun run modal:check --live
 bun run live:e2b-check
 bun run live:browser-use-check
 ```
@@ -378,9 +366,9 @@ The estimates show API-equivalent costs and may differ from subscription charges
 
 Use the sun/moon button to switch between light and dark themes. The initial theme follows your system setting; an explicit choice is saved in your browser. Image attachments reserve preview space while loading. Expand **Image details** to see the saved description, filename, size, format, and loaded dimensions.
 
-Attachments up to 5 MiB load into the page automatically with at most three concurrent downloads. In both chat and the admin viewer, multiple images attached to one message share a gallery with thumbnails, arrow keys, and a download for the selected image. Plain text has a preview. Audio and browser-supported video play inline without autoplay. Saved speech appears under **Transcription**. The video player and **Save** link share the same file. Larger or unknown-size files require an explicit action such as **Open video** or **Load file** first. `WEB_AUTOLOAD_MAX_BYTES=0` disables automatic loading. Downloads respect `WEB_FILE_MAX_BYTES`. Telegram cloud sources have a separate 20 MiB download cap. Files whose Telegram or E2B sources are unavailable show a retry action. The browser tries Telegram and other non-sandbox copies before E2B. If an E2B file needs a connection, the page asks before starting or resuming its sandbox. A sandbox resumed for retrieval pauses immediately after success, failure, or cancellation; sandboxes already serving bot work stay available to it. Browsing never starts an AI turn. HTML and SVG attachments are downloads, and external Markdown images are not fetched.
+Attachments up to 5 MiB load into the page automatically with at most three concurrent downloads. In both chat and the admin viewer, multiple images attached to one message share a gallery with thumbnails, arrow keys, and a download for the selected image. Plain text has a preview. Audio and browser-supported video play inline without autoplay. Saved speech appears under **Transcription**. The video player and **Save** link share the same file. Larger or unknown-size files require an explicit action such as **Open video** or **Load file** first. `WEB_AUTOLOAD_MAX_BYTES=0` disables automatic loading. Downloads respect `WEB_FILE_MAX_BYTES`. Telegram cloud sources have a separate 20 MiB download cap. Files whose Telegram or sandbox sources are unavailable show a retry action. The browser tries Telegram and other non-sandbox copies before the workspace. If a workspace file needs a connection, the page asks before starting or resuming its sandbox. A sandbox opened solely for retrieval closes after success, failure or cancellation. An existing VM serving other work stays available. Browsing never starts an AI turn. HTML and SVG attachments are downloads, and external Markdown images are not fetched.
 
-For a local preview with synthetic conversations and files, run `bun test/web/http-smoke.ts --preview --web-dev`, then open `http://127.0.0.1:3005/admin` and sign in with `preview-admin-token`. The preview simulates Codex login with `DEMO-CODE` and completes after 30 seconds; do not enter that code on OpenAI. To preview production assets, run `bun run build:web` and omit `--web-dev`. This uses an in-memory database and does not contact Telegram or E2B. `bun run test` includes real Bun route and HTTP lifecycle tests.
+For a local preview with synthetic conversations and files, run `bun test/web/http-smoke.ts --preview --web-dev`, then open `http://127.0.0.1:3005/admin` and sign in with `preview-admin-token`. The preview simulates Codex login with `DEMO-CODE` and completes after 30 seconds; do not enter that code on OpenAI. To preview production assets, run `bun run build:web` and omit `--web-dev`. This uses an in-memory database and does not contact Telegram or the sandbox provider. `bun run test` includes real Bun route and HTTP lifecycle tests.
 
 To preview the user chat with synthetic data, run `bun run build:web`, then `bun test/web/chat-preview.ts`, and open `http://127.0.0.1:3006`. This fixture provides a signed-in demo account, OpenUI replies, uploads, and settings without real Telegram login or model calls.
 

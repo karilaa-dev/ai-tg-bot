@@ -269,7 +269,6 @@ function fileRuntime(bytes: Buffer, contentSha256: string): CommandRuntime {
       contentSha256,
     }),
     readSourceFile: async () => { throw new Error("not used"); },
-    publishWebsite: async () => { throw new Error("not used"); },
     dispose: async () => undefined,
   };
 }
@@ -293,7 +292,6 @@ function revisionRuntime(revisions: Buffer[]): CommandRuntime {
       };
     },
     readSourceFile: async () => { throw new Error("not used"); },
-    publishWebsite: async () => { throw new Error("not used"); },
     dispose: async () => undefined,
   };
 }

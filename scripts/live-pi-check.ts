@@ -1,24 +1,27 @@
+import { randomUUID } from "node:crypto";
 import { currentTurnAssistantResult } from "../src/ai/currentTurnResult.js";
 import { loadConfig } from "../src/config.js";
 import { createDatabase } from "../src/db/index.js";
 import { createRepos } from "../src/db/repos/index.js";
 import { createLogger } from "../src/logger.js";
-import { ThreadE2BSandboxRuntimeManager } from "../src/e2b/threadRuntimeManager.js";
+import { createCommandRuntime } from "../src/sandbox/runtime.js";
+import type { CommandRuntime } from "../src/sandbox/types.js";
+import { cleanupSmokeWorkspaces } from "./cleanup-smoke-workspaces.js";
 import { PiRuntimeManager } from "../src/pi/runtime.js";
 
 const baseConfig = loadConfig();
-const config = { ...baseConfig, DB_URL: "sqlite::memory:" };
+const config = { ...baseConfig, SANDBOX_DEPLOYMENT_ID: `pi-smoke-${randomUUID()}`, DB_URL: "sqlite::memory:" };
 const logger = createLogger(config);
 const db = createDatabase(config, logger);
 let pi: PiRuntimeManager | undefined;
-let commandRuntime: ThreadE2BSandboxRuntimeManager | undefined;
+let commandRuntime: CommandRuntime | undefined;
 
 try {
   await db.initialize();
   const repos = createRepos(db.db, db.search);
   const user = await repos.users.ensure({ tgId: 9_999_001, firstName: "Pi smoke", lang: "en" });
   const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Pi smoke" });
-  commandRuntime = new ThreadE2BSandboxRuntimeManager({
+  commandRuntime = await createCommandRuntime({
     config,
     repos,
     logger,
@@ -67,5 +70,6 @@ try {
 } finally {
   await pi?.dispose();
   await commandRuntime?.dispose();
+  if (commandRuntime) await cleanupSmokeWorkspaces(config, db.db);
   await db.destroy();
 }

@@ -7,7 +7,7 @@ import { createGrammyEmulator, type GrammyEmulator } from "../helpers/grammy-emu
 import type { ThreadRow } from "../../src/db/types.js";
 import type { PiRuntimeService } from "../../src/pi/runtime.js";
 import { renderThreadSessionContext } from "../../src/ai/prompt.js";
-import { resolveThreadFileDescriptors } from "../../src/e2b/threadFiles.js";
+import { resolveThreadFileDescriptors } from "../../src/sandbox/threadFiles.js";
 import { FileProcessingStatus } from "../../src/bot/files.js";
 import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
 import { CompactionGuardError } from "../../src/pi/compactionPolicy.js";

@@ -1,0 +1,83 @@
+import { readFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
+import type { ModalClient } from "modal";
+import {
+  E2B_TOOLBOX_APT_PACKAGES, installImageMagickCommand, installOpenScadCommand, installPdfInspectorCommand,
+} from "../e2b-template/template.js";
+import { quoteShellToken } from "../src/util/shell.js";
+
+export const MODAL_BASE = "node:24-bookworm-slim";
+const assets = new URL("../e2b-template/assets/", import.meta.url);
+const share = "/usr/local/share/ai-tg-bot";
+
+// The JS SDK has no local COPY context. Send only the listed toolbox files,
+// split below Linux's argument limit. Never upload the checkout or .env.
+async function installAssets(files: Record<string, URL>): Promise<string[]> {
+  const items = await Promise.all(Object.entries(files).map(async ([dest, file]) =>
+    [dest, (await readFile(file)).toString("base64")]));
+  const payload = gzipSync(JSON.stringify(items)).toString("base64");
+  const decoder = [
+    "import base64,gzip,json,pathlib",
+    "for name,content in json.loads(gzip.decompress(base64.b64decode(open('/tmp/tool-assets').read()))):",
+    " p=pathlib.Path(name)",
+    " p.parent.mkdir(parents=True,exist_ok=True)",
+    " p.write_bytes(base64.b64decode(content))",
+    " p.chmod(0o755 if name.startswith('/usr/local/bin/') else 0o644)",
+  ].join("\n");
+  return [
+    ...payload.match(/.{1,48000}/g)!.map((chunk, i) => `RUN printf %s '${chunk}' ${i ? ">>" : ">"} /tmp/tool-assets`),
+    `RUN printf %s ${Buffer.from(decoder).toString("base64")} | base64 -d | /usr/bin/python3 -I && rm /tmp/tool-assets`,
+  ];
+}
+
+function bash(script: string): string {
+  return `RUN printf %s ${quoteShellToken(Buffer.from(script).toString("base64"))} | base64 -d | bash`;
+}
+
+export async function modalImageLayers(): Promise<string[][]> {
+  const office = [
+    "contract.sh", "example-deck.cjs", "example-report.py", "install.sh",
+    "licenses/docx-cli/LGPL-3.0.txt", "licenses/docx-cli/LICENSE", "licenses/docx-cli/NOTICES",
+    "office-files.py", "office-python", "office-regressions.py", "office_content.py", "office_package.py",
+    "office_uno.py", "package-lock.json", "package.json", "pptx-helpers.cjs", "pptxgenjs-run", "requirements.txt",
+  ];
+  const tools = {
+    "/usr/local/bin/openscad": new URL("openscad", assets),
+    "/usr/local/bin/openscad-build": new URL("openscad-build", assets),
+    "/usr/local/libexec/openscad-pov-render.mjs": new URL("openscad-pov-render.mjs", assets),
+  };
+  return [
+    [
+      "USER root", "WORKDIR /",
+      `RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap util-linux ${E2B_TOOLBOX_APT_PACKAGES.join(" ")} && rm -rf /var/lib/apt/lists/*`,
+      "RUN usermod -l user -md /home/user node && groupmod -n user node && install -d -o user -g user -m 700 /home/user/workspace && ln -s /usr/bin/fdfind /usr/local/bin/fd",
+    ],
+    [bash(installImageMagickCommand())],
+    [...await installAssets(tools), bash(installOpenScadCommand()), bash(installPdfInspectorCommand())],
+    [
+      ...await installAssets(Object.fromEntries(office.map(name => [`${share}/office/${name}`, new URL(`office/${name}`, assets)]))),
+      `RUN bash ${share}/office/install.sh && rm -rf /var/lib/apt/lists/*`,
+    ],
+    [
+      ...await installAssets({
+        [`${share}/python/requirements.txt`]: new URL("python/requirements.txt", assets),
+        [`${share}/python/contract.py`]: new URL("python/contract.py", assets),
+        "/usr/local/bin/tool-contract.sh": new URL("tool-contract.sh", assets),
+      }),
+      `RUN /usr/bin/python3 -m venv /opt/toolbox && /opt/toolbox/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: -r ${share}/python/requirements.txt && /opt/toolbox/bin/pip check`,
+      "ENV PATH=/opt/toolbox/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
+      "RUN cd /home/user/workspace && runuser -u user -- /usr/local/bin/tool-contract.sh",
+    ],
+    [
+      ...await installAssets({ "/usr/local/libexec/workspace.py": new URL("workspace.py", import.meta.url) }),
+      "RUN /usr/bin/python3 -I -m py_compile /usr/local/libexec/workspace.py && bwrap --version",
+    ],
+  ];
+}
+
+export async function buildModalImage(client: ModalClient, appName: string): Promise<string> {
+  const app = await client.apps.fromName(appName, { createIfMissing: true });
+  let image = client.images.fromRegistry(MODAL_BASE);
+  for (const layer of await modalImageLayers()) image = image.dockerfileCommands(layer);
+  return (await image.build(app)).imageId;
+}
