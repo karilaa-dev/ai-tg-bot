@@ -98,7 +98,7 @@ describe("finish_response", () => {
     expect(peak).toBe(2);
     expect(input.outgoingFiles!.items.map((file) => file.sourceVirtualPath)).toEqual(["/a.stl", "/b.stl", "/c.stl"]);
     for (const attachment of input.outgoingFiles!.items) {
-      expect((await input.repos.files.listSources(attachment.fileId)).map(source => source.transport)).toEqual(expect.arrayContaining(["local", "e2b"]));
+      expect((await input.repos.files.listSources(attachment.fileId)).map(source => source.transport)).toEqual(expect.arrayContaining(["local", "modal"]));
     }
     expect(input.outgoingFiles!.items.filter((file) => file.data).length).toBeGreaterThanOrEqual(2);
     expect(input.outgoingFiles!.buffers.snapshot().peakBufferedBytes).toBeLessThanOrEqual(OUTGOING_BUFFER_BYTES);
@@ -300,7 +300,7 @@ describe("finish_response", () => {
     }
     for (const file of [confirmed!, unknown!]) {
       expect(await input.repos.files.get(file.fileId)).toBeDefined();
-      expect((await input.repos.files.listSources(file.fileId)).map(source => source.transport)).toEqual(expect.arrayContaining(["local", "e2b"]));
+      expect((await input.repos.files.listSources(file.fileId)).map(source => source.transport)).toEqual(expect.arrayContaining(["local", "modal"]));
     }
     expect(queue.buffers.snapshot().bufferedBytes).toBe(0);
     expect(queue.items).toEqual([]);
@@ -399,7 +399,7 @@ describe("finish_response", () => {
     expect(metadata).toHaveBeenCalledTimes(outcome === "confirmed" ? 2 : 0);
     const retained = await input.repos.files.listForThreads([input.thread.id]);
     expect(retained).toHaveLength(1);
-    expect((await input.repos.files.listSources(retained[0]!.id)).map(source => source.transport)).toEqual(["e2b", "local"]);
+    expect((await input.repos.files.listSources(retained[0]!.id)).map(source => source.transport)).toEqual(["local", "modal"]);
     expect(runtime.bridge.attachments).toEqual([]);
   });
 

@@ -53,7 +53,7 @@ describe("durable outgoing attachment bytes", () => {
       const attachment = await files.bytes(async () => ({ name: "result.bin", bytes }));
       const stored = await repos.files.get(attachment.fileId);
       if (!stored) throw new Error("Missing file");
-      expect((await fileResolver.resolveFile(stored, undefined, undefined, { excludeSandbox: true, allowSandboxResume: false, pauseAfterRead: false })).bytes).toEqual(bytes);
+      expect((await fileResolver.resolveFile(stored, undefined, undefined, { excludeSandbox: true, allowSandboxStart: false, stopAfterRead: false })).bytes).toEqual(bytes);
     } finally { await files.dispose(); }
   });
 

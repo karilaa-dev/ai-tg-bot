@@ -13,7 +13,7 @@ import { asRecord } from "../src/util/records.js";
 
 const config = loadConfig();
 const logger = createLogger(config);
-// This check never opens Telegram or an E2B sandbox and uses a temporary Pi session.
+// This check never opens Telegram or a Modal sandbox and uses a temporary Pi session.
 const manager = new PiRuntimeManager({ config, logger, db: undefined as never, repos: undefined as never });
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ai-tg-codex-check-"));
 let session: AgentSession | undefined;

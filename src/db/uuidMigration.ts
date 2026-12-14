@@ -294,9 +294,8 @@ async function migratePayloads(db: SqlExecutor, tables: Set<string>, maps: IdMap
       if (source.transport === "telegram") continue;
       const locator = rewriteJsonText(source.locator_json, maps);
       const key = source.transport === "web" ? maps.file.get(source.remote_key) ?? source.remote_key
-        : source.transport === "e2b" ? source.remote_key.replace(/(:file:)(\d+)(:sha256:)/g,
-          (_whole, prefix: string, id: string, suffix: string) => `${prefix}${mappedId("file", id, maps)}${suffix}`)
-          : source.remote_key;
+        : source.remote_key.replace(/^([^:]+:file:)(\d+)(:sha256:[^:]+)$/,
+          (_whole, prefix: string, id: string, suffix: string) => `${prefix}${mappedId("file", id, maps)}${suffix}`);
       if (key !== source.remote_key || locator !== source.locator_json) {
         await db.execute(sql`update file_sources set remote_key = ${key}, locator_json = ${locator} where id = ${source.id}`);
       }

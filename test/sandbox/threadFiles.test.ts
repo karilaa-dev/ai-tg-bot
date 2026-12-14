@@ -3,11 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadTestConfig } from "../../src/config.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
-import { e2bFileSource } from "../../src/e2b/fileSource.js";
+import { sandboxFileSource } from "../../src/sandbox/fileSource.js";
 import { resolveThreadFileDescriptors } from "../../src/sandbox/threadFiles.js";
 import { webFileSource } from "../../src/web/file-source.js";
 
-describe("E2B thread file descriptors", () => {
+describe("Modal thread file descriptors", () => {
   let database: AppDatabase | undefined;
 
   afterEach(async () => {
@@ -39,7 +39,7 @@ describe("E2B thread file descriptors", () => {
         { fileId: "large", width: 640, height: 480, size: 100, primary: true },
       ],
     });
-    await repos.files.rememberSource(file.id, e2bFileSource(config, {
+    await repos.files.rememberSource(file.id, sandboxFileSource(config, {
       fileId: file.id,
       sandboxId: "old-sandbox",
       userId: user.tg_id,
@@ -74,7 +74,7 @@ describe("E2B thread file descriptors", () => {
     }]);
   });
 
-  it("keys immutable E2B sources by logical file as well as content", () => {
+  it("keys immutable Modal sources by logical file as well as content", () => {
     const config = loadTestConfig();
     const base = {
       sandboxId: "sandbox-1",
@@ -85,11 +85,12 @@ describe("E2B thread file descriptors", () => {
       contentSha256: "b".repeat(64),
     };
 
-    const first = e2bFileSource(config, { ...base, fileId: randomUUID() });
-    const second = e2bFileSource(config, { ...base, fileId: randomUUID() });
+    const first = sandboxFileSource(config, { ...base, fileId: randomUUID() });
+    const second = sandboxFileSource(config, { ...base, fileId: randomUUID() });
 
     expect(first.remoteKey).not.toBe(second.remoteKey);
-    expect(first.locator).toMatchObject({ thread_id: base.threadId, user_id: 1, path: base.sourceCanonicalPath, size: 5, sha256: "b".repeat(64) });
+    expect(first.transport).toBe("modal");
+    expect(first.locator).toMatchObject({ workspace_id: base.sandboxId, thread_id: base.threadId, user_id: 1, path: base.sourceCanonicalPath, size: 5, sha256: "b".repeat(64) });
   });
 
   it("includes registered web attachments without Telegram refs, within message and fork boundaries", async () => {

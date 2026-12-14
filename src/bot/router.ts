@@ -112,7 +112,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
   if (
     options.commandRuntime
     && !fileResolver.registry.get({
-      transport: options.config.SANDBOX_PROVIDER,
+      transport: "modal",
       connectionKey: options.config.SANDBOX_DEPLOYMENT_ID,
     })
   ) {

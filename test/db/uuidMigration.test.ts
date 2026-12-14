@@ -92,7 +92,7 @@ describe("UUID upgrade", () => {
     expect(blob!.bytes).toEqual(Buffer.from([0, 1, 255, 10]));
     const sources = await repos.files.listSources(fileId);
     expect(sources.find(source => source.transport === "web")?.remote_key).toBe(fileId);
-    expect(sources.find(source => source.transport === "e2b")).toMatchObject({
+    expect(sources.find(source => source.transport === "legacy-sandbox")).toMatchObject({
       remote_key: `sandbox:file:${fileId}:sha256:hash`, locator_json: JSON.stringify({ thread_id: threadId, user_id: 42, path: "/tmp/7.txt" }),
     });
     expect(sources.find(source => source.transport === "telegram")).toMatchObject({ remote_key: "7", locator_json: '{"file_id":"7"}' });
@@ -255,7 +255,7 @@ async function seed(database: AppDatabase): Promise<void> {
   await db.execute(sql`insert into turn_run_sources(turn_run_id, telegram_update_id, created_at) values (3, 456, 1)`);
   await db.execute(sql`insert into audio_transcripts(id, user_id, thread_id, source_file_id, source_message_id, text, model, created_at) values ('transcript', 42, 1, 7, 11, 'hello', 'model', 1)`);
   await db.execute(sql`insert into file_sources(file_id, transport, connection_key, remote_key, locator_json, created_at) values (7, 'web', 'default', '7', '{}', 1)`);
-  await db.execute(sql`insert into file_sources(file_id, transport, connection_key, remote_key, locator_json, created_at) values (7, 'e2b', 'local', 'sandbox:file:7:sha256:hash', '{"thread_id":1,"user_id":42,"path":"/tmp/7.txt"}', 1)`);
+  await db.execute(sql`insert into file_sources(file_id, transport, connection_key, remote_key, locator_json, created_at) values (7, 'legacy-sandbox', 'local', 'sandbox:file:7:sha256:hash', '{"thread_id":1,"user_id":42,"path":"/tmp/7.txt"}', 1)`);
   await db.execute(sql`insert into file_sources(file_id, transport, connection_key, remote_key, locator_json, created_at) values (7, 'telegram', 'default', '7', '{"file_id":"7"}', 1)`);
   await db.execute(sql`insert into telegram_file_refs(id, file_id, telegram_file_id, direction, media_kind, is_primary, first_seen_at, last_seen_at) values (9, 7, 'telegram-opaque', 'inbound', 'document', 1, 1, 1)`);
   await db.execute(sql`insert into sandbox_file_restore_status(deployment_id, thread_id, sandbox_id, file_id, telegram_file_ref_id, sandbox_name, status, attempted_at) values ('local', 1, 'sandbox', 7, 9, '7.txt', 'available', 1)`);

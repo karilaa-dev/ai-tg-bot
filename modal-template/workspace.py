@@ -202,7 +202,7 @@ def main():
         return
     thread, identity, *args = args
     root = layout(thread, identity, mode == "initialize")
-    if mode in ("initialize", "check"):
+    if mode == "initialize":
         return
     if mode == "command":
         token, timeout, limit, cwd, env, has_stdin, *argv = args

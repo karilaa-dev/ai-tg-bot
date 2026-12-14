@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { isBrowserUseConfigured, loadConfig } from "../src/config.js";
-import { APP_VERSION } from "../src/version.js";
 
 const required = {
   BOT_TOKEN: "TEST:TOKEN",
   OPENROUTER_API_KEY: "test-openrouter",
   TAVILY_API_KEY: "test-tavily",
-  E2B_API_KEY: "test-e2b",
+  MODAL_TOKEN_ID: "ak-test",
+  MODAL_TOKEN_SECRET: "as-test",
+  MODAL_IMAGE_ID: "im-test",
 };
 
 describe("website access configuration", () => {
@@ -84,13 +85,20 @@ describe("Codex fast mode configuration", () => {
   });
 });
 
-describe("Browser Use configuration", () => {
-  it("derives the E2B template from the app version and accepts an override", () => {
-    expect(loadConfig(required).E2B_TEMPLATE).toBe(`ai-tg-bot-tools:v${APP_VERSION}`);
-    expect(loadConfig({ ...required, E2B_TEMPLATE: "ai-tg-bot-tools:rollback-v1" }).E2B_TEMPLATE)
-      .toBe("ai-tg-bot-tools:rollback-v1");
+describe("Modal configuration", () => {
+  it("requires credentials and a prebuilt image", () => {
+    for (const field of ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "MODAL_IMAGE_ID"]) {
+      for (const value of [undefined, "", " "]) {
+        expect(() => loadConfig({ ...required, [field]: value })).toThrow(field);
+      }
+    }
+    expect(() => loadConfig({ ...required, MODAL_IMAGE_ID: "bad" })).toThrow("MODAL_IMAGE_ID");
+    expect(loadConfig(required).SANDBOX_DEPLOYMENT_ID).toBe("ai-tg-bot");
+    expect(loadConfig({ ...required, SANDBOX_DEPLOYMENT_ID: "custom" }).SANDBOX_DEPLOYMENT_ID).toBe("custom");
   });
+});
 
+describe("Browser Use configuration", () => {
   it("enables Browser Use only when an API key is configured", () => {
     const config = loadConfig({
       ...required,

@@ -54,11 +54,11 @@ describe("local-first durable file resolution", () => {
   it("persists a file under its UUID and resolves locally after process restart", async () => {
     const file = await insertFile();
     await resolver.persistFile(file, original);
-    await repos.files.rememberSource(file.id, { transport: "e2b", connectionKey: "deployment", remoteKey: "gone", locator: {} });
+    await repos.files.rememberSource(file.id, { transport: "modal", connectionKey: "deployment", remoteKey: "gone", locator: {} });
     const unavailable = vi.fn(async () => { throw new Error("Sandbox must not start"); });
     resolver = new FileResolver(repos.files, undefined, new LocalFileStore(directory));
-    resolver.registry.register({ transport: "e2b", connectionKey: "deployment", fetch: unavailable });
-    expect(await resolver.resolveFile(file, undefined, undefined, { allowSandboxResume: false, pauseAfterRead: false }))
+    resolver.registry.register({ transport: "modal", connectionKey: "deployment", fetch: unavailable });
+    expect(await resolver.resolveFile(file, undefined, undefined, { allowSandboxStart: false, stopAfterRead: false }))
       .toMatchObject({ bytes: original, source: { transport: "local", remoteKey: file.id }, contentSha256: sha256Hex(original) });
     expect(unavailable).not.toHaveBeenCalled();
     expect(await readdir(directory)).toEqual([file.id]);

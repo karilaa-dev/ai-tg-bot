@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { checked, type Machine, type MachineInput, type Provider } from "../../src/modal/client.js";
+import { checked, type Machine, type Provider } from "../../src/modal/client.js";
 
-async function docker(args: string[], timeout = 60_000, input?: MachineInput) {
+async function docker(args: string[], timeout = 60_000, input?: Uint8Array) {
   const child = spawn("docker", args, { timeout });
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
@@ -15,7 +15,7 @@ async function docker(args: string[], timeout = 60_000, input?: MachineInput) {
       child.once("error", reject);
       child.once("close", code => resolve(code ?? -1));
     }),
-    pipeline(Readable.from(input instanceof Uint8Array ? [input] : input ?? []), child.stdin),
+    pipeline(Readable.from(input ? [input] : []), child.stdin),
   ]);
   return { exitCode, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr).toString() };
 }

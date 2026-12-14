@@ -61,13 +61,10 @@ function browserConfig(defaultMinutes = 5) {
 
 describe("renderSystemPrompt", () => {
   it("explains elastic limits without asking the agent to boot a VM for general hardware questions", async () => {
-    const modal = loadTestConfig({ SANDBOX_PROVIDER: "modal", MODAL_IMAGE_ID: "im-test" });
-    const prompt = await renderSystemPrompt({ user: baseUser, thread, config: modal });
+    const prompt = await renderSystemPrompt({ user: baseUser, thread });
     expect(prompt).toContain("elastic limits of 4 physical CPU cores and 8 GiB RAM");
     expect(prompt).toContain("without starting the sandbox");
     expect(prompt).toContain("distinguish current guest readings from limits");
-    const legacy = await renderSystemPrompt({ user: baseUser, thread, config: loadTestConfig({ SANDBOX_PROVIDER: "e2b" }) });
-    expect(legacy).not.toContain("elastic limits");
   });
 
   it("proactively teaches rich OpenUI only for immutable web creation origin", async () => {

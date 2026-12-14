@@ -6,7 +6,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { sendFinal, sendFinalVisible } from "../../src/ai/responseDelivery.js";
 import { createCreateFileTool } from "../../src/ai/tools/createFile.js";
-import { E2BFileSourceAdapter } from "../../src/e2b/fileSource.js";
+import { SandboxFileSourceAdapter } from "../../src/sandbox/fileSource.js";
 import { OutgoingFiles } from "../../src/files/outgoingFiles.js";
 import { BotChatService } from "../../src/web/chat-service.js";
 import { ConversationRepository, WebNotFound } from "../../src/web/repository.js";
@@ -62,7 +62,7 @@ describe.each(["workspace", "bytes", "spooled bytes"])("saved assistant %s files
         }
       },
     });
-    env.services.fileResolver.registry.register(new E2BFileSourceAdapter(env.config, runtime));
+    env.services.fileResolver.registry.register(new SandboxFileSourceAdapter(env.config, runtime));
     await env.bot.sendCommand(env.user, env.chat, "/start");
     repository = new ConversationRepository(env.db.db, env.repos, 999);
     chat = new BotChatService({ services: env.services, repository, api: env.bot.api });
@@ -154,7 +154,7 @@ describe.each(["workspace", "bytes", "spooled bytes"])("saved assistant %s files
         expect((await chat.history(env.user.id, hidden.id)).messages.flatMap(message => message.attachments)).toEqual([]);
       }
       const sources = await env.repos.files.listSources(generatedFileId);
-      expect(sources.some(saved => saved.transport === (source === "workspace" ? "e2b" : "local"))).toBe(true);
+      expect(sources.some(saved => saved.transport === (source === "workspace" ? "modal" : "local"))).toBe(true);
       expect(sources.some(saved => saved.transport === "telegram")).toBe(outcome === "delivered");
       if (source === "spooled bytes" && outcome === "blocked") {
         expect(FilesRepo.prototype.setMessageId).toHaveBeenCalledTimes(2);
@@ -227,7 +227,7 @@ describe.each([false, true])("workspace photos with OpenUI=%s", withOpenUi => {
         }
       },
     });
-    env.services.fileResolver.registry.register(new E2BFileSourceAdapter(env.config, runtime));
+    env.services.fileResolver.registry.register(new SandboxFileSourceAdapter(env.config, runtime));
     await env.bot.sendCommand(env.user, env.chat, "/start");
     repository = new ConversationRepository(env.db.db, env.repos, 999);
     chat = new BotChatService({ services: env.services, repository, api: env.bot.api });
@@ -280,7 +280,7 @@ describe.each([false, true])("workspace photos with OpenUI=%s", withOpenUi => {
           await checkpoints.at(-1)?.history;
           const stored = await env.repos.files.get(generatedFileId);
           expect(stored?.message_id).toBeTypeOf("number");
-          expect((await env.repos.files.listSources(generatedFileId)).some(source => source.transport === "e2b")).toBe(true);
+          expect((await env.repos.files.listSources(generatedFileId)).some(source => source.transport === "modal")).toBe(true);
         }
         if (outcome === "upload unknown" && method === "sendPhoto") throw new Error("Connection reset after upload");
         if ((blocked && method.startsWith("send"))

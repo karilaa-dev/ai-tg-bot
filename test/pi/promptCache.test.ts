@@ -393,7 +393,7 @@ it("refuses to reset a persistent database or a thread owned by another user", a
   expect(await repos.messages.listThread(thread.id)).toHaveLength(1);
 });
 
-it("starts the warm benchmark with fresh history, memory and affinity but keeps its sandbox", async () => {
+it("starts the warm benchmark with fresh history, memory and affinity but keeps its workspace", async () => {
   const { db, repos, thread, user, open, prompt, requests } = await setup(true, "telegram", true);
   const cold = await open();
   const coldId = await prompt(cold, "cold-only marker");
@@ -402,14 +402,16 @@ it("starts the warm benchmark with fresh history, memory and affinity but keeps 
   await store.open();
   await store.append([["2026-01-01", "cold-only memory"]]);
   await expect(assertEmptyBenchmarkMemory(db, user.tg_id)).rejects.toThrow("not empty");
-  await repos.threadSandboxes.insertIfAbsent({ userId: user.tg_id, threadId: thread.id, deploymentId: "test", sandboxId: "sandbox" });
+  const scope = { userId: user.tg_id, threadId: thread.id, deploymentId: "test" };
+  await repos.modalWorkspaces.reserveVolume(scope.deploymentId, scope.userId, "test");
+  const workspace = await repos.modalWorkspaces.reserve(scope);
   await repos.messages.insert({ threadId: thread.id, role: "assistant", content: {}, textPlain: "cold-only answer" });
   await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, type: "txt", name: "cold-only.txt",
     size: 1, contentMd: "x", isInline: true });
   await resetBenchmarkConversation(db, repos, thread.id, user.tg_id);
   expect(await repos.messages.listThread(thread.id)).toEqual([]);
   expect(await repos.files.listForThreads([thread.id])).toEqual([]);
-  expect((await repos.threadSandboxes.get("test", thread.id))?.sandbox_id).toBe("sandbox");
+  expect(await repos.modalWorkspaces.get(scope)).toEqual(workspace);
   const warmId = await prompt(await open(), "warm question");
   expect(warmId).not.toBe(coldId);
   expect(requests.at(-1)?.key).toBe(warmId);

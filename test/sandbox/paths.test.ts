@@ -6,7 +6,7 @@ import {
   sandboxWorkspaceFile,
 } from "../../src/sandbox/paths.js";
 
-describe("E2B paths", () => {
+describe("Modal paths", () => {
   it("maps logical paths into the writable thread workspace", () => {
     expect(sandboxWorkingDirectory("/")).toBe(SANDBOX_WORKSPACE);
     expect(sandboxWorkingDirectory("/reports/2026")).toBe(`${SANDBOX_WORKSPACE}/reports/2026`);

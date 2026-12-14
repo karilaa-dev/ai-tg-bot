@@ -108,7 +108,7 @@ describe("Browser Use Pi tools", () => {
     await expect(pending).rejects.toBe(reason);
   });
 
-  it("attaches browser screenshots directly without an E2B runtime", async () => {
+  it("attaches browser screenshots directly without a Modal runtime", async () => {
     const browserRuntime = fakeBrowserRuntime();
     browserRuntime.screenshot.mockResolvedValue({
       bytes: PNG,

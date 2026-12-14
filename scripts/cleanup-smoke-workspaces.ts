@@ -1,5 +1,4 @@
 import { sql } from "drizzle-orm";
-import { Sandbox } from "e2b";
 import { NotFoundError } from "modal";
 import type { AppConfig } from "../src/config.js";
 import type { UserVolume } from "../src/db/repos/modalWorkspaces.js";
@@ -11,12 +10,6 @@ export async function cleanupSmokeWorkspaces(config: AppConfig, db: SqlExecutor)
   const deployment = config.SANDBOX_DEPLOYMENT_ID;
   if (config.DB_URL !== "sqlite::memory:" || !/-smoke-[a-f0-9-]{36}$/.test(deployment)) {
     throw new Error("Refusing to clean a non-test database.");
-  }
-  if (config.SANDBOX_PROVIDER === "e2b") {
-    const rows = await db.query<{ sandbox_id: string }>(sql`
-      select sandbox_id from thread_sandboxes where deployment_id = ${deployment}`);
-    for (const row of rows) await Sandbox.kill(row.sandbox_id, { apiKey: config.E2B_API_KEY });
-    return;
   }
   const rows = await db.query<UserVolume>(sql`
     select * from modal_user_volumes where deployment_id = ${deployment} and volume_id is not null`);

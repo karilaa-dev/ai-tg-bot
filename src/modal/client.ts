@@ -24,12 +24,10 @@ export interface RemoteResult {
   exitCode: number;
 }
 
-export type MachineInput = Uint8Array | ReadableStream<Uint8Array>;
-
 export interface Machine {
   id: string;
   startedAt: number;
-  run(argv: string[], timeoutMs: number, input?: MachineInput): Promise<RemoteResult>;
+  run(argv: string[], timeoutMs: number, input?: Uint8Array): Promise<RemoteResult>;
   running(): Promise<boolean>;
   stop(): Promise<void>;
   detach(): void;
@@ -56,33 +54,13 @@ class SdkMachine implements Machine {
   constructor(private readonly sandbox: Sandbox, readonly startedAt: number) {}
   get id() { return this.sandbox.sandboxId; }
 
-  async run(argv: string[], timeoutMs: number, input?: MachineInput): Promise<RemoteResult> {
+  async run(argv: string[], timeoutMs: number, input?: Uint8Array): Promise<RemoteResult> {
     const proc = await this.sandbox.exec(argv, { mode: "binary", timeoutMs: Math.ceil(timeoutMs / 1000) * 1000 });
-    async function send(input: MachineInput) {
+    async function send(input: Uint8Array) {
       const writer = proc.stdin.getWriter();
       const step = 1024 * 1024;
       try {
-        if (input instanceof Uint8Array) {
-          for (let i = 0; i < input.length; i += step) await writer.write(input.subarray(i, i + step));
-        } else {
-          // Batch small HTTP chunks into bounded writes. The JS SDK makes a
-          // separate request per write and waits for the remote offset.
-          const buffer = new Uint8Array(step);
-          let used = 0;
-          for await (const bytes of input) {
-            for (let i = 0; i < bytes.length;) {
-              const length = Math.min(bytes.length - i, step - used);
-              buffer.set(bytes.subarray(i, i + length), used);
-              used += length;
-              i += length;
-              if (used === step) {
-                await writer.write(buffer);
-                used = 0;
-              }
-            }
-          }
-          if (used) await writer.write(buffer.subarray(0, used));
-        }
+        for (let i = 0; i < input.length; i += step) await writer.write(input.subarray(i, i + step));
         await writer.close();
       } catch (error) {
         await proc.closeStdin().catch(() => {});
@@ -120,7 +98,6 @@ class SdkMachine implements Machine {
 }
 
 export function createModalClient(config: AppConfig) {
-  if (!config.MODAL_TOKEN_ID || !config.MODAL_TOKEN_SECRET) throw new Error("Modal credentials are not configured.");
   return new ModalClient({
     tokenId: config.MODAL_TOKEN_ID, tokenSecret: config.MODAL_TOKEN_SECRET,
     environment: config.MODAL_ENVIRONMENT, timeoutMs: config.MODAL_REQUEST_TIMEOUT_MS,
@@ -134,8 +111,7 @@ export class ModalProvider implements Provider {
     private readonly client = createModalClient(config),
   ) {}
 
-  async checkDestination() {
-    if (!this.config.MODAL_IMAGE_ID) throw new Error("Missing prebuilt MODAL_IMAGE_ID.");
+  private async checkDestination() {
     return Promise.all([
       this.client.apps.fromName(this.config.MODAL_APP_NAME), this.client.images.fromId(this.config.MODAL_IMAGE_ID),
     ]);
@@ -162,7 +138,6 @@ export class ModalProvider implements Provider {
 
   async connect(userId: number, allowStart: boolean, requiredMs: number) {
     const imageId = this.config.MODAL_IMAGE_ID;
-    if (!imageId) throw new Error("Missing prebuilt MODAL_IMAGE_ID.");
     const { row, volume } = await this.volume(userId, allowStart);
     for (let attempt = 0; attempt < 3; attempt++) {
       const existing = await this.lookup(row);

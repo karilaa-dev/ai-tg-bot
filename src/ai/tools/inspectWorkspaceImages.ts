@@ -70,7 +70,7 @@ export function createInspectWorkspaceImagesTool(input: Pick<ToolBuildInput, "co
             error: "tool_unavailable",
             error_code: "tool_unavailable",
             missing: ["magick"],
-            template: input.config.SANDBOX_PROVIDER === "modal" ? input.config.MODAL_IMAGE_ID : input.config.E2B_TEMPLATE,
+            template: input.config.MODAL_IMAGE_ID,
           };
         }
         if (rendered.exitCode !== 0 || rendered.timedOut || rendered.error) {

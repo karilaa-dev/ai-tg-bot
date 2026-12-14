@@ -10,7 +10,7 @@ const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
 async function setup() {
-  const config = loadTestConfig({ SANDBOX_PROVIDER: "modal", MODAL_IMAGE_ID: "im-built" });
+  const config = loadTestConfig({ MODAL_IMAGE_ID: "im-built" });
   const database = createDatabase(config);
   cleanup.push(() => database.destroy());
   await database.initialize();
@@ -156,7 +156,7 @@ it("reuses a VM with matching limits without requiring start permission", async 
   machine.detach();
 });
 
-it("joins the race winner and writes the input stream in bounded binary chunks", async () => {
+it("joins the race winner and writes command input in bounded binary chunks", async () => {
   const { provider, user, find, sdk } = await setup();
   const winner = running();
   find.mockRejectedValueOnce(new NotFoundError("gone")).mockResolvedValue(winner.handle);
@@ -166,13 +166,7 @@ it("joins the race winner and writes the input stream in bounded binary chunks",
   expect(machine.id).toBe(winner.sandboxId);
   const bytes = Buffer.alloc(2 * 1024 * 1024 + 1, 123);
   bytes[bytes.length - 1] = 0;
-  await machine.run(["command"], 515, new ReadableStream({
-    start(c) {
-      c.enqueue(bytes.subarray(0, 1000));
-      c.enqueue(bytes.subarray(1000));
-      c.close();
-    },
-  }));
+  await machine.run(["command"], 515, bytes);
   expect(winner.exec).toHaveBeenCalledWith(["command"], { mode: "binary", timeoutMs: 1000 });
   expect(winner.writes.map(b => b.length)).toEqual([1048576, 1048576, 1]);
   expect(Buffer.concat(winner.writes).equals(bytes)).toBe(true);

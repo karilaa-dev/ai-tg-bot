@@ -29,8 +29,8 @@ export class ModalWorkspace implements SandboxStorage {
     return [...RUNNER, operation, this.row.thread_id, this.id, ...args];
   }
 
-  async prepare(create: boolean) {
-    checked(await this.machine.run(this.argv(create ? "initialize" : "check"), this.requestMs));
+  async initialize() {
+    checked(await this.machine.run(this.argv("initialize"), this.requestMs));
   }
 
   async execute(

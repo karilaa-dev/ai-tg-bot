@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import { loadConfig, loadTestConfig } from "../../src/config.js";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { sha256Hex } from "../../src/files/hash.js";
-import { checked, createModalClient, ModalProvider, type Machine, type Provider } from "../../src/modal/client.js";
-import { migrateOffline } from "../../src/modal/migration/copy.js";
-import { migrationPlan } from "../../src/modal/migration/plan.js";
-import { importArchive } from "../../src/modal/migration/transfer.js";
+import { createModalClient, ModalProvider, type Machine, type Provider } from "../../src/modal/client.js";
 import { ModalRuntime } from "../../src/modal/runtime.js";
 import { SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
 import { dockerFixture } from "./docker.js";
@@ -18,9 +14,9 @@ const { values } = parseArgs({ args: process.argv.slice(2), strict: true, allowP
   options: { docker: { type: "string" }, live: { type: "boolean" } } });
 if (!!values.docker === !!values.live) throw new Error("Specify --docker <local-image> or --live.");
 const config = values.docker
-  ? loadTestConfig({ SANDBOX_PROVIDER: "modal", MODAL_IMAGE_ID: "im-local" })
+  ? loadTestConfig({ MODAL_IMAGE_ID: "im-local" })
   : loadConfig({
-    BOT_TOKEN: "TEST:TOKEN", OPENROUTER_API_KEY: "unused", DB_URL: "sqlite::memory:", SANDBOX_PROVIDER: "modal",
+    BOT_TOKEN: "TEST:TOKEN", OPENROUTER_API_KEY: "unused", DB_URL: "sqlite::memory:",
     MODAL_TOKEN_ID: process.env.MODAL_TOKEN_ID, MODAL_TOKEN_SECRET: process.env.MODAL_TOKEN_SECRET,
     MODAL_ENVIRONMENT: process.env.MODAL_ENVIRONMENT, MODAL_APP_NAME: process.env.MODAL_APP_NAME,
     MODAL_IMAGE_ID: process.env.MODAL_IMAGE_ID,
@@ -79,35 +75,6 @@ async function check() {
   await runtime.acquireActivityLease(userId, first.threadId).release();
   assert.equal(await workspaces.getVolume(deployment, userId), undefined);
 
-  // Simulate a legacy chat using the same trusted exporter as the offline CLI.
-  // No E2B account, real Telegram credentials or production database are used.
-  await repos.threadSandboxes.insertIfAbsent({ ...first, deploymentId: deployment, sandboxId: "synthetic" });
-  const helper = await readFile(new URL("../../src/modal/migration/transfer.py", import.meta.url), "utf8");
-  const plan = await migrationPlan(db.db, deployment);
-  const results = await timed("Migration and fresh mount verification", () =>
-    migrateOffline(db.db, config, plan.fingerprint, tracked, {
-      async check() {},
-      async copy(chat, row, machine) {
-        const token = randomUUID();
-        checked(await machine.run(["bash", "-ec", `
-          mkdir -p /home/user/workspace/folder /home/user/telegram-files
-          cd /home/user/workspace
-          printf draft > 'folder/.hidden file'
-          ln -s 'folder/.hidden file' link
-          ln -s /usr/bin/python3 external
-          printf 'echo ok' > script && chmod 700 script
-        `], 60_000));
-        const exported = checked(await machine.run(["/usr/bin/python3", "-I", "-c", helper, "export", token,
-          "--quarantine-external-links"], 60_000));
-        const archive = checked(await machine.run(["cat", "/tmp/chat-" + token + ".tgz"], 30_000));
-        const proof = await importArchive(config, chat, row, machine, JSON.parse(exported.toString()),
-          new Blob([new Uint8Array(archive)]).stream(), true);
-        assert.equal(proof.quarantinedLinks, 1);
-        return proof;
-      },
-    }));
-  assert.equal(results.verified, 1);
-  current = undefined;
   const bash = async (threadId: string, script: string, stdin = "", timeoutMs = 30_000) => {
     const result = await runtime.execute({ userId, threadId, command: "bash", args: ["-ec", script], env: {},
       stdin, workingDir: SANDBOX_WORKSPACE, timeoutMs, maxOutputChars: 4000 });
@@ -118,8 +85,9 @@ async function check() {
   await timed("First two chats in one VM", () => Promise.all([
     bash(first.threadId, `
       test "$(id -u)" = 1000 && test ! -e /workspace && test -z "$MODAL_TOKEN_SECRET" || exit 1
-      test "$(cat link)" = draft && test -x script || exit 1
-      test ! -L external && test ! -e external && test ! -e ../.external-links.json || exit 1
+      mkdir -p folder && printf draft > 'folder/.hidden file'
+      ln -s 'folder/.hidden file' link
+      printf 'echo ok' > script && chmod 700 script
       cat > shared.txt`, "first"),
     bash(second.threadId, "test ! -e link && test ! -e folder || exit 1; cat > shared.txt", "second"),
   ]));
@@ -160,10 +128,12 @@ async function check() {
   }));
   assert.deepEqual(source, payload);
   assert.equal(await bash(first.threadId, "cat nested/input.bin"), "modified");
+  await bash(first.threadId, 'test "$(cat link)" = draft && test -x script');
+  await bash(second.threadId, "test ! -e link && test ! -e folder");
   assert.equal(await bash(second.threadId, "cat shared.txt"), "second");
   assert.equal(starts - before, 2);
   await timed("Toolbox contract", () => bash(first.threadId, "tool-contract.sh", "", 300_000));
-  console.log("Two chats, attachments, migration, VM replacement and snapshot checks passed.");
+  console.log("Two chats, attachments, VM replacement and snapshot checks passed.");
 }
 
 async function stop() {
