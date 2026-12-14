@@ -40,10 +40,7 @@ export function createCodexCompactionExtension(
         preparation.messagesToSummarize = preparation.messagesToSummarize.filter(message => !isOptMemNotice(message));
         preparation.turnPrefixMessages = preparation.turnPrefixMessages.filter(message => !isOptMemNotice(message));
         if (!runtime.config.CODEX_SERVER_COMPACTION || !runtime.providerRouter.codexConfigured()) return;
-        // Observe account errors without gating compaction or claiming a
-        // recovery probe. A login reset invalidates an in-flight observation.
-        const circuit = runtime.providerRouter.circuit;
-        const attempt = circuit.state().open ? undefined : circuit.acquire();
+        const recordRejection = runtime.providerRouter.circuit.observeAccountRejection();
         let status: number | undefined;
         try {
           const codexModel = runtime.providerRouter.codexModel("main");
@@ -69,7 +66,7 @@ export function createCodexCompactionExtension(
               status = response.status;
               // A real account rejection must not be retried by Pi on the same login.
               if (status !== 401 && status !== 403 && status !== 429) return;
-              if (attempt?.allowed) attempt.recordFailure(resetAtFromHeaders(response.headers, Date.now(), status), { status });
+              recordRejection(resetAtFromHeaders(response.headers, Date.now(), status));
             },
             patch: body => {
               const replayed = replayCodexCheckpoint(cacheCodexInstructions(body), previous) as Record<string, unknown>;
@@ -101,8 +98,6 @@ export function createCodexCompactionExtension(
           runtime.logger?.warn("Codex compaction failed, using Pi fallback", { status, reason: error instanceof Error ? error.name : "unknown" });
           // Leaving the event unhandled delegates to Pi with its own timeout.
           return;
-        } finally {
-          if (attempt?.allowed) attempt.release();
         }
       });
     },

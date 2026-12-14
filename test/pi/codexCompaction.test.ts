@@ -387,13 +387,25 @@ describe("persistent Pi server compaction", () => {
     expect(restored).not.toContain("Partial earlier chat excerpts");
   });
 
-  it("uses Pi through OpenRouter if compaction itself returns a quota rejection", async () => {
+  it.each([false, true])("shares a compaction quota rejection and uses Pi through OpenRouter (main cooling down %s)", async cooling => {
     const { session, manager, requests, runtime } = await setup({ quota: true });
+    const circuit = runtime.providerRouter.circuit;
+    if (cooling) {
+      const attempt = circuit.acquire();
+      if (!attempt.allowed) throw new Error("Expected initial Codex access");
+      attempt.recordFailure(undefined, { status: 503 });
+      expect(circuit.state("helper").open).toBe(false);
+    }
+    const before = Date.now();
     await session.compact();
     expect(requests).toHaveLength(2);
     expect(JSON.stringify(requests[0]!.input)).toContain("compaction_trigger");
     expect(JSON.stringify(requests[1]!.messages)).toContain("<conversation>");
-    expect(runtime.providerRouter.circuit.state().open).toBe(true);
+    const shared = circuit.state("helper");
+    expect(shared.blockedUntil).toBeGreaterThanOrEqual(before + 900_000);
+    expect(shared.blockedUntil).toBeLessThanOrEqual(Date.now() + 900_000);
+    expect(circuit.state()).toEqual(shared);
+    expect(circuit.acquire("helper")).toEqual({ allowed: false, retryAt: shared.blockedUntil + 60_000 });
     const entry = manager.getBranch().findLast(item => item.type === "compaction")!;
     expect(entry.summary).toContain("Fallback answer");
     expect(asRecord(entry.details)?.codexCompaction).toBeUndefined();

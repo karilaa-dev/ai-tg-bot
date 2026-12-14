@@ -36,10 +36,19 @@ class CooldownGate {
     if (state.phase === "half_open" || (state.phase === "open" && now < state.cooldown.nextProbeAt)) {
       return { allowed: false, retryAt: state.cooldown.nextProbeAt };
     }
+    return this.startAttempt(state.phase === "open" ? state.cooldown : undefined);
+  }
+
+  // A passive observation shares the login and ordering guards, but never
+  // claims a recovery probe or clears a cooldown on success.
+  observeFailure() {
+    return this.startAttempt().recordFailure;
+  }
+
+  private startAttempt(recovery?: Cooldown): Extract<CodexAttempt, { allowed: true }> {
     const id = ++this.nextAttemptId;
     const generation = this.failureGeneration;
-    const probe = state.phase === "open";
-    if (probe) this.circuit = { phase: "half_open", cooldown: state.cooldown, probeId: id };
+    if (recovery) this.circuit = { phase: "half_open", cooldown: recovery, probeId: id };
     let settled = false;
     const release = () => {
       settled = true;
@@ -58,7 +67,7 @@ class CooldownGate {
       update();
     };
     return {
-      allowed: true, probe,
+      allowed: true, probe: !!recovery,
       recordSuccess: () => settle(() => this.recordSuccess()),
       recordFailure: resetAt => settle(() => this.recordFailure(resetAt)),
       release,
@@ -83,7 +92,8 @@ class CooldownGate {
     const nextProbeAt = knownReset && effectiveReset - now <= THIRTY_MINUTES_MS
       ? effectiveReset + RESET_GRACE_MS
       : Math.min(effectiveReset, now + THIRTY_MINUTES_MS);
-    this.circuit = { phase: "open", cooldown: { blockedUntil, nextProbeAt } };
+    const existingProbeAt = this.circuit.phase === "closed" ? 0 : this.circuit.cooldown.nextProbeAt;
+    this.circuit = { phase: "open", cooldown: { blockedUntil, nextProbeAt: Math.max(existingProbeAt, nextProbeAt) } };
   }
 
   state(): { open: boolean; blockedUntil: number; nextProbeAt: number; probeActive: boolean } {
@@ -118,6 +128,10 @@ export class CodexCircuitBreaker {
   state(route: CodexRoute = "main") {
     const shared = this.account.state();
     return shared.open ? shared : this.routes[route].state();
+  }
+
+  observeAccountRejection(): (resetAt?: number) => void {
+    return this.account.observeFailure();
   }
 
   acquire(route: CodexRoute = "main"): CodexAttempt {

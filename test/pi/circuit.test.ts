@@ -40,6 +40,37 @@ describe("CodexCircuitBreaker", () => {
       }
     });
 
+  it("ignores compaction rejections from an obsolete login or before a newer success", () => {
+    const circuit = new CodexCircuitBreaker();
+    const previousLogin = circuit.observeAccountRejection();
+    circuit.reset();
+    previousLogin();
+    expect(circuit.state().open).toBe(false);
+    const older = circuit.observeAccountRejection();
+    acquire(circuit).recordSuccess();
+    older();
+    expect(circuit.state().open).toBe(false);
+  });
+
+  it("lets compaction extend an account wait without shortening it or taking the recovery probe", () => {
+    let now = 1_000;
+    const circuit = new CodexCircuitBreaker(() => now);
+    acquire(circuit).recordFailure(now + 120_000);
+    const original = circuit.state();
+    circuit.observeAccountRejection()(now + 10_000);
+    expect(circuit.state()).toEqual(original);
+    circuit.observeAccountRejection()(now + 900_000);
+    expect(circuit.state("helper").nextProbeAt).toBe(now + 960_000);
+    now += 960_000;
+    const reject = circuit.observeAccountRejection();
+    const probe = acquire(circuit);
+    expect(probe.probe).toBe(true);
+    expect(circuit.state().probeActive).toBe(true);
+    reject(now + 60_000);
+    probe.recordSuccess();
+    expect(circuit.acquire("helper")).toEqual({ allowed: false, retryAt: now + 120_000 });
+  });
+
   it("waits until a near reset plus one minute and permits one probe", () => {
     let now = 1_000_000;
     const circuit = new CodexCircuitBreaker(() => now);
