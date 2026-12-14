@@ -2,9 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { skillReadCoverage } from "../../scripts/skillReadCoverage.js";
 import {
   approvedSkillPaths,
   createApprovedSkillReadTool,
+  validateApprovedSkills,
 } from "../../src/pi/officeSkills.js";
 
 const tempRoots: string[] = [];
@@ -14,6 +16,36 @@ afterEach(async () => {
 });
 
 describe("approved Pi skills", () => {
+  it("validates the installed guides and exposes the FFrames workflow through read", async () => {
+    await validateApprovedSkills();
+    const result = await createApprovedSkillReadTool().execute(
+      "read-fframes", { path: "skills/fframes-video/SKILL.md" }, undefined, undefined, {} as never,
+    );
+    const guide = result.content[0]?.type === "text" ? result.content[0].text : "";
+    expect(guide).toContain("fframes-run scene.rs strip");
+    expect(guide).toContain("fframes-run scene.rs render");
+    expect(guide).toContain("finish_response");
+    expect(result.details).toMatchObject({ truncated: false });
+  });
+
+  it("requires successful reads covering every line of the FFrames guide in the intent check", async () => {
+    const guide = await fs.realpath("skills/fframes-video/SKILL.md");
+    const tool = createApprovedSkillReadTool();
+    const read = async (offset: number, limit?: number) => {
+      const { details } = await tool.execute("read", { path: guide, offset, limit }, undefined, undefined, {} as never);
+      return { details, isError: false };
+    };
+    const first = await read(1, 1);
+    const rest = await read(2);
+    expect(skillReadCoverage(guide, [first])).toBe("partial");
+    expect(skillReadCoverage(guide, [rest])).toBe("partial");
+    expect(skillReadCoverage(guide, [first, first, await read(3)])).toBe("partial");
+    expect(skillReadCoverage(guide, [first, { ...rest, isError: true }])).toBe("partial");
+    expect(skillReadCoverage(guide, [first, rest])).toBe("complete");
+    expect(skillReadCoverage(guide, [await read(1)])).toBe("complete");
+    expect(skillReadCoverage("another guide", [first, rest])).toBe("none");
+  });
+
   it("reads a complete advertised skill but rejects all other host files", async () => {
     const tool = createApprovedSkillReadTool();
     const skillPath = approvedSkillPaths()[0]!;

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 1 || $1 != *.rs || ! -f $1 ]]; then
+  echo "Usage: fframes-run VIDEO.rs [inspect | strip | render | ...] [OPTIONS]" >&2
+  exit 2
+fi
+
+source_file=$(realpath -- "$1")
+shift
+root=/opt/fframes
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export CARGO_MANIFEST_DIR="$root" OUT_DIR="$scratch" TMPDIR="$scratch"
+export FFRAMES_NUM_THREADS="${FFRAMES_NUM_THREADS:-2}"
+"$root/bin/rustc" --edition=2024 --crate-name video -C strip=symbols \
+  -L "native=$root/lib" -L "dependency=$root/deps" --extern fframes="$root/deps/libfframes.rlib" \
+  "$source_file" -o "$scratch/video"
+"$scratch/video" "$@"

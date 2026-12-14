@@ -57,6 +57,8 @@ describe("turn prompt context extension", () => {
     expect(first).toContain("<location>skills/docx-cli/SKILL.md</location>");
     expect(first).not.toContain(process.cwd());
     expect(first).toContain("<name>pptxgenjs</name>");
+    expect(first).toContain("<name>fframes-video</name>");
+    expect(first).toContain("<location>skills/fframes-video/SKILL.md</location>");
     expect(second).toContain("Russian core");
     expect(second).not.toMatch(/English core|cached base|private cwd/);
     source.systemPrompt = undefined;

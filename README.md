@@ -41,6 +41,14 @@ Audio and video stay out of the conversation context by default. Telegram voice 
 
 - `generate_speech` uses [Fish Audio S3 Pro on OpenRouter](https://openrouter.ai/fish-audio/s3-pro:free) for requested speech. It accepts up to 4,000 characters per call, inline directions such as `[whispering]`, and an optional Fish voice ID. By default the MP3 is queued for a Telegram voice reply and plays in the web chat. Use `delivery: "document"` to queue a file or `delivery: "workspace"` for an intermediate asset. Set `OPENROUTER_SPEECH_MODEL` to override the Fish model and `SPEECH_TIMEOUT_MS` to change the two-minute timeout.
 
+### Creating animations and videos
+
+Ask for a result such as “Make a looping GIF of three bouncing dots” or “Animate these sales figures as a six-second MP4.” The bot reads the [fframes-video skill](skills/fframes-video/SKILL.md) and uses [FFrames](https://github.com/dmtrKovalenko/fframes) by default for motion graphics, animated charts, explainers, title sequences, caption effects and audio visualizers. It previews sampled frames before delivering the requested file. Simple trims and conversions use FFmpeg. Recording analysis still uses `video_view`.
+
+The Modal image precompiles FFrames 1.4.4 for CPU rendering. `fframes-run` compiles a Rust scene against the installed libraries and runs its CLI without downloading dependencies. The [example](modal-template/assets/fframes/example.rs) supports `inspect`, `strip` and `render`. No Rust installation or extra API key is needed on the bot host.
+
+For an existing deployment, [upgrade the Modal image](modal-template/README.md) to pick up the renderer.
+
 ## Requirements
 
 - Bun 1.4.4
@@ -234,7 +242,7 @@ bun run live:pi-check
 bun run live:pi-fallback
 ```
 
-`bun run live:pi-image-intent-check` checks the model's first action for retrieval and synthesis requests using the current prompts and tool schemas. It allows memory startup, skill reads and tool discovery, then intercepts the first action, including research calls inside codemode. It makes live model calls without generating images, creating sandboxes or sending Telegram messages. It does not check later tool choices or finished deliverables.
+`bun run live:pi-image-intent-check` checks the model's first action for retrieval, synthesis and animation requests using the current prompts and tool schemas. Animation requests must read the entire FFrames skill before Bash, including any continuation pages. Other requests must skip that skill. The check allows memory startup, skill reads and tool discovery, then intercepts the first action, including research calls inside codemode. It makes live model calls without generating images, creating sandboxes or sending Telegram messages. It does not check later tool choices or finished deliverables.
 
 `bun scripts/live-pi-presentation-check.ts` exercises a plain Russian request for a Tokyo presentation, without adding instructions about imagery or tools. It saves the PPTX, PDF, rendered slides, and trace to a temporary directory (or `PRESENTATION_OUTPUT_DIR`), checks substantial imagery on at least two slides, and verifies delivery approval without a technical caption. This live check uses the configured model, search, and sandbox accounts and sends no Telegram messages. Review its rendered slides separately; image counts do not measure design quality.
 

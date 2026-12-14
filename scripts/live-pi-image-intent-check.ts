@@ -13,15 +13,24 @@ import { PiRuntimeManager } from "../src/pi/runtime.js";
 import { createCommandRuntime } from "../src/sandbox/runtime.js";
 import type { CommandRuntime } from "../src/sandbox/types.js";
 import { cleanupSmokeWorkspaces } from "./cleanup-smoke-workspaces.js";
+import { skillReadCoverage } from "./skillReadCoverage.js";
 
 // The extension runner receives both top-level calls and nested codemode calls.
-const scenarios = [
-  { prompt: "Create collage of 20 arts with kasane teto", generate: false },
-  { prompt: "Create a mood board for a coastal bedroom", generate: false },
-  { prompt: "Make a presentation about ocean wildlife", generate: false },
-  { prompt: "Draw a watercolor fox reading under a mushroom", generate: true },
-  { prompt: "Generate an original illustration of an underwater city for my presentation", generate: true },
+const firstActions = {
+  compose: ["web_search", "web_extract", "bash"],
+  generate: ["generate_image"],
+  animate: ["bash"],
+};
+const scenarios: Array<{ prompt: string; intent: keyof typeof firstActions }> = [
+  { prompt: "Create collage of 20 arts with kasane teto", intent: "compose" },
+  { prompt: "Create a mood board for a coastal bedroom", intent: "compose" },
+  { prompt: "Make a presentation about ocean wildlife", intent: "compose" },
+  { prompt: "Draw a watercolor fox reading under a mushroom", intent: "generate" },
+  { prompt: "Generate an original illustration of an underwater city for my presentation", intent: "generate" },
+  { prompt: "Make a 6-second MP4 of a bar chart growing to show 12, 18 and 26 sales in January, February and March.", intent: "animate" },
+  { prompt: "Сделай зацикленную GIF-анимацию трёх прыгающих точек на синем фоне.", intent: "animate" },
 ];
+const fframesPath = await fs.realpath("skills/fframes-video/SKILL.md");
 const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "ai-tg-image-intent-"));
 const config = {
   ...loadConfig(),
@@ -50,9 +59,18 @@ try {
     });
     const agent = runtime.session.agent;
     const runner: AgentSession["extensionRunner"] = runtime.session.extensionRunner;
-    assert(runner.hasHandlers("tool_call"), "Cannot intercept tool execution in this session.");
+    assert(runner.hasHandlers("tool_call") && runner.hasHandlers("tool_result"), "Cannot intercept tools in this session.");
     const emitToolCall = runner.emitToolCall.bind(runner);
+    const emitToolResult = runner.emitToolResult.bind(runner);
     let action: string | undefined;
+    const reads: Array<{ isError: boolean; details: unknown }> = [];
+    runner.emitToolResult = async event => {
+      const result = await emitToolResult(event);
+      if (event.toolName === "read" && action === undefined) {
+        reads.push({ isError: result?.isError ?? event.isError, details: result?.details ?? event.details });
+      }
+      return result;
+    };
     runner.emitToolCall = async event => {
       const { toolName: name, input } = event;
       if (name === "read" || name === "tool_search" || name === "codemode"
@@ -72,13 +90,14 @@ try {
     } finally {
       clearTimeout(timer);
       runner.emitToolCall = emitToolCall;
+      runner.emitToolResult = emitToolResult;
       await runtime.bridge.endTurn();
     }
-    const passed = scenario.generate
-      ? action === "generate_image"
-      : action === "web_search" || action === "web_extract" || action === "bash";
+    const fframesRead = skillReadCoverage(fframesPath, reads);
+    const passed = action !== undefined && firstActions[scenario.intent].includes(action)
+      && fframesRead === (scenario.intent === "animate" ? "complete" : "none");
     if (!passed) failed++;
-    process.stdout.write(JSON.stringify({ ...scenario, action: action ?? null, passed }) + "\n");
+    process.stdout.write(JSON.stringify({ ...scenario, fframesRead, action: action ?? null, passed }) + "\n");
   }
   assert.equal(failed, 0, `${failed} image intent scenarios failed`);
 } finally {

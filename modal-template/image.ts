@@ -42,6 +42,8 @@ export async function modalImageLayers(): Promise<string[][]> {
     "office_uno.py", "package-lock.json", "package.json", "pptx-helpers.cjs", "pptxgenjs-run", "requirements.txt",
   ];
   const tools = {
+    "/usr/local/bin/fframes-run": new URL("fframes/fframes-run", assets),
+    [`${share}/fframes/example.rs`]: new URL("fframes/example.rs", assets),
     "/usr/local/bin/openscad": new URL("openscad", assets),
     "/usr/local/bin/openscad-build": new URL("openscad-build", assets),
     "/usr/local/libexec/openscad-pov-render.mjs": new URL("openscad-pov-render.mjs", assets),
@@ -53,6 +55,10 @@ export async function modalImageLayers(): Promise<string[][]> {
       "RUN usermod -l user -md /home/user node && groupmod -n user node && install -d -o user -g user -m 700 /home/user/workspace && ln -s /usr/bin/fdfind /usr/local/bin/fd",
     ],
     [bash(installImageMagickCommand())],
+    [
+      ...await installAssets({ [`${share}/fframes/install.sh`]: new URL("fframes/install.sh", assets) }),
+      `RUN bash ${share}/fframes/install.sh`,
+    ],
     [...await installAssets(tools), bash(installOpenScadCommand()), bash(installPdfInspectorCommand())],
     [
       ...await installAssets(Object.fromEntries(office.map(name => [`${share}/office/${name}`, new URL(`office/${name}`, assets)]))),

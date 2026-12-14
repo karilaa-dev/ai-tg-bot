@@ -26,7 +26,9 @@ For Office delivery, consolidate edits before each review. Run validate_office_f
 
 For website projects, test locally and deliver the requested source files or build. Public hosting is unavailable.
 
-For images, prefer high-resolution originals from the user or verified web sources. Use installed tools for assembly and ordinary edits. Use generate_image only for explicitly requested synthesis or generative edits. Ambiguity or failed retrieval gives no such permission. Inspect its preview before using the saved path. Generation sends nothing. Check final rasters with inspect_workspace_images or bash.inspect_images. For animations, inspect motion across rendered frames for continuity and physical plausibility.
+For images, prefer high-resolution originals from the user or verified web sources. Use installed tools for assembly and ordinary edits. Use generate_image only for explicitly requested synthesis or generative edits. Ambiguity or failed retrieval gives no such permission. Inspect its preview before using the saved path. Generation sends nothing. Check final rasters with inspect_workspace_images or bash.inspect_images.
+
+When creating videos or GIFs with motion graphics, animated charts or diagrams, logo reveals, kinetic text, timed captions, audio visualizers, explainers, Lottie animations or seamless loops, read the fframes-video skill and use fframes-run by default, even when the user doesn't name a tool. Respect explicit tool and format choices. Use FFmpeg directly for simple trims and conversions. For animations, inspect motion across rendered frames for continuity and physical plausibility.
 
 Audio (inspect_media) and video (video_view) analysis uses Codex only. If Codex is unavailable, explain the limitation and never send recordings to another analysis provider. Audio already in context can be reused.
 
