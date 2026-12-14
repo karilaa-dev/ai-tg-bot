@@ -96,8 +96,18 @@ describe("Pi automatic provider", () => {
     }
   });
 
+  it("detects a rejected login even when OpenRouter successfully answers", async () => {
+    const transport = interceptedSdkTransport({ codexFailure: 401 });
+    const harness = providerHarness({
+      streams: { codex: streamCodex, openRouter: streamOpenRouter }, apiKey: testCodexToken(),
+      options: { transport: "sse", fetch: transport.fetch },
+    });
+    expect(textDeltas(await harness.run("main"))).toBe("openrouter answer");
+    expect(harness.router.circuit.signInRequired).toBe(true);
+  });
+
   it("omits fast mode from real OpenRouter SDK requests after Codex fails and while its circuit is open", async () => {
-    const transport = interceptedSdkTransport({ codexFailure: true });
+    const transport = interceptedSdkTransport({ codexFailure: 429 });
     const harness = providerHarness({
       config: { CODEX_FAST_MODE: true },
       streams: { codex: streamCodex, openRouter: streamOpenRouter },
@@ -121,7 +131,7 @@ describe("Pi automatic provider", () => {
   });
 
   it.each(["low", "max"] as const)("preserves Astra %s reasoning, transcript order, output capacity and rates across fallback", async (effort) => {
-    const transport = interceptedSdkTransport({ codexFailure: true });
+    const transport = interceptedSdkTransport({ codexFailure: 429 });
     const harness = providerHarness({
       streams: { codex: streamCodex, openRouter: streamOpenRouter },
       apiKey: testCodexToken(),
@@ -548,7 +558,7 @@ function testCodexToken(): string {
   return `${encode({ alg: "none" })}.${encode({ "https://api.openai.com/auth": { chatgpt_account_id: "test-account" } })}.signature`;
 }
 
-function interceptedSdkTransport(input: { events?: unknown[]; codexFailure?: boolean; codexResponse?: Record<string, unknown>; codexEventType?: string; openRouterUsage?: Record<string, unknown> } = {}) {
+function interceptedSdkTransport(input: { events?: unknown[]; codexFailure?: 429 | 401; codexResponse?: Record<string, unknown>; codexEventType?: string; openRouterUsage?: Record<string, unknown> } = {}) {
   const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetch: NonNullable<SimpleStreamOptions["fetch"]> = Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(url, init);
@@ -556,6 +566,7 @@ function interceptedSdkTransport(input: { events?: unknown[]; codexFailure?: boo
     const decoded = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
     requests.push({ url: request.url, body: JSON.parse(decoded.toString("utf8")) });
     if (request.url === "https://chatgpt.com/backend-api/codex/responses") {
+      if (input.codexFailure === 401) return Response.json({ error: { message: "Please sign in again" } }, { status: 401 });
       if (input.codexFailure) return Response.json({ error: { message: "quota exhausted" } }, { status: 429 });
       const prefix = (input.events ?? []).map(event => `data: ${JSON.stringify(event)}\n\n`).join("");
       return new Response(`${prefix}data: ${JSON.stringify({

@@ -50,6 +50,8 @@ describe("Codex device login", () => {
     expect(stored).toMatchObject({ "openai-codex": { access: credential().access, refresh: "private-refresh", accountId: "account-new" } });
     expect((await fs.stat(authFile)).mode & 0o777).toBe(0o600);
     expect(JSON.stringify(await manager.status())).not.toMatch(/private-|account-new|access_token/);
+    await fs.rm(authFile);
+    expect(await manager.status()).toEqual({ credentialStatus: "missing", login: { status: "idle" } });
   });
 
   it("shares one pending login and preserves previous credentials on cancellation and late completion", async () => {
@@ -101,8 +103,9 @@ describe("Codex device login", () => {
   });
 
   it("reports persistence failure safely and permits a fresh login afterward", async () => {
-    const save = vi.fn().mockRejectedValueOnce(new Error("EACCES /private/path private-refresh")).mockResolvedValue(undefined);
-    const manager = new CodexLoginManager({ credentialStatus: async () => "missing", saveCredential: save, login: async () => credential() });
+    let saved = false;
+    const save = vi.fn(async () => { saved = true; }).mockRejectedValueOnce(new Error("EACCES /private/path private-refresh"));
+    const manager = new CodexLoginManager({ credentialStatus: async () => saved ? "available" : "missing", saveCredential: save, login: async () => credential() });
     cleanups.push(() => manager.stop());
     await manager.start();
     await vi.waitFor(async () => expect((await manager.status()).login.status).toBe("error"));

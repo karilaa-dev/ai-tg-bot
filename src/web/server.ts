@@ -241,6 +241,10 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
       // The same once-per-account offer as the chat: whichever surface claims it first shows it.
       "/api/admin/passkey-prompt": { POST: guard(async request => Response.json({ offer: await passkeys.claimPrompt(await adminAccount(request)) } satisfies ChatPasskeyPrompt, { headers })) },
       "/api/admin/codex": read(async () => Response.json(await codexLogin().status(), { headers })),
+      "/api/admin/codex/status": read(async () => {
+        const credentialStatus = (await options.codexLogin?.status())?.credentialStatus ?? null;
+        return Response.json({ credentialStatus }, { headers });
+      }),
       "/api/admin/codex/login": {
         POST: guard(async () => Response.json(await codexLogin().start(), { headers })),
         DELETE: guard(async () => Response.json(await codexLogin().cancel(), { headers })),

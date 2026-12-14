@@ -57,19 +57,23 @@ function parseUsage(row: Pick<UsageRow, "usage" | "provider" | "model">) {
   let value: Record<string, unknown> | undefined;
   try { value = record(JSON.parse(row.usage ?? "null")); } catch { return null; }
   if (!value || !tokenKeys.every(key => validCount(value[key]))) return null;
+  const rawVm = record(value.vm);
+  const vm = rawVm && validCount(rawVm.starts) && validCount(rawVm.operations) && validCount(rawVm.activeMs)
+    && rawVm.starts <= rawVm.operations && (rawVm.operations > 0 || rawVm.activeMs === 0)
+    ? { starts: rawVm.starts, operations: rawVm.operations, activeMs: rawVm.activeMs } : undefined;
   const totals = value as unknown as InferenceUsageCall;
   const rawCalls = value.calls;
   if (Array.isArray(rawCalls) && rawCalls.length) {
     const calls = rawCalls.map(parseCall);
     if (calls.every((call): call is InferenceUsageCall => call !== null)
-      && tokenKeys.every(key => calls.reduce((sum, call) => sum + call[key], 0) === totals[key])) return { calls, perCall: true };
+      && tokenKeys.every(key => calls.reduce((sum, call) => sum + call[key], 0) === totals[key])) return { calls, perCall: true, vm };
   }
   return { calls: [{
     provider: row.provider ?? "unknown", model: row.model ?? "Unknown model",
     inputTokens: totals.inputTokens, outputTokens: totals.outputTokens,
     cacheReadTokens: totals.cacheReadTokens, cacheWriteTokens: totals.cacheWriteTokens,
     aggregate: true,
-  }], perCall: false };
+  }], perCall: false, vm };
 }
 
 export function emptyUsage(): WebUsageTotals {
@@ -81,6 +85,12 @@ export function emptyUsage(): WebUsageTotals {
 }
 
 function addUsage(target: WebUsageTotals, source: WebUsageTotals) {
+  if (source.vm) {
+    target.vm ??= { starts: 0, operations: 0, activeMs: 0 };
+    target.vm.starts += source.vm.starts;
+    target.vm.operations += source.vm.operations;
+    target.vm.activeMs += source.vm.activeMs;
+  }
   for (const key of [...tokenKeys, ...counterKeys, "recordedTurns", "missingUsageTurns", "unpricedTurns"] as const) target[key] += source[key];
   if (source.reasoningTokens !== null) target.reasoningTokens = (target.reasoningTokens ?? 0) + source.reasoningTokens;
   if (source.estimatedCostUsd !== null) target.estimatedCostUsd = (target.estimatedCostUsd ?? 0) + source.estimatedCostUsd;
@@ -93,6 +103,7 @@ export function summarizeUsage(row: UsageInput, catalog: PricingCatalog): WebMes
   const parsed = parseUsage(row);
   const totals: WebMessageUsage = { ...emptyUsage(), models: [], modelCalls: parsed?.perCall && !parsed.calls.some(call => call.aggregate) ? parsed.calls.length : null };
   if (!parsed) { totals.missingUsageTurns = 1; return totals; }
+  if (parsed.vm) totals.vm = parsed.vm;
   if (parsed.perCall) totals.calls = [];
   const models = new Map<string, WebModelUsage>();
   const duration = (row.timestamp ?? 0) - (row.startedAt ?? row.timestamp ?? 0);
@@ -122,12 +133,11 @@ export function summarizeUsage(row: UsageInput, catalog: PricingCatalog): WebMes
       cacheWriteUnreportedCalls: call.cacheWriteReported !== true && call.cacheWriteTokens === 0 ? 1 : 0 };
     addUsage(totals, sample);
     if (cost === null) totals.unpricedTurns = 1;
-    const key = JSON.stringify([call.provider, call.model]);
-    const model = models.get(key) ?? { ...emptyUsage(), provider: call.provider, model: call.model };
+    const fastMode = call.fastMode ?? (call.requestedServiceTier ?? call.serviceTier) === "priority";
+    const model = modelBucket(models, { provider: call.provider, model: call.model, fastMode });
     addUsage(model, sample);
     model.recordedTurns = 1;
     if (cost === null) model.unpricedTurns = 1;
-    models.set(key, model);
   }
   totals.recordedTurns = 1;
   totals.models = [...models.values()];
@@ -285,9 +295,16 @@ function mergeModels(items: WebModelUsage[]): WebModelUsage[] {
   return [...models.values()].sort((a, b) => b.totalTokens - a.totalTokens);
 }
 
+function modelBucket(models: Map<string, WebModelUsage>, { provider, model, fastMode }: Pick<WebModelUsage, "provider" | "model" | "fastMode">) {
+  const key = JSON.stringify([provider, model, fastMode]);
+  let bucket = models.get(key);
+  if (!bucket) {
+    bucket = { ...emptyUsage(), provider, model, fastMode };
+    models.set(key, bucket);
+  }
+  return bucket;
+}
+
 function mergeModel(models: Map<string, WebModelUsage>, item: WebModelUsage) {
-  const key = JSON.stringify([item.provider, item.model]);
-  const total = models.get(key) ?? { ...emptyUsage(), provider: item.provider, model: item.model };
-  addUsage(total, item);
-  models.set(key, total);
+  addUsage(modelBucket(models, item), item);
 }

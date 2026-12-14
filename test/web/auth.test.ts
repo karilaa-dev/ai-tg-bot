@@ -31,7 +31,7 @@ type StatusMock = ReturnType<typeof vi.fn<() => Promise<CodexStatus>>>;
 let codex: { status: StatusMock; start: StatusMock; cancel: StatusMock; stop: ReturnType<typeof vi.fn<() => Promise<void>>> };
 const request = (pathname: string, init?: RequestInit) => fetch(new URL(pathname, server.url), init);
 const signIn = (userId = adminId) => login.signIn(server.url, userId);
-const adminPaths = ["/api/users", "/api/users/1/threads", "/api/users/1/memories", "/api/users/1/profile", `/api/threads/${fixtureUuid(1)}/messages`, "/api/usage", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`, "/api/admin/codex", "/api/admin/allowed-users"];
+const adminPaths = ["/api/users", "/api/users/1/threads", "/api/users/1/memories", "/api/users/1/profile", `/api/threads/${fixtureUuid(1)}/messages`, "/api/usage", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`, "/api/admin/codex", "/api/admin/codex/status", "/api/admin/allowed-users"];
 
 beforeAll(async () => { login = await fakeTelegramLogin(); });
 beforeEach(async () => {
@@ -235,6 +235,15 @@ describe("same-origin mutations", () => {
   });
 });
 
+it("returns only the credential status to the dashboard notice during device login", async () => {
+  codex.status.mockResolvedValueOnce({ credentialStatus: "invalid", login: {
+    status: "pending", userCode: "PRIVATE-CODE", verificationUri: "https://auth.openai.com/codex/device", expiresAt: 123,
+  } });
+  const response = await request("/api/admin/codex/status", { headers: { Cookie: await signIn() } });
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  expect(await response.json()).toEqual({ credentialStatus: "invalid" });
+});
+
 it("exposes account controls only to authenticated admins and handles an absent service", async () => {
   const headers = { ...mutationHeaders, Cookie: await signIn() };
   expect((await request("/api/admin/codex", { headers })).status).toBe(200);
@@ -244,6 +253,9 @@ it("exposes account controls only to authenticated admins and handles an absent 
   expect(codex.start).toHaveBeenCalledOnce();
   expect(codex.cancel).toHaveBeenCalledOnce();
   options.codexLogin = undefined;
+  const notice = await request("/api/admin/codex/status", { headers });
+  expect(notice.status).toBe(200);
+  expect(await notice.json()).toEqual({ credentialStatus: null });
   const unavailable = await request("/api/admin/codex", { headers });
   expect(unavailable.status).toBe(503);
   expect(await unavailable.json()).toEqual({ error: "Codex sign-in is unavailable. Restart the application and try again." });

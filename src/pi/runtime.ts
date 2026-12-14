@@ -175,7 +175,8 @@ export class PiRuntimeManager implements PiRuntimeService {
 
   async codexCredentialStatus(): Promise<"available" | "missing" | "invalid"> {
     await this.initialize();
-    return this.codexCredentials.status();
+    const status = await this.codexCredentials.status();
+    return status === "available" && this.providerRouter.circuit.signInRequired ? "invalid" : status;
   }
 
   async saveCodexCredentials(credential: OAuthCredential, signal?: AbortSignal): Promise<void> {

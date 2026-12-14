@@ -137,7 +137,7 @@ export const runTurn: TurnRunner = async (input) => {
       // retains failed attempts and helper calls absent from the session log.
       // Entries are only a fallback: adding them would count the same calls twice.
       const capturedUsage = usageCollector.usage();
-      inferenceUsage = capturedUsage.calls?.length ? capturedUsage : inferenceUsageFromEntries(newEntries);
+      inferenceUsage = capturedUsage.calls?.length ? capturedUsage : { ...inferenceUsageFromEntries(newEntries), vm: capturedUsage.vm };
       if (finalAssistant?.type === "message" && finalAssistant.message.role === "assistant") {
         inferenceBackend = {
           inferenceProvider: finalAssistant.message.provider,

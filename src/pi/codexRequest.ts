@@ -6,6 +6,7 @@ import { raceWithAbort } from "../files/cancel.js";
 import { asRecord } from "../util/records.js";
 import type { PiProviderRouter } from "./provider.js";
 import { ProviderUsageCapture } from "./providerUsage.js";
+import { codexAuthError } from "./circuit.js";
 
 export interface CodexRequestRuntime {
   config: AppConfig;
@@ -35,7 +36,7 @@ export async function requestCodex(
   signal.throwIfAborted();
   const model = runtime.providerRouter.codexModel(request.kind);
   const auth = await raceWithAbort(Promise.resolve().then(() => runtime.modelRegistry.getApiKeyAndHeaders(model)), signal);
-  if (!auth.ok || !auth.apiKey) throw new Error("Codex OAuth is unavailable.");
+  if (!auth.ok || !auth.apiKey) throw codexAuthError(auth.ok ? undefined : auth.error);
   const items = new Map<string | number, Record<string, unknown>>();
   let completed = false;
   const usage = new ProviderUsageCapture(model.provider, model.id, {

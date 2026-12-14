@@ -69,7 +69,7 @@ for (let i = 1; i < savedMessages.length; i += 2) {
     insert into turn_runs(user_id, thread_id, user_message_id, chat_id, locale, status, result_message_id,
       provider, model, usage_json, accepted_at, started_at, finished_at, updated_at)
     values (${user.tg_id}, ${thread.id}, ${userMessage.id}, ${user.tg_id}, 'en', 'succeeded', ${assistant.id},
-      ${call.provider}, ${call.model}, ${JSON.stringify({ ...call, calls: [call] })}, ${timestamp}, ${timestamp}, ${timestamp}, ${timestamp})
+      ${call.provider}, ${call.model}, ${JSON.stringify({ ...call, calls: [call], vm: { starts: i === 1 ? 1 : 0, operations: 1, activeMs: 2000 } })}, ${timestamp}, ${timestamp}, ${timestamp}, ${timestamp})
   `);
 }
 const packingList = Buffer.from("Waterproof jacket\nWalking shoes\nWater bottle\n");

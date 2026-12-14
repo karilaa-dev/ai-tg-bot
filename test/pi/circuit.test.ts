@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CodexCircuitBreaker, resetAtFromHeaders, retryableCodexError } from "../../src/pi/circuit.js";
+import { codexAuthError, CodexCircuitBreaker, resetAtFromHeaders, retryableCodexError } from "../../src/pi/circuit.js";
 
 function acquire(circuit: CodexCircuitBreaker) {
   const attempt = circuit.acquire();
@@ -8,6 +8,25 @@ function acquire(circuit: CodexCircuitBreaker) {
 }
 
 describe("CodexCircuitBreaker", () => {
+  it("tracks rejected logins through cooldown until a successful probe", () => {
+    let now = 1000;
+    const circuit = new CodexCircuitBreaker(() => now);
+    const error = codexAuthError("OpenAI Codex token refresh failed (400): invalid_grant private-info");
+    expect(error.message).not.toContain("private-info");
+    acquire(circuit).recordFailure(undefined, { message: error.message });
+    expect(circuit.signInRequired).toBe(true);
+    now = circuit.state().nextProbeAt;
+    acquire(circuit).recordSuccess();
+    expect(circuit.signInRequired).toBe(false);
+  });
+
+  it.each([{ status: 429 }, { status: 403 }, { message: "quota exhausted" }, { message: "OAuth refresh network timeout" }])(
+    "does not treat %j as a logout", failure => {
+      const circuit = new CodexCircuitBreaker();
+      acquire(circuit).recordFailure(undefined, failure);
+      expect(circuit.signInRequired).toBe(false);
+    });
+
   it("isolates transient route failures, permits one local probe and respects credential resets", () => {
     let now = 1_000;
     const circuit = new CodexCircuitBreaker(() => now);
@@ -44,11 +63,13 @@ describe("CodexCircuitBreaker", () => {
     const circuit = new CodexCircuitBreaker();
     const previousLogin = circuit.observeAccountRejection();
     circuit.reset();
-    previousLogin();
+    previousLogin(undefined, { status: 401 });
+    expect(circuit.signInRequired).toBe(false);
     expect(circuit.state().open).toBe(false);
     const older = circuit.observeAccountRejection();
     acquire(circuit).recordSuccess();
-    older();
+    older(undefined, { status: 401 });
+    expect(circuit.signInRequired).toBe(false);
     expect(circuit.state().open).toBe(false);
   });
 

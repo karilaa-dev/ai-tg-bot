@@ -5,6 +5,17 @@ type CodexRoute = "main" | "helper" | "image" | "audio" | "video";
 type CodexFailure = { status?: number; message?: string };
 const ACCOUNT_FAILURE = /rate.?limit|quota|usage limit|refresh token|oauth|unauthori[sz]ed|forbidden/i;
 
+const REJECTED_LOGIN = "Codex OAuth sign-in required";
+export function loginRejected({ status, message = "" }: CodexFailure) {
+  return status === 401 || message.includes(REJECTED_LOGIN)
+    || /\b(?:invalid_grant|refresh_token_(?:expired|reused|revoked)|token_invalidated|invalid_token)\b|\b401\s+unauthori[sz]ed\b|Codex token refresh failed \(40[01]\)/i.test(message);
+}
+
+/** Preserve a rejected refresh without forwarding OAuth response bodies. */
+export function codexAuthError(message?: string) {
+  return new Error(loginRejected({ message }) ? REJECTED_LOGIN : "Codex OAuth is unavailable.");
+}
+
 type CodexAttempt =
   | { allowed: true; probe: boolean; recordSuccess(): void; recordFailure(resetAt?: number, error?: CodexFailure): void; release(): void }
   | { allowed: false; retryAt: number };
@@ -17,6 +28,7 @@ type CircuitState =
 
 /** One single-flight recovery probe per cooldown. */
 class CooldownGate {
+  signInRequired = false;
   private circuit: CircuitState = { phase: "closed" };
   private nextAttemptId = 0;
   private lastSuccessfulAttemptId = 0;
@@ -65,10 +77,12 @@ class CooldownGate {
       recordSuccess: () => {
         if (settle() && generation === this.failureGeneration) this.recordSuccess(id);
       },
-      recordFailure: resetAt => {
+      recordFailure: (resetAt, failure) => {
         // Overlapping account rejections can extend the shared wait. A
         // transient route keeps its first failure until a fresh probe.
-        if (settle() && (!this.transient || generation === this.failureGeneration)) this.recordFailure(resetAt);
+        if (!settle() || (this.transient && generation !== this.failureGeneration)) return;
+        if (failure && loginRejected(failure)) this.signInRequired = true;
+        this.recordFailure(resetAt);
       },
       release,
     };
@@ -76,6 +90,7 @@ class CooldownGate {
 
   private recordSuccess(id: number): void {
     this.lastSuccessfulAttemptId = id;
+    this.signInRequired = false;
     this.circuit = { phase: "closed" };
   }
 
@@ -121,6 +136,8 @@ export class CodexCircuitBreaker {
     };
   }
 
+  get signInRequired() { return this.account.signInRequired; }
+
   reset(): void {
     this.account.reset();
     for (const gate of Object.values(this.routes)) gate.reset();
@@ -131,7 +148,7 @@ export class CodexCircuitBreaker {
     return shared.open ? shared : this.routes[route].state();
   }
 
-  observeAccountRejection(): (resetAt?: number) => void {
+  observeAccountRejection() {
     return this.account.observeFailure();
   }
 
@@ -148,10 +165,10 @@ export class CodexCircuitBreaker {
       probe: shared.probe || local.probe,
       recordSuccess() { local.recordSuccess(); shared.recordSuccess(); },
       recordFailure(resetAt, failure) {
-        if (!failure || failure.status === 401 || failure.status === 403 || failure.status === 429
+        if (!failure || loginRejected(failure) || failure.status === 403 || failure.status === 429
           || ACCOUNT_FAILURE.test(failure.message ?? "")) {
           local.release();
-          shared.recordFailure(resetAt);
+          shared.recordFailure(resetAt, failure);
         } else {
           shared.release();
           local.recordFailure(resetAt);
@@ -163,10 +180,11 @@ export class CodexCircuitBreaker {
 }
 
 export function retryableCodexError(input: CodexFailure): boolean {
+  if (loginRejected(input)) return true;
   const status = input.status;
   const text = input.message?.toLowerCase() ?? "";
   if (/context|maximum.*tokens|content policy|safety|invalid request|tool.*(error|failed)/i.test(text)) return false;
-  if (status === 401 || status === 403 || status === 408 || status === 429) return true;
+  if (status === 403 || status === 408 || status === 429) return true;
   if (status === 500 || status === 502 || status === 503 || status === 504) return true;
   if (!text) return false;
   return ACCOUNT_FAILURE.test(text) || /network|fetch failed|socket|timeout|timed out|econn|enotfound|service unavailable|gateway/i.test(text);

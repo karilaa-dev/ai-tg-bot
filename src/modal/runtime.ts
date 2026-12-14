@@ -1,6 +1,7 @@
 import type { ChatWorkspace, WorkspaceScope } from "../db/repos/modalWorkspaces.js";
 import { raceWithAbort, throwIfAborted } from "../files/cancel.js";
 import { SandboxConsentRequired, type FileReadPolicy } from "../files/source.js";
+import { beginVmOperation } from "../pi/usage.js";
 import { fileMaterializer, type RuntimeInput } from "../sandbox/files.js";
 import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
 import { requestedFileSyncResult, syncThreadFiles, type ThreadFileSync } from "../sandbox/telegramFileMaterializer.js";
@@ -123,6 +124,7 @@ export class ModalRuntime implements CommandRuntime {
       const allowStart = policy?.allowSandboxStart !== false;
       throwIfAborted(scope.signal);
       let machine = state.machine;
+      let created = false;
       if (machine && !await machine.running()) {
         machine.detach();
         state.machine = machine = undefined;
@@ -138,6 +140,7 @@ export class ModalRuntime implements CommandRuntime {
       if (!machine) {
         const start = Date.now();
         const opened = await this.provider.connect(scope.userId, allowStart, requiredMs);
+        created = opened.created;
         state.machine = machine = opened.machine;
         state.retrievalOnly = opened.created && policy?.stopAfterRead ? machine : undefined;
         state.files.clear();
@@ -160,7 +163,10 @@ export class ModalRuntime implements CommandRuntime {
       let finish!: () => void;
       const active = new Promise<void>(resolve => { finish = resolve; });
       state.active.add(active);
+      // Exclude queueing, provisioning and the shared VM's idle lifetime.
+      const finishUsage = beginVmOperation(created);
       return { machine, release: async () => {
+        finishUsage?.();
         state.active.delete(active);
         finish();
         if (state.retrievalOnly === machine && !busy(state)) {

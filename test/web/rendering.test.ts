@@ -6,8 +6,8 @@ import { expect, it, vi } from "vitest";
 import { CodeBlock } from "../../src/web/client/components/ui/code-block.js";
 import { FileAttachment } from "../../src/web/client/file-attachment.js";
 import { RichText } from "../../src/web/client/rich-text.js";
-import { MessageUsage, UsageGraphs, TokenBreakdown, FastModeSummary, UsageCalls } from "../../src/web/client/usage.js";
-import { emptyUsage } from "../../src/web/usage.js";
+import { MessageUsage, UsageGraphs } from "../../src/web/client/usage.js";
+import { emptyUsage, summarizeUsage } from "../../src/web/usage.js";
 import { AdminGate } from "../../src/web/client/auth.js";
 import { trustedVerificationUri } from "../../src/web/client/codex-connection.js";
 import { apiFetch, SESSION_EXPIRED_EVENT } from "../../src/web/client/api.js";
@@ -36,80 +36,30 @@ it("only links device authorization to the trusted HTTPS OpenAI login host", () 
   }
 });
 
-it("renders unavailable usage and partial estimates without fabricating a zero cost", () => {
-  expect(renderToStaticMarkup(createElement(MessageUsage, {}))).toContain("Usage not recorded");
-  const html = renderToStaticMarkup(createElement(MessageUsage, { usage: {
-    ...emptyUsage(), totalTokens: 500, outputTokens: 500, recordedTurns: 1, unpricedTurns: 1,
-    estimatedCostUsd: 0.00001, modelCalls: 2, models: [], reasoningTokens: 100,
-  } }));
+it("shows only the model, token count and available cost for a reply", () => {
+  expect(renderToStaticMarkup(createElement(MessageUsage, {}))).toBe("");
+  const call = { provider: "openai-codex", model: "gpt-test", inputTokens: 400, outputTokens: 100,
+    cacheReadTokens: 0, cacheWriteTokens: 0, fastMode: true, serviceTier: "default" };
+  const usage = summarizeUsage({ ...call, usage: JSON.stringify({ ...call, calls: [call] }) },
+    { "gpt-test": { input_cost_per_token: 0.00000001, output_cost_per_token: 0.00000001 } });
+  const html = renderToStaticMarkup(createElement(MessageUsage, { usage }));
+  expect(html).toContain("gpt-test · Fast");
+  expect(html).toContain("500</span> tokens");
   expect(html).toContain("&lt;$0.0001");
-  expect(html).toContain("partial");
-  expect(html).toContain("Reasoning is included in output");
-  expect(html).toContain('aria-expanded="false"');
-  expect(html).toContain('hidden=""');
+  expect(html).not.toMatch(/VM|reported|estimated|cache|Fast mode|tier|partial|reasoning/i);
+  const missing = { ...emptyUsage(), missingUsageTurns: 1, modelCalls: null, models: [] };
+  expect(renderToStaticMarkup(createElement(MessageUsage, { usage: missing }))).toBe("");
 });
 
-it("distinguishes missing cache-write reporting from an explicitly reported zero", () => {
-  const missing = renderToStaticMarkup(createElement(TokenBreakdown, { usage: {
-    ...emptyUsage(), recordedTurns: 1, cacheWriteUnreportedCalls: 2,
-  } }));
-  expect(missing).toContain("Reported cache writes</dt><dd>Not reported</dd>");
-  expect(missing).toContain("Reported in 0 of 2 calls");
-  const zero = renderToStaticMarkup(createElement(TokenBreakdown, { usage: {
-    ...emptyUsage(), recordedTurns: 1, cacheWriteReportedCalls: 2,
-  } }));
-  expect(zero).toContain("Reported cache writes</dt><dd>0</dd>");
-  expect(zero).toContain("Reported in 2 of 2 calls");
+it("distinguishes a new VM, reuse and no VM without inventing a price", () => {
+  const render = (starts: number, operations: number, activeMs: number) => renderToStaticMarkup(createElement(MessageUsage, {
+    usage: { ...emptyUsage(), recordedTurns: 1, totalTokens: 500, modelCalls: null, models: [], vm: { starts, operations, activeMs } },
+  }));
+  expect(render(1, 3, 62_000)).toContain("VM started · 1m 2s");
+  expect(render(0, 1, 200)).toContain("VM reused · &lt;1s");
+  expect(render(0, 0, 0)).toContain("No VM");
+  expect(render(0, 0, 0)).not.toMatch(/unavailable|\$/i);
 });
-
-it("keeps partial cache counts exact and labels historical aggregates as usage records", () => {
-  const html = renderToStaticMarkup(createElement(TokenBreakdown, { usage: {
-    ...emptyUsage(), recordedTurns: 3, aggregateUsageEntries: 1,
-    cacheReadTokens: 15_970_000, cacheWriteTokens: 21_294,
-    cacheWriteReportedCalls: 1, cacheWriteUnreportedCalls: 2,
-  } }));
-  expect(html).toContain(numberForTest(15_970_000));
-  expect(html).toContain(numberForTest(21_294));
-  expect(html).toContain("Reported in 1 of 3 usage records");
-});
-
-it("shows the estimated portions of cache totals alongside the recorded counters", () => {
-  const html = renderToStaticMarkup(createElement(TokenBreakdown, { usage: {
-    ...emptyUsage(), recordedTurns: 1, cacheReadTokens: 900, estimatedCacheReadTokens: 200,
-    cacheWriteTokens: 400, estimatedCacheWriteTokens: 400, cacheReadReportedCalls: 1, cacheWriteReportedCalls: 1,
-  } }));
-  expect(html).toContain("700 reported · 200 estimated");
-  expect(html).toContain("0 reported · 400 estimated");
-  const details = renderToStaticMarkup(createElement(UsageCalls, { calls: [{
-    provider: "openai-codex", model: "gpt-6.3-astra", inputTokens: 900, outputTokens: 100,
-    cacheReadTokens: 700, cacheWriteTokens: 0, cacheWriteReported: true,
-    estimatedCacheReadTokens: 200, estimatedCacheWriteTokens: 400,
-  }] }));
-  expect(details).toContain("Uncached input</dt><dd>300");
-  expect(details).toContain("Reported cache writes</dt><dd>0");
-  expect(details).toContain("Estimated writes</dt><dd>400");
-});
-
-it("preserves unknown historical fast mode and distinguishes requested from delivered service tier", () => {
-  const modes = renderToStaticMarkup(createElement(FastModeSummary, { usage: {
-    ...emptyUsage(), recordedTurns: 4, fastModeCalls: 1, standardModeCalls: 1, unknownFastModeCalls: 2,
-  } }));
-  expect(modes).toContain("Unknown <strong>2</strong>");
-  const calls = renderToStaticMarkup(createElement(UsageCalls, { calls: [{
-    provider: "openai-codex", model: "gpt-6-astra", inputTokens: 3200, outputTokens: 418,
-    cacheReadTokens: 15_970_000, cacheWriteTokens: 0, cacheWriteReported: false,
-    fastMode: true, requestedServiceTier: "priority", serviceTier: "default",
-  }, { provider: "unknown", model: "Historical record", inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, aggregate: true }] }));
-  expect(calls).toContain("Fast mode on");
-  expect(calls).toContain("Fast mode unknown");
-  expect(calls).toContain("Requested tier</dt><dd>priority");
-  expect(calls).toContain("Delivered tier</dt><dd>default");
-  expect(calls).toContain(numberForTest(15_973_618));
-  expect(calls).toContain("Reported cache writes</dt><dd>Not reported");
-  expect(calls).toContain("This record combines usage");
-});
-
-const numberForTest = (value: number) => value.toLocaleString();
 
 it("renders empty and zero-value graphs with finite coordinates and a keyboard day selector", () => {
   expect(renderToStaticMarkup(createElement(UsageGraphs, { daily: [] }))).toBe("");
@@ -118,7 +68,7 @@ it("renders empty and zero-value graphs with finite coordinates and a keyboard d
   expect(html).toContain('type="range"');
   expect(html).toContain('aria-valuetext="2026-09-13"');
   expect(html).toContain("Tokens per day");
-  expect(html).toContain("Estimated cost per day");
+  expect(html).toContain("Cost per day");
 });
 
 it("renders message formatting without active HTML, unsafe links, or external image loads", () => {

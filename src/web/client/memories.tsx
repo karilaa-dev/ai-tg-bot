@@ -42,10 +42,11 @@ type Removal =
  * Only the chat passes `onDelete`, bound to the signed-in person's notes. Admins keep the
  * chronological list so they can follow each person's saved notes across pages.
  */
-export function Memories({ load, subtitle, leading, byTopic = false, onDelete, describeError = plainError }: {
+export function Memories({ load, subtitle, leading, renderHeader, byTopic = false, onDelete, describeError = plainError }: {
   load: (offset: number, signal: AbortSignal) => Promise<WebMemories>;
   subtitle?: string;
   leading?: ReactNode;
+  renderHeader?: (props: { title: string; description: string; refresh: () => void; busy: boolean }) => ReactNode;
   byTopic?: boolean;
   onDelete?: (memoryId: number) => Promise<void>;
   describeError?: (error: unknown, fallback: string) => string;
@@ -102,10 +103,12 @@ export function Memories({ load, subtitle, leading, byTopic = false, onDelete, d
     }
   };
 
+  const heading = { title: t.memories, description: subtitle ?? (data ? userLabel(data.user) : t.loading) };
+  const refresh = () => setRevision(value => value + 1);
   return <>
-    <PageHeader leading={leading} actions={<Button variant="ghost" size="sm" disabled={loading} onClick={() => setRevision(value => value + 1)}><IconRefresh aria-hidden="true" /> {t.refresh}</Button>} />
+    {renderHeader ? renderHeader({ ...heading, refresh, busy: loading }) : <PageHeader leading={leading} actions={<Button variant="ghost" size="sm" disabled={loading} onClick={refresh}><IconRefresh aria-hidden="true" /> {t.refresh}</Button>} />}
     <div className="chat-page-scroll memory-content" aria-busy={loading}>
-      <PageTitle title={t.memories} description={subtitle ?? (data ? userLabel(data.user) : t.loading)} />
+      {!renderHeader && <PageTitle {...heading} />}
       {error !== null && <div className="failure" role="alert">{describeError(error, t.memoriesFailed)}<Button variant="outline" size="sm" onClick={() => setRevision(value => value + 1)}>{t.retry}</Button></div>}
       {loading ? <div className="loading inline-loading" role="status"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> {t.loadingMemories}</div> : error === null && data && <>
         <div className="memory-toolbar">

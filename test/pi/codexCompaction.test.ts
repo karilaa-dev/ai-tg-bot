@@ -387,6 +387,15 @@ describe("persistent Pi server compaction", () => {
     expect(restored).not.toContain("Partial earlier chat excerpts");
   });
 
+  it("flags a rejected Codex login during compaction until the account is reset", async () => {
+    const { session, runtime } = await setup({ unauthorized: true });
+    await session.compact();
+    const circuit = runtime.providerRouter.circuit;
+    expect(circuit.signInRequired).toBe(true);
+    circuit.reset();
+    expect(circuit.signInRequired).toBe(false);
+  });
+
   it.each([false, true])("shares a compaction quota rejection and uses Pi through OpenRouter (main cooling down %s)", async cooling => {
     const { session, manager, requests, runtime } = await setup({ quota: true });
     const circuit = runtime.providerRouter.circuit;
@@ -453,7 +462,7 @@ describe("persistent Pi server compaction", () => {
   });
 });
 
-async function setup(options: { quota?: boolean; timeout?: number; rejectNative?: boolean; disabled?: boolean; stallNative?: boolean; turnContext?: boolean; optmem?: boolean; automatic?: "threshold" | "overflow" | "quota"; firstTokens?: number; invalid?: "missing" | "multiple" | "blank" | "incomplete" | "failed" } = {}) {
+async function setup(options: { unauthorized?: boolean; quota?: boolean; timeout?: number; rejectNative?: boolean; disabled?: boolean; stallNative?: boolean; turnContext?: boolean; optmem?: boolean; automatic?: "threshold" | "overflow" | "quota"; firstTokens?: number; invalid?: "missing" | "multiple" | "blank" | "incomplete" | "failed" } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "codex-compact-test-"));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const config = loadTestConfig({ PI_CODING_AGENT_DIR: directory, CODEX_AUTH_FILE: path.join(directory, "missing.json"),
@@ -487,6 +496,7 @@ async function setup(options: { quota?: boolean; timeout?: number; rejectNative?
     if (!native) firstTurn = false;
     if (first && options.automatic === "overflow") return Response.json({ error: { message: "The input exceeds the context window", code: "context_length_exceeded" } }, { status: 400 });
     if (native && options.stallNative) return new Promise<Response>((_, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true }));
+    if (native && options.unauthorized) return Response.json({ error: { message: "Unauthorized" } }, { status: 401 });
     if ((native && options.quota) || (first && options.automatic === "quota")) return Response.json({ error: { message: "Quota reached" } }, { status: 429, headers: { "retry-after": "900" } });
     if (native && options.rejectNative) return Response.json({ error: { message: "unsupported compaction" } }, { status: 400 });
     const output: Record<string, unknown>[] = native ? [{ type: "compaction", encrypted_content: `opaque-${++count}` }]

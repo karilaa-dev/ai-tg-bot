@@ -1,3 +1,4 @@
+import { IconFingerprint } from "@tabler/icons-react";
 import { useMemo } from "react";
 import type { ChatPasskeys, ChatPasskeyPrompt } from "../chat-types.js";
 import { ApiError, apiJson } from "./api.js";
@@ -49,7 +50,7 @@ export function AdminPasskeyOffer({ offer }: { offer: PasskeyOffer }) {
 
 export function AdminSignIn({ passkeys }: { passkeys: AdminPasskeys }) {
   const { userId } = useAdminAccount();
-  return <AdminPage title="Account settings" description={`Telegram ID ${userId}`}>
+  return <AdminPage icon={IconFingerprint} title="Account settings" description={`Telegram ID ${userId}`}>
     {passkeys.available
       ? <PasskeySettings api={passkeys.api} onAdded={passkeys.offer.answered} revision={passkeys.offer.created} />
       : <p className="chat-muted">Passkeys are unavailable on this website.</p>}

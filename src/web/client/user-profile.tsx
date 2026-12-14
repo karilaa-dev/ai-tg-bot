@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
 import { Button } from "@cloudflare/kumo/components/button";
 import { LayerCard } from "@cloudflare/kumo/components/layer-card";
-import { IconBrain, IconChartBar, IconLoader2 } from "@tabler/icons-react";
+import { IconBrain, IconChartBar, IconLoader2, IconUser } from "@tabler/icons-react";
 import { AdminPage } from "./admin-page.js";
+import { ProfileUsage } from "./usage.js";
 import { apiJson } from "./api.js";
 import { userLabel, type WebUserProfile } from "../types.js";
 
@@ -48,7 +49,7 @@ export function UserProfile({ userId, back, openThread, openMemories, openUsage 
   const settings = data?.settings;
   const stats = data?.stats;
   const now = Date.now();
-  return <AdminPage title="Profile" description={data ? `${userLabel(data.user)} · Telegram ID ${userId}` : `Telegram ID ${userId}`}
+  return <AdminPage icon={IconUser} title="Profile" description={data ? userLabel(data.user) : `Telegram ID ${userId}`}
     back={back} refresh={() => setRevision(value => value + 1)} busy={loading}>
     {error && <div className="failure" role="alert">{error}<Button variant="secondary" size="sm" onClick={() => setRevision(value => value + 1)}>Retry</Button></div>}
     {!data && loading && <div className="loading inline-loading" role="status"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> Loading profile…</div>}
@@ -93,6 +94,7 @@ export function UserProfile({ userId, back, openThread, openMemories, openUsage 
         </div>
         <LayerCard className="chat-settings-card profile-card">
           <dl className="profile-stats">
+            <ProfileUsage key={revision} userId={userId} />
             <div><dt>Conversations</dt><dd>{stats.threads.toLocaleString()}</dd><p>{stats.webThreads.toLocaleString()} web · {stats.archivedThreads.toLocaleString()} archived</p></div>
             <div><dt>Messages</dt><dd>{stats.messages.toLocaleString()}</dd></div>
             <div><dt>Files</dt><dd>{stats.files.toLocaleString()}</dd></div>

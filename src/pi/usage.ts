@@ -10,7 +10,14 @@ export interface TokenTotals {
   total: number;
 }
 
+export interface VmUsage {
+  starts: number;
+  operations: number;
+  activeMs: number;
+}
+
 export interface InferenceUsageDelta {
+  vm?: VmUsage;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -61,6 +68,7 @@ const activeUsage = new AsyncLocalStorage<InferenceUsageCollector>();
 /** Captures provider calls even if a failed attempt or summary never becomes a session entry. */
 export class InferenceUsageCollector {
   private readonly calls: InferenceUsageCall[] = [];
+  private readonly vm: VmUsage = { starts: 0, operations: 0, activeMs: 0 };
   private closed = false;
 
   run<T>(work: () => Promise<T>): Promise<T> {
@@ -74,9 +82,25 @@ export class InferenceUsageCollector {
     if (!this.closed) this.calls.push(usageCall(source));
   }
 
-  usage(): InferenceUsageDelta {
-    return inferenceUsageFromCalls(this.calls.map(call => ({ ...call, cost: call.cost && { ...call.cost } })));
+  beginVmOperation(created: boolean) {
+    if (this.closed) return;
+    if (created) this.vm.starts++;
+    this.vm.operations++;
+    const start = performance.now();
+    return () => {
+      if (!this.closed) this.vm.activeMs += Math.round(performance.now() - start);
+    };
   }
+
+  usage(): InferenceUsageDelta {
+    const totals = inferenceUsageFromCalls(this.calls.map(call => ({ ...call, cost: call.cost && { ...call.cost } })));
+    return { ...totals, vm: { ...this.vm } };
+  }
+}
+
+/** Only work in the prompt's async context belongs to the reply. */
+export function beginVmOperation(created: boolean) {
+  return activeUsage.getStore()?.beginVmOperation(created);
 }
 
 /** Call once per provider request, before forwarding its terminal message to the session. */

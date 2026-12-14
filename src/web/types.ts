@@ -1,5 +1,5 @@
 import { type Locale } from "../locales.js";
-import type { InferenceUsageCall } from "../pi/usage.js";
+import type { InferenceUsageCall, VmUsage } from "../pi/usage.js";
 import type { CompactionAction } from "../application/compactionAction.js";
 import type { MemoryPage } from "../memory/view.js";
 import type { ToolActivity } from "../ai/toolActivity.js";
@@ -93,6 +93,7 @@ export interface WebMessage {
 }
 
 export interface WebUsageTotals {
+  vm?: VmUsage;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -118,7 +119,7 @@ export interface WebUsageTotals {
   aggregateUsageEntries: number;
 }
 
-export interface WebModelUsage extends WebUsageTotals { provider: string; model: string }
+export interface WebModelUsage extends WebUsageTotals { provider: string; model: string; fastMode: boolean }
 /** Per-call counters stay as recorded. The estimate splits part of inputTokens. */
 export interface WebUsageCall extends InferenceUsageCall {
   estimatedCacheReadTokens?: number;

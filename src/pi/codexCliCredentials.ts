@@ -54,6 +54,7 @@ export class CodexCliCredentialStore implements CredentialStore {
   ) {}
 
   async status(): Promise<"available" | "missing" | "invalid"> {
+    if (this.source.kind === "suppressed") return "missing";
     if (this.source.kind === "memory") return "available";
     return (await loadSnapshot(this.authFile, this.format)).status;
   }
