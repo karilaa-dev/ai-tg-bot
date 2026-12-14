@@ -9,7 +9,8 @@ import { E2BReader } from "../src/modal/migration/transfer.js";
 
 const { values } = parseArgs({
   args: process.argv.slice(2), strict: true, allowPositionals: false,
-  options: { apply: { type: "boolean" }, offline: { type: "boolean" }, plan: { type: "string" } },
+  options: { apply: { type: "boolean" }, offline: { type: "boolean" }, plan: { type: "string" },
+    "quarantine-external-links": { type: "boolean" } },
 });
 const { DB_URL, SANDBOX_DEPLOYMENT_ID, E2B_DEPLOYMENT_ID } = process.env;
 if (!DB_URL) throw new Error("Set DB_URL explicitly to the existing bot database.");
@@ -37,7 +38,7 @@ try {
 
 if (values.apply) {
   const config = loadConfig({ ...process.env, SANDBOX_PROVIDER: "modal" });
-  const reader = new E2BReader(config);
+  const reader = new E2BReader(config, values["quarantine-external-links"]);
   const target = createDatabase(config);
   try {
     const provider = new ModalProvider(config, new ModalWorkspacesRepo(target.db));

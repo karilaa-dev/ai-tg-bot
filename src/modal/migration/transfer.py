@@ -1,6 +1,7 @@
 """Offline workspace transport. Run from trusted code on both VMs, never via an agent."""
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -13,6 +14,9 @@ from uuid import UUID
 
 ROOTS = ("workspace", "telegram-files", "file-sources")
 CHUNK = 1024 * 1024
+LINKS = ".external-links.json"
+MAX_LINK_BYTES = 16 * CHUNK
+QUARANTINE = "--quarantine-external-links"
 
 
 def require(condition, message):
@@ -25,12 +29,41 @@ def uuid(value):
     return value
 
 
-def safe_link(name, target):
+def internal_link(name, target):
     # Preserve links to this chat's own work, never dereference them during export.
     base = "/home/user/workspace"
     require(name.parts[0] == "workspace", "Link in an attachment directory")
     resolved = os.path.normpath(os.path.join("/home/user", str(name.parent), target))
-    require(resolved == base or resolved.startswith(base + "/"), "Link outside workspace needs manual review")
+    return resolved == base or resolved.startswith(base + "/")
+
+
+def link_bytes(links):
+    data = json.dumps(links, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    require(len(data) <= MAX_LINK_BYTES, "External link metadata too large")
+    return data
+
+
+def read_links(root):
+    # Only the migration helper sees this sibling of the chat's bind mounts.
+    # The records are inert recovery metadata, never paths to open or recreate.
+    path = root / LINKS
+    if not os.path.lexists(path):
+        return []
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_LINK_BYTES, "Invalid external link file")
+        data = stream.read(MAX_LINK_BYTES + 1)
+    links = json.loads(data)
+    require(isinstance(links, list) and links and link_bytes(links) == data, "Invalid external link metadata")
+    for pair in links:
+        require(isinstance(pair, list) and len(pair) == 2
+                and all(isinstance(s, str) and s and "\x00" not in s for s in pair), "Invalid link record")
+        name, target = pair
+        relative = PurePosixPath(name)
+        require(len(relative.parts) >= 2 and ".." not in relative.parts and str(relative) == name
+                and not internal_link(relative, target), "Invalid external link path")
+    return links
 
 
 class HashReader:
@@ -44,10 +77,11 @@ class HashReader:
         return chunk
 
 
-def manifest(roots, archive=None):
+def manifest(roots, archive=None, quarantine=False):
     digest = hashlib.sha256()
     count = total = 0
     snapshots = {}
+    external = []
 
     def record(*items):
         digest.update(json.dumps(items, separators=(",", ":"), ensure_ascii=True).encode() + b"\n")
@@ -72,7 +106,10 @@ def manifest(roots, archive=None):
             elif stat.S_ISLNK(info.st_mode):
                 header.type = tarfile.SYMTYPE
                 header.linkname = os.readlink(leaf, dir_fd=fd)
-                safe_link(path, header.linkname)
+                if not internal_link(path, header.linkname):
+                    require(archive and quarantine, "Link outside workspace needs manual review")
+                    external.append([str(path), header.linkname])
+                    continue
                 record(str(path), "link", header.linkname)
                 if archive:
                     archive.addfile(header)
@@ -108,19 +145,29 @@ def manifest(roots, archive=None):
             visit(fd, PurePosixPath(label))
         finally:
             os.close(fd)
-    return {"sha256": digest.hexdigest(), "files": count, "bytes": total, "snapshots": snapshots}
+    if archive is None:
+        external = read_links(roots[0].parent)
+    if external:
+        data = link_bytes(external)
+        record(LINKS, hashlib.sha256(data).hexdigest())
+        if archive:
+            header = tarfile.TarInfo(LINKS)
+            header.size, header.mode = len(data), 0o400
+            archive.addfile(header, io.BytesIO(data))
+    return {"sha256": digest.hexdigest(), "files": count, "bytes": total, "snapshots": snapshots,
+            "quarantinedLinks": len(external)}
 
 
-def export(home, output):
+def export(home, output, quarantine=False):
     require(home.resolve(strict=True) == home, "Unexpected home directory")
     protected = home / ".ai-tg-bot"
     require(not protected.is_symlink(), "Unexpected file source parent")
     with output.open("xb") as stream, gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=1) as compressed:
         with tarfile.open(fileobj=compressed, mode="w|") as archive:
-            return manifest([home / "workspace", home / "telegram-files", protected / "file-sources"], archive)
+            return manifest([home / "workspace", home / "telegram-files", protected / "file-sources"], archive, quarantine)
 
 
-def unpack(stage, stream):
+def unpack(stage, stream, quarantine=False):
     for label in ROOTS:
         (stage / label).mkdir(mode=0o700)
     # Parents must have been declared as directories. Symlinks are created
@@ -129,6 +176,14 @@ def unpack(stage, stream):
     links = []
     with tarfile.open(fileobj=stream, mode="r|gz") as archive:
         for item in archive:
+            if item.name == LINKS:
+                require(quarantine and item.isfile() and not item.issparse()
+                        and 0 < item.size <= MAX_LINK_BYTES, "Unexpected external link file")
+                dest = stage / LINKS
+                with archive.extractfile(item) as source, dest.open("xb") as target:
+                    shutil.copyfileobj(source, target, CHUNK)
+                dest.chmod(0o400)
+                continue
             path = PurePosixPath(item.name)
             require(not path.is_absolute() and ".." not in path.parts and len(path.parts) >= 2
                     and path.parent in directories, "Unsafe archive path")
@@ -137,7 +192,7 @@ def unpack(stage, stream):
                 dest.mkdir(mode=0o700)
                 directories.add(path)
             elif item.issym():
-                safe_link(path, item.linkname)
+                require(internal_link(path, item.linkname), "Unsafe link in archive")
                 links.append((dest, item.linkname))
             else:
                 require(item.isfile() and not item.issparse(), "Unsupported archive entry")
@@ -178,7 +233,7 @@ def verify(root, identity, expected):
     return result
 
 
-def restore(volume, thread, identity, expected, stream):
+def restore(volume, thread, identity, expected, stream, quarantine=False):
     parent = volume / "chats"
     parent.mkdir(mode=0o700, exist_ok=True)
     require(not parent.is_symlink(), "Invalid target parent")
@@ -188,10 +243,12 @@ def restore(volume, thread, identity, expected, stream):
         # checksum. Never replace the previous copy or overwrite newer work.
         while stream.read(CHUNK):
             pass
-        return verify(root, identity, expected)
+        result = verify(root, identity, expected)
+        require(quarantine or not result["quarantinedLinks"], "Unexpected external link file")
+        return result
     stage = Path(tempfile.mkdtemp(dir=parent, prefix=".import-" + uuid(identity) + "-"))
     try:
-        unpack(stage, stream)
+        unpack(stage, stream, quarantine)
         (stage / ".workspace-id").write_text(identity)
         result = verify(stage, identity, expected)
         seal(stage)
@@ -205,13 +262,17 @@ def restore(volume, thread, identity, expected, stream):
 def main():
     os.umask(0o077)
     mode, *args = sys.argv[1:]
+    quarantine = args[-1:] == [QUARANTINE]
+    if quarantine:
+        args.pop()
     if mode == "export":
-        result = export(Path("/home/user"), Path("/tmp") / ("chat-" + uuid(args[0]) + ".tgz"))
+        token, = args
+        result = export(Path("/home/user"), Path("/tmp") / ("chat-" + uuid(token) + ".tgz"), quarantine)
     else:
         thread, identity, expected = args
         volume = Path("/workspace")
         if mode == "import":
-            result = restore(volume, thread, identity, expected, sys.stdin.buffer)
+            result = restore(volume, thread, identity, expected, sys.stdin.buffer, quarantine)
         elif mode == "verify":
             result = verify(volume / "chats" / uuid(thread), uuid(identity), expected)
         else:

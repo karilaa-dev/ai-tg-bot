@@ -132,6 +132,7 @@ export async function migrateOffline(
         if (row.manifest_sha256 !== proof.digest || row.file_count !== proof.files || row.byte_count !== proof.bytes) {
           throw new Error(`Persisted workspace failed verification for thread ${row.thread_id}.`);
         }
+        if (proof.quarantinedLinks) progress(`Verified ${proof.quarantinedLinks} quarantined external link(s) in one workspace.`);
       }
     });
     await db.transaction(async tx => {

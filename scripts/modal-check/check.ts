@@ -81,12 +81,16 @@ async function check() {
           cd /home/user/workspace
           printf draft > 'folder/.hidden file'
           ln -s 'folder/.hidden file' link
+          ln -s /usr/bin/python3 external
           printf 'echo ok' > script && chmod 700 script
         `], 60_000));
-        const exported = checked(await machine.run(["/usr/bin/python3", "-I", "-c", helper, "export", token], 60_000));
+        const exported = checked(await machine.run(["/usr/bin/python3", "-I", "-c", helper, "export", token,
+          "--quarantine-external-links"], 60_000));
         const archive = checked(await machine.run(["cat", "/tmp/chat-" + token + ".tgz"], 30_000));
-        return await importArchive(config, chat, row, machine, JSON.parse(exported.toString()),
-          new Blob([new Uint8Array(archive)]).stream());
+        const proof = await importArchive(config, chat, row, machine, JSON.parse(exported.toString()),
+          new Blob([new Uint8Array(archive)]).stream(), true);
+        assert.equal(proof.quarantinedLinks, 1);
+        return proof;
       },
     }));
   assert.equal(results.verified, 1);
@@ -102,6 +106,7 @@ async function check() {
     bash(first.threadId, `
       test "$(id -u)" = 1000 && test ! -e /workspace && test -z "$MODAL_TOKEN_SECRET" || exit 1
       test "$(cat link)" = draft && test -x script || exit 1
+      test ! -L external && test ! -e external && test ! -e ../.external-links.json || exit 1
       cat > shared.txt`, "first"),
     bash(second.threadId, "test ! -e link && test ! -e folder || exit 1; cat > shared.txt", "second"),
   ]));

@@ -17,17 +17,22 @@ const Manifest = z.object({
   files: z.number().int().nonnegative(),
   bytes: z.number().int().nonnegative(),
   snapshots: z.record(SHA, z.number().int().nonnegative()),
+  quarantinedLinks: z.number().int().nonnegative().optional(),
 });
 type Manifest = z.infer<typeof Manifest>;
-export interface Proof { digest: string; files: number; bytes: number }
+export interface Proof { digest: string; files: number; bytes: number; quarantinedLinks?: number }
 
 function proof(manifest: Manifest): Proof {
   const { sha256, files, bytes, snapshots } = manifest;
-  return { digest: sha256Hex(JSON.stringify([sha256, files, bytes, Object.entries(snapshots).sort()])), files, bytes };
+  // The helper covers the metadata file in sha256. Keep the original receipt
+  // format so that a transfer interrupted on a later chat can resume.
+  return { digest: sha256Hex(JSON.stringify([sha256, files, bytes, Object.entries(snapshots).sort()])),
+    files, bytes, quarantinedLinks: manifest.quarantinedLinks };
 }
 
 const TRANSFER_MS = 45 * 60_000;
 const program = () => readFile(new URL("transfer.py", import.meta.url), "utf8");
+const linkArgs = (quarantine: boolean) => quarantine ? ["--quarantine-external-links"] : [];
 
 export interface LegacyReader {
   check(chat: LegacyChat): Promise<void>;
@@ -36,7 +41,7 @@ export interface LegacyReader {
 
 export class E2BReader implements LegacyReader {
   private readonly options;
-  constructor(private readonly config: AppConfig) {
+  constructor(private readonly config: AppConfig, private readonly quarantineExternalLinks = false) {
     if (!config.E2B_API_KEY) throw new Error("Offline imports require E2B_API_KEY.");
     this.options = { apiKey: config.E2B_API_KEY, requestTimeoutMs: config.E2B_REQUEST_TIMEOUT_MS };
   }
@@ -71,14 +76,15 @@ export class E2BReader implements LegacyReader {
       throw error;
     }
     try {
-      const result = await source.commands.run(shellJoin(["python3", "-I", "-c", helper, "export", token]), {
+      const command = ["python3", "-I", "-c", helper, "export", token, ...linkArgs(this.quarantineExternalLinks)];
+      const result = await source.commands.run(shellJoin(command), {
         cwd: "/", user: "root", timeoutMs: TRANSFER_MS, requestTimeoutMs: TRANSFER_MS,
       });
       if (result.exitCode !== 0) throw new Error("E2B workspace export failed.");
       const manifest = Manifest.parse(JSON.parse(result.stdout));
       const stream = await source.files.read(archive, { format: "stream", user: "root", streamIdleTimeoutMs: 120_000 });
       try {
-        return await importArchive(this.config, chat, row, machine, manifest, stream);
+        return await importArchive(this.config, chat, row, machine, manifest, stream, this.quarantineExternalLinks);
       } finally {
         await stream.cancel().catch(() => undefined);
       }
@@ -101,12 +107,14 @@ export class E2BReader implements LegacyReader {
 
 export async function importArchive(
   config: AppConfig, chat: LegacyChat, row: ChatWorkspace, machine: Machine,
-  exported: Manifest, stream: ReadableStream<Uint8Array>,
+  exported: Manifest, stream: ReadableStream<Uint8Array>, quarantineExternalLinks = false,
 ): Promise<Proof> {
   const expected = Manifest.parse(exported);
+  if (expected.quarantinedLinks && !quarantineExternalLinks) throw new Error("Unexpected external link metadata.");
   const result = await machine.run(["/usr/bin/python3", "-I", "-c", await program(), "import",
-    row.thread_id, row.workspace_id, expected.sha256], TRANSFER_MS, stream);
+    row.thread_id, row.workspace_id, expected.sha256, ...linkArgs(quarantineExternalLinks)], TRANSFER_MS, stream);
   const received = Manifest.parse(JSON.parse(checked(result).toString()));
+  if ((expected.quarantinedLinks ?? 0) !== (received.quarantinedLinks ?? 0)) throw new Error("External link count mismatch.");
   // Older E2B file locators can reference mutable workspace paths or snapshots
   // that were pruned. Rebuild only from a byte-exact host copy, never by name.
   const store = new LocalFileStore(config.FILE_STORAGE_PATH, maxStoredFileBytes(config));

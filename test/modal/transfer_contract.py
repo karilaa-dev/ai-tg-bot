@@ -1,4 +1,4 @@
-import hashlib, io, os, runpy, tarfile, tempfile, uuid
+import hashlib, io, json, os, runpy, tarfile, tempfile, uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -50,12 +50,53 @@ with tempfile.TemporaryDirectory() as tmp, patch("os.chown"):
     (work / "outside").symlink_to("../../outside")
     rejected(lambda: helper["export"](home, root / "link.tgz"))
 
+    # Quarantine retains only link metadata. Neither target content nor a
+    # live external symlink may be carried through the archive.
+    (root / "outside").write_text("secret from outside")
+    (work / ".empty/внешний").symlink_to("/usr/bin/python3")
+    links = [["workspace/.empty/внешний", "/usr/bin/python3"], ["workspace/outside", "../../outside"]]
+    isolated = root / "isolated.tgz"
+    receipt = helper["export"](home, isolated, True)
+    assert receipt["quarantinedLinks"] == 2 and receipt["files"] == 3
+    assert "outside" not in json.dumps(receipt)
+    with tarfile.open(isolated) as data:
+        assert [entry.name for entry in data if entry.issym()] == ["workspace/файл"]
+        assert json.load(data.extractfile(helper["LINKS"])) == links
+        assert all(b"secret from outside" not in data.extractfile(e).read() for e in data if e.isfile())
+    linked_thread = str(uuid.uuid4())
+    other = volume / "chats" / linked_thread
+    def restore_links(quarantine):
+        with isolated.open("rb") as data:
+            return helper["restore"](volume, linked_thread, workspace, receipt["sha256"], data, quarantine)
+    rejected(lambda: restore_links(False))
+    assert not other.exists()
+    assert restore_links(True) == restore_links(True) == receipt
+    rejected(lambda: restore_links(False))
+    assert (other / "workspace/файл").is_symlink()
+    assert not os.path.lexists(other / "workspace/outside")
+    assert not os.path.lexists(other / "workspace/.empty/внешний")
+    metadata = other / helper["LINKS"]
+    assert json.loads(metadata.read_text()) == links and metadata.stat().st_mode & 0o777 == 0o400
+    assert helper["verify"](other, workspace, "") == receipt
+    metadata.chmod(0o600)
+    metadata.write_bytes(helper["link_bytes"]([links[0]]))
+    rejected(lambda: restore_links(True))
+    metadata.write_bytes(helper["link_bytes"]([["workspace/../bad", "/usr/bin/python3"]]))
+    rejected(lambda: helper["verify"](other, workspace, ""))
+    metadata.unlink()
+    rejected(lambda: restore_links(True))
+    (home / "telegram-files/input").symlink_to("anything")
+    rejected(lambda: helper["export"](home, root / "bad-attachment.tgz", True))
+    assert (root / "outside").read_text() == "secret from outside"
+    (root / "outside").unlink()
+
     for name, kind, link in [
         ("workspace/../../outside", tarfile.REGTYPE, ""),
         ("/absolute", tarfile.REGTYPE, ""),
         ("file-sources/link", tarfile.SYMTYPE, "/etc/passwd"),
         ("workspace/link", tarfile.SYMTYPE, "../other"),
         ("workspace/link", tarfile.LNKTYPE, "workspace/script"),
+        (helper["LINKS"], tarfile.SYMTYPE, "/tmp/outside"),
         ("workspace/pipe", tarfile.FIFOTYPE, ""),
         ("unexpected/file", tarfile.REGTYPE, ""),
     ]:
@@ -65,8 +106,9 @@ with tempfile.TemporaryDirectory() as tmp, patch("os.chown"):
             header.type = kind
             header.linkname = link
             bundle.addfile(header)
-        data.seek(0)
-        stage = Path(tempfile.mkdtemp(dir=root))
-        rejected(lambda: helper["unpack"](stage, data))
+        for quarantine in [False, True]:
+            data.seek(0)
+            stage = Path(tempfile.mkdtemp(dir=root))
+            rejected(lambda: helper["unpack"](stage, data, quarantine))
     assert not (root / "outside").exists()
 print("ok")

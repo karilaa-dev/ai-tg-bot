@@ -204,8 +204,29 @@ async function readerFixture() {
   };
   const getInfo = vi.spyOn(Sandbox, "getInfo").mockResolvedValue(info);
   const pause = vi.spyOn(Sandbox, "pause").mockResolvedValue(true);
-  return { info, getInfo, pause, reader: new E2BReader(config), chat, row, machine };
+  return { config, info, getInfo, pause, reader: new E2BReader(config), chat, row, machine };
 }
+
+it("requires explicit quarantine on both ends and verifies the number of inert link records", async () => {
+  const { config, info, chat, row, machine } = await readerFixture();
+  const data = { ...manifest, quarantinedLinks: 2 };
+  const source = {
+    getInfo: vi.fn().mockResolvedValue({ ...info, state: "running" }),
+    commands: { run: vi.fn().mockResolvedValue({ exitCode: 0, stdout: JSON.stringify(data) }) },
+    files: { read: vi.fn(async () => stream()), remove: vi.fn() },
+    pause: vi.fn(),
+  };
+  vi.spyOn(Sandbox, "connect").mockResolvedValue(source as unknown as Sandbox);
+  await expect(importArchive(config, chat, row, machine, data, stream())).rejects.toThrow(/Unexpected external link/);
+  expect(machine.run).not.toHaveBeenCalled();
+  await expect(importArchive(config, chat, row, machine, data, stream(), true)).rejects.toThrow(/link count/);
+  vi.mocked(machine.run).mockResolvedValueOnce({ stdout: Buffer.from(JSON.stringify(data)), stderr: "", exitCode: 0 });
+  await expect(new E2BReader(config, true).copy(chat, row, machine)).resolves.toMatchObject({ quarantinedLinks: 2 });
+  expect(source.commands.run.mock.calls[0]?.[0]).toMatch(/'--quarantine-external-links'$/);
+  expect(vi.mocked(machine.run).mock.calls.at(-1)?.[0].at(-1)).toBe("--quarantine-external-links");
+  expect(source.files.remove).toHaveBeenCalledOnce();
+  expect(source.pause).toHaveBeenCalledWith({ mode: "full" });
+});
 
 it("pauses an old VM after ambiguous resume, only if its live ownership still matches", async () => {
   const { info, getInfo, pause, reader, chat, row, machine } = await readerFixture();

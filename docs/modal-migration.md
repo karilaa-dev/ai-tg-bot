@@ -63,6 +63,18 @@ bun run modal:migrate
 4. After a successful commit the database records a provisional checksum. A fresh VM must read the same data from the mounted volume. Only then are the user's workspaces and new Modal file sources marked ready in one transaction. Old mappings and sources remain in place.
 5. If interrupted, keep the worker stopped and inspect the preview. Check for a running E2B sandbox and temporary archive after an abrupt process loss. Resolve the error and repeat the same command against the unchanged source. Committed copies are verified again, verified chats are skipped, and a differently populated destination is never overwritten. Investigate unexpected changes before using a new fingerprint.
 
+### Links outside a workspace
+
+The default migration stops when a workspace symlink points outside the chat. If you want to preserve the link information without exposing the target, run the offline command with explicit quarantine enabled.
+
+```sh
+bun run modal:migrate --apply --offline --plan "$FINGERPRINT" --quarantine-external-links
+```
+
+The exporter reads the link itself and stores its original path and target as text. It never follows the link or copies the target. The importer keeps these records in a root-only `.external-links.json` next to the chat's workspace on the volume, outside the agent's mounts. It checks the metadata checksum on a fresh mount and reports the number of quarantined links without disclosing paths. Internal workspace links are preserved. Links in attachment or snapshot directories, external symlink entries in a received archive and special files still fail verification. Programs that used external links, such as virtual environments that reference an old interpreter, may need to be recreated.
+
+Receipts from 2.3.0 remain valid for unchanged workspaces. If the original worker has resumed serving requests, take a new offline backup and review all changes before continuing. A matching database fingerprint alone cannot prove that an E2B filesystem stayed unchanged. Use fresh copies for any sources that may have changed. Never replace newer application data with the interrupted database.
+
 ## Switch and roll back
 
 When `progress.verified` equals `summary.mapped` and the importer finishes successfully, set `SANDBOX_PROVIDER=modal` on the worker. Leave the placement, image ID and deployment ID unchanged. Remove the E2B key from the running worker. Keep the old provider and backups available for recovery. Start one worker. Verify text-only replies, two old chats from one account, a previously cold chat, downloading an existing file, creating a new one, and reopening it after three minutes of inactivity.
