@@ -48,7 +48,7 @@ const evidence: Record<string, unknown> = {
   prompt: "Show some pictures",
   fixture: "Synthetic prior restaurant recommendation, with an official reference photo supplied to avoid repeating web search.",
   referencePhotoUrl: photoUrl,
-  template: config.SANDBOX_PROVIDER === "modal" ? config.MODAL_IMAGE_ID : config.E2B_TEMPLATE,
+  template: config.MODAL_IMAGE_ID,
   deployment: config.SANDBOX_DEPLOYMENT_ID,
   database: config.DB_URL,
 };
@@ -169,7 +169,7 @@ try {
   if (commands) await cleanupSmokeWorkspaces(config, db.db).catch(error => { cleanupErrors.push(`Workspace disposal: ${String(error)}`); });
   await db.destroy().catch(error => { cleanupErrors.push(`Database disposal: ${String(error)}`); });
   await fs.rm(directory, { recursive: true, force: true }).catch(error => { cleanupErrors.push(`Session disposal: ${String(error)}`); });
-  Object.assign(evidence, { elapsedMs: Date.now() - startedAt, telegramRequests, cleanup: { provider: config.SANDBOX_PROVIDER, sessionDirectoryRemoved: !await fs.access(directory).then(() => true, () => false), errors: cleanupErrors }, deliveryScope: "Real model/tool/attachment preparation and OpenUI output. Final web persistence and Telegram delivery are outside this smoke; no Telegram API requests are allowed." });
+  Object.assign(evidence, { elapsedMs: Date.now() - startedAt, telegramRequests, cleanup: { provider: "modal", sessionDirectoryRemoved: !await fs.access(directory).then(() => true, () => false), errors: cleanupErrors }, deliveryScope: "Real model/tool/attachment preparation and OpenUI output. Final web persistence and Telegram delivery are outside this smoke; no Telegram API requests are allowed." });
   if (cleanupErrors.length) evidence.ok = false;
   const json = JSON.stringify(evidence, null, 2);
   await fs.writeFile(reportPath, `# Disposable web restaurant photo live smoke\n\n\`\`\`json\n${json}\n\`\`\`\n`, { mode: 0o600 });

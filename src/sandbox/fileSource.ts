@@ -4,7 +4,7 @@ import type { ChatFileSource, ChatFileSourceAdapter, FileReadPolicy } from "../f
 import { isUuid } from "../utils/uuid.js";
 import type { CommandRuntime, SandboxFileReadResult } from "./types.js";
 
-type SourceConfig = Pick<AppConfig, "SANDBOX_DEPLOYMENT_ID" | "SANDBOX_PROVIDER">;
+type SourceConfig = Pick<AppConfig, "SANDBOX_DEPLOYMENT_ID">;
 
 export function sandboxFileSource(
   config: SourceConfig,
@@ -17,11 +17,11 @@ export function sandboxFileSource(
   },
 ): ChatFileSource {
   return {
-    transport: config.SANDBOX_PROVIDER,
+    transport: "modal",
     connectionKey: config.SANDBOX_DEPLOYMENT_ID,
     remoteKey: `${input.sandboxId}:file:${input.fileId}:sha256:${input.contentSha256}`,
     locator: {
-      [config.SANDBOX_PROVIDER === "modal" ? "workspace_id" : "sandbox_id"]: input.sandboxId,
+      workspace_id: input.sandboxId,
       user_id: input.userId,
       thread_id: input.threadId,
       path: input.sourceCanonicalPath,
@@ -33,21 +33,20 @@ export function sandboxFileSource(
 }
 
 export class SandboxFileSourceAdapter implements ChatFileSourceAdapter {
-  readonly transport: SourceConfig["SANDBOX_PROVIDER"];
+  readonly transport = "modal";
   readonly connectionKey: string;
 
   constructor(config: SourceConfig, private readonly runtime: CommandRuntime) {
-    this.transport = config.SANDBOX_PROVIDER;
     this.connectionKey = config.SANDBOX_DEPLOYMENT_ID;
   }
 
   fetch(source: ChatFileSource, signal?: AbortSignal, maxBytes = MAX_FILE_BYTES, policy?: FileReadPolicy): Promise<Buffer> {
-    const sandboxId = this.transport === "modal" ? source.locator.workspace_id : source.locator.sandbox_id;
+    const sandboxId = source.locator.workspace_id;
     const userId = source.locator.user_id;
     const threadId = source.locator.thread_id;
     const canonicalPath = source.locator.path;
-    if (source.transport !== this.transport || source.connectionKey !== this.connectionKey) throw new Error("Unexpected sandbox provider.");
-    if (typeof sandboxId !== "string" || !sandboxId) throw new Error("Sandbox source has no storage ID.");
+    if (source.transport !== this.transport || source.connectionKey !== this.connectionKey) throw new Error("Unexpected Modal file source.");
+    if (typeof sandboxId !== "string" || !sandboxId) throw new Error("Modal source has no workspace ID.");
     if (typeof canonicalPath !== "string" || !canonicalPath) throw new Error("Sandbox source has no path.");
     if (typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0) throw new Error("Sandbox source has no valid user_id.");
     if (!isUuid(threadId)) throw new Error("Sandbox source has no valid thread_id.");

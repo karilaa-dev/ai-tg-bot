@@ -68,7 +68,7 @@ export async function renderSystemPrompt(input: {
   user: UserRow;
   thread?: Pick<ThreadRow, "origin">;
   config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
-    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "WEB_SEARCH_PROVIDER" | "TAVILY_API_KEY" | "SANDBOX_PROVIDER">>;
+    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "WEB_SEARCH_PROVIDER" | "TAVILY_API_KEY">>;
   webTools?: ReturnType<typeof availableWebTools>;
 }): Promise<string> {
   const web = input.webTools ?? availableWebTools(input.config, false);
@@ -90,9 +90,7 @@ export async function renderSystemPrompt(input: {
     ].join("\n\n");
   return [
     base.trimEnd(),
-    input.config?.SANDBOX_PROVIDER === "modal"
-      ? `The user's chats share a code sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Answer general hardware questions from these limits without starting the sandbox. For requested measurements, distinguish current guest readings from limits. The model runs separately.`
-      : "",
+    `The user's chats share a code sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Answer general hardware questions from these limits without starting the sandbox. For requested measurements, distinguish current guest readings from limits. The model runs separately.`,
     "For requested reminders or future checks, discover schedule_chat. Use the user’s time zone and clarify ambiguous times. Each chat can have one schedule. Repeats are at least an hour apart and may shift with daylight saving. Confirm the saved time only after success.",
     memory,
     threadAllowsOpenUi(input.thread) ? openUiInstructions() : "",

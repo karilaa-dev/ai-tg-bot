@@ -219,7 +219,7 @@ function waitForCancellation() {
 it("accepts explicit sandbox POSTs through the HTTP adapter and rejects cross-site requests", async () => {
   let approved = 0;
   resolver.registry.register({ transport: "fixture", connectionKey: "default", fetch: async (_source, _signal, _max, policy) => {
-    if (!policy?.allowSandboxResume) throw new SandboxConsentRequired();
+    if (!policy?.allowSandboxStart) throw new SandboxConsentRequired();
     approved++;
     return Buffer.from("hello");
   } });

@@ -87,7 +87,7 @@ export async function syncThreadFiles(context: MaterializerInput,
     sandboxName: string;
   }> = [];
 
-  // ensureLayout keeps this directory root-owned. Mode 0755 lets the agent read
+  // The Modal runner keeps this directory root-owned. Mode 0755 lets the agent read
   // and traverse it but grants write permission only to root during reconciliation.
   await runControl(
     sandbox,
@@ -365,7 +365,7 @@ async function restoreTelegramFile(context: MaterializerInput,
       if (!stored) throw new Error("Attachment not found.");
       const bytes = context.fileResolver
         ? (await context.fileResolver.resolveFile(stored, transferSignal, maxBytes,
-          { allowSandboxResume: false, pauseAfterRead: false, excludeSandbox: true })).bytes
+          { allowSandboxStart: false, stopAfterRead: false, excludeSandbox: true })).bytes
         : await context.webFileSource!.fetch(
           webFileSource(item.file.fileId, item.file.mimeType ?? "application/octet-stream"), transferSignal, maxBytes);
       throwIfAborted(transferSignal);

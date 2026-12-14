@@ -4,7 +4,7 @@ import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { sendFinal } from "../../src/ai/responseDelivery.js";
 import type { TurnInput } from "../../src/ai/types.js";
-import { e2bFileSource } from "../../src/e2b/fileSource.js";
+import { sandboxFileSource } from "../../src/sandbox/fileSource.js";
 import { sha256Hex } from "../../src/files/hash.js";
 import { TG_DOWNLOAD_MAX_BYTES } from "../../src/files/limits.js";
 import { OutgoingBuffers } from "../../src/files/outgoingBuffers.js";
@@ -30,7 +30,7 @@ beforeEach(async () => {
   await env.repos.turnRuns.claimRunning(turnId, "large-file-recovery", Date.now() + 60_000);
   const stored = await env.repos.files.insertFile({ userId: user.tg_id, threadId: thread.id,
     type: "other", name: "large.bin", size: TG_DOWNLOAD_MAX_BYTES + 1, isInline: false, requireMessage: true });
-  await env.repos.files.rememberSource(stored.id, e2bFileSource(env.config, {
+  await env.repos.files.rememberSource(stored.id, sandboxFileSource(env.config, {
     fileId: stored.id, userId: user.tg_id, threadId: thread.id, sandboxId: "expired",
     sourceCanonicalPath: `/home/user/file-sources/${"a".repeat(64)}`, size: stored.size, contentSha256: "a".repeat(64),
   }));
@@ -70,7 +70,7 @@ afterEach(async () => {
 it.each(["source read", "source integrity", "backup registration"])("isolates a large-file %s failure while delivering text and a healthy sibling", async failure => {
   if (failure === "source integrity") {
     input.resolveFile = vi.fn(async () => ({ bytes: Buffer.from("wrong"), size: 5, mimeType: null, contentSha256: "wrong",
-      source: { transport: "e2b", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, remoteKey: "expired", locator: {} } }));
+      source: { transport: "modal", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, remoteKey: "expired", locator: {} } }));
   }
   if (failure === "backup registration") {
     large.data = Buffer.alloc(large.size);
@@ -104,7 +104,7 @@ it("recovers a legacy source without a live outgoing buffer owner before deliver
   const bytes = healthy.data!;
   healthy.data = undefined;
   input.resolveFile = vi.fn(async () => ({ bytes, size: bytes.length, mimeType: null, contentSha256: sha256Hex(bytes),
-    source: { transport: "e2b", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, remoteKey: "legacy", locator: {} } }));
+    source: { transport: "modal", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, remoteKey: "legacy", locator: {} } }));
   await sendFinal(input, "", "Your file", 0, [healthy]);
   expect(uploads).toEqual(["healthy.bin"]);
   expect(await readFile(path.join(env.config.FILE_STORAGE_PATH, healthy.fileId))).toEqual(bytes);

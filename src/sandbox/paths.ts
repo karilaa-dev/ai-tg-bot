@@ -3,7 +3,6 @@ import path from "node:path";
 export const SANDBOX_WORKSPACE = "/home/user/workspace";
 export const SANDBOX_TELEGRAM_FILES = "/home/user/telegram-files";
 export const SANDBOX_FILE_SOURCES = "/home/user/.ai-tg-bot/file-sources";
-export const SANDBOX_RUNTIME_TMP = "/tmp/ai-tg-bot";
 export const SANDBOX_CONTROL_TMP = "/tmp/ai-tg-bot-control";
 
 export function sandboxWorkingDirectory(virtualPath: string): string {
@@ -31,6 +30,6 @@ function normalizeVirtualPath(value: string): string {
   return normalized;
 }
 
-export function isSameOrDescendant(candidate: string, root: string): boolean {
+function isSameOrDescendant(candidate: string, root: string): boolean {
   return candidate === root || candidate.startsWith(`${root}/`);
 }

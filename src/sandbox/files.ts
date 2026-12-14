@@ -22,7 +22,7 @@ export function fileMaterializer(input: RuntimeInput) {
   api.config.use(autoRetry());
   return {
     ...input,
-    requestTimeoutMs: config.SANDBOX_PROVIDER === "modal" ? config.MODAL_REQUEST_TIMEOUT_MS : config.E2B_REQUEST_TIMEOUT_MS,
+    requestTimeoutMs: config.MODAL_REQUEST_TIMEOUT_MS,
     downloadTelegramBytes: input.downloadTelegramBytes ?? (async (fileId: string, signal?: AbortSignal) =>
       (await downloadTelegramFile({ api, config, fileId, signal })).bytes),
   };

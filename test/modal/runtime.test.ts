@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { loadConfig, loadTestConfig } from "../../src/config.js";
+import { sql } from "drizzle-orm";
+import { loadTestConfig } from "../../src/config.js";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { sha256Hex } from "../../src/files/hash.js";
@@ -9,6 +10,7 @@ import { MAX_LIFETIME_MS, type Machine, type RemoteResult, RUNNER } from "../../
 import { ModalRuntime } from "../../src/modal/runtime.js";
 import { ThreadBridge } from "../../src/pi/threadBridge.js";
 import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { createCommandRuntime } from "../../src/sandbox/runtime.js";
 import { SANDBOX_FILE_SOURCES, SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
 import { deferred } from "../helpers/async.js";
 
@@ -22,7 +24,7 @@ const ok = (stdout = ""): RemoteResult => ({ stdout: Buffer.from(stdout), stderr
 const output = ok(JSON.stringify({ stdout: Buffer.from("result").toString("base64"), stderr: "", exitCode: 0, timedOut: false }));
 
 async function setup() {
-  const config = loadTestConfig({ SANDBOX_PROVIDER: "modal", MODAL_IMAGE_ID: "im-first", E2B_API_KEY: "" });
+  const config = loadTestConfig({ MODAL_IMAGE_ID: "im-first" });
   const db = createDatabase(config);
   cleanup.push(() => db.destroy());
   await db.initialize();
@@ -50,16 +52,41 @@ async function setup() {
   return { runtime, db, repos, config, request, user, thread, second, run, connect, machines };
 }
 
-it("requires a prebuilt image and Modal credentials only in Modal mode", () => {
-  const env = { BOT_TOKEN: "test", OPENROUTER_API_KEY: "test", SANDBOX_PROVIDER: "modal", MODAL_TOKEN_ID: "ak-test", MODAL_TOKEN_SECRET: "as-test", MODAL_IMAGE_ID: "im-test" };
-  expect(loadConfig(env).E2B_API_KEY).toBe("");
-  expect(loadConfig({ ...env, E2B_DEPLOYMENT_ID: "existing" }).SANDBOX_DEPLOYMENT_ID).toBe("existing");
-  expect(() => loadConfig({ ...env, E2B_DEPLOYMENT_ID: "existing", SANDBOX_DEPLOYMENT_ID: "other" }))
-    .toThrow(/must match/);
-  for (const field of ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "MODAL_IMAGE_ID"]) {
-    expect(() => loadConfig({ ...env, [field]: "" })).toThrow(field);
-  }
-  expect(() => loadConfig({ ...env, SANDBOX_PROVIDER: "e2b" })).toThrow("E2B_API_KEY");
+it("creates only Modal storage and opens the runtime without acquiring compute", async () => {
+  const { db, repos, config } = await setup();
+  expect(await db.db.query(sql`select name from sqlite_schema where name = 'thread_sandboxes'`)).toEqual([]);
+  const runtime = await createCommandRuntime({ config, repos });
+  cleanup.push(() => runtime.dispose());
+  expect(runtime).toBeInstanceOf(ModalRuntime);
+  expect(await db.db.query(sql`select * from modal_user_volumes`)).toEqual([]);
+});
+
+it("checks deployment, app, ownership and volume bindings before opening a workspace", async () => {
+  const { repos, config, db, request } = await savedWorkspace();
+  const { SANDBOX_DEPLOYMENT_ID: deployment, MODAL_APP_NAME: app } = config;
+  await repos.modalWorkspaces.assertReady(deployment, app);
+  await expect(repos.modalWorkspaces.assertReady("other", app)).rejects.toThrow("SANDBOX_DEPLOYMENT_ID");
+  await expect(repos.modalWorkspaces.assertReady(deployment, "other")).rejects.toThrow("MODAL_APP_NAME");
+  await db.db.execute(sql`update modal_user_volumes set volume_id = null where user_id = ${request.userId}`);
+  await expect(createCommandRuntime({ config, repos })).rejects.toThrow("volume binding");
+});
+
+it("opens previously transferred workspaces only when the original binding is verified", async () => {
+  const { db, config, repos, request } = await savedWorkspace();
+  const deployment = config.SANDBOX_DEPLOYMENT_ID;
+  const ready = () => repos.modalWorkspaces.assertReady(deployment, config.MODAL_APP_NAME);
+  await db.db.execute(sql`create table thread_sandboxes(deployment_id text, user_id integer, thread_id text, sandbox_id text)`);
+  await db.db.execute(sql`insert into thread_sandboxes values (${deployment}, ${request.userId}, ${request.threadId}, 'original')`);
+  await expect(ready()).rejects.toThrow("Incomplete Modal workspace transfer");
+  await db.db.execute(sql`alter table modal_workspaces add column source_sandbox_id text`);
+  await db.db.execute(sql`alter table modal_workspaces add column manifest_sha256 text`);
+  await db.db.execute(sql`update modal_workspaces set source_sandbox_id = 'original', manifest_sha256 = 'verified'`);
+  await ready();
+  await db.db.execute(sql`update thread_sandboxes set sandbox_id = 'different'`);
+  await expect(ready()).rejects.toThrow("Incomplete Modal workspace transfer");
+  await db.db.execute(sql`update thread_sandboxes set sandbox_id = 'original'`);
+  await db.db.execute(sql`update modal_workspaces set verified_at = null`);
+  await expect(ready()).rejects.toThrow("Incomplete Modal workspace transfer");
 });
 
 it("opens a Pi turn and sends text without a VM, volume, attachment sync or lease", async () => {
@@ -116,7 +143,7 @@ it("shares one VM across simultaneous chats but serializes work in a single chat
   expect(run.mock.calls.some(([args]) => args[3] === "initialize")).toBe(false);
 });
 
-it("keeps separate user volumes and refuses the wrong owner or a stale mapping before VM creation", async () => {
+it("keeps separate user volumes and refuses the wrong owner before VM creation", async () => {
   const { runtime, request, repos, config, connect } = await setup();
   const other = await repos.users.ensure({ tgId: 987, firstName: "Another", lang: "en" });
   await expect(runtime.execute({ ...request, userId: other.tg_id })).rejects.toThrow("does not belong");
@@ -127,10 +154,6 @@ it("keeps separate user volumes and refuses the wrong owner or a stale mapping b
   const deploymentId = config.SANDBOX_DEPLOYMENT_ID;
   expect((await repos.modalWorkspaces.getVolume(deploymentId, other.tg_id))!.volume_name)
     .not.toBe((await repos.modalWorkspaces.getVolume(deploymentId, request.userId))!.volume_name);
-  await repos.threadSandboxes.insertIfAbsent({ ...request, deploymentId, sandboxId: "original" });
-  await expect(runtime.execute(request)).rejects.toThrow("migration");
-  await expect(repos.modalWorkspaces.assertReady(deploymentId, "modal", config.MODAL_APP_NAME)).rejects.toThrow("incomplete");
-  await expect(repos.modalWorkspaces.assertReady(deploymentId, "e2b", config.MODAL_APP_NAME)).rejects.toThrow("stale");
 });
 
 it("never replays a command on a failed volume commit", async () => {
@@ -173,13 +196,13 @@ async function savedWorkspace() {
   const deploymentId = config.SANDBOX_DEPLOYMENT_ID;
   const volume = await repos.modalWorkspaces.reserveVolume(deploymentId, userId, config.MODAL_APP_NAME);
   await repos.modalWorkspaces.bindVolume(volume, "vo-test");
-  const workspace = await repos.modalWorkspaces.reserve({ deploymentId, userId, threadId }, null);
+  const workspace = await repos.modalWorkspaces.reserve({ deploymentId, userId, threadId });
   await repos.modalWorkspaces.initialized(workspace);
   const data = "stored bytes";
   const source = {
     userId, threadId, sandboxId: workspace.workspace_id, maxBytes: 1000,
     canonicalPath: SANDBOX_FILE_SOURCES + "/" + sha256Hex(data),
-    policy: { allowSandboxResume: true, pauseAfterRead: true },
+    policy: { allowSandboxStart: true, stopAfterRead: true },
   };
   run.mockResolvedValue(ok(data));
   return { ...test, data, source };
@@ -191,7 +214,7 @@ it("requires download consent before a cold start, validates source identity and
   await expect(runtime.readSourceFile({ ...source, policy: { ...source.policy, excludeSandbox: true } }))
     .rejects.toThrow(SandboxConsentRequired);
   expect(connect).not.toHaveBeenCalled();
-  await expect(runtime.readSourceFile({ ...source, policy: { ...source.policy, allowSandboxResume: false } }))
+  await expect(runtime.readSourceFile({ ...source, policy: { ...source.policy, allowSandboxStart: false } }))
     .rejects.toThrow(SandboxConsentRequired);
   expect(machines).toHaveLength(0);
   expect(await runtime.readSourceFile(source)).toEqual(Buffer.from(data));

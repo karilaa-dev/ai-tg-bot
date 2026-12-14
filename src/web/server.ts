@@ -155,7 +155,7 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
     const signal = AbortSignal.any([request.signal, shutdownSignal, AbortSignal.timeout(120_000)]);
     const release = await downloads.acquire(await auth.requireSession(request), signal);
     try {
-      const resolved = await options.fileResolver.resolveFile(file, signal, maxBytes, { allowSandboxResume: sandboxConsent, pauseAfterRead: true });
+      const resolved = await options.fileResolver.resolveFile(file, signal, maxBytes, { allowSandboxStart: sandboxConsent, stopAfterRead: true });
       signal.throwIfAborted();
       if (resolved.size > maxBytes) throw new HttpError(413, "Attachment exceeds the download limit.");
       const detected = await fileTypeFromBuffer(resolved.bytes).catch(() => undefined);

@@ -104,15 +104,6 @@ interface FilesTable {
   created_at: number;
 }
 
-interface ThreadSandboxesTable {
-  deployment_id: string;
-  user_id: number;
-  thread_id: string;
-  sandbox_id: string;
-  created_at: number;
-  updated_at: number;
-}
-
 interface BrowserUseProfilesTable {
   deployment_id: string;
   user_id: number;
@@ -180,7 +171,6 @@ export type ThreadRow = ThreadsTable;
 export type MessageRow = MessagesTable;
 export type TurnRunRow = TurnRunsTable;
 export type FileRow = FilesTable;
-export type ThreadSandboxRow = ThreadSandboxesTable;
 export type BrowserUseProfileRow = BrowserUseProfilesTable;
 export type FileSourceRow = FileSourcesTable;
 export type TelegramFileRefRow = TelegramFileRefsTable;

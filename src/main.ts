@@ -40,7 +40,7 @@ logger.info("bot process starting", {
   logLevel: logger.level,
   db: db.dialect,
   inferenceProvider: "pi",
-  sandboxProvider: config.SANDBOX_PROVIDER,
+  sandboxProvider: "modal",
   model: config.CODEX_MODEL,
   fallbackModel: config.OPENROUTER_MAIN_MODEL,
 });

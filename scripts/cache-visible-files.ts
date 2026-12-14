@@ -36,7 +36,7 @@ try {
   const results = await prepareWithTwoWorkers(files, async file => {
     try {
       await resolver.resolveFile(file, AbortSignal.timeout(60_000), undefined,
-        { excludeSandbox: !recoverSandboxes, allowSandboxResume: recoverSandboxes, pauseAfterRead: true });
+        { excludeSandbox: !recoverSandboxes, allowSandboxStart: recoverSandboxes, stopAfterRead: true });
     } finally {
       finished++;
       if (finished % 20 === 0) console.log(JSON.stringify({ checked: finished, total: files.length }));

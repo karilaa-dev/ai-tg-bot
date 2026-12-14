@@ -106,25 +106,21 @@ export class ModalRuntime implements CommandRuntime {
   private async workspace(scope: WorkspaceScope, source?: SandboxSourceFileReadRequest) {
     const { repos, config } = this.input;
     const { userId, threadId, deploymentId } = scope;
-    const [thread, legacy, workspace] = await Promise.all([
-      repos.threads.get(threadId), repos.threadSandboxes.get(deploymentId, threadId), repos.modalWorkspaces.get(scope),
+    const [thread, workspace] = await Promise.all([
+      repos.threads.get(threadId), repos.modalWorkspaces.get(scope),
     ]);
     if (thread?.user_id !== userId) throw new Error("Sandbox thread does not belong to this user.");
-    if (legacy && (legacy.user_id !== userId || legacy.sandbox_id !== workspace?.source_sandbox_id || !workspace.verified_at)) {
-      throw new Error("This thread requires verified E2B migration.");
-    }
-    if (workspace?.source_sandbox_id && !workspace.verified_at) throw new Error("Modal workspace migration is incomplete.");
     if (source && (!workspace?.verified_at || source.sandboxId !== workspace.workspace_id)) {
       throw new Error("Modal file source does not belong to this workspace.");
     }
     if (workspace) return workspace;
     await repos.modalWorkspaces.reserveVolume(deploymentId, userId, config.MODAL_APP_NAME);
-    return repos.modalWorkspaces.reserve(scope, null);
+    return repos.modalWorkspaces.reserve(scope);
   }
 
   private acquire(state: UserState, scope: Scope, requiredMs: number, policy?: FileReadPolicy) {
     return locked(state, async () => {
-      const allowStart = policy?.allowSandboxResume !== false;
+      const allowStart = policy?.allowSandboxStart !== false;
       throwIfAborted(scope.signal);
       let machine = state.machine;
       if (machine && !await machine.running()) {
@@ -143,7 +139,7 @@ export class ModalRuntime implements CommandRuntime {
         const start = Date.now();
         const opened = await this.provider.connect(scope.userId, allowStart, requiredMs);
         state.machine = machine = opened.machine;
-        state.retrievalOnly = opened.created && policy?.pauseAfterRead ? machine : undefined;
+        state.retrievalOnly = opened.created && policy?.stopAfterRead ? machine : undefined;
         state.files.clear();
         this.input.logger?.info("Modal VM acquired", {
           userId: scope.userId, sandboxId: machine.id, created: opened.created, elapsedMs: Date.now() - start,
@@ -151,7 +147,7 @@ export class ModalRuntime implements CommandRuntime {
       }
       // A command can adopt a VM that was created solely for a browser
       // download. The earlier download must then leave its idle timer alone.
-      if (!policy?.pauseAfterRead) {
+      if (!policy?.stopAfterRead) {
         state.retrievalOnly = undefined;
         for (const lease of state.leases) if (lease.threadId === scope.threadId) lease.used = true;
       }
@@ -201,7 +197,7 @@ export class ModalRuntime implements CommandRuntime {
       try {
         throwIfAborted(signal);
         if (row.verified_at === null) {
-          await workspace.prepare(true);
+          await workspace.initialize();
           await syncVolume(machine);
           await repos.modalWorkspaces.initialized(row);
         }

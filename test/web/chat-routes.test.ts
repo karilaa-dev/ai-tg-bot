@@ -430,7 +430,7 @@ it("reuses safe file retrieval only for the owner and keeps sandbox consent chec
   expect(allowed.status).toBe(200);
   expect(allowed.headers.get("Cache-Control")).toBe("no-store");
   expect(allowed.headers.has("etag")).toBe(false);
-  expect(resolver.mock.calls[0]?.[3]).toEqual({ allowSandboxResume: true, pauseAfterRead: true });
+  expect(resolver.mock.calls[0]?.[3]).toEqual({ allowSandboxStart: true, stopAfterRead: true });
 });
 
 it("requires custom same-origin CSRF headers and rejects CORS preflight", async () => {

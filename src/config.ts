@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { MAX_FILE_BYTES } from "./files/limits.js";
 import { isIP } from "node:net";
-import { E2B_TOOLBOX_RELEASE_REF } from "./e2b/templateIdentity.js";
 import { MemoryEnvironmentSchema } from "./memory/optmem/settings.js";
 
 const PiThinkingLevelSchema = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -72,18 +71,13 @@ const ConfigSchema = z.object({
   BROWSER_USE_API_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   BROWSER_USE_NAVIGATION_TIMEOUT_MS: z.coerce.number().int().positive().default(45_000),
   FILE_INLINE_TOKENS: z.coerce.number().int().positive().default(6000),
-  SANDBOX_PROVIDER: z.enum(["modal", "e2b"]).default("e2b"),
-  MODAL_TOKEN_ID: OptionalStringSchema,
-  MODAL_TOKEN_SECRET: OptionalStringSchema,
+  MODAL_TOKEN_ID: z.string().trim().min(1),
+  MODAL_TOKEN_SECRET: z.string().trim().min(1),
   MODAL_ENVIRONMENT: OptionalStringSchema,
   MODAL_APP_NAME: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,64}$/).default("ai-tg-bot"),
-  MODAL_IMAGE_ID: z.preprocess(normalizeOptionalString, z.string().regex(/^im-[a-zA-Z0-9_-]+$/).optional()),
+  MODAL_IMAGE_ID: z.string().trim().regex(/^im-[a-zA-Z0-9_-]+$/),
   MODAL_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
-  E2B_API_KEY: z.string().trim().default(""),
-  E2B_TEMPLATE: z.string().min(1).default(E2B_TOOLBOX_RELEASE_REF),
   SANDBOX_DEPLOYMENT_ID: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/).default("ai-tg-bot"),
-  E2B_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
-  E2B_FILE_SOURCE_MAX_BYTES: z.coerce.number().int().positive().default(2 * 1024 * 1024 * 1024),
   TELEGRAM_FILE_RESTORE_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
   TELEGRAM_FILE_RESTORE_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
   BASH_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
@@ -92,12 +86,6 @@ const ConfigSchema = z.object({
   ONBOARDING_TIMEZONE_DELAY_MS: z.coerce.number().int().min(0).default(2_000),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
 }).superRefine((config, context) => {
-  const required = config.SANDBOX_PROVIDER === "modal"
-    ? ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "MODAL_IMAGE_ID"] as const
-    : ["E2B_API_KEY"] as const;
-  for (const field of required) {
-    if (!config[field]) context.addIssue({ code: "custom", path: [field], message: `Required for ${config.SANDBOX_PROVIDER} sandboxes.` });
-  }
   const oauth = [config.WEB_TELEGRAM_CLIENT_ID, config.WEB_TELEGRAM_CLIENT_SECRET, config.WEB_PUBLIC_URL];
   if (oauth.some(Boolean) && !oauth.every(Boolean)) {
     context.addIssue({ code: "custom", path: ["WEB_TELEGRAM_CLIENT_ID"], message: "Telegram login requires WEB_TELEGRAM_CLIENT_ID, WEB_TELEGRAM_CLIENT_SECRET, and WEB_PUBLIC_URL together." });
@@ -134,10 +122,7 @@ export function isBrowserUseConfigured(
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  if (env.SANDBOX_DEPLOYMENT_ID && env.E2B_DEPLOYMENT_ID && env.SANDBOX_DEPLOYMENT_ID !== env.E2B_DEPLOYMENT_ID) {
-    throw new Error("SANDBOX_DEPLOYMENT_ID must match the original E2B_DEPLOYMENT_ID.");
-  }
-  return ConfigSchema.parse({ ...env, SANDBOX_DEPLOYMENT_ID: env.SANDBOX_DEPLOYMENT_ID ?? env.E2B_DEPLOYMENT_ID });
+  return ConfigSchema.parse(env);
 }
 
 export function loadTestConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -145,7 +130,9 @@ export function loadTestConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     BOT_TOKEN: "TEST:TOKEN",
     OPENROUTER_API_KEY: "test-openrouter",
     TAVILY_API_KEY: "test-tavily",
-    E2B_API_KEY: "test-e2b",
+    MODAL_TOKEN_ID: "ak-test",
+    MODAL_TOKEN_SECRET: "as-test",
+    MODAL_IMAGE_ID: "im-test",
   });
   return {
     ...base,

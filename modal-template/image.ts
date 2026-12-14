@@ -2,12 +2,12 @@ import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import type { ModalClient } from "modal";
 import {
-  E2B_TOOLBOX_APT_PACKAGES, installImageMagickCommand, installOpenScadCommand, installPdfInspectorCommand,
-} from "../e2b-template/template.js";
+  TOOLBOX_APT_PACKAGES, installImageMagickCommand, installOpenScadCommand, installPdfInspectorCommand,
+} from "./toolbox.js";
 import { quoteShellToken } from "../src/util/shell.js";
 
 export const MODAL_BASE = "node:24-bookworm-slim";
-const assets = new URL("../e2b-template/assets/", import.meta.url);
+const assets = new URL("./assets/", import.meta.url);
 const share = "/usr/local/share/ai-tg-bot";
 
 // The JS SDK has no local COPY context. Send only the listed toolbox files,
@@ -49,7 +49,7 @@ export async function modalImageLayers(): Promise<string[][]> {
   return [
     [
       "USER root", "WORKDIR /",
-      `RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap util-linux ${E2B_TOOLBOX_APT_PACKAGES.join(" ")} && rm -rf /var/lib/apt/lists/*`,
+      `RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap util-linux ${TOOLBOX_APT_PACKAGES.join(" ")} && rm -rf /var/lib/apt/lists/*`,
       "RUN usermod -l user -md /home/user node && groupmod -n user node && install -d -o user -g user -m 700 /home/user/workspace && ln -s /usr/bin/fdfind /usr/local/bin/fd",
     ],
     [bash(installImageMagickCommand())],

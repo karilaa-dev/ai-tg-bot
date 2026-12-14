@@ -15,10 +15,6 @@ import {
   type ResolvedChatFile,
 } from "./source.js";
 
-function sandboxTransport(transport: string) {
-  return transport === "e2b" || transport === "modal";
-}
-
 class FileSourceRegistry {
   private readonly adapters = new Map<string, ChatFileSourceAdapter>();
 
@@ -99,13 +95,10 @@ export class FileResolver {
     if (!file.content_sha256) file = await this.files.get(file.id) ?? file;
     if (file.size > maxBytes) throw new FileTooLargeError();
     const sources = await this.files.listSources(file.id);
-    sources.sort((a, b) => Number(b.transport === "local") - Number(a.transport === "local")
-      || Number(b.transport === "web") - Number(a.transport === "web")
-      || (policy ? Number(sandboxTransport(a.transport)) - Number(sandboxTransport(b.transport)) : 0));
     const errors: string[] = [];
     let consentRequired = false;
     for (const source of sources) {
-      if (policy?.excludeSandbox && sandboxTransport(source.transport)) continue;
+      if (policy?.excludeSandbox && source.transport === "modal") continue;
       try {
         const resolved = await this.resolveSource(rowToSource(source), signal, maxBytes, policy);
         if (source.transport === "local" && source.remote_key !== String(file.id)) throw new Error("Local source UUID does not match its file.");

@@ -799,7 +799,7 @@ function imageProviderErrorDetail(body: string): string | undefined {
     detail
       .replace(/[\u0000-\u001f\u007f]+/gu, " ")
       .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
-      .replace(/\b(?:sk|e2b)_[A-Za-z0-9_-]{12,}\b/g, "[redacted]")
+      .replace(/\b(?:sk[-_]|a[ks]-|[a-z][0-9][a-z]_)[A-Za-z0-9_-]{12,}\b/g, "[redacted]")
       .replace(/https?:\/\/\S+/gi, "[url]")
       .replace(/\s+/g, " ")
       .trim()

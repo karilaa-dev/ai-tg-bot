@@ -726,12 +726,12 @@ describe("conversation browser", () => {
     const t = await thread();
     const m = await message(t.id);
     const file = await attachment(t.id, m.id, 5);
-    const e2b = vi.fn(async (_source, _signal, _max, policy) => {
-      if (!policy.allowSandboxResume) throw new SandboxConsentRequired();
+    const modal = vi.fn(async (_source, _signal, _max, policy) => {
+      if (!policy.allowSandboxStart) throw new SandboxConsentRequired();
       return Buffer.from("hello");
     });
-    resolver.registry.register({ transport: "e2b", connectionKey: "default", fetch: e2b });
-    await repos.files.rememberSource(file.id, { transport: "e2b", connectionKey: "default", remoteKey: "sandbox", locator: {} });
+    resolver.registry.register({ transport: "modal", connectionKey: "default", fetch: modal });
+    await repos.files.rememberSource(file.id, { transport: "modal", connectionKey: "default", remoteKey: "sandbox", locator: {} });
     const url = `/api/threads/${t.id}/files/${file.id}`;
     const pending = await request(`${url}?mode=auto`);
     expect(pending.status).toBe(409);
@@ -747,13 +747,13 @@ describe("conversation browser", () => {
     for (const headers of [{}, { "Sec-Fetch-Site": "same-origin" }, { ...consentHeaders, "Sec-Fetch-Site": "cross-site" }, { ...consentHeaders, "Sec-Fetch-Site": "same-site" }] as Record<string, string>[]) {
       expect((await request(consentUrl, { method: "POST", headers })).status).toBe(403);
     }
-    expect(e2b.mock.calls.every(call => !call[3].allowSandboxResume)).toBe(true);
+    expect(modal.mock.calls.every(call => !call[3].allowSandboxStart)).toBe(true);
     expect(await (await request(consentUrl, { method: "POST", headers: consentHeaders })).text()).toBe("hello");
-    expect(e2b.mock.calls.at(-1)?.[3]).toEqual({ allowSandboxResume: true, pauseAfterRead: true });
-    e2b.mockClear();
+    expect(modal.mock.calls.at(-1)?.[3]).toEqual({ allowSandboxStart: true, stopAfterRead: true });
+    modal.mockClear();
     resolver.registry.register({ transport: "test", connectionKey: "default", fetch: async () => Buffer.from("hello") });
     expect(await (await request(`${url}?mode=auto`)).text()).toBe("hello");
-    expect(e2b).not.toHaveBeenCalled();
+    expect(modal).not.toHaveBeenCalled();
   });
 
   it("includes archived threads, paginates history, and refreshes the latest message", async () => {
@@ -980,7 +980,7 @@ describe("conversation browser", () => {
 });
 
 it("parses the website flag without treating false as truthy and validates limits", () => {
-  const env = { BOT_TOKEN: "test", OPENROUTER_API_KEY: "test", TAVILY_API_KEY: "test", E2B_API_KEY: "test" };
+  const env = { BOT_TOKEN: "test", OPENROUTER_API_KEY: "test", TAVILY_API_KEY: "test", MODAL_TOKEN_ID: "ak-test", MODAL_TOKEN_SECRET: "as-test", MODAL_IMAGE_ID: "im-test" };
   expect(loadConfig(env).WEB_ENABLED).toBe(false);
   expect(loadConfig({ ...env, WEB_ENABLED: "false" }).WEB_ENABLED).toBe(false);
   expect(loadConfig({ ...env, WEB_ENABLED: "true", WEB_TELEGRAM_CLIENT_ID: "1", WEB_TELEGRAM_CLIENT_SECRET: "test", WEB_PUBLIC_URL: "https://chat.example" }).WEB_ENABLED).toBe(true);

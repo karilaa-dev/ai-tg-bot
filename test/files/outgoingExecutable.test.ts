@@ -7,7 +7,7 @@ import { InputFile } from "grammy";
 import type { FileRow } from "../../src/db/types.js";
 import { createCreateFileTool } from "../../src/ai/tools/createFile.js";
 import { sendFinal } from "../../src/ai/responseDelivery.js";
-import { E2BFileSourceAdapter } from "../../src/e2b/fileSource.js";
+import { SandboxFileSourceAdapter } from "../../src/sandbox/fileSource.js";
 import { sha256Hex } from "../../src/files/hash.js";
 import { OutgoingFiles } from "../../src/files/outgoingFiles.js";
 import { MAX_FILE_BYTES } from "../../src/files/limits.js";
@@ -69,7 +69,7 @@ it.each([
         await sendFinal({ ...input, outgoingBuffers: files.buffers }, "", "Your executable is attached.", 0, files.items);
       } finally { await files.dispose(); }
     } });
-    env.services.fileResolver.registry.register(new E2BFileSourceAdapter(env.config, runtime));
+    env.services.fileResolver.registry.register(new SandboxFileSourceAdapter(env.config, runtime));
     await env.bot.sendCommand(env.user, env.chat, "/start");
     const uploaded: Buffer[] = [];
     env.bot.api.config.use(async (previous, method, payload, signal) => {
@@ -95,12 +95,12 @@ it.each([
     const file = (await env.repos.files.get(generatedId))!;
     expect(file).toMatchObject({ message_id: assistant.id, type: "other", extraction_status: "source_only", content_md: null });
     env.services.fileResolver.registry.register({ transport: "telegram", connectionKey: "default", fetch: async () => { throw new Error("Telegram offline"); } });
-    const e2bFetch = vi.fn(async () => { throw new Error("Sandbox expired after send"); });
-    env.services.fileResolver.registry.register({ transport: "e2b", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, fetch: e2bFetch });
+    const modalFetch = vi.fn(async () => { throw new Error("Sandbox expired after send"); });
+    env.services.fileResolver.registry.register({ transport: "modal", connectionKey: env.config.SANDBOX_DEPLOYMENT_ID, fetch: modalFetch });
     const resolved = await env.services.fileResolver.resolveFile(file);
     expect(resolved.source.transport).toBe("local");
     expect(resolved.bytes.equals(original)).toBe(true);
-    expect(e2bFetch).not.toHaveBeenCalled();
+    expect(modalFetch).not.toHaveBeenCalled();
     expect((await readFile(workspacePath)).equals(original)).toBe(false);
     if (source === "workspace") expect((await readFile(snapshotPath)).equals(original)).toBe(true);
   } finally {

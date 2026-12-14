@@ -77,6 +77,7 @@ export interface SandboxFileReadRequest {
 }
 
 export interface SandboxFileReadResult {
+  /** Persistent Modal workspace ID, independent of the VM lifetime. */
   sandboxId: string;
   canonicalPath: string;
   sourceCanonicalPath: string | null;
@@ -95,6 +96,7 @@ export interface SandboxFileWriteRequest {
 
 export interface SandboxSourceFileReadRequest {
   policy?: import("../files/source.js").FileReadPolicy;
+  /** Persistent Modal workspace ID, independent of the VM lifetime. */
   sandboxId: string;
   userId: number;
   threadId: string;

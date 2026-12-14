@@ -6,8 +6,8 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
-const wrapper = path.resolve("e2b-template/assets/openscad-build");
-const povRenderer = path.resolve("e2b-template/assets/openscad-pov-render.mjs");
+const wrapper = path.resolve("modal-template/assets/openscad-build");
+const povRenderer = path.resolve("modal-template/assets/openscad-pov-render.mjs");
 let tempRoot: string;
 let binDir: string;
 let modelDir: string;

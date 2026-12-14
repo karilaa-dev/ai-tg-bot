@@ -178,7 +178,7 @@ for forbidden_command in docker dockerd sshd chromium chromium-browser google-ch
   fi
 done
 
-printf 'ai-tg-bot E2B toolbox contract passed (Node.js %s, Python %s, uid=%s, gid=%s)\n' \
+printf 'ai-tg-bot Modal toolbox contract passed (Node.js %s, Python %s, uid=%s, gid=%s)\n' \
   "$(node --version)" \
   "$(python3 --version | cut -d' ' -f2)" \
   "$(id -u)" \

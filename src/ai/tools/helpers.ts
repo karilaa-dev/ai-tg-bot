@@ -36,7 +36,7 @@ export function bashModelHint(result: Record<string, unknown>, input?: unknown):
     .filter(Boolean)
     .join("\n");
   if (timedOut) return "The sandbox command timed out. Check for partial results before retrying a smaller step.";
-  if (/(?:E2B|Modal|sandbox).*(?:not configured|unavailable)|command runtime is unavailable/i.test(combined)) {
+  if (/(?:Modal|sandbox).*(?:not configured|unavailable)|command runtime is unavailable/i.test(combined)) {
     return "The sandbox command runtime is unavailable. Continue with online-only tools when possible, or report that sandbox command execution is unavailable.";
   }
   if (/out of memory|oom|killed|exit code 137/i.test(combined)) {

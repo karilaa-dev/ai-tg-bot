@@ -15,6 +15,6 @@
     "types": ["bun", "node", "vitest"],
     "jsx": "react-jsx"
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "e2b-template/**/*.ts", "modal-template/**/*.ts"],
+  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "modal-template/**/*.ts"],
   "exclude": ["src/web/client"]
 }

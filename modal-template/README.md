@@ -1,27 +1,27 @@
-# E2B toolbox template
+# Modal toolbox image
 
-The bot uses the private `ai-tg-bot-tools:v<app version>` image. Its release tag follows `package.json`. Put `E2B_API_KEY` and the normal application secrets in the ignored root `.env`.
-
-When preparing a new application release, compare `package.json` with the latest published release and advance the version if needed. Run one toolbox release at a time per version tag. A toolbox retry uses the same application version.
+From the project root, install dependencies with `bun install --frozen-lockfile`. Set `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` on the host. Keep `MODAL_ENVIRONMENT` and `MODAL_APP_NAME` consistent with the worker. The build includes only the assets listed in [image.ts](image.ts) and the [workspace runner](workspace.py).
 
 ```sh
-bun run e2b:release
+bun run modal:build
+# Set MODAL_IMAGE_ID to the printed ID before running the check.
+bun run modal:check --live
 ```
 
-The command runs local verification before building or reusing the image, then prints the `E2B_TEMPLATE` value after live validation. Reuse requires a matching build fingerprint. Use a new application version when an existing tag has different inputs or predates the fingerprint check.
+Both commands use paid Modal resources. The check uses synthetic data, an in-memory database, a fresh volume and temporary VMs. It checks chat isolation, VM reuse, attachment permissions, snapshots, file persistence after a restart, outbound networking and the installed tools. It removes test resources on normal exit. Check the Modal dashboard if the process is interrupted.
 
-## Diagnostics and recovery
+To update the toolbox, drain active turns and restart the worker with the new image ID. Keep the deployment ID and volume bindings unchanged. The next workspace operation replaces an outdated VM and remounts the user's volume.
+
+## Local check
+
+The Docker check runs without network access on a Linux host. It needs a trusted image because Bubblewrap requires `SYS_ADMIN` and a relaxed seccomp profile in the temporary container. Use an empty build context to keep local files and credentials out of the build.
 
 ```sh
-bun run e2b:template:build
-E2B_TEMPLATE=ai-tg-bot-tools:<tag> bun run e2b:template:check
-E2B_TEMPLATE=ai-tg-bot-tools:<tag> bun run live:e2b-check
-E2B_PROMOTE_TAG=<tag> bun run e2b:template:promote
+context=$(mktemp -d)
+bun modal-template/build.ts --dockerfile > "$context/Dockerfile"
+docker build -t ai-tg-modal-tools:test "$context"
+bun run modal:check --docker ai-tg-modal-tools:test
 ```
-
-The last command changes the legacy production alias. An explicit `E2B_TEMPLATE` override selects the image for newly created sandboxes. Keep `E2B_DEPLOYMENT_ID` and the database's `thread_sandboxes` mappings during upgrades so existing threads reconnect to their original workspaces.
-
-Use `bun run live:pi-image-check` for the full image generation and deck delivery workflow. Run `E2B_UPGRADE_FROM=ai-tg-bot-tools:v2.0.6 bun run live:e2b-check` to check in-place updates against an earlier image. Both checks use disposable sessions.
 
 ## Office toolbox
 
@@ -46,11 +46,11 @@ The installer runs `office-contract` against actual files and the installed rend
 
 ## Python dependency locks
 
-Refresh the locks for E2B Base's Python 3.11 with:
+Run these commands from the repository root to refresh both Python 3.11 environments.
 
 ```sh
-uv pip compile --upgrade --python-version 3.11 --generate-hashes --output-file e2b-template/assets/python/requirements.txt e2b-template/assets/python/requirements.in
-uv pip compile --upgrade --python-version 3.11 --generate-hashes --output-file e2b-template/assets/office/requirements.txt e2b-template/assets/office/requirements.in
+uv pip compile --upgrade --python-version 3.11 --generate-hashes --output-file modal-template/assets/python/requirements.txt modal-template/assets/python/requirements.in
+uv pip compile --upgrade --python-version 3.11 --generate-hashes --output-file modal-template/assets/office/requirements.txt modal-template/assets/office/requirements.in
 ```
 
-The [image recipe](template.ts) and [toolbox contract](assets/tool-contract.sh) list installed tools and executable checks. [Office dependencies](assets/office) use a separate environment.
+The [toolbox recipe](toolbox.ts) and [toolbox contract](assets/tool-contract.sh) list installed tools and executable checks. [Office dependencies](assets/office) use a separate environment.

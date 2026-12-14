@@ -416,33 +416,12 @@ export class FilesRepo {
       select * from file_sources
       where file_id = ${fileId}
       order by
-        case transport when 'e2b' then 0 when 'telegram' then 1 when 'modal' then 3 else 2 end,
+        case transport
+          when 'local' then 0 when 'web' then 1 when 'telegram' then 2 when 'modal' then 4 else 3
+        end,
         case when last_verified_at is null then 1 else 0 end,
         last_verified_at desc,
         id desc
-    `);
-  }
-
-  async deleteE2BSourcesForSandbox(connectionKey: string, sandboxId: string): Promise<number> {
-    const prefix = `${sandboxId}:`;
-    const deleted = await this.db.query<{ id: number }>(sql`
-      delete from file_sources
-      where transport = 'e2b'
-        and connection_key = ${connectionKey}
-        and substr(remote_key, 1, ${prefix.length}) = ${prefix}
-      returning id
-    `);
-    return deleted.length;
-  }
-
-  listE2BSourcesForSandbox(connectionKey: string, sandboxId: string): Promise<FileSourceRow[]> {
-    const prefix = `${sandboxId}:`;
-    return this.db.query<FileSourceRow>(sql`
-      select * from file_sources
-      where transport = 'e2b'
-        and connection_key = ${connectionKey}
-        and substr(remote_key, 1, ${prefix.length}) = ${prefix}
-      order by id asc
     `);
   }
 

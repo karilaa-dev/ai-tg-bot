@@ -95,7 +95,7 @@ describe("Office delivery gate", () => {
     );
     expect(file.data).toEqual(clean);
     const sources = await input.repos.files.listSources(file.fileId);
-    expect(sources.map(source => source.transport).sort()).toEqual(["e2b", "local"]);
+    expect(sources.map(source => source.transport).sort()).toEqual(["local", "modal"]);
     for (const source of sources) expect(JSON.parse(source.locator_json).sha256).toBe(sha256Hex(clean));
     await input.outgoingFiles.verifyOfficeAttachments();
     expect(input.outgoingFiles.ready).toHaveLength(1);
