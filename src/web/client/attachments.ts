@@ -8,6 +8,7 @@ export type LoadedAttachment =
   | { status: "error"; error?: string; needsSandbox?: false }
   | { status: "error"; needsSandbox: true; error?: never };
 type AttachmentMode = "auto" | "download";
+export type AttachmentAction = "open" | "save" | "sandbox";
 type RequestPolicy = "auto" | "download" | "sandbox";
 type AttachmentRequest =
   | { phase: "idle" | "queued"; policy: RequestPolicy }
@@ -218,6 +219,7 @@ export class AttachmentCache {
 export class AttachmentLoader {
   private states = new Map<string, LoadedAttachment>();
   private subscriptions = new Map<string, ReturnType<AttachmentCache["subscribe"]>>();
+  private pendingSaves = new Map<string, string>();
   private cache: AttachmentCache;
   private closed = false;
   constructor(private threadId: string, private changed: (states: Map<string, LoadedAttachment>) => void, private source: AttachmentSource = adminAttachmentSource) {
@@ -231,6 +233,13 @@ export class AttachmentLoader {
     const subscription = this.cache.subscribe(this.source, this.threadId, file.id, state => {
       if (this.closed) return;
       this.states.set(file.id, state);
+      if (state.status === "ready") {
+        const name = this.pendingSaves.get(file.id);
+        this.pendingSaves.delete(file.id);
+        if (name !== undefined) saveFile(state.url, name);
+      } else if (state.status === "error" && !state.needsSandbox) {
+        this.pendingSaves.delete(file.id);
+      }
       this.changed(new Map(this.states));
     });
     this.subscriptions.set(file.id, subscription);
@@ -241,12 +250,30 @@ export class AttachmentLoader {
     this.observe(file)?.load(allowSandbox ? "sandbox" : mode, retry);
   }
 
+  /** A gallery slide can unmount while its file is loading or awaiting sandbox consent. */
+  save(file: WebAttachment) {
+    const subscription = this.observe(file);
+    if (!subscription) return;
+    const state = this.states.get(file.id);
+    if (state?.status === "ready") return saveFile(state.url, file.name);
+    this.pendingSaves.set(file.id, file.name);
+    subscription.load("download", true);
+  }
+
   dispose() {
     if (this.closed) return;
     this.closed = true;
     for (const subscription of this.subscriptions.values()) subscription.release();
     this.subscriptions.clear();
+    this.pendingSaves.clear();
     this.states.clear();
     if (!this.source.cache) this.cache.dispose();
   }
+}
+
+function saveFile(url: string, name: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
 }
