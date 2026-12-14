@@ -193,7 +193,10 @@ describe("Telegram audio prompts", () => {
     const update = env.bot.server.updateFactory.createAudioMessage(env.user, env.chat, audio);
     delete update.message!.audio!.file_name;
     delete update.message!.audio!.mime_type;
-    await processUpdate(update);
+    const res = await processUpdate(update);
+    const surface = JSON.stringify([...res.messages, ...res.editedMessages]);
+    expect(surface).toContain("This file type is not supported");
+    expect(surface).not.toContain("could not download");
     expect(fetchMock).not.toHaveBeenCalled();
     await expectNoAudioRecords();
   });

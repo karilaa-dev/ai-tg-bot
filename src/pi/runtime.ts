@@ -282,7 +282,8 @@ export class PiRuntimeManager implements PiRuntimeService {
           () => userMemoryState(this.input.db.db, user.tg_id),
           async signal => {
             const result = await createMemoTool(bridge.buildInput()).execute({ args: ["wake"] }, signal);
-            return result.exit_code === 0 ? result.stdout : "";
+            // A missing summary exits 1 with actionable nap instructions on stdout.
+            return result.stderr ? "" : result.stdout;
           },
         ),
         createChatFileContextExtension(bridge),

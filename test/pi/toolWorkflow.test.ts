@@ -179,14 +179,16 @@ describe("Pi tool discovery and codemode", () => {
     expect(JSON.stringify(runtime.session.sessionManager.getBranch())).not.toContain("private note");
   });
 
-  it("shows pending compression immediately and accepts the requested nap", async () => {
-    const { runtime, contexts, user } = await setup([
+  it.each([1, 96])("shows pending compression immediately and accepts nap with WAKE_LINES=%i", async lines => {
+    const { runtime, contexts, user, config } = await setup([
       { name: "memo", arguments: { args: ["nap", "0-1", "Both facts"] } },
       { name: "finish_response", arguments: { text: "Noted" } },
     ]);
+    config.OPTMEM_WAKE_LINES = lines;
     const store = new DatabaseMemoryStore(runtime.bridge.buildInput().db.db, user.tg_id);
     await store.append([["2026-01-01", "first private fact"], ["2026-01-02", "second private fact"]]);
     await runtime.session.prompt("Read memory", { expandPromptTemplates: false });
+    expect(JSON.stringify(contexts[0])).toContain(lines === 1 ? "then run memo wake again" : "You are awake.");
     expect(JSON.stringify(contexts[0])).toContain("first private fact");
     expect(JSON.stringify(contexts[0])).toContain("Compress memories #0-1");
     expect(JSON.stringify(contexts[0])).toContain("Run: memo nap 0-1");

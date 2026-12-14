@@ -2,7 +2,7 @@ import type { FileRow } from "../db/types.js";
 import { isAbortError, throwIfAborted } from "../files/cancel.js";
 import { sha256Hex } from "../files/hash.js";
 import { cardForFile, classifyFile, ingestFileBytes, type AcceptedFileType, type FileIngestProgress, type FileIngestResult } from "../files/ingest.js";
-import { audioFormat, detectAudioType, EmptyTranscriptError, TranscriptionHttpError, transcribeAudio } from "../audio/transcription.js";
+import { audioFormat, detectAudioType, EmptyTranscriptError, InvalidAudioError, TranscriptionHttpError, transcribeAudio } from "../audio/transcription.js";
 import { boundTranscript } from "../audio/transcripts.js";
 import { chatFileMarker } from "../files/contextMarker.js";
 import { FileTooLargeError, TG_DOWNLOAD_MAX_BYTES } from "../files/limits.js";
@@ -350,6 +350,7 @@ export async function handleTelegramFile(ctx: BotContext, input: TelegramFileInp
     }
     ctx.services.logger.warn("file ingestion failed", { err: String(err), name: input.name });
     await status.updateText(ctx.t(err instanceof FileTooLargeError ? "file-too-big"
+      : err instanceof InvalidAudioError ? "file-unsupported"
       : err instanceof EmptyTranscriptError ? "audio-no-speech"
       : err instanceof TranscriptionHttpError && err.status === 429 ? "audio-transcription-rate-limited"
       : failureMessages[phase]));

@@ -14,7 +14,7 @@ function fairLimit(sizes: number[], budget: number): number {
   sizes.sort((a, b) => a - b);
   for (const [i, size] of sizes.entries()) {
     const limit = Math.floor(budget / (sizes.length - i));
-    if (size > limit) return Math.max(256, limit);
+    if (size > limit) return limit;
     budget -= size;
   }
   return Infinity;

@@ -83,6 +83,20 @@ describe("Pi context pruning", () => {
     expect(manager.getEntry(ids[0]!)).toMatchObject({ message: { content: [{ type: "text", text }, { type: "text", text: "label" }, image] } });
   });
 
+  it("shares the text limit across many interleaved codemode results without changing images", () => {
+    const manager = SessionManager.inMemory();
+    const content = Array.from({ length: 130 }, (_, i) => [
+      { type: "text" as const, text: "a".repeat(500) },
+      { type: "image" as const, data: String(i), mimeType: "image/png" },
+    ]).flat();
+    const id = appendResult(manager, { toolName: "codemode", content });
+    const [edit] = pruneOldToolResults(manager.buildSessionProjection().entries, { currentIds: [id] });
+    const parts = edit!.replacement!.content;
+    if (!Array.isArray(parts)) throw new Error("Expected content blocks");
+    expect(parts.filter(part => part.type === "image")).toEqual(content.filter(part => part.type === "image"));
+    expect(parts.reduce((n, part) => n + (part.type === "text" ? Buffer.byteLength(part.text) : 0), 0)).toBeLessThanOrEqual(32_000);
+  });
+
   it("keeps every source and extraction failure visible when a tool returns multiple long pages", () => {
     const manager = SessionManager.inMemory();
     const results = Array.from({ length: 5 }, (_, index) => ({

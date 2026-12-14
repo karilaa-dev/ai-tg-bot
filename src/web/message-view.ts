@@ -39,15 +39,17 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
       continue;
     }
     if (attachmentKind(file) === "image") {
-      const start = tail.startsWith(`[image #${file.id}: `) ? `[image #${file.id}: `
-        : tail.startsWith(`[Generated image #${file.id}: `) ? `[Generated image #${file.id}: ` : null;
-      if (!start) continue;
-      // New uploads use the filename. Older cards can carry a stored description.
-      const exact = [file.name, file.description].find(value => value && tail.startsWith(`${start}${value}]`));
+      const generated = tail.startsWith("[Generated image #");
+      const start = generated ? `[Generated image #${file.id}: ` : `[image #${file.id}: `;
+      if (!tail.startsWith(start)) continue;
+      // Legacy descriptions and upload names can contain ']' and match each other's prefix.
+      const candidates = generated ? [file.description] : [file.name, file.description];
+      const exact = candidates.filter((value): value is string => !!value && tail.startsWith(`${start}${value}]`))
+        .sort((a, b) => b.length - a.length)[0];
       const end = exact ? start.length + exact.length + 1 : bracketEnd(tail);
       if (end === null) continue;
       const description = tail.slice(start.length, end - 1);
-      file.description = description === file.name ? null : description;
+      file.description = !generated && description === file.name ? null : description;
       visible.push(prefix);
       cursor = marker.index + marker[0].length + end;
     } else if (attachmentKind(file) === "audio") {
