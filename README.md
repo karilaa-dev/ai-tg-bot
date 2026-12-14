@@ -242,7 +242,7 @@ bun run live:pi-check
 bun run live:pi-fallback
 ```
 
-`bun run live:pi-image-intent-check` checks the model's first action for retrieval, synthesis and animation requests using the current prompts and tool schemas. It checks that only the animation requests load the FFrames skill before Bash. It allows memory startup, skill reads and tool discovery, then intercepts the first action, including research calls inside codemode. It makes live model calls without generating images, creating sandboxes or sending Telegram messages. It does not check later tool choices or finished deliverables.
+`bun run live:pi-image-intent-check` checks the model's first action for retrieval, synthesis and animation requests using the current prompts and tool schemas. Animation requests must read the entire FFrames skill before Bash, including any continuation pages. Other requests must skip that skill. The check allows memory startup, skill reads and tool discovery, then intercepts the first action, including research calls inside codemode. It makes live model calls without generating images, creating sandboxes or sending Telegram messages. It does not check later tool choices or finished deliverables.
 
 `bun scripts/live-pi-presentation-check.ts` exercises a plain Russian request for a Tokyo presentation, without adding instructions about imagery or tools. It saves the PPTX, PDF, rendered slides, and trace to a temporary directory (or `PRESENTATION_OUTPUT_DIR`), checks substantial imagery on at least two slides, and verifies delivery approval without a technical caption. This live check uses the configured model, search, and sandbox accounts and sends no Telegram messages. Review its rendered slides separately; image counts do not measure design quality.
 
