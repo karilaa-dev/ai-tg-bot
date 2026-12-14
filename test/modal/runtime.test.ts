@@ -9,6 +9,7 @@ import { createLogger } from "../../src/logger.js";
 import { MAX_LIFETIME_MS, type Machine, type RemoteResult, RUNNER } from "../../src/modal/client.js";
 import { ModalRuntime } from "../../src/modal/runtime.js";
 import { ThreadBridge } from "../../src/pi/threadBridge.js";
+import { InferenceUsageCollector } from "../../src/pi/usage.js";
 import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
 import { createCommandRuntime } from "../../src/sandbox/runtime.js";
 import { SANDBOX_FILE_SOURCES, SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
@@ -106,6 +107,25 @@ it("opens a Pi turn and sends text without a VM, volume, attachment sync or leas
   await runtime.materializeFiles({ ...request, files: [] });
   expect(connect).not.toHaveBeenCalled();
   expect(await repos.modalWorkspaces.getVolume(config.SANDBOX_DEPLOYMENT_ID, user.tg_id)).toBeUndefined();
+});
+
+it("tracks only active VM work per turn and attributes a shared start once", async () => {
+  const { request, second, runtime, run } = await setup();
+  const firstTurn = new InferenceUsageCollector(), secondTurn = new InferenceUsageCollector();
+  vi.useFakeTimers({ toFake: ["performance"] });
+  run.mockImplementation(async argv => {
+    if (argv[3] !== "command") return ok();
+    vi.advanceTimersByTime(1200);
+    return output;
+  });
+  await firstTurn.run(async () => {
+    await runtime.execute(request);
+    vi.advanceTimersByTime(60_000);
+    await runtime.execute(request);
+  });
+  await secondTurn.run(() => runtime.execute({ ...request, threadId: second.id }));
+  expect(firstTurn.usage().vm).toEqual({ starts: 1, operations: 2, activeMs: 2400 });
+  expect(secondTurn.usage().vm).toEqual({ starts: 0, operations: 1, activeMs: 1200 });
 });
 
 it("shares one VM across simultaneous chats but serializes work in a single chat", async () => {

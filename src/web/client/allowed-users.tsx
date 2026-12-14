@@ -3,7 +3,7 @@ import { Badge } from "@cloudflare/kumo/components/badge";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Input } from "@cloudflare/kumo/components/input";
 import { LayerCard } from "@cloudflare/kumo/components/layer-card";
-import { IconUserPlus } from "@tabler/icons-react";
+import { IconUserPlus, IconUsers } from "@tabler/icons-react";
 import type { AllowedUser } from "../admin-types.js";
 import { apiJson } from "./api.js";
 import { AdminPage } from "./admin-page.js";
@@ -73,7 +73,7 @@ export function AllowedUsers() {
     void perform({ kind: "add", telegramId: id });
   };
 
-  return <AdminPage title="Allowed users" description="Manage who can use the bot and web chat." refresh={() => void perform({ kind: "load" })} busy={busy}>
+  return <AdminPage title="Allowed users" icon={IconUsers} refresh={() => void perform({ kind: "load" })} busy={busy}>
     <div>
       <LayerCard className="chat-settings-card">
         <form className="allowed-user-form" onSubmit={add} noValidate aria-label="Allow a Telegram user" aria-busy={adding}>

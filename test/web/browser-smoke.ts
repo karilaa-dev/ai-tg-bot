@@ -90,6 +90,7 @@ try {
   const main = page.getByRole("main");
   const search = main.getByRole("searchbox", { name: "Find a person" });
   await search.waitFor();
+  await main.getByText("Codex is disconnected").waitFor();
   assert.equal(await navigation.count(), 0, "The closed mobile drawer is out of the accessibility tree");
   await openNavigation.click();
   assert.equal(await navigation.getByRole("link", { name: "Back to chat", exact: true }).getAttribute("href"), "/");
@@ -102,8 +103,17 @@ try {
   await search.fill("@alice_m");
   await main.getByText("Sam Rivera").waitFor({ state: "hidden" });
   await main.getByRole("button", { name: /Alice Morgan/ }).click();
+  const toolbar = main.getByRole("group", { name: "User actions" });
+  await toolbar.waitFor();
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert(await toolbar.evaluate(element => element.scrollWidth <= element.clientWidth &&
+      new Set([...element.children].map(button => button.getBoundingClientRect().top)).size === 1), `User actions fit in one row at ${width}px`);
+  }
   await main.getByRole("button", { name: "Profile" }).click();
   await main.getByRole("heading", { name: "Account", exact: true }).waitFor();
+  await main.getByText("VM starts", { exact: true }).waitFor();
+  await main.getByText("56s active").waitFor();
   await main.getByRole("button", { name: "Memories" }).click();
   await main.getByText("Oldest first").waitFor();
   assert.equal(await main.getByRole("button", { name: /Delete/ }).count(), 0);
@@ -121,7 +131,7 @@ try {
   });
   await page.getByRole("option", { name: "Last 7 days" }).click();
   assert.equal((await filteredUsage).status(), 200);
-  const refreshPrices = main.getByRole("button", { name: "Refresh prices for all chats" });
+  const refreshPrices = main.getByRole("button", { name: "Refresh prices" });
   const priceResponse = page.waitForResponse("**/api/admin/usage/refresh-prices");
   const reloadedUsage = page.waitForResponse((await filteredUsage).url());
   await refreshPrices.click();
@@ -129,10 +139,15 @@ try {
   assert.equal(refreshed.request().method(), "POST");
   assert.equal(refreshed.status(), 200);
   assert.equal((await (await reloadedUsage).json()).pricing.fetchedAt, (await refreshed.json()).fetchedAt);
-  await main.getByText(/Prices refreshed for all chats/).waitFor();
+  await main.getByText(/Prices refreshed/).waitFor();
   await page.keyboard.press("Control+k");
   await page.waitForFunction(() => document.activeElement?.id === "user-search");
   assert.equal(await search.inputValue(), "@alice_m", "Returning to people keeps the search");
+
+  await main.getByRole("button", { name: "Clear search" }).click();
+  await main.getByText("Sam Rivera").waitFor();
+  assert.equal(await search.inputValue(), "");
+  assert(await search.evaluate(input => document.activeElement === input));
 
   await openNavigation.click();
   await navigation.getByRole("button", { name: "Allowed users" }).click();
@@ -154,10 +169,20 @@ try {
   await main.getByText(/Sign-in cancelled/).waitFor();
   await navigation.getByRole("button", { name: "Collapse navigation" }).click();
   await openNavigation.click();
+  // The sidebar becomes interactive before its slide-in transition finishes.
+  await navigation.evaluate(async node => {
+    const transitions = node.getAnimations({ subtree: true }).filter(animation => animation instanceof CSSTransition);
+    await Promise.allSettled(transitions.map(transition => transition.finished));
+  });
   await navigation.getByRole("button", { name: "Switch to dark theme" }).click();
   await navigation.getByRole("button", { name: "Switch to light theme" }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(url);
+  await main.getByRole("heading", { name: "Planning the autumn trip" }).waitFor();
+
+  await main.getByRole("button", { name: "Open profile for @alice_m" }).click();
+  await main.getByRole("heading", { name: "Profile", exact: true }).waitFor();
+  await page.goBack();
   await main.getByRole("heading", { name: "Planning the autumn trip" }).waitFor();
 
   const thinking = page.getByRole("button", { name: "3 tool calls", exact: true });
@@ -168,22 +193,22 @@ try {
   const toolDetails = page.getByRole("region", { name: "Thinking and tool details" });
   await toolDetails.waitFor();
   const reply = page.locator(".chat-turn").filter({ has: thinking });
-  await reply.locator(".message-usage > button").click();
-  const usageDetails = reply.getByRole("region", { name: "Usage details" });
-  await usageDetails.getByRole("button", { name: "1 recorded call", exact: true }).click();
-  const call = usageDetails.locator(".usage-call");
-  assert.equal(await call.getAttribute("open"), null);
-  assert.equal(await call.getByText("Requested tier", { exact: true }).isVisible(), false);
-  await call.locator("summary").focus();
-  await page.keyboard.press("Enter");
-  await call.getByText("Requested tier", { exact: true }).waitFor();
+  const usageDetails = reply.locator(".admin-message-usage");
+  await usageDetails.getByText("VM reused · 2s").waitFor();
+  assert.match(await usageDetails.innerText(), /gpt-6-astra.*tokens/);
+  assert.doesNotMatch(await usageDetails.innerText(), /reported|estimated|cache|tier|Fast mode/i);
+  const summary = main.locator(".thread-usage-summary");
+  await summary.getByText("1 VM start · 56s").waitFor();
+  await summary.click();
+  const threadModels = main.getByRole("region", { name: "Thread models" });
+  await threadModels.getByText("gpt-6-astra · Fast", { exact: true }).waitFor();
+  await threadModels.getByText("gpt-6-astra", { exact: true }).waitFor();
+  await summary.click();
   for (const width of [320, 390, 1440]) {
     await page.setViewportSize({ width, height: 844 });
-    const usage = await usageDetails.evaluate(node => ({ height: node.getBoundingClientRect().height, scroll: node.scrollHeight, client: node.clientHeight }));
-    assert(usage.height <= 320, `Usage details stay compact at ${width}px`);
-    assert(usage.scroll > usage.client, "Long usage details scroll internally");
+    assert(await usageDetails.evaluate(node => node.clientHeight < 100), "Reply stats stay compact");
     // The tool chain opens inline, as it does in the chat.
-    for (const region of [toolDetails, usageDetails]) {
+    for (const region of [toolDetails, usageDetails, summary, main.locator(".admin-header")]) {
       const bounds = await region.evaluate(node => ({ width: node.scrollWidth, clientWidth: node.clientWidth }));
       assert(bounds.width <= bounds.clientWidth, `Details have no horizontal overflow at ${width}px`);
     }
@@ -270,9 +295,13 @@ try {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Attachments fit on narrow screens");
   await page.setViewportSize({ width: 1440, height: 844 });
   await navigation.getByRole("button", { name: "Usage", exact: true }).click();
-  await page.getByRole("img", { name: "Daily stacked token counts", exact: false }).waitFor();
+  await page.getByRole("img", { name: "Daily token counts", exact: false }).waitFor();
+  assert.deepEqual(await main.locator(".model-table th").allTextContents(), ["Model", "Tokens", "Cost"]);
+  assert.equal(await main.locator(".model-table tbody tr").count(), 2);
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
+    assert(await main.locator(".admin-header").evaluate(header => header.scrollWidth <= header.clientWidth), `Usage controls fit at ${width}px`);
+    assert(await main.locator(".usage-table").evaluateAll(tables => tables.every(table => table.scrollWidth <= table.parentElement!.clientWidth)));
     await page.waitForFunction(() => [...document.querySelectorAll<SVGSVGElement>(".usage-chart svg")].every(svg => Math.abs(svg.viewBox.baseVal.width - svg.getBoundingClientRect().width) < 1));
     const labels = await page.locator(".usage-chart text").evaluateAll(nodes => nodes.map(node => {
       if (!(node instanceof SVGTextElement)) throw new Error("Chart labels must be SVG text");

@@ -31,7 +31,9 @@ export class CodexLoginManager {
   constructor(private readonly options: CodexLoginOptions) {}
 
   async status(): Promise<CodexStatus> {
-    return { credentialStatus: await this.options.credentialStatus(), login: { ...this.state.view } };
+    const credentialStatus = await this.options.credentialStatus();
+    const login = this.state.view;
+    return { credentialStatus, login: login.status === "success" && credentialStatus !== "available" ? { status: "idle" } : { ...login } };
   }
 
   async start(): Promise<CodexStatus> {

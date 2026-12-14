@@ -15,7 +15,7 @@ import { OPENROUTER_MODELS } from "@earendil-works/pi-ai/providers/openrouter.mo
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { AppConfig } from "../config.js";
 import type { Logger } from "../logger.js";
-import { CodexCircuitBreaker, resetAtFromHeaders, retryableCodexError } from "./circuit.js";
+import { codexAuthError, CodexCircuitBreaker, resetAtFromHeaders, retryableCodexError } from "./circuit.js";
 import { withModelIdentity } from "./modelIdentity.js";
 import { projectCodexCheckpoint } from "./codexCheckpoint.js";
 import { cacheCodexInstructions, codexPromptPrefix } from "./codexCache.js";
@@ -205,7 +205,7 @@ async function* routeStream(input: {
         ...(input.options?.signal ? [input.options.signal] : []),
       ]),
     );
-    if (!auth.ok || !auth.apiKey) throw new Error(auth.ok ? "Missing openai-codex OAuth token" : auth.error);
+    if (!auth.ok || !auth.apiKey) throw codexAuthError(auth.ok ? undefined : auth.error);
     const projected = projectCodexCheckpoint(input.context, input.codex.id);
     const stream = requestEvents({
       timeoutMs: input.config.PI_REQUEST_TIMEOUT_MS,

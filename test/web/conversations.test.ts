@@ -221,6 +221,27 @@ describe("conversation browser", () => {
     return assistant;
   }
 
+  it("splits Fast from standard calls while counting VM activity only once per turn", async () => {
+    const first = await thread(), second = await thread(1, "Another chat");
+    const call = { provider: "openai-codex", model: "gpt-test", inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const usage = (starts: number, activeMs: number) => JSON.stringify({
+      ...call, inputTokens: 200, outputTokens: 20, vm: { starts, operations: 2, activeMs },
+      calls: [{ ...call, fastMode: true }, call],
+    });
+    const reply = await usageTurn(first.id, { usage: usage(1, 3000) });
+    await usageTurn(second.id, { usage: usage(0, 1200) });
+    await usageTurn((await thread(2)).id, { usage: usage(1, 5000) });
+    const report = await repository.usageReport({ userId: 1, days: 0 });
+    expect(report.totals.vm).toEqual({ starts: 1, operations: 4, activeMs: 4200 });
+    expect(report.threads.find(t => t.id === second.id)?.vm).toEqual({ starts: 0, operations: 2, activeMs: 1200 });
+    expect(report.models).toMatchObject([{ fastMode: true, totalTokens: 220 }, { fastMode: false, totalTokens: 220 }]);
+    expect(report.models[0]?.estimatedCostUsd).toBeCloseTo(report.totals.estimatedCostUsd! / 2, 7);
+    const message = (await repository.history(first.id)).messages.find(m => m.id === reply?.id);
+    expect(message?.usage?.vm).toEqual({ starts: 1, operations: 2, activeMs: 3000 });
+    expect(message?.usage?.models).toHaveLength(2);
+    expect((await repository.usageReport({ threadId: first.id, days: 0 })).totals.vm).toEqual(message?.usage?.vm);
+  });
+
   it("aggregates usage by UTC day, model and thread, including archived and failed work", async () => {
     const first = await thread();
     const second = await thread(2, "Archived");

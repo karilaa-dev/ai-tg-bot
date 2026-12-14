@@ -3,7 +3,7 @@ import { convertToLlm, type CompactionEntry, type InlineExtension, type SessionB
 import type { Logger } from "../logger.js";
 import { excerptUtf8 } from "../util/excerpt.js";
 import { asRecord } from "../util/records.js";
-import { resetAtFromHeaders } from "./circuit.js";
+import { loginRejected, resetAtFromHeaders } from "./circuit.js";
 import { requestCodex, type CodexRequestRuntime } from "./codexRequest.js";
 import { annotateCodexCheckpoint, projectCodexCheckpoint, replayCodexCheckpoint, retainCodexUserMessages, type CodexCheckpoint } from "./codexCheckpoint.js";
 import { projectTurnContext } from "./turnContext.js";
@@ -66,7 +66,7 @@ export function createCodexCompactionExtension(
               status = response.status;
               // A real account rejection must not be retried by Pi on the same login.
               if (status !== 401 && status !== 403 && status !== 429) return;
-              recordRejection(resetAtFromHeaders(response.headers, Date.now(), status));
+              recordRejection(resetAtFromHeaders(response.headers, Date.now(), status), { status });
             },
             patch: body => {
               const replayed = replayCodexCheckpoint(cacheCodexInstructions(body), previous) as Record<string, unknown>;
@@ -95,6 +95,7 @@ export function createCodexCompactionExtension(
           } };
         } catch (error) {
           if (event.signal.aborted) return { cancel: true };
+          if (status === undefined && error instanceof Error && loginRejected(error)) recordRejection(undefined, error);
           runtime.logger?.warn("Codex compaction failed, using Pi fallback", { status, reason: error instanceof Error ? error.name : "unknown" });
           // Leaving the event unhandled delegates to Pi with its own timeout.
           return;

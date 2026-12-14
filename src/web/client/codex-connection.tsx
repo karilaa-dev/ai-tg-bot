@@ -17,6 +17,34 @@ export function trustedVerificationUri(value?: string): string | null {
   } catch { return null; }
 }
 
+export function CodexNotice({ open }: { open: () => void }) {
+  const [status, setStatus] = useState<CodexStatus["credentialStatus"] | null>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let fetching = false;
+    const check = async () => {
+      if (fetching || document.hidden) return;
+      fetching = true;
+      try {
+        const result = await apiJson<{ credentialStatus: CodexStatus["credentialStatus"] | null }>("/api/admin/codex/status", { signal: controller.signal });
+        if (!controller.signal.aborted) setStatus(result.credentialStatus);
+      } catch {
+        // Keep the last confirmed status during network outages.
+      } finally { fetching = false; }
+    };
+    void check();
+    const timer = setInterval(check, 15_000);
+    document.addEventListener("visibilitychange", check);
+    return () => { controller.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", check); };
+  }, []);
+  if (!status || status === "available") return null;
+  return <div className="admin-codex-notice" role="alert">
+    <IconAlertCircle size={18} aria-hidden="true" />
+    <span>{status === "missing" ? "Codex is disconnected" : "Codex needs a new sign-in"}</span>
+    <Button variant="secondary" size="sm" onClick={open}>Sign in</Button>
+  </div>;
+}
+
 export function CodexConnection() {
   const [data, setData] = useState<CodexStatus | null>(null);
   const [request, setRequest] = useState<RequestState<string>>({ kind: "idle" });
@@ -85,12 +113,12 @@ export function CodexConnection() {
   const waiting = pending && !expired;
   const statusLabel = available ? "Credentials saved" : data?.credentialStatus === "invalid" ? "Sign-in needed" : "Not connected";
 
-  return <AdminPage title="Codex connection" refresh={() => setRevision(value => value + 1)} busy={busy}>
+  return <AdminPage icon={IconKey} title="Codex connection" refresh={() => setRevision(value => value + 1)} busy={busy}>
     {error && <div className="failure" role="alert">{error}<Button variant="secondary" size="sm" onClick={() => setRevision(value => value + 1)}>Retry</Button></div>}
     {!data ? !error && <p className="loading inline-loading" role="status"><IconLoader2 aria-hidden="true" className="activity-spinner" size={16} /> Checking Codex credentials…</p> : <>
       <LayerCard className="chat-settings-card">
         <section className="chat-setting connection-status" aria-label="Current Codex connection"><IconKey size={18} aria-hidden="true" /><div className="chat-setting-copy"><h2 className="chat-setting-label">ChatGPT account</h2></div><Badge className="settings-badge" variant={available ? "success" : data.credentialStatus === "invalid" ? "warning" : "neutral"} appearance="dot">{statusLabel}</Badge></section>
-        {login?.status === "success" && <div className="chat-setting connection-success" role="status"><IconChecks aria-hidden="true" size={19} /><div><strong>Codex is ready</strong></div></div>}
+        {available && login?.status === "success" && <div className="chat-setting connection-success" role="status"><IconChecks aria-hidden="true" size={19} /><div><strong>Codex is ready</strong></div></div>}
         {waiting ? <section className="chat-setting device-login" aria-labelledby="device-heading">
           <div className="device-heading"><span className="device-waiting"><IconLoader2 className="activity-spinner" size={16} aria-hidden="true" /> Waiting for approval</span><Button variant="ghost" size="sm" onClick={() => void changeLogin("DELETE")} disabled={busy}><IconX size={16} aria-hidden="true" /> Cancel</Button></div>
           <h2 id="device-heading">Approve your Codex sign-in</h2><p>Open the OpenAI sign-in page and enter this one-time code.</p>

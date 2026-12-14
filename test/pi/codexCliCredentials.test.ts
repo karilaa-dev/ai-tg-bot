@@ -81,6 +81,7 @@ describe("Codex CLI credentials", () => {
 
     await store.delete(CODEX_PROVIDER_ID);
 
+    await expect(store.status()).resolves.toBe("missing");
     await expect(store.read(CODEX_PROVIDER_ID)).resolves.toBeUndefined();
     const written = JSON.parse(await fs.readFile(authFile, "utf8")) as { tokens: { refresh_token: string } };
     expect(written.tokens.refresh_token).toBe("refresh-1");

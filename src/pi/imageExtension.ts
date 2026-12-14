@@ -16,7 +16,7 @@ import { MAX_FILE_BYTES } from "../files/limits.js";
 import { detectImageMediaType } from "../files/mediaType.js";
 import { createInspectWorkspaceImagesTool } from "../ai/tools/inspectWorkspaceImages.js";
 import { threadChainScope, type ThreadScope } from "../memory/retrieval.js";
-import { resetAtFromHeaders, retryableCodexError } from "./circuit.js";
+import { codexAuthError, resetAtFromHeaders, retryableCodexError } from "./circuit.js";
 import type { PiProviderRouter } from "./provider.js";
 
 import type { OutgoingFiles } from "../files/outgoingFiles.js";
@@ -326,10 +326,7 @@ async function generateWithFallback(
         ...(request.signal ? [request.signal] : []),
       ]),
     );
-    if (!auth.ok || !auth.apiKey)
-      throw new Error(
-        auth.ok ? "Missing openai-codex OAuth token" : auth.error,
-      );
+    if (!auth.ok || !auth.apiKey) throw codexAuthError(auth.ok ? undefined : auth.error);
     const result = await requestCodexImage(
       bridge,
       request,

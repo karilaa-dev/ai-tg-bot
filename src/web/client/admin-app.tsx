@@ -1,20 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Badge } from "@cloudflare/kumo/components/badge";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { cn } from "@cloudflare/kumo/utils";
-import { IconArchive, IconArrowDown, IconBrain, IconChartBar, IconChevronRight, IconFingerprint, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconShieldCheck, IconSun, IconUser, IconUsers } from "@tabler/icons-react";
-import { AdminNavigation, AdminPage } from "./admin-page.js";
+import { IconArchive, IconArrowDown, IconBrain, IconChartBar, IconChevronRight, IconFingerprint, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconShieldCheck, IconSun, IconUser, IconUsers, IconX } from "@tabler/icons-react";
+import { AdminHeader, AdminPage } from "./admin-page.js";
 import { WorkspaceShell, WorkspaceSidebarHeader } from "./chat/shell-parts.js";
 import { ThreadPreview } from "./chat/thread-list.js";
 import { chatFormat } from "./chat/strings.js";
 import { startPoll, type PollState } from "./request-state.js";
 import { useTheme } from "./use-theme.js";
 import { AdminGate, useAdminAccount } from "./auth.js";
-import { BrandMark } from "./brand.js";
 import { apiJson } from "./api.js";
 import { Memories } from "./memories.js";
-import { CodexConnection } from "./codex-connection.js";
+import { CodexConnection, CodexNotice } from "./codex-connection.js";
 import { AllowedUsers } from "./allowed-users.js";
 import { AdminPasskeyOffer, AdminSignIn, useAdminPasskeys } from "./admin-passkeys.js";
 import { userLabel, type WebMessage, type WebPage, type WebThread, type WebUser } from "../types.js";
@@ -110,6 +108,7 @@ const sections = [
 
 function App() {
   const [selected, setSelected] = useState(selection);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const { isMobile, openMobile, setOpenMobile, open } = useSidebar();
@@ -154,6 +153,7 @@ function App() {
   }, [findPerson]);
   const openThread = (person: number, id: string, usage = false) => visit(`/admin?user=${person}&thread=${id}${usage ? "&usage=thread" : ""}`);
   const back = () => visit(userId ? `/admin?user=${userId}` : "/admin");
+  const openProfile = (id: number) => visit(`/admin?user=${id}&view=profile`);
   const openMemories = () => visit(`/admin?user=${userId}&view=memories`);
   const openUsage = () => visit(`/admin?user=${userId}&view=usage`);
   const people = <PeopleList users={users} activeId={userId} filtered={Boolean(query)} onSelect={id => visit(`/admin?user=${id}`)} />;
@@ -167,30 +167,27 @@ function App() {
       case "usage": return <UsageDashboard key={userId} userId={userId} title={userId ? name : "All conversations"} back={back} all={() => visit("/admin?view=usage")} openThread={openThread} />;
       case "profile": return <UserProfile key={userId} userId={userId} back={back} openThread={id => openThread(userId, id)} openMemories={openMemories} openUsage={openUsage} />;
       case "memories": return <div className="chat-view chat-memories">
-        <Memories key={userId} leading={<AdminNavigation back={back} />} load={(offset, signal) => apiJson(`/api/users/${userId}/memories?offset=${offset}`, { signal })} />
+        <Memories key={userId} renderHeader={props => <AdminHeader {...props} back={back} icon={IconBrain} />} load={(offset, signal) => apiJson(`/api/users/${userId}/memories?offset=${offset}`, { signal })} />
       </div>;
-      case "messages": return <Transcript key={threadId} threadId={threadId} back={back} showUsage={selected.threadUsage} />;
-      case "threads": return <AdminPage key={userId} title={name} description={user ? [user.username && user.name, `Telegram ID ${userId}`].filter(Boolean).join(" · ") : undefined} back={home} backLabel="Back to people">
-        <div className="admin-person-actions">
-          <Button variant="secondary" onClick={() => visit(`/admin?user=${userId}&view=profile`)} icon={<IconUser size={16} aria-hidden="true" />}>Profile</Button>
+      case "messages": return <Transcript key={threadId} threadId={threadId} back={back} openProfile={openProfile} showUsage={selected.threadUsage} />;
+      case "threads": return <AdminPage key={userId} title={name} icon={IconUser} description={user ? [user.username && user.name, `Telegram ID ${userId}`].filter(Boolean).join(" · ") : undefined} back={home} backLabel="Back to people">
+        <div className="admin-person-actions" role="group" aria-label="User actions">
+          <Button variant="secondary" onClick={() => openProfile(userId)} icon={<IconUser size={16} aria-hidden="true" />}>Profile</Button>
           <Button variant="secondary" onClick={openMemories} icon={<IconBrain size={16} aria-hidden="true" />}>Memories</Button>
           <Button variant="secondary" onClick={openUsage} icon={<IconChartBar size={16} aria-hidden="true" />}>Usage</Button>
         </div>
         {conversations}
       </AdminPage>;
       case "users": return <div className="chat-view chat-home">
-        <header className="chat-view-header chat-home-header">
-          <AdminNavigation />
-          <div className="chat-home-brand"><BrandMark /><span>AI KaRiLaA · Admin</span></div>
-          <Button variant="ghost" shape="square" className="chat-home-search" aria-label="Search people" onClick={findPerson}><IconSearch size={20} aria-hidden="true" /></Button>
-        </header>
+        <AdminHeader title="Conversations" icon={IconMessage} refresh={users.retry} busy={users.loading} refreshLabel="Refresh people" />
         <div className="chat-home-body admin-directory">
-          <BrandMark />
-          <h1 className="chat-home-title">Conversations</h1>
-          <label className="chat-composer admin-search" htmlFor="user-search">
-            <IconSearch size={20} aria-hidden="true" />
-            <input className="chat-composer-input" id="user-search" type="search" aria-label="Find a person" placeholder="Name, username or Telegram ID" maxLength={200} value={search} onChange={e => setSearch(e.target.value)} />
-          </label>
+          <div className="admin-search">
+            <label htmlFor="user-search"><IconSearch size={18} aria-hidden="true" /></label>
+            <input ref={searchInput} id="user-search" type="search" aria-label="Find a person" placeholder="Name, username or Telegram ID" maxLength={200} value={search} onChange={e => setSearch(e.target.value)} />
+            {search ? <Button variant="ghost" shape="square" aria-label="Clear search" onClick={() => {
+              setSearch(""); setQuery(""); searchInput.current?.focus();
+            }}><IconX size={17} aria-hidden="true" /></Button> : <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>}
+          </div>
           {people}
         </div>
       </div>;
@@ -230,6 +227,7 @@ function App() {
       </Sidebar.Footer>
     </Sidebar>
     <main id="main-content" tabIndex={-1} className="chat-main admin-main" inert={isMobile && openMobile}>
+      {view !== "codex" && <CodexNotice open={() => visit("/admin?view=codex")} />}
       <AdminPasskeyOffer offer={passkeys.offer} />
       {content()}
     </main>
@@ -295,7 +293,7 @@ function ConversationList({ threads, activeId, onSelect }: {
       const Icon = thread.archived ? IconArchive : IconMessage;
       return <li key={thread.id}>
         <button type="button" className={cn("chat-thread admin-row", active && "is-active")} aria-current={active || undefined} onClick={() => onSelect(thread.id)}>
-          <span className="admin-thread-icon"><Icon size={19} aria-hidden="true" /></span>
+          <span className={cn("admin-thread-icon", thread.archived && "is-archived")}><Icon size={19} aria-hidden="true" /></span>
           <span className="admin-row-copy">
             <span className="chat-thread-title" title={thread.title}>{thread.title}</span>
             {thread.preview && <span className="chat-thread-preview"><ThreadPreview text={thread.preview} /></span>}
@@ -313,7 +311,7 @@ function ConversationList({ threads, activeId, onSelect }: {
   </DirectoryList>;
 }
 
-function Transcript({ threadId, back, showUsage }: { threadId: string; back: () => void; showUsage: boolean }) {
+function Transcript({ threadId, back, openProfile, showUsage }: { threadId: string; back: () => void; openProfile: (id: number) => void; showUsage: boolean }) {
   const [data, setData] = useState<ChatHistory | null>(null);
   const dataRef = useRef<ChatHistory | null>(null);
   const [poll, setPoll] = useState<PollState<string>>({ kind: "ready" });
@@ -360,23 +358,19 @@ function Transcript({ threadId, back, showUsage }: { threadId: string; back: () 
     return () => { stopped = true; controller.current?.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
   }, [load, revision]);
   const live = useLiveChain(data?.thread.activity ?? null);
-  const usageFor = useCallback((message: WebMessage) => message.role === "assistant" ? <div className="admin-message-usage"><MessageUsage usage={message.usage} /></div> : null, []);
+  const usageFor = useCallback((message: WebMessage) => message.role === "assistant" ? <MessageUsage usage={message.usage} /> : null, []);
   return <>
-    <header className="chat-view-header">
-      <AdminNavigation back={back} />
-      <div className="chat-view-title">
-        <div className="chat-title-copy">
-          <h1 title={data?.thread.title}>{data?.thread.title ?? "Conversation"}</h1>
-          <p>{data ? <>{userLabel(data.user)} · {data.thread.origin === "web" ? "Web chat" : data.thread.topicId !== null ? "Telegram topic" : "Telegram"}</> : "Loading messages"}</p>
-          <ThreadActivity activity={data?.thread.activity} unavailable={Boolean(error && data)} />
-        </div>
-        <span className="chat-view-marks">
-          {data?.thread.parentThreadId && <span className="chat-view-mark" title="Forked conversation"><IconGitFork size={16} aria-label="Forked conversation" /></span>}
-          {data?.thread.archived && <Badge variant="secondary">Archived</Badge>}
-        </span>
-      </div>
-      <span className="admin-read-only" title="Read-only"><IconLock size={15} aria-hidden="true" /><span>Read-only</span></span>
-    </header>
+    <AdminHeader back={back} title={data?.thread.title ?? "Conversation"}
+      description={data ? <>
+        <button className="admin-profile-link" onClick={() => openProfile(data.user.id)} aria-label={`Open profile for ${userLabel(data.user)}`} title="Open profile">{userLabel(data.user)}</button>
+        <span> · {data.thread.origin === "web" ? "Web chat" : data.thread.topicId !== null ? "Telegram topic" : "Telegram"}</span>
+      </> : "Loading messages"}
+      status={<ThreadActivity activity={data?.thread.activity} unavailable={Boolean(error && data)} />}
+      actions={<div className="admin-thread-marks">
+        {data?.thread.parentThreadId && <span className="chat-view-mark" title="Forked conversation"><IconGitFork size={16} aria-label="Forked conversation" /></span>}
+        {data?.thread.archived && <span className="admin-archived" title="Archived"><IconArchive size={16} aria-hidden="true" /><span>Archived</span></span>}
+        <span className="admin-read-only" title="Read-only"><IconLock size={15} aria-hidden="true" /><span>Read-only</span></span>
+      </div>} />
     {error && <div className="px-5"><Failure message={error} retry={() => setRevision(v => v + 1)} /></div>}
     <ThreadUsage threadId={threadId} initiallyOpen={showUsage} />
     {!data ? !error && <Loading /> : <>
