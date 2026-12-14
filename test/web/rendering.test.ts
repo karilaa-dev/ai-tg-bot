@@ -146,24 +146,31 @@ it("provides an audio player without autoplay and an expandable escaped transcri
   expect(html).toContain('&lt;script&gt;speech&lt;/script&gt; &amp; text');
 });
 
-it("offers video on demand and only plays a verified format, preserving the original download", () => {
-  const props = {
-    file: { id: fixtureUuid(3), name: "demo.MOV", mimeType: null, size: null, caption: null },
+it("offers playback only for supported video types and hides controls until a frame decodes", () => {
+  const render = (name: string, mimeType: string | null, verified?: string) => renderToStaticMarkup(createElement(FileAttachment, {
+    file: { id: fixtureUuid(3), name, mimeType, size: null, caption: null },
     maxBytes: 20 * 1024 * 1024, load: () => {},
-  };
-  expect(renderToStaticMarkup(createElement(FileAttachment, props))).toContain("Open video");
-  const loaded = (mime: string) => renderToStaticMarkup(createElement(FileAttachment, {
-    ...props, state: { status: "ready", url: "blob:video", mime },
+    state: verified ? { status: "ready", url: "blob:video", mime: verified } : undefined,
   }));
-  const video = loaded("video/quicktime");
-  expect(video).toContain("<video");
-  expect(video).toContain('preload="metadata"');
-  expect(video).not.toMatch(/autoplay/i);
-  expect(video).toContain('download="demo.MOV"');
-  const unsupported = loaded("application/octet-stream");
-  expect(unsupported).not.toContain("<video");
-  expect(unsupported).toContain('download="demo.MOV"');
-  expect(unsupported).toContain("This preview could not be opened");
+  vi.stubGlobal("document", { createElement: () => ({ canPlayType: (mime: string) => mime === "video/mp4" ? "maybe" : "" }) });
+  try {
+    const initial = render("demo.mp4", null);
+    expect(initial).toContain("Open video");
+    expect(initial).toContain("Download demo.mp4");
+    const video = render("demo.mp4", null, "video/mp4");
+    expect(video).toContain("<video");
+    expect(video).toContain('hidden=""');
+    expect(video).not.toMatch(/autoplay|controls=|width="640"|height="360"/i);
+    expect(video).toContain('download="demo.mp4"');
+    for (const unavailable of [
+      render("demo.MOV", null), render("demo.MOV", "application/octet-stream"), render("demo.MOV", null, "video/quicktime"),
+      render("demo.mp4", 'video/mp4; codecs="unknown"'), render("demo.mp4", 'video/mp4; codecs="unknown"', "video/mp4"),
+      render("demo.mp4", null, "application/octet-stream"),
+    ]) {
+      expect(unavailable).toContain("Download demo.");
+      expect(unavailable).not.toMatch(/<video|Open video|retry/i);
+    }
+  } finally { vi.unstubAllGlobals(); }
 });
 
 it.each(["image", "audio"] as const)("shows a %s caption unless it is already in the message", kind => {

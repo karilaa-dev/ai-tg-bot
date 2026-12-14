@@ -1,5 +1,6 @@
 import { AccessControl } from "../../src/access/control.js";
 import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { sql } from "drizzle-orm";
 import assert from "node:assert/strict";
@@ -29,6 +30,7 @@ const temp = await mkdtemp(path.join(os.tmpdir(), "conversation-browser-"));
 const ADMIN_ID = 1001;
 // Browsers keep the session cookie on plain HTTP only when the public URL is loopback HTTP too.
 const config = loadTestConfig({ WEB_ENABLED: true, ...telegramLoginConfig, ...(preview ? { WEB_PUBLIC_URL: "http://127.0.0.1" } : {}),
+  ...(browser ? { WEB_AUTOLOAD_MAX_BYTES: 8192 } : {}),
   WEB_ADMIN_USER_IDS: [ADMIN_ID], WEB_PORT: preview && !browser ? 3005 : 0, WEB_HOST: preview && !browser ? "0.0.0.0" : "127.0.0.1" });
 const db = createDatabase(config);
 await db.initialize();
@@ -96,9 +98,20 @@ if (preview) {
   const album = await repos.messages.insert({ threadId: thread.id, role: "assistant", textPlain: "Route photos and a short clip.", content: {} });
   // One second of the FFmpeg testsrc2 pattern, encoded as VP8 at 64x48, 4 fps.
   const video = Buffer.from(await Bun.file("test/fixtures/video/pattern.webm").arrayBuffer());
-  for (const name of ["trail.png", "hut.png", "ridge.png", "lake.png", "valley.png", "route.webm"]) {
+  const clips = new Map([["route.webm", video]]);
+  if (browser) {
+    const pattern = ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=10:duration=1"];
+    clips.set("portrait.webm", execFileSync("ffmpeg", [...pattern, "-c:v", "libvpx", "-threads", "1", "-f", "webm", "pipe:1"]));
+    clips.set("audio-only.webm", execFileSync("ffmpeg", [
+      "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.2", "-c:a", "libopus", "-f", "webm", "pipe:1",
+    ]));
+    const mov = path.join(temp, "portrait.mov");
+    execFileSync("ffmpeg", [...pattern, "-frames:v", "1", "-c:v", "rawvideo", "-threads:v", "1", "-pix_fmt", "rgb24", mov]);
+    clips.set("portrait.mov", Buffer.from(await Bun.file(mov).arrayBuffer()));
+  }
+  for (const name of ["trail.png", "hut.png", "ridge.png", "lake.png", "valley.png", ...clips.keys()]) {
     const image = name.endsWith(".png");
-    const bytes = image ? picture : video;
+    const bytes = clips.get(name) ?? picture;
     const item = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, messageId: album.id, type: image ? "image" : "other",
       name, mimeType: image ? "image/png" : "application/octet-stream", size: bytes.length, contentSha256: sha256Hex(bytes), isInline: false });
     payloads.set(item.id, bytes);

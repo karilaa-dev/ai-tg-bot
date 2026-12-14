@@ -116,6 +116,22 @@ it("enrolls a discoverable passkey bound to the canonical origin and signs in wi
   expect((await passkeys({ cookie, user: 42 })).passkeys[0]!.lastUsedAt).toEqual(expect.any(Number));
 });
 
+it("accepts passkey providers that omit empty client extension results", async () => {
+  const account = await signIn();
+  const authenticator = new SoftAuthenticator(origin);
+  const registration = await (await call("/api/chat/passkeys/options", { ...account, method: "POST", json: {} })).json();
+  const registered = await call("/api/chat/passkeys", { ...account, method: "POST",
+    json: { credential: { ...authenticator.register(registration), clientExtensionResults: undefined } } });
+  expect(registered.status).toBe(201);
+
+  const options = await (await call("/api/auth/passkey/options", { method: "POST", json: {} })).json();
+  const credential = { ...authenticator.authenticate(options), clientExtensionResults: undefined };
+  const login = await call("/api/auth/passkey/verify", { method: "POST", json: { credential } });
+  expect(login.status).toBe(200);
+  expect(await (await call("/api/chat/session", { cookie: sessionCookie(login) })).json())
+    .toMatchObject({ authenticated: true, user: { id: account.user } });
+});
+
 it("rejects replayed challenges, other origins, cloned counters and unknown credentials", async () => {
   const account = await signIn();
   const authenticator = new SoftAuthenticator(origin);

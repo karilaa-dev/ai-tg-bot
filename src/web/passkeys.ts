@@ -22,7 +22,8 @@ const ALGORITHMS = [-8, -7, -257];
 
 const base64url = z.string().min(1).max(16_384).regex(/^[A-Za-z0-9_-]+$/);
 const transports = z.array(z.enum(["ble", "cable", "hybrid", "internal", "nfc", "smart-card", "usb"])).max(8);
-const extensions = z.record(z.string(), z.unknown());
+// Some password managers omit clientExtensionResults when there are no extension outputs.
+const extensions = z.record(z.string(), z.unknown()).default({});
 const RegistrationSchema = z.object({
   id: base64url, rawId: base64url, type: z.literal("public-key"),
   response: z.object({

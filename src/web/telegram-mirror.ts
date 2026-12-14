@@ -36,6 +36,7 @@ export async function mirrorWebMessage(input: {
   const parsed = webContent.safeParse(JSON.parse(message.content_json));
   const text = parsed.success ? parsed.data.webText : message.text_plain;
   const topic = run.message_thread_id === null ? {} : { message_thread_id: run.message_thread_id };
+  const echoOptions = { disable_notification: true, parse_mode: "HTML", link_preview_options: { is_disabled: true } } as const;
   let firstId: number | null = null;
   // One compact line marks the echo as sent from the website. Unicode iteration avoids splitting a surrogate pair at Telegram's limit.
   const caption = run.locale === "uk" ? "🌐 Із сайту" : run.locale === "ru" ? "🌐 С сайта" : "🌐 From the website";
@@ -44,8 +45,8 @@ export async function mirrorWebMessage(input: {
     signal.throwIfAborted();
     const chunk: string = `${firstId === null ? "🌐 " : ""}${escapeHtml(characters.splice(0, 1800).join(""))}`;
     const sent = await withThreadNotFoundFallback({ messageThreadId: run.message_thread_id ?? undefined },
-      () => api.sendMessage(run.chat_id, chunk, { ...topic, disable_notification: true, parse_mode: "HTML" }, signal as Parameters<Api["sendMessage"]>[3]),
-      () => api.sendMessage(run.chat_id, prefixPlainForThreadFallback(input.title, chunk, true), { disable_notification: true, parse_mode: "HTML" }, signal as Parameters<Api["sendMessage"]>[3]));
+      () => api.sendMessage(run.chat_id, chunk, { ...topic, ...echoOptions }, signal as Parameters<Api["sendMessage"]>[3]),
+      () => api.sendMessage(run.chat_id, prefixPlainForThreadFallback(input.title, chunk, true), echoOptions, signal as Parameters<Api["sendMessage"]>[3]));
     firstId ??= sent.message_id;
   }
   await repos.messages.setDeliveryContent({ messageId: message.id, content: JSON.parse(message.content_json), textPlain: message.text_plain, tgMessageId: firstId });

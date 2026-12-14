@@ -210,7 +210,7 @@ try {
   await videoCard.scrollIntoViewIfNeeded();
   const video = videoCard.locator("video");
   await video.waitFor();
-  const save = videoCard.getByRole("link", { name: "Save route.webm" });
+  const save = videoCard.getByRole("link", { name: "Download route.webm" });
   assert.equal(await save.getAttribute("href"), await video.getAttribute("src"), "Save reuses the private preview");
   await video.evaluate(async (player: HTMLVideoElement) => {
     if (!player.paused || !player.controls || !player.playsInline) throw new Error("Expected inline video with native controls and no autoplay");
@@ -223,6 +223,50 @@ try {
   const download = await saving;
   assert.equal(download.suggestedFilename(), "route.webm");
   assert.deepEqual(await readFile(await download.path()), await readFile("test/fixtures/video/pattern.webm"));
+  const mov = page.locator(".file-card").filter({ hasText: "portrait.mov" });
+  const downloadMov = mov.getByRole("button", { name: "Download portrait.mov" });
+  await downloadMov.waitFor();
+  assert.equal(await mov.locator("button").count(), 1, "An unsupported format only offers a download");
+  const [original, originalResponse] = await Promise.all([
+    page.waitForEvent("download"),
+    page.waitForResponse(response => response.url().endsWith("?mode=download")),
+    downloadMov.click(),
+  ]);
+  assert.equal(original.suggestedFilename(), "portrait.mov");
+  assert.equal(await originalResponse.headerValue("content-type"), "video/quicktime");
+  const originalBytes = await readFile(await original.path());
+  assert.equal(originalBytes.length, Number(await originalResponse.headerValue("content-length")));
+  assert.equal(originalBytes.toString("ascii", 4, 12), "ftypqt  ");
+  assert.equal(await mov.locator("video, button").count(), 0);
+  const audioOnly = page.locator(".file-card").filter({ hasText: "audio-only.webm" });
+  await audioOnly.scrollIntoViewIfNeeded();
+  await audioOnly.getByRole("link", { name: "Download audio-only.webm" }).waitFor();
+  await audioOnly.locator("video").waitFor({ state: "detached" });
+  assert.equal(await audioOnly.locator("button").count(), 0, "A video container with no decodable frames has no play or retry button");
+
+  const portrait = page.locator(".file-card").filter({ hasText: "portrait.webm" });
+  const open = portrait.getByRole("button", { name: "Open video" });
+  await open.waitFor();
+  const [saved] = await Promise.all([page.waitForEvent("download"), portrait.getByRole("button", { name: "Download portrait.webm" }).click()]);
+  assert.equal(saved.suggestedFilename(), "portrait.webm");
+  assert.equal(await portrait.locator("video").count(), 0, "Downloading does not open a playable video");
+  await open.click();
+  const portraitPlayer = portrait.locator("video");
+  await portraitPlayer.waitFor();
+  assert.equal(await portrait.locator("a[download]").getAttribute("href"), await portraitPlayer.getAttribute("src"));
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await portraitPlayer.evaluate(async (player: HTMLVideoElement) => {
+      if (!player.paused || player.videoWidth !== 360 || player.videoHeight !== 640) throw new Error("Expected a paused portrait video");
+      const box = player.getBoundingClientRect();
+      if (Math.abs(box.width / box.height - 9 / 16) > 0.01 || box.height > innerHeight) throw new Error("Incorrect portrait layout");
+      await player.play();
+      player.pause();
+      const frame = document.createElement("canvas").getContext("2d")!;
+      frame.drawImage(player, 0, 0, 9, 16);
+      if (!frame.getImageData(0, 0, 9, 16).data.some((value, i) => i % 4 !== 3 && value > 80)) throw new Error("Black video frame");
+    });
+  }
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Attachments fit on narrow screens");
   await page.setViewportSize({ width: 1440, height: 844 });
   await navigation.getByRole("button", { name: "Usage", exact: true }).click();
