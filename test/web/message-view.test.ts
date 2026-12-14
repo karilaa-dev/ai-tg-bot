@@ -13,6 +13,12 @@ function message(text: string, content: unknown = {}): MessageRow {
   return { id: 10, thread_id: fixtureUuid(1), role: "user", kind: "file", text_plain: text, content_json: JSON.stringify(content), thinking: null, created_at: 0, tg_message_id: null, pi_entry_id: null };
 }
 
+it("does not turn a filename or a stale cached summary into a new photo description", () => {
+  const file = { ...image, name: "photo] [1.jpg" };
+  const row = message(`Edit it\n\n[[chat-file:${file.id}]] [image #${file.id}: ${file.name}]`);
+  expect(messageView(row, [file])).toMatchObject({ text: "Edit it", attachments: [{ name: file.name, description: null }] });
+});
+
 it("projects saved compaction progress only from system messages and preserves the final duration", () => {
   const now = Date.now();
   const action: CompactionAction = { kind: "compaction", status: "succeeded", requestedAt: now - 20_000,

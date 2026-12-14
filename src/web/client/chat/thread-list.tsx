@@ -2,7 +2,7 @@ import { Fragment, memo, useId, useMemo } from "react";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { cn } from "@cloudflare/kumo/utils";
 import { Sidebar } from "@cloudflare/kumo/components/sidebar";
-import { IconBrandTelegram, IconClock } from "@tabler/icons-react";
+import { IconClock } from "@tabler/icons-react";
 import type { ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { chatFormat, useChatStrings } from "./strings.js";
@@ -21,13 +21,6 @@ export const ThreadPreview = memo(function ThreadPreview({ text, fallback }: { t
 export const isWorking = (thread: ChatThread) => thread.activity !== null && thread.activity.state !== "interrupted";
 /** Read state is tracked only for chats that started on the web; Telegram keeps its own. */
 export const isUnread = (thread: ChatThread) => thread.origin === "web" && thread.unread;
-
-/** Only chats that started in Telegram carry a source mark; web chats need none. */
-function ThreadOrigin({ thread }: { thread: ChatThread }) {
-  const t = useChatStrings();
-  if (thread.origin !== "telegram") return null;
-  return <span className="chat-thread-origin" title={t.startedIn(thread.origin)} aria-hidden="true"><IconBrandTelegram size={15} /></span>;
-}
 
 /** The blue dot means the chat has messages you have not seen yet. */
 export function ThreadDate({ thread, format, now }: { thread: ChatThread; format: ReturnType<typeof chatFormat>; now: number }) {
@@ -58,13 +51,12 @@ export function ThreadList({ threads, activeId, scheduled, onSelect }: {
           return <li key={thread.id}>
             <button type="button" className={cn("chat-thread", active && "is-active", isUnread(thread) && "is-unread")} aria-current={active ? "page" : undefined} onClick={() => onSelect(thread)}>
               <span className="chat-thread-line">
-                <ThreadOrigin thread={thread} />
                 <span className="chat-thread-title">{thread.title}</span>
                 {timed && <span className="chat-thread-scheduled" title={t.scheduled} aria-hidden="true"><IconClock size={14} /></span>}
                 <ThreadDate thread={thread} format={format} now={now} />
               </span>
               <span className="chat-thread-preview" aria-hidden="true"><ThreadPreview text={thread.preview} fallback={thread.lastMessageId ? t.attachment : t.searchPreviewNoMessages} /></span>
-              <span className="sr-only">{t.threadExtras({ origin: thread.origin, fork: thread.parentThreadId !== null, archived: thread.archived, working: isWorking(thread), unread: isUnread(thread), scheduled: timed })}</span>
+              <span className="sr-only">{t.threadExtras({ fork: thread.parentThreadId !== null, archived: thread.archived, working: isWorking(thread), unread: isUnread(thread), scheduled: timed })}</span>
             </button>
           </li>;
         })}

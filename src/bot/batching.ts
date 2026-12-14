@@ -1,3 +1,4 @@
+import { uploadMessage } from "../files/uploadMessage.js";
 import type { BotContext, BotServices, PendingMediaGroup, PendingMediaGroupItem } from "./context.js";
 import { ctxLogMeta } from "./logging.js";
 import { handleUserText, telegramTurnSource } from "./turns.js";
@@ -246,39 +247,21 @@ async function flushMediaGroup(flushCtx: BotContext, key: string): Promise<void>
   if (!ctx.user || !ctx.thread || !ctx.chat || items.length === 0) return;
   ctx.services.logger.info("media group flushing", ctxLogMeta(ctx, {
     items: items.length,
-    imageItems: items.filter((item) => item.file.type === "image").length,
+    imageItems: items.filter((item) => item.type === "image").length,
   }));
 
-  const captions = uniqueNonEmpty(items.map((item) => item.caption));
-  const text = [...captions, ...items.map((item) => item.card)].join("\n\n");
-  const hasNonImage = items.some((item) => item.file.type !== "image");
+  const { text, kind, content } = uploadMessage(items);
   await handleUserText(ctx, text, {
-    userMessageKind: hasNonImage ? "file" : "image",
-    userMessageContent: {
-      text,
-      captions,
-      files: items.map((item) => item.file),
-    },
+    userMessageKind: kind,
+    userMessageContent: content,
     sources: items.map((item) => item.source),
     attachments: items.map((item) => ({
-      fileId: item.file.id,
-      displayName: item.file.name,
+      fileId: item.fileId,
+      displayName: item.name,
       caption: item.caption ?? null,
       telegramMessageId: item.source.messageId,
     })),
   });
-}
-
-function uniqueNonEmpty(values: Array<string | undefined>): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const value of values) {
-    const trimmed = value?.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    result.push(trimmed);
-  }
-  return result;
 }
 
 function textTurnSource(ctx: BotContext, text: string) {
@@ -293,15 +276,6 @@ function mediaTurnSource(
   ctx: BotContext,
   item: Omit<PendingMediaGroupItem, "source">,
 ) {
-  const captions = uniqueNonEmpty([item.caption]);
-  const text = [...captions, item.card].join("\n\n");
-  return telegramTurnSource(ctx, {
-    kind: item.file.type === "image" ? "image" : "file",
-    textPlain: text,
-    content: {
-      text,
-      captions,
-      files: [item.file],
-    },
-  });
+  const { text, kind, content } = uploadMessage([item]);
+  return telegramTurnSource(ctx, { kind, textPlain: text, content });
 }

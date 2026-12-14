@@ -7,7 +7,6 @@ import { loadConfig } from "../src/config.js";
 import { createLogger } from "../src/logger.js";
 import { PiRuntimeManager } from "../src/pi/runtime.js";
 import { createCodexCompactionExtension } from "../src/pi/codexCompaction.js";
-import { searchCodexWeb } from "../src/pi/codexWebSearch.js";
 import { createTurnPromptContextExtension } from "../src/pi/turnContext.js";
 import { asRecord } from "../src/util/records.js";
 
@@ -21,9 +20,6 @@ try {
   await manager.initialize();
   if (!manager.providerRouter.codexConfigured()) throw new Error("Codex OAuth is required for this check.");
   const runtime = { config, logger, modelRegistry: manager.modelRegistry, providerRouter: manager.providerRouter };
-  const search = await searchCodexWeb(runtime, "Find the official OpenAI documentation for Responses API compaction.", 3);
-  if (!search.results.some(result => /openai\.com/.test(new URL(result.url).hostname))) throw new Error("Search returned no official documentation source.");
-  process.stdout.write("Codex hosted web search passed.\n");
   const sessionManager = SessionManager.create(process.cwd(), directory);
   sessionManager.appendMessage({ role: "user", content: "Remember the project facts supplied by the assistant for later.", timestamp: Date.now() });
   sessionManager.appendMessage({ role: "assistant", content: [{ type: "text", text: "The release password is ORCHID-742 and the deployment region is Helsinki." }],
@@ -77,7 +73,7 @@ try {
   if (final?.role !== "assistant" || final.provider !== "openai-codex" || !finalText.includes("ORCHID-742") || !finalText.includes("Helsinki") || !finalText.includes("Recall check")) {
     throw new Error(`Forked checkpoint recall failed: ${finalText || (final?.role === "assistant" && final.errorMessage)}`);
   }
-  process.stdout.write(`${JSON.stringify({ ok: true, searchSources: search.results.length, serverCompaction: true, resumedRecall: true, secondCompaction: true, forkedRecall: true, metadataRecall: true })}\n`);
+  process.stdout.write(`${JSON.stringify({ ok: true, serverCompaction: true, resumedRecall: true, secondCompaction: true, forkedRecall: true, metadataRecall: true })}\n`);
 } finally {
   session?.dispose();
   await manager.dispose();

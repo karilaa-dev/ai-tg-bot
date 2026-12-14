@@ -351,7 +351,11 @@ describe("ThreadBridge turn prompt lifecycle", () => {
       }];
 
       const metadata = (await turnHandlers.before_agent_start({ systemPromptOptions: {} })).message;
-      const withFile = await fileHandlers.context_with_system({ messages: [...messages, { ...metadata, role: "custom", timestamp: 1 }] });
+      const original = [...messages, { ...metadata, role: "custom", timestamp: 1 }];
+      const withFile = await fileHandlers.context_with_system({ messages: original });
+      expect(withFile.messages[1]).toBe(original[1]);
+      expect(withFile.messages[0]).not.toBe(original[0]);
+      expect(original[0].content).toHaveLength(1);
       const latest = withFile.messages[0] as AgentMessage;
       if (latest.role !== "user" || typeof latest.content === "string") throw new Error("unexpected content");
       expect(latest.content[0]).toEqual({ type: "text", text: `Review this [[chat-file:${file.id}]]` });

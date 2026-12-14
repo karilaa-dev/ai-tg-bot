@@ -10,16 +10,15 @@ import { createRepos } from "../../src/db/repos/index.js";
 import { createLogger } from "../../src/logger.js";
 import { PiRuntimeManager } from "../../src/pi/runtime.js";
 import { deferred } from "../helpers/async.js";
-import { TEST_PNG } from "../helpers/workspaceRuntime.js";
 
 function lease(runtime: object) {
   return { runtime, release: vi.fn(async () => undefined) } as unknown as Awaited<ReturnType<PiRuntimeManager["acquireRuntime"]>> & { release: ReturnType<typeof vi.fn> };
 }
 
 describe("Pi runtime barrier operations", () => {
-  it("aborts and disposes the caption helper when image processing is cancelled", async () => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-caption-cancel-"));
-    const config = loadTestConfig({ PI_CODING_AGENT_DIR: directory, CODEX_AUTH_FILE: path.join(directory, "missing-auth.json"), PI_TURN_TIMEOUT_MS: 0 });
+  it("aborts and disposes the title helper on timeout", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-title-timeout-"));
+    const config = loadTestConfig({ PI_CODING_AGENT_DIR: directory, CODEX_AUTH_FILE: path.join(directory, "missing-auth.json"), THREAD_TITLE_TIMEOUT_MS: 500 });
     const started = deferred<AbortSignal>();
     const dispose = vi.spyOn(AgentSession.prototype, "dispose");
     const manager = new PiRuntimeManager({
@@ -31,11 +30,9 @@ describe("Pi runtime barrier operations", () => {
       } },
     });
     try {
-      const controller = new AbortController();
-      const caption = manager.captionImage(TEST_PNG, "image/png", controller.signal);
-      const rejected = expect(caption).rejects.toThrow("user cancelled");
+      const title = manager.generateThreadTitle({ userText: "Question", assistantText: "Answer" });
+      const rejected = expect(title).rejects.toThrow("Pi turn timed out after 500 ms");
       const providerSignal = await started.promise;
-      controller.abort(new Error("user cancelled"));
       await rejected;
       expect(providerSignal.aborted).toBe(true);
       expect(dispose).toHaveBeenCalledOnce();
@@ -195,12 +192,12 @@ describe("Pi runtime barrier operations", () => {
       const resumed = await first.runtime(staleThread, user);
       await resumed.session.prompt("Worker A again");
       await resumed.session.prompt("Same worker continues");
-      const wake = expect.stringContaining("Permanent memory was checked and is empty");
+      const wake = expect.stringMatching(/^memo wake output:.*You are awake\./s);
       expect(requests).toEqual([
-        ["Worker A", wake],
-        ["Worker A", wake, "Worker B", wake],
-        ["Worker A", wake, "Worker B", wake, "Worker A again", wake],
-        ["Worker A", wake, "Worker B", wake, "Worker A again", wake, "Same worker continues"],
+        [wake, "Worker A"],
+        [wake, "Worker A", "Worker B"],
+        [wake, "Worker A", "Worker B", "Worker A again"],
+        [wake, "Worker A", "Worker B", "Worker A again", "Same worker continues"],
       ]);
       expect(resumed.session.sessionId).toBe(remote.session.sessionId);
       expect(resumed.session).not.toBe(original.session);

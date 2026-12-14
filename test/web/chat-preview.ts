@@ -150,7 +150,7 @@ function reply(target: ChatThread, text: string) {
     messages.get(target.id)!.push(message(target.id, "assistant", settings.language === "ru"
       ? `Вы написали: «${text.slice(0, 120)}». Этот тестовый стенд повторяет сообщения, чтобы проверить вёрстку.`
       : `You said: “${text.slice(0, 120)}”. This preview fixture echoes messages so the layout can be checked.`, Date.now(), {
-      openui: target.origin === "web" && /table|compare/i.test(text) ? 'root = Stack([Card("Summary", [Text("A generated card rendered with Kumo."), Button("Tell me more", "Tell me more")])])' : undefined,
+      openui: /table|compare/i.test(text) ? 'root = Stack([Card("Summary", [Text("A generated card rendered with Kumo."), Button("Tell me more", "Tell me more")])])' : undefined,
       toolActivity: liveTools(2), durationMs: Date.now() - startedAt,
     }));
     target.activity = null;

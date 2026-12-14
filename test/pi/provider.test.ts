@@ -330,7 +330,7 @@ describe("Pi automatic provider", () => {
 
     expect(harness.calls).toEqual(["openrouter"]);
     expect(textDeltas(events)).toBe("openrouter answer");
-    expect(harness.router.mainModel.contextWindow).toBe(216_384);
+    expect(harness.router.mainModel.contextWindow).toBe(136_384);
     expect(harness.router.codexModel("main").contextWindow).toBe(harness.router.mainModel.contextWindow);
     expect(harness.router.openRouterModel("main").contextWindow).toBe(harness.router.mainModel.contextWindow);
     expect(harness.router.openRouterModel("main").compat).toMatchObject({

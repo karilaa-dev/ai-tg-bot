@@ -959,10 +959,7 @@ describe("Telegram bot with grammy-emulate", () => {
     ]);
   });
 
-  it("downloads and captions photos while recording all Telegram sizes", async () => {
-    await env.dispose();
-    const caption = vi.fn(async () => "a sketched system diagram");
-    env = await createGrammyEmulator({ imageCaptioner: { caption } });
+  it("keeps only the user's photo caption and records all Telegram sizes", async () => {
     await startBot();
     const res = await env.bot.sendPhoto(
       env.user,
@@ -977,9 +974,8 @@ describe("Telegram bot with grammy-emulate", () => {
     const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
     const files = await env.repos.files.listForThreads([thread.id]);
     expect(files[0]).toMatchObject({ type: "image", is_inline: 1 });
-    expect(files[0]?.summary).toBe("a sketched system diagram");
-    expect(caption).toHaveBeenCalledTimes(1);
-    expect(caption).toHaveBeenCalledWith(expect.objectContaining({ bytes: Buffer.from([1, 2, 3, 4]) }));
+    expect(files[0]?.summary).toBeNull();
+    expect((await env.services.fileResolver.resolveFile(files[0]!)).bytes).toEqual(Buffer.from([1, 2, 3, 4]));
     expect((await env.repos.files.listSources(files[0]!.id)).map(source => source.transport).sort()).toEqual(["local", "telegram"]);
     const refs = await env.repos.files.listTelegramFileRefs([files[0]!.id]);
     expect(refs.length).toBeGreaterThan(0);
@@ -988,20 +984,11 @@ describe("Telegram bot with grammy-emulate", () => {
     expect(rows.map((row) => row.role)).toEqual(["user", "assistant"]);
     const userMessage = rows.find((row) => row.role === "user");
     expect(userMessage).toMatchObject({ kind: "image" });
-    expect(userMessage?.text_plain).toContain("whiteboard diagram");
-    expect(userMessage?.text_plain).toContain("[image #");
+    expect(userMessage?.text_plain).toBe(`whiteboard diagram\n\n[[chat-file:${files[0]!.id}]] [image #${files[0]!.id}: ${files[0]!.name}]`);
     expect(files[0]?.message_id).toBe(userMessage?.id);
   });
 
   it("does not expose one user's image caption when another user reuses the cached image", async () => {
-    await env.dispose();
-    const captionImage = vi.fn(async (_bytes: Buffer, _mime: string, signal?: AbortSignal) => {
-      signal?.throwIfAborted();
-      return "Telegram image";
-    });
-    env = await createGrammyEmulator({
-      pi: { ...piWithTitleGenerator(async () => "Image"), captionImage },
-    });
     await startBot();
     const other = env.bot.createUser({ id: env.user.id + 400, first_name: "Bob", language_code: "en" });
     const otherChat = env.bot.createChat({ id: other.id, type: "private", first_name: "Bob" }) as typeof env.chat;
@@ -1018,7 +1005,7 @@ describe("Telegram bot with grammy-emulate", () => {
     ]);
     const ownerThread = await env.repos.threads.activeForUserTopic(env.user.id, null);
     const [ownerFile] = await env.repos.files.listForThreads([ownerThread.id]);
-    expect(ownerFile?.summary).toBe("Telegram image");
+    expect(ownerFile?.summary).toBeNull();
     const ownerRefs = await env.repos.files.listTelegramFileRefs([ownerFile!.id]);
     expect(ownerRefs).toHaveLength(firstPhotos.length);
     expect(ownerRefs.filter((ref) => ref.is_primary === 1)).toHaveLength(1);
@@ -1039,15 +1026,15 @@ describe("Telegram bot with grammy-emulate", () => {
 
     expectRichCall(second!, "bob caption beta");
     expect(JSON.stringify(second!.apiCalls)).not.toContain("private caption alpha");
-    expect(captionImage).toHaveBeenCalledTimes(2);
-    expect(captionImage.mock.calls.every((call) => call[2] instanceof AbortSignal)).toBe(true);
     const otherThread = await env.repos.threads.activeForUserTopic(other.id, null);
     const otherRows = await env.repos.messages.listThread(otherThread.id);
     expect(otherRows.find((row) => row.kind === "image")?.text_plain).toContain("bob caption beta");
     const [otherFile] = await env.repos.files.listForThreads([otherThread.id]);
     expect(otherFile?.id).toBe(ownerFile?.id);
     expect(otherFile?.summary).toBe("private caption alpha");
-    expect(otherRows.find(row => row.kind === "image")?.text_plain).toContain("Telegram image");
+    const otherMessage = otherRows.find(row => row.kind === "image")!;
+    expect(otherMessage.text_plain).toContain(`${secondLargest.file_unique_id}.jpg`);
+    expect(await env.repos.files.listForMessage(otherMessage.id)).toMatchObject([{ summary: null }]);
     expect((await env.repos.files.get(ownerFile!.id))?.summary).toBe("private caption alpha");
   });
 
@@ -1147,24 +1134,26 @@ describe("Telegram bot with grammy-emulate", () => {
     await filePromise;
   }, 10_000);
 
-  it.each(["document", "document-status", "photo-download", "photo-caption"])("cancels active %s processing in the current topic with /stop", async (stage) => {
+  it.each(["document", "document-status", "photo-download", "photo-registration"])("cancels active %s processing in the current topic with /stop", async (stage) => {
     await env.dispose();
     const started = deferred<void>();
-    const releaseCaption = deferred<void>();
+    const release = deferred<void>();
     env = await createGrammyEmulator({
       downloadFile: async ({ signal }) => {
         if (stage === "document-status") return { bytes: Buffer.from("ready file") };
-        if (stage === "photo-caption") return { bytes: Buffer.from([1, 2, 3]) };
+        if (stage === "photo-registration") return { bytes: Buffer.from([1, 2, 3]) };
         started.resolve();
         await waitForAbort(signal);
         return { bytes: Buffer.from("should not be stored") };
       },
-      imageCaptioner: { caption: async () => {
-        started.resolve();
-        await releaseCaption.promise;
-        return "should not be stored";
-      } },
     });
+    if (stage === "photo-registration") {
+      vi.spyOn(env.repos.files, "findByContentHash").mockImplementationOnce(async () => {
+        started.resolve();
+        await release.promise;
+        return undefined;
+      });
+    }
     await startBot();
     const updateStatus = FileProcessingStatus.prototype.updateKey;
     const status = stage === "document-status"
@@ -1172,7 +1161,7 @@ describe("Telegram bot with grammy-emulate", () => {
         await updateStatus.call(this, key, params);
         if (key === "file-processed") {
           started.resolve();
-          await releaseCaption.promise;
+          await release.promise;
         }
       }) : undefined;
 
@@ -1184,7 +1173,7 @@ describe("Telegram bot with grammy-emulate", () => {
     await started.promise;
 
     const stop = await env.bot.sendCommand(env.user, env.chat, "/stop");
-    releaseCaption.resolve();
+    release.resolve();
     expect(expectResponseSurface(stop)).toContain("Stopping file processing");
     const fileRes = await filePromise;
     status?.mockRestore();
@@ -1232,14 +1221,16 @@ describe("Telegram bot with grammy-emulate", () => {
 
   it("processes Telegram media groups as one combined turn", async () => {
     await env.dispose();
-    const captionStarted = deferred<void>();
-    const releaseCaption = deferred<void>();
-    env = await createGrammyEmulator({ imageCaptioner: {
-      caption: async () => {
-        captionStarted.resolve();
-        await releaseCaption.promise;
-        return "Album photo";
-      },
+    const downloadStarted = deferred<void>();
+    const photoIds = new Set<string>();
+    const releaseDownload = deferred<void>();
+    env = await createGrammyEmulator({ downloadFile: async ({ fileId }) => {
+      const bytes = Buffer.from(env.bot.server.fileState.getFileContent(fileId)!);
+      if (photoIds.has(fileId)) {
+        downloadStarted.resolve();
+        await releaseDownload.promise;
+      }
+      return { bytes };
     } });
     await startBot();
     const document = env.bot.server.fileState.storeDocument("album.txt", "text/plain", {
@@ -1248,19 +1239,22 @@ describe("Telegram bot with grammy-emulate", () => {
     const photos = env.bot.server.fileState.storePhoto(640, 480, {
       content: Buffer.from([9, 8, 7, 6]),
     });
+    for (const photo of photos) photoIds.add(photo.file_id);
     const docUpdate = env.bot.server.updateFactory.createDocumentMessage(env.user, env.chat, document, {
       caption: "album caption",
     });
-    const photoUpdate = env.bot.server.updateFactory.createPhotoMessage(env.user, env.chat, photos);
+    const photoUpdate = env.bot.server.updateFactory.createPhotoMessage(env.user, env.chat, photos, {
+      caption: "album caption",
+    });
     docUpdate.message!.media_group_id = "album-1";
     photoUpdate.message!.media_group_id = "album-1";
 
     const processing = env.bot.processUpdatesConcurrently([docUpdate, photoUpdate]);
-    await captionStarted.promise;
+    await downloadStarted.promise;
     await wait(350);
     const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
     const prematureMessages = await env.repos.messages.listThread(thread.id);
-    releaseCaption.resolve();
+    releaseDownload.resolve();
     await processing;
     await new Promise((resolve) => setTimeout(resolve, 400));
 
@@ -1268,7 +1262,7 @@ describe("Telegram bot with grammy-emulate", () => {
     const rows = await env.repos.messages.listThread(thread.id);
     expect(rows.map((row) => row.role)).toEqual(["user", "assistant"]);
     expect(rows[0]).toMatchObject({ kind: "file" });
-    expect(rows[0]?.text_plain).toContain("album caption");
+    expect(rows[0]?.text_plain.match(/album caption/g)).toHaveLength(1);
     expect(rows[0]?.text_plain).toContain("[[chat-file:");
     expect(rows[0]?.text_plain).toContain("[image #");
 
@@ -1606,7 +1600,6 @@ function piWithTitleGenerator(generateThreadTitle: PiRuntimeService["generateThr
     runtime: async () => { throw new Error("persistent Pi runtime is not used by this test"); },
     compact: async () => 0,
     fork: async () => undefined,
-    captionImage: async () => "Telegram image",
     generateThreadTitle,
     abort: async () => false,
     dispose: async () => undefined,

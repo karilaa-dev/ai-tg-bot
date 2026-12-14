@@ -60,7 +60,7 @@ function responseEvents(codex: boolean, cycle: number, firstTool: FirstTool, inp
 async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean, options: {
   firstTool?: FirstTool; websocket?: boolean; inputTokens?: number; workspace?: ReturnType<typeof workspaceRuntime>;
 } = {}) {
-  const firstTool = options.firstTool ?? (memory ? "wake" : undefined);
+  const firstTool = options.firstTool;
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-prompt-cache-"));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const config = loadTestConfig({ PI_CODING_AGENT_DIR: directory, CODEX_AUTH_FILE: path.join(directory, "missing.json") });
@@ -108,8 +108,8 @@ async function setup(codex: boolean, origin: "web" | "telegram", memory: boolean
     }
     return pi;
   };
-  const prompt = async (pi: PiRuntimeManager, text: string, target = thread) => {
-    const { session, bridge } = await pi.runtime(target, user);
+  const prompt = async (pi: PiRuntimeManager, text: string, target = thread, client = target.origin) => {
+    const { session, bridge } = await pi.runtime(target, user, client);
     if (options.workspace) session.setActiveToolsByName([...session.getActiveToolNames(), "render_office_preview", "validate_office_file"]);
     expect(session.settingsManager.getRetrySettings().enabled).toBe(false);
     await bridge.beginTurn({ api: {} as never, chatId: tg_id, resolveFile: async () => { throw new Error("Unexpected file"); } });
@@ -420,6 +420,30 @@ it("starts the warm benchmark with fresh history, memory and affinity but keeps 
 });
 
 describe.each(["Codex", "OpenRouter"])("%s prompt caching", provider => {
+  it.each(["telegram", "web"] as const)("uses the current client in a shared %s thread across switches and restarts", async origin => {
+    const { open, prompt, requests, thread, repos, user } = await setup(provider === "Codex", origin, false);
+    const pi = await open();
+    const other = origin === "web" ? "telegram" : "web";
+    const id = await prompt(pi, "initial shared request", thread, origin);
+    const first = await pi.runtime(thread, user, origin);
+    expect(await prompt(pi, "switched client", thread, other)).toBe(id);
+    expect((await pi.runtime(thread, user, other)).session).toBe(first.session);
+    expect(await prompt(pi, "back to first client", thread, origin)).toBe(id);
+    await pi.dispose();
+    expect(await prompt(await open(), "after restart", thread, other)).toBe(id);
+    expect(requests).toHaveLength(4);
+    for (const [i, client] of [origin, other, origin, other].entries()) {
+      const request = requests[i]!;
+      expect(JSON.stringify(request.tools).includes("openui_language")).toBe(client === "web");
+      expect(JSON.stringify(request).includes("Proactively compose useful OpenUI")).toBe(client === "web");
+      expect(JSON.stringify(request).includes("Telegram cannot display it inline")).toBe(client === "telegram");
+      expect(JSON.stringify(request.messages).match(/initial shared request/g)).toHaveLength(1);
+    }
+    expect((await repos.threads.get(thread.id))?.origin).toBe(origin);
+    expect(requests[0]!.tools).toEqual(requests[2]!.tools);
+    expect(requests[1]!.tools).toEqual(requests[3]!.tools);
+  });
+
   it("restores the exact expanded tool list and prompt after a discovery and restart", async () => {
     const { open, prompt, requests } = await setup(provider === "Codex", "web", false, { firstTool: "discover" });
     const pi = await open();
@@ -474,7 +498,7 @@ describe.each(["Codex", "OpenRouter"])("%s prompt caching", provider => {
     }
     const pi = await open();
     const id = await prompt(pi, "First question");
-    const initialCycles = memory ? 2 : 1;
+    const initialCycles = 1;
     expect(requests).toHaveLength(initialCycles);
     await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, type: "txt", name: "metadata-change.txt",
       size: 1, contentMd: "x", isInline: true });
@@ -495,7 +519,11 @@ describe.each(["Codex", "OpenRouter"])("%s prompt caching", provider => {
       expect(JSON.stringify(request.messages.slice(0, previous.length))).toBe(JSON.stringify(previous));
     }
     const history = JSON.stringify(requests.at(-1)!.messages);
-    if (memory) expect(history).toContain("Prefers the metric system");
+    if (memory) {
+      expect(history.match(/Prefers the metric system/g)).toHaveLength(1);
+      expect(JSON.stringify(requests[0]!.messages)).toContain("Prefers the metric system");
+      expect(history).not.toContain("Read your permanent memory before other tools");
+    }
     expect(history.split(`unique-answer-${initialCycles}`)).toHaveLength(2);
     const otherId = await prompt(resumed, "Independent question", await createThread("Another chat"));
     expect(otherId).not.toBe(id);

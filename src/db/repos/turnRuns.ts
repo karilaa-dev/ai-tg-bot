@@ -138,7 +138,10 @@ export class TurnRunsRepo {
           return { turnRun: duplicate, userMessage, created: false, queuedBehind: false };
         }
 
-        const acceptedPayload = web ? input : turnPayloadForSources(input, acceptedSources);
+        // Preserve the normalized message, including a single caption for
+        // the whole album. Only rebuild a subset after discarding updates.
+        const acceptedPayload = acceptedSources.length === input.sources.length
+          ? input : turnPayloadForSources(input, acceptedSources);
         const now = Date.now();
         // Acceptance and the last Pi boundary take the same thread lock.
         // Give any separate queued turn priority so later updates cannot pass it.

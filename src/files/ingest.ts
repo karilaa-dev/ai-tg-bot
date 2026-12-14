@@ -10,7 +10,7 @@ import { MAX_FILE_BYTES, MAX_INDEXED_TEXT_BYTES } from "./limits.js";
 import { chatFileMarker } from "./contextMarker.js";
 import { sha256Hex } from "./hash.js";
 import { audioFormat } from "../audio/transcription.js";
-import { isVideoFile } from "./mediaType.js";
+import { detectImageMediaType, isVideoFile } from "./mediaType.js";
 
 const APPROX_CHARS_PER_TOKEN = 4;
 const FILE_SUMMARY_MAX_CHARS = 180;
@@ -58,7 +58,7 @@ interface FileIngestInput {
   onStage?: FileIngestStageReporter;
 }
 
-interface FileIngestResult {
+export interface FileIngestResult {
   fileId: FileRow["id"];
   card: string;
   inline: boolean;
@@ -96,7 +96,7 @@ export async function ingestFileBytes(input: FileIngestInput): Promise<FileInges
       messageId: input.messageId ?? null,
       requireMessage: input.requireMessage,
       contentSha256: input.contentSha256 ?? sha256Hex(bytes),
-      mimeType: input.mime ?? null,
+      mimeType: detectImageMediaType(bytes) ?? input.mime ?? null,
       type,
       name: input.name,
       size: bytes.length,
@@ -333,7 +333,8 @@ export function cardForFile(
   displayName = file.name,
 ): string {
   const marker = chatFileMarker(file.id);
-  if (file.type === "image") return `${marker} [image #${file.id}: ${file.summary ?? displayName}]`;
+  // A cached image can carry a previous uploader's description or generation prompt.
+  if (file.type === "image") return `${marker} [image #${file.id}: ${displayName}]`;
   if (file.type === "audio") return `${marker} Audio file #${file.id}: ${displayName}. Use transcribe_audio with file_id: "${file.id}".`;
   if (file.type === "other") {
     return `${marker} File #${file.id}: ${displayName} (${file.size} bytes, original file). Use materialize_chat_files to access the original bytes in the sandbox.`;

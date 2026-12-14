@@ -9,7 +9,7 @@ import { createBashTool } from "./bash.js";
 import { createWebSearchTool } from "./webSearch.js";
 import { createWebExtractTool } from "./webExtract.js";
 import { createBrowserTools } from "./browser.js";
-import { availableWebTools, isBrowserUseConfigured } from "../../config.js";
+import { isBrowserUseConfigured } from "../../config.js";
 import { createInspectOfficeFileTool } from "./inspectOfficeFile.js";
 import { createRenderOfficePreviewTool } from "./renderOfficePreview.js";
 import { createValidateOfficeFileTool } from "./validateOfficeFile.js";
@@ -28,32 +28,46 @@ export type {
   ToolBuildInput,
 } from "./types.js";
 
-export function buildToolRegistry(input: ToolBuildInput): BotToolRegistry {
-  const web = availableWebTools(input.config, Boolean(input.codexWebSearch));
+type ToolFactory = (input: ToolBuildInput) => BotToolRegistry[string];
+
+// Keep the declaration order stable. Check the same availability rules when a
+// tool is called, using the current message scope and attachment queue.
+function toolFactories(input: ToolBuildInput): Record<string, ToolFactory> {
   return {
-    memo: createMemoTool(input),
-    schedule_chat: createScheduleChatTool(input),
-    search_thread: createSearchThreadTool(input),
-    load_message: createLoadMessageTool(input),
-    search_in_file: createSearchInFileTool(input),
-    read_file_section: createReadFileSectionTool(input),
-    materialize_chat_files: createMaterializeChatFilesTool(input),
-    render_pdf_pages: createRenderPdfPagesTool(input),
-    inspect_office_file: createInspectOfficeFileTool(input),
-    render_office_preview: createRenderOfficePreviewTool(input),
-    validate_office_file: createValidateOfficeFileTool(input),
-    inspect_workspace_images: createInspectWorkspaceImagesTool(input),
-    create_file: createCreateFileTool(input),
-    finish_response: createFinishResponseTool(input),
-    bash: createBashTool(input),
-    ...(web.search ? { web_search: createWebSearchTool(input) } : {}),
-    ...(web.extract ? { web_extract: createWebExtractTool(input) } : {}),
-    transcribe_audio: createTranscribeAudioTool(input),
-    inspect_media: createInspectMediaTool(input),
-    video_view: createVideoViewTool(input),
-    generate_speech: createGenerateSpeechTool(input),
-    ...(isBrowserUseConfigured(input.config) && input.browserRuntime ? {
-      ...createBrowserTools(input),
-    } : {}),
+    memo: createMemoTool,
+    schedule_chat: createScheduleChatTool,
+    search_thread: createSearchThreadTool,
+    load_message: createLoadMessageTool,
+    search_in_file: createSearchInFileTool,
+    read_file_section: createReadFileSectionTool,
+    materialize_chat_files: createMaterializeChatFilesTool,
+    render_pdf_pages: createRenderPdfPagesTool,
+    inspect_office_file: createInspectOfficeFileTool,
+    render_office_preview: createRenderOfficePreviewTool,
+    validate_office_file: createValidateOfficeFileTool,
+    inspect_workspace_images: createInspectWorkspaceImagesTool,
+    create_file: createCreateFileTool,
+    finish_response: createFinishResponseTool,
+    bash: createBashTool,
+    transcribe_audio: createTranscribeAudioTool,
+    inspect_media: createInspectMediaTool,
+    video_view: createVideoViewTool,
+    generate_speech: createGenerateSpeechTool,
+    ...(input.config.TAVILY_API_KEY ? { web_search: createWebSearchTool, web_extract: createWebExtractTool } : {}),
   };
+}
+
+function browserTools(input: ToolBuildInput): BotToolRegistry {
+  return isBrowserUseConfigured(input.config) && input.browserRuntime ? createBrowserTools(input) : {};
+}
+
+export function buildToolRegistry(input: ToolBuildInput): BotToolRegistry {
+  const registry: BotToolRegistry = {};
+  for (const [name, build] of Object.entries(toolFactories(input))) registry[name] = build(input);
+  return { ...registry, ...browserTools(input) };
+}
+
+export function buildTool(input: ToolBuildInput, name: string) {
+  if (name.startsWith("browser_")) return browserTools(input)[name];
+  return toolFactories(input)[name]?.(input);
 }

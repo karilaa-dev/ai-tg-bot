@@ -29,5 +29,17 @@ export function createValidateOfficeFileTool(input: ToolBuildInput) {
         return { error: String(error) };
       }
     },
+    // Earlier successful reviews accumulate. Keep their full records in the
+    // host report without repeating an object per passed page on every batch.
+    toModelOutput: ({ output }) => {
+      if ("error" in output) return { type: "error-json", value: output };
+      const { reviewed_pages, ...review } = output.visual_review;
+      const reviewed = new Set(reviewed_pages.map(item => item.page));
+      return { type: "json", value: { ...output, visual_review: {
+        ...review,
+        pending_review_pages: review.rendered_pages.filter(page => !reviewed.has(page)),
+        failed_reviews: reviewed_pages.filter(item => item.status === "failed"),
+      } } };
+    },
   });
 }

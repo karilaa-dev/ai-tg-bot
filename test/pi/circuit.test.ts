@@ -11,12 +11,12 @@ describe("CodexCircuitBreaker", () => {
   it("isolates transient route failures, permits one local probe and respects credential resets", () => {
     let now = 1_000;
     const circuit = new CodexCircuitBreaker(() => now);
-    const caption = circuit.acquire("helper");
-    if (!caption.allowed) throw new Error("Expected caption attempt");
-    caption.recordFailure(undefined, { message: "network timeout" });
+    const helper = circuit.acquire("helper");
+    if (!helper.allowed) throw new Error("Expected helper attempt");
+    helper.recordFailure(undefined, { message: "network timeout" });
     expect(circuit.acquire("helper")).toEqual({ allowed: false, retryAt: now + 30_000 });
     expect(circuit.state("main").open).toBe(false);
-    expect(circuit.state("web_search").open).toBe(false);
+    expect(circuit.state("image").open).toBe(false);
     acquire(circuit).recordSuccess();
     now += 30_000;
     const probe = circuit.acquire("helper");
@@ -32,10 +32,10 @@ describe("CodexCircuitBreaker", () => {
   it.each([{ status: 429 }, { status: 401 }, { message: "quota exhausted" }, { message: "OAuth refresh token failed" }])(
     "shares account failures across all routes for %j", failure => {
       const circuit = new CodexCircuitBreaker();
-      const attempt = circuit.acquire("web_search");
-      if (!attempt.allowed) throw new Error("Expected search attempt");
+      const attempt = circuit.acquire("audio");
+      if (!attempt.allowed) throw new Error("Expected audio attempt");
       attempt.recordFailure(undefined, failure);
-      for (const route of ["main", "helper", "web_search", "image"] as const) {
+      for (const route of ["main", "helper", "audio", "video", "image"] as const) {
         expect(circuit.acquire(route).allowed).toBe(false);
       }
     });

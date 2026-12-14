@@ -1,7 +1,7 @@
 import { fixtureUuid } from "./uuid.js";
 import { describe, expect, it } from "vitest";
 import { finishResponseOpenUi } from "../../src/ai/openui.js";
-import { openUiExamples } from "../../src/openui/library.js";
+import { openUiExample } from "../../src/openui/library.js";
 import { inspectOpenUi, safeOpenUi, validateOpenUi } from "../../src/openui/validate.js";
 import { currentTurnAssistantResult } from "../../src/ai/currentTurnResult.js";
 import { messageView } from "../../src/web/message-view.js";
@@ -30,7 +30,12 @@ describe("OpenUI admission", () => {
   });
 
   it("keeps every rich visual prompt example valid against the real SDK and validator", () => {
-    for (const example of openUiExamples) {
+    const examples = [
+      openUiExample,
+      'root = Stack([chain, impact])\nchain = Flow("Why the line stopped", [FlowStep("Belt slips", "The rollers lose traction.", "issue"), FlowStep("Feed stops", "No material reaches the cutter.", "default"), FlowStep("Tension restored", "The rollers grip again and feed resumes.", "success")], "")\nimpact = StatGrid("Impact", [Stat("12 min", "Downtime", "issue"), Stat("0", "Damaged parts", "default")], "")',
+      'root = Stack([picks])\npicks = ItemList("Dinner", [Item("Dumpling kitchen", "file:00000000-0000-4000-8000-000000000123", ["Near the station"], "Shared plates suit a group with little time before the train.", [Link("Menu", "https://example.com/dumplings")]), Item("Garden terrace", "", ["Reservations"], "A quiet spot for a longer meal.", [])])',
+    ];
+    for (const example of examples) {
       const normalized = validateOpenUi(example);
       expect(validateOpenUi(normalized)).toBe(normalized);
     }
@@ -98,8 +103,8 @@ describe("OpenUI admission", () => {
     expect(() => validateOpenUi(lines.join("\n"))).toThrow(/expansion/u);
   });
 
-  it("enforces creation origin and requires accessible fallback text", () => {
-    expect(() => finishResponseOpenUi({ origin: "telegram" }, source, "Summary")).toThrow(/threads created on the website/u);
+  it("enforces the current client and requires accessible fallback text", () => {
+    expect(() => finishResponseOpenUi({ origin: "telegram" }, source, "Summary")).toThrow(/messages sent from the website/u);
     expect(() => finishResponseOpenUi({ origin: "web" }, source, " ")).toThrow(/accompanying answer/u);
     expect(finishResponseOpenUi({ origin: "web" }, source, "Summary")).toBe(validateOpenUi(source));
     expect(finishResponseOpenUi({ origin: "telegram" }, undefined, "Summary")).toBeUndefined();

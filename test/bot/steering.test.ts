@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { createAssistantMessageEventStream, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import { getCurrentSystemPrompt, getCurrentTools, createAssistantMessageEventStream, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { PiRuntimeManager } from "../../src/pi/runtime.js";
@@ -10,7 +10,7 @@ import { deferred } from "../helpers/async.js";
 import { createGrammyEmulator } from "../helpers/grammy-emulate.js";
 import { TEST_PNG, workspaceRuntime } from "../helpers/workspaceRuntime.js";
 
-it.each(["text", "tool_search", "finish_response"])("steers a live Pi %s cycle from Telegram and web before a single delivery", async first => {
+it.each(["text", "tool_search", "finish_response", "openui"])("steers a live Pi %s cycle from Telegram and web before a single delivery", async first => {
   const started = deferred<void>();
   const release = deferred<void>();
   const revised = deferred<void>();
@@ -30,12 +30,15 @@ it.each(["text", "tool_search", "finish_response"])("steers a live Pi %s cycle f
     providerStreams: { openRouter(model, context) {
       const cycle = contexts.push(structuredClone(context));
       const stream = createAssistantMessageEventStream();
-      const tool = cycle === 1 && first !== "text";
+      const interactive = cycle === 3 && first === "openui";
+      const tool = interactive || (cycle === 1 && first !== "text" && first !== "openui");
       const reason = tool ? "toolUse" : "stop";
       const text = cycle === 1 ? "Old answer" : cycle === 2 ? "Intermediate draft" : "Revised answer";
       const message: AssistantMessage = {
         role: "assistant", provider: model.provider, api: model.api, model: model.id, timestamp: Date.now(), stopReason: reason,
-        content: tool ? [{ type: "toolCall", id: "call-first", name: first,
+        content: interactive ? [{ type: "toolCall", id: "call-ui", name: "finish_response", arguments: {
+          text, openui: 'root = Stack([Metric("Total","42","Verified count")])', openui_language: "en",
+        } }] : tool ? [{ type: "toolCall", id: "call-first", name: first,
           arguments: first === "finish_response" ? { text: "Old answer", files: [{ path: "/old.txt" }] } : { query: "search_thread" } }]
           : [{ type: "text", text }],
         usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
@@ -50,6 +53,9 @@ it.each(["text", "tool_search", "finish_response"])("steers a live Pi %s cycle f
         stream.push({ type: "thinking_delta", contentIndex: 0, delta, partial: message });
         if (cycle === 1) started.resolve();
         void (cycle === 1 ? release : revised).promise.then(() => stream.push({ type: "done", reason, message }));
+      } else if (interactive) {
+        stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
+        void final.promise.then(() => stream.push({ type: "done", reason, message }));
       } else {
         stream.push({ type: "text_delta", contentIndex: 0, delta: "Revised", partial: message });
         void final.promise.then(() => {
@@ -110,10 +116,12 @@ it.each(["text", "tool_search", "finish_response"])("steers a live Pi %s cycle f
     } else {
       await vi.waitFor(() => expect(services.turnCoordinator.draft(thread.id)?.thinking).toContain("Applying corrections"));
       expect(drafts).toEqual([]);
-      await send("Write it in French");
+      if (first === "openui") {
+        await web.send(user.id, thread.id, { text: "Show a metric", requestId: randomUUID(), files: [] });
+      } else await send("Write it in French");
     }
     revised.resolve();
-    await vi.waitFor(() => expect(drafts.at(-1)).toBe("Revised"));
+    if (first !== "openui") await vi.waitFor(() => expect(drafts.at(-1)).toBe("Revised"));
     if (first === "text") {
       expect(sends.filter(payload => payload.includes("turn:stop:"))).toHaveLength(2);
       expect(draftIds[0]).not.toBe(draftIds[1]);
@@ -126,7 +134,14 @@ it.each(["text", "tool_search", "finish_response"])("steers a live Pi %s cycle f
 
     expect(runner).toHaveBeenCalledOnce();
     expect(contexts).toHaveLength(3);
-    expect(JSON.stringify(contexts[2]!.messages)).toContain("Write it in French");
+    for (const [cycle, web] of [false, true, first === "text" || first === "openui"].entries()) {
+      const { messages } = contexts[cycle]!;
+      expect(getCurrentSystemPrompt(messages).includes("Proactively compose useful OpenUI")).toBe(web);
+      const finish = getCurrentTools(messages).filter(tool => tool.name === "finish_response");
+      expect(finish).toHaveLength(1);
+      expect(JSON.stringify(finish[0]!.parameters).includes("openui_language")).toBe(web);
+    }
+    expect(JSON.stringify(contexts[2]!.messages)).toContain(first === "openui" ? "Show a metric" : "Write it in French");
     const request = JSON.stringify(contexts[1]!.messages);
     expect(request).toContain("Make a report");
     expect(request).toContain("Keep it short");
@@ -135,6 +150,10 @@ it.each(["text", "tool_search", "finish_response"])("steers a live Pi %s cycle f
     const messages = await repos.messages.listThread(thread.id);
     expect(messages.map(m => m.role)).toEqual(["user", "user", "user", "user", "assistant"]);
     expect(messages.at(-1)?.text_plain).toBe("Revised answer");
+    if (first === "openui") {
+      const history = await web.history(user.id, thread.id);
+      expect(history.messages.at(-1)).toMatchObject({ text: "Revised answer", openuiLanguage: "en", openui: expect.stringContaining("Metric(") });
+    }
     expect(messages.every(m => m.pi_entry_id)).toBe(true);
     expect(new Set(messages.map(m => m.pi_entry_id)).size).toBe(messages.length);
     const runtime = await pi.runtime((await repos.threads.get(thread.id))!, (await repos.users.get(user.id))!);
@@ -144,8 +163,11 @@ it.each(["text", "tool_search", "finish_response"])("steers a live Pi %s cycle f
     expect(JSON.parse(runs[0]!.usage_json!).totalTokens).toBe(45);
     expect(runs.slice(1).every(run => run.steer_into_id === runs[0]!.id && !run.usage_json)).toBe(true);
     expect(methods).not.toContain("sendMessageDraft");
-    expect(drafts).toEqual([...(first === "text" ? ["Intermediate draft"] : []), "Revised", "Revised answer"]);
-    expect(draftIds.at(-1)).toBe(draftIds.at(-2));
+    if (first === "openui") expect(drafts).toEqual(["Revised answer"]);
+    else {
+      expect(drafts).toEqual([...(first === "text" ? ["Intermediate draft"] : []), "Revised", "Revised answer"]);
+      expect(draftIds.at(-1)).toBe(draftIds.at(-2));
+    }
     if (first === "text") expect(deleted).toContain(edits[0]!.message_id);
     if (first === "tool_search") {
       expect(deleted).toHaveLength(1);

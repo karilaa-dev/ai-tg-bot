@@ -108,22 +108,20 @@ try {
   assert.equal(await sidebar.getByRole("button", { name: "Show more", exact: true }).count(), 0);
   assert(await sidebar.locator(".chat-thread-group").count() > 4, "Older chats have calendar month groups");
   const rows = await sidebar.locator(".chat-thread").evaluateAll(items => items.map(row => {
-    const icon = row.querySelector(".chat-thread-origin svg");
     const title = row.querySelector(".chat-thread-title")!;
     const dot = row.querySelector(".chat-unread-dot");
     const time = row.querySelector("time");
-    return { title: title.textContent, telegram: Boolean(icon), iconFirst: Boolean(icon && icon.getBoundingClientRect().right <= title.getBoundingClientRect().left),
+    return { title: title.textContent, first: title.previousElementSibling === null,
       dot: Boolean(dot), dotBeforeTime: !dot || !time || dot.getBoundingClientRect().right <= time.getBoundingClientRect().left,
       sr: row.querySelector(".sr-only")?.textContent ?? "" };
   }));
   for (const row of rows) {
-    assert.equal(row.telegram, row.sr.includes("started in Telegram"), `${row.title}: Telegram icon only for Telegram chats`);
-    if (row.telegram) assert(row.iconFirst, `${row.title}: Telegram icon precedes the title`);
+    assert(row.first, `${row.title}: no origin icon before the title`);
+    assert.doesNotMatch(row.sr, /started in Telegram|started on the web/);
     assert.equal(row.dot, row.sr.includes("unread"), `${row.title}: blue dot only when unread`);
     assert(row.dotBeforeTime);
   }
   assert.deepEqual(rows.filter(row => row.dot).map(row => row.title).sort(), ["Compare two laptop options"]);
-  assert(rows.some(row => !row.telegram) && rows.some(row => row.telegram));
 
   if (!development) assert.equal(loadedTranscript, false, "Home does not load the transcript renderer");
   await sidebar.getByRole("button", { name: /Planning the autumn trip/ }).click();
@@ -385,7 +383,7 @@ try {
   assert.equal(await page.locator('article[data-live="true"]').count(), 0);
   console.log("PASS: arbitrary file types upload; live tool calls show friendly Russian names and update while expanded");
 
-  // Mobile: the sidebar shows Telegram marks and unread dots; reading on a phone clears the dot.
+  // Mobile: the sidebar only shows unread dots; reading on a phone clears the dot.
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "ru-RU" });
   const mobileErrors: string[] = [];
   const mobileReads: string[] = [];
@@ -401,7 +399,7 @@ try {
   const laptop = mobile.locator(".chat-thread").filter({ hasText: "Compare two laptop options" });
   await laptop.locator(".chat-unread-dot").waitFor();
   const grocery = mobile.locator(".chat-thread").filter({ hasText: "Weekly grocery list" });
-  await grocery.locator(".chat-thread-origin svg").waitFor();
+  await grocery.locator(".chat-thread-title:first-child").waitFor();
   assert.equal(await grocery.locator(".chat-unread-dot").count(), 0, "Read state is shared with the other tab");
   assert(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   await mobile.waitForTimeout(500);
@@ -443,7 +441,7 @@ try {
 
   assert.deepEqual(mobileErrors, []);
   await mobile.close();
-  console.log("PASS: mobile Russian sidebar with Telegram marks, unread dot cleared after viewing");
+  console.log("PASS: mobile Russian sidebar without origin labels, unread dot cleared after viewing");
 
   assert(requests.filter(request => request.path.startsWith("/api/chat/") && !request.path.startsWith("/api/chat/session")).every(request => request.user === "1001"));
   assert(requests.filter(request => ["DELETE", "PATCH"].includes(request.method)).every(request => request.write === "1"));

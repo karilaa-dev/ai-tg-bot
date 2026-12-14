@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { getCurrentTools, type SystemMessage } from "@earendil-works/pi-ai";
+import { getCurrentTools, toToolDeclaration, type SystemMessage, type Tool } from "@earendil-works/pi-ai";
 import { formatSkillsForPrompt, type InlineExtension, type SessionEntry, type Skill } from "@earendil-works/pi-coding-agent";
 import { asRecord } from "../util/records.js";
 import { isUuid } from "../utils/uuid.js";
@@ -84,8 +84,14 @@ export function projectTurnContext(messages: AgentMessage[], branch: readonly Se
 // Pi's forced systemPrompt would move every discovered tool to the front on
 // every request. Keep each declaration where Pi added it, using only the current
 // definitions. Never replay old permissions, prompt sections or the host cwd.
-function projectBotPrompt(messages: AgentMessage[], prompt: string): AgentMessage[] {
-  const active = new Set(getCurrentTools(messages));
+function projectBotPrompt(messages: AgentMessage[], prompt: string, currentFinish: () => Tool | undefined): AgentMessage[] {
+  const active = new Map(getCurrentTools(messages).map(tool => [tool.name, tool]));
+  // Pi snapshots tools before agent_start. A correction can already be
+  // queued when that event fires, before Pi declares the new client schema.
+  if (active.has("finish_response")) {
+    const finish = currentFinish();
+    if (finish) active.set(finish.name, toToolDeclaration(finish));
+  }
   const head: SystemMessage = { role: "system", content: prompt, timestamp: 0 };
   const result: AgentMessage[] = [head];
   for (const message of messages) {
@@ -93,7 +99,14 @@ function projectBotPrompt(messages: AgentMessage[], prompt: string): AgentMessag
       result.push(message);
       continue;
     }
-    const added = message.toolsAdded?.filter(tool => active.delete(tool));
+    // The finish tool is always available. Keep its current client schema in
+    // its original slot without moving later tool discoveries to the front.
+    const added = message.toolsAdded?.flatMap(tool => {
+      const current = active.get(tool.name);
+      if (!current || (tool.name !== "finish_response" && current !== tool)) return [];
+      active.delete(tool.name);
+      return [current];
+    });
     if (!added?.length) continue;
     if (result.length === 1) head.toolsAdded = [...(head.toolsAdded ?? []), ...added];
     else result.push({ role: "system", content: "", timestamp: message.timestamp, toolsAdded: added });
@@ -134,7 +147,8 @@ export function createTurnPromptContextExtension(source: TurnPromptContextSource
       pi.on("context_with_system", (event, ctx) => {
         const messages = projectTurnContext(event.messages, ctx.sessionManager.getBranch());
         const prompt = source.currentTurnSystemPrompt();
-        if (prompt !== undefined) return { messages: projectBotPrompt(messages, prompt + skills) };
+        if (prompt !== undefined) return { messages: projectBotPrompt(messages, prompt + skills,
+          () => pi.getAllTools().find(tool => tool.name === "finish_response")) };
         return messages === event.messages ? undefined : { messages };
       });
     },

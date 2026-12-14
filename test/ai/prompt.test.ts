@@ -1,3 +1,4 @@
+import { openUiInstructions, openUiLibrary, openUiExample } from "../../src/openui/library.js";
 import { fixtureUuid } from "./uuid.js";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -74,22 +75,22 @@ describe("renderSystemPrompt", () => {
     expect(prompt).toContain("distinguish current guest readings from limits");
   });
 
-  it("proactively teaches rich OpenUI only for immutable web creation origin", async () => {
+  it("proactively teaches rich OpenUI for website requests", async () => {
     const web = await renderSystemPrompt({ user: baseUser, thread: { origin: "web" } });
     expect(web).toContain("Proactively compose useful OpenUI");
-    expect(web).toContain("Do not wait for the user to request a visualization");
-    expect(web).toContain("creation origin is immutable");
-    expect(web).toContain("Prioritize the website experience");
-    expect(web).toContain("Do not duplicate visual content merely for Telegram compatibility");
-    expect(web).toContain("language of the AI response, not the account or website language");
-    expect(web).toContain("finish_response.openui_language");
-    expect(web).toContain("Image(source: string, alt: string, caption: string)");
-    expect(web).toContain("BarChart(title: string, labels: string[], values: string[], unit: string)");
-    expect(web).toContain("A numbered list restyled as Steps is not a visualization");
-    expect(web).toContain("Flow(title:");
-    expect(web).toContain("StatGrid(title:");
-    expect(web).toContain("ItemList(title:");
-    expect(web).toContain("No expressions, reactive variables, functions");
+    const ui = openUiInstructions();
+    expect(web).toContain(ui);
+    expect(ui.length).toBeLessThan(3_500);
+    for (const component of Object.values(openUiLibrary.toSpec().components)) {
+      expect(ui.split("\n")).toContain(component.signature);
+    }
+    expect(ui).toContain("standalone conclusion");
+    expect(ui).toContain("finish_response.openui_language (en, ru, uk) to the answer");
+    expect(ui).toContain("file:UUID");
+    expect(ui).toContain("verified public HTTPS");
+    expect(ui).toContain("No expressions");
+    expect(ui).toContain(openUiExample);
+    expect(ui.match(/^root = Stack/gm)).toHaveLength(1);
     expect(web).toContain("Use all positional arguments");
     expect(web).not.toContain("Optional arguments can be omitted");
     expect(web).not.toContain("Hoisting & Streaming");
@@ -111,15 +112,29 @@ describe("renderSystemPrompt", () => {
     expect(prompt).toContain("standalone HTML file");
     if (origin === "telegram") {
       expect(prompt).toContain("Telegram cannot display it inline");
-      expect(prompt).toContain("Link to https://bot.example/ and suggest starting a new chat");
+      expect(prompt).toContain(`Link to https://bot.example/?thread=${thread.id}`);
       expect(prompt).not.toContain("finish_response.openui");
     } else {
       expect(prompt).toContain("directly in this chat with finish_response.openui");
-      expect(prompt).not.toContain("This conversation started in Telegram");
+      expect(prompt).not.toContain("Telegram cannot display it inline");
     }
     const offline = await renderSystemPrompt({ user: baseUser, thread, config: { ...config, WEB_ENABLED: false } });
     expect(offline).not.toContain("https://bot.example");
     expect(offline).toContain("Never invent a chat link");
+  });
+
+  it("changes only the interactive guidance for the client that sent the latest message", async () => {
+    const config = loadTestConfig({ WEB_ENABLED: true, WEB_PUBLIC_URL: "https://bot.example",
+      WEB_TELEGRAM_CLIENT_ID: "123", WEB_TELEGRAM_CLIENT_SECRET: "private-login-secret" });
+    const render = (origin: ThreadRow["origin"], created: ThreadRow["origin"]) =>
+      renderSystemPrompt({ user: { ...baseUser, lang: "ru" }, thread: { ...thread, origin: created }, origin, config });
+    const web = await render("web", "telegram");
+    const telegram = await render("telegram", "web");
+    expect(await render("web", "web")).toBe(web);
+    expect(await render("telegram", "telegram")).toBe(telegram);
+    expect(web.slice(0, -openUiInstructions().length)).toEqual(telegram.slice(0, telegram.indexOf("For interactive requests")));
+    expect(web.length).toBeLessThan(10_000);
+    expect(telegram.length).toBeLessThan(7_000);
   });
 
   it("keeps memory limits and trust boundaries separate from optional capabilities", async () => {

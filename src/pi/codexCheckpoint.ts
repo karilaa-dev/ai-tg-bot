@@ -1,9 +1,10 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import { convertToLlm, type CompactionEntry, type SessionManager } from "@earendil-works/pi-coding-agent";
+import { excerptUtf8 } from "../util/excerpt.js";
 import { asRecord } from "../util/records.js";
 import { CONTEXT_BASELINE_TYPE } from "./turnContext.js";
-import { isLegacyOptMemNotice, OPTMEM_COMPACTION_CONTEXT, OPTMEM_WAKE_CONTEXT } from "./optmem.js";
+import { isLegacyOptMemNotice, isOptMemNotice, OPTMEM_COMPACTION_CONTEXT } from "./optmem.js";
 
 export interface CodexCheckpoint {
   version: 1 | 2;
@@ -35,11 +36,9 @@ export function annotateCodexCheckpoint(messages: AgentMessage[], manager: Pick<
   const after = new Set(branch.slice(boundary + 1).map(item => item.id));
   // A filtered startup notice must not pull an extra pre-checkpoint message
   // into the suffix when memory is disabled or the chat is compacted again.
-  const isWake = (message: AgentMessage) => message.role === "custom" && message.customType === OPTMEM_WAKE_CONTEXT;
-  const keepWake = messages.some(isWake);
   const suffixLength = manager.buildSessionProjection().entries
     .filter(item => after.has(item.sourceEntry.id))
-    .reduce((count, item) => count + convertToLlm(keepWake ? item.messages : item.messages.filter(message => !isWake(message)))
+    .reduce((count, item) => count + convertToLlm(item.messages.filter(message => !isOptMemNotice(message)))
       .filter(message => message.role !== "system").length, 0);
   const marker: MarkedMessage = { ...convertToLlm([messages[index]!])[0]!, [CHECKPOINT]: { entry, suffixLength,
     baseline: messages.filter(message => message.role === "custom" && (message.customType === CONTEXT_BASELINE_TYPE
@@ -104,9 +103,12 @@ export function retainCodexUserMessages(input: unknown[], tokenBudget: number): 
     for (const raw of item.content) {
       const part = asRecord(raw);
       if (part?.type === "input_text" && typeof part.text === "string" && remaining > 0) {
-        const text = part.text.slice(0, remaining * 4);
-        remaining -= Math.ceil(text.length / 4);
-        content.push({ ...part, text });
+        // Match Codex's estimate of four UTF-8 bytes per token. Counting JS
+        // code units here can carry twice the intended budget for Cyrillic.
+        const tokens = Math.ceil(Buffer.byteLength(part.text) / 4);
+        const text = tokens > remaining ? excerptUtf8(part.text, remaining * 4, " […] ") : part.text;
+        remaining = Math.max(0, remaining - tokens);
+        if (text) content.push({ ...part, text });
       } else if (part?.type === "input_image" && remaining >= 4096) {
         remaining -= 4096;
         content.push(part);

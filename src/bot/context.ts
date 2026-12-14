@@ -4,7 +4,7 @@ import type { Context } from "grammy";
 import type { ConversationFlavor } from "@grammyjs/conversations";
 import type { ThreadRow, UserRow } from "../db/types.js";
 import type { TurnRunner } from "../ai/types.js";
-import type { AcceptedFileType } from "../files/ingest.js";
+import type { UploadItem } from "../files/uploadMessage.js";
 import type { FileProcessingStatus } from "./files.js";
 import type { ThreadTitleCoordinator } from "./threadTitles.js";
 import type { CommandRuntime } from "../sandbox/types.js";
@@ -17,15 +17,7 @@ interface ActiveFileJob {
   cancel(): void;
 }
 
-export interface PendingMediaGroupItem {
-  caption?: string;
-  card: string;
-  file: {
-    id: string;
-    type: AcceptedFileType;
-    name: string;
-    inline: boolean;
-  };
+export interface PendingMediaGroupItem extends UploadItem {
   source: TelegramTurnSource;
 }
 

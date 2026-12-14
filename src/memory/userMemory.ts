@@ -7,18 +7,18 @@ export async function initializeUserMemory(db: SqlExecutor, userId: number): Pro
   if (!await store.exists()) await store.initialize();
 }
 
-export type MemoryState = "disabled" | "empty" | "ready";
+export type MemoryState = "disabled" | { revision: number };
 
-/** Check permission and whether a wake can return anything in one read. */
+/** Recheck permission and deletions without loading private notes on every request. */
 export async function userMemoryState(db: SqlExecutor, userId: number): Promise<MemoryState> {
-  const state = await queryOne<{ next_id: number | null }>(db, sql`
-    select s.next_id from users u left join optmem_stores s on s.user_id = u.tg_id
+  const state = await queryOne<{ revision: number | null }>(db, sql`
+    select s.revision from users u left join optmem_stores s on s.user_id = u.tg_id
     where u.tg_id = ${userId} and u.memory_enabled = 1
   `);
   if (!state) return "disabled";
-  if (state.next_id !== null) return state.next_id > 0 ? "ready" : "empty";
-  // A cached session can have been created while memory was disabled.
+  if (state.revision !== null) return { revision: state.revision };
+  // The user can re-enable memory while a session is cached.
   const store = new DatabaseMemoryStore(db, userId);
   await store.initialize();
-  return await store.length() ? "ready" : "empty";
+  return { revision: await store.revision() };
 }

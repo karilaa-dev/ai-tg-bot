@@ -3,7 +3,7 @@ import { MAX_CREATED_FILES_PER_ANSWER } from "../../files/limits.js";
 import { CreateFileSchema } from "./createFile.js";
 import { toToolError } from "./helpers.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
-import { finishResponseOpenUi, retainOpenUiImages, threadAllowsOpenUi } from "../openui.js";
+import { finishResponseOpenUi, retainOpenUiImages, turnAllowsOpenUi } from "../openui.js";
 import { OPENUI_MAX_SOURCE_CHARS } from "../../openui/library.js";
 import { OpenUiLanguageSchema, resolveOpenUiLanguage } from "../../openui/language.js";
 
@@ -11,23 +11,25 @@ const FinishResponseSchema = z.object({
   text: z.string().max(32_000).optional(),
   files: z.array(CreateFileSchema).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
   retain_drafts: z.array(z.string().startsWith("/")).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
-  openui: z.string().max(OPENUI_MAX_SOURCE_CHARS).optional().describe("Static OpenUI for useful visuals in web chats. Supply the conclusion in text, use attached file:UUID images and verified HTTPS links, and match openui_language to the answer."),
-  openui_language: OpenUiLanguageSchema.optional().describe("Language of this answer and its generated UI, independent of the website/account language. Use en for English, ru for Russian or uk for Ukrainian. Set when supplying openui."),
+  openui: z.string().max(OPENUI_MAX_SOURCE_CHARS).optional().describe("Static OpenUI source. Include a standalone answer in text and set openui_language."),
+  openui_language: OpenUiLanguageSchema.optional().describe("Language of the answer and UI, independent of the account or website language."),
 });
 
 export function createFinishResponseTool(input: ToolBuildInput) {
-  const inputSchema: z.ZodType<z.infer<typeof FinishResponseSchema>> = threadAllowsOpenUi(input.thread)
+  const web = turnAllowsOpenUi(input);
+  const inputSchema: z.ZodType<z.infer<typeof FinishResponseSchema>> = web
     ? FinishResponseSchema : FinishResponseSchema.omit({ openui: true, openui_language: true });
   return defineBotTool({
     holdsCommandActivity: true,
-    description: "Call alone after verification with final text and/or workspace files using create_file fields and limits. Success ends the turn. Text precedes attachments. Queued files carry over, and submitting the same path replaces it. Repair only failed paths. After three failed Office repairs explain the blocker and use retain_drafts to withhold those paths. Omit internal hashes, renderer versions and review counts unless requested.",
+    description: `Answer ordinary text directly. Call alone after verification to deliver ${web ? "OpenUI, " : ""}files or a retained draft. `
+      + "Use create_file fields and limits for workspace files. Success ends the turn. Text precedes attachments. Queued files carry over, and submitting the same path replaces it. Repair only failed paths. After three failed Office repairs explain the blocker and use retain_drafts to withhold those paths. Omit internal hashes, renderer versions and review counts unless requested.",
     inputSchema,
     execute: async ({ text, files = [], retain_drafts = [], openui, openui_language }, signal) => {
       try {
         signal?.throwIfAborted();
         if (!input.outgoingFiles) throw new Error("Attachment queue is unavailable.");
         if (!input.responseDraft) throw new Error("Response draft is unavailable.");
-        const ui = finishResponseOpenUi(input.thread, openui, text ?? input.responseDraft.text);
+        const ui = finishResponseOpenUi(input, openui, text ?? input.responseDraft.text);
         if (text !== undefined) input.responseDraft.text = text.trim();
         if (retain_drafts.length && !input.responseDraft.text) throw new Error("Explain the draft blocker in text.");
         await input.outgoingFiles.retainDrafts(retain_drafts);

@@ -94,7 +94,6 @@ describe("bot router file adapters", () => {
       runtime: async () => { throw new Error("not used"); },
       compact: async () => 0,
       fork: async () => undefined,
-      captionImage: async () => "not used",
       generateThreadTitle: async () => "not used",
       abort: async () => false,
       dispose: async () => undefined,

@@ -27,7 +27,7 @@ async function setup() {
   const compact = vi.fn<PiRuntimeService["compact"]>(async () => 2);
   const pi: PiRuntimeService = {
     runtime: async () => { throw new Error("Model runtime is not used in this test."); },
-    captionImage: async () => "Image", generateThreadTitle: async () => "Thread",
+    generateThreadTitle: async () => "Thread",
     fork, compact, abort: async () => false, dispose: async () => undefined,
   };
   const application = createApplication({

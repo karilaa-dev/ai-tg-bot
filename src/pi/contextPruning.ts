@@ -1,6 +1,7 @@
 import type { TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import { estimateTokens, type ContextEditEntryDraft, type InlineExtension, type ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
 import { OFFICE_REVIEW_BATCH_PAGES, type OfficeValidation } from "../office/validation.js";
+import { limitToolOutput, PROTECTED_TOOLS } from "./toolOutput.js";
 import { toolResultFailed } from "./toolOutcome.js";
 import { arrayField, asRecord, numberField, stringField } from "../util/records.js";
 
@@ -8,12 +9,22 @@ const KEEP_RECENT_RESULTS = 6;
 const MAX_DEFERRED_TOKENS = 24_000;
 const LARGE_RESULT_CHARS = 6000;
 const PRUNED_PREFIX = "[Earlier tool result shortened.";
-const PROTECTED_TOOLS = new Set(["finish_response", "validate_office_file", "memo"]);
 const PREVIEW_TOOL = "render_office_preview";
 
 type OfficeReviews = Pick<OfficeValidation, "pagesPassed">;
 
-export function createContextPruningExtension(office: OfficeReviews, compactionThreshold: () => number): InlineExtension {
+type ToolContextChange = {
+  tool: string;
+  newResults: number;
+  earlierResults: number;
+  beforeEstimatedTokens: number;
+  afterEstimatedTokens: number;
+  omittedImages: number;
+};
+
+export function createContextPruningExtension(
+  office: OfficeReviews, compactionThreshold: () => number, report?: (changes: ToolContextChange[]) => void,
+): InlineExtension {
   return {
     name: "context-pruning",
     factory: (pi) => {
@@ -21,7 +32,7 @@ export function createContextPruningExtension(office: OfficeReviews, compactionT
         if (event.outcome !== "completed") return;
         const tokens = event.message.role === "assistant" ? event.message.usage.totalTokens : 0;
         const edits = pruneOldToolResults(event.context.contextEntries, {
-          currentIds: event.toolResultEntryIds, remainingTokens: compactionThreshold() - tokens, office,
+          currentIds: event.toolResultEntryIds, remainingTokens: compactionThreshold() - tokens, office, report,
         });
         return edits.length ? { entries: [...event.entries, ...edits] } : undefined;
       });
@@ -43,11 +54,14 @@ export function pruneOldToolResults(entries: ProjectedSessionEntry[], options: {
   currentIds?: readonly string[];
   remainingTokens?: number;
   office?: OfficeReviews;
+  report?: (changes: ToolContextChange[]) => void;
 } = {}): ContextEditEntryDraft[] {
   const results = entries.flatMap((entry) => entry.messages.flatMap((message) =>
     message.role === "toolResult" ? [{ entryId: entry.sourceEntry.id, message }] : []));
   const fresh = new Set(options.currentIds);
-  const current = results.filter(result => fresh.has(result.entryId)).map(result => result.message);
+  const freshResults = results.filter(result => fresh.has(result.entryId));
+  const changes = limitToolOutput(freshResults);
+  const current = freshResults.map(({ entryId, message }) => ({ ...message, content: changes.get(entryId) ?? message.content }));
   const finished = !fresh.size || current.some(message => message.toolName === "finish_response" && asRecord(message.details)?.completed === true);
   const pressure = current.reduce((n, message) => n + estimateTokens(message), 0) > (options.remainingTokens ?? Infinity);
   const candidates = results.flatMap(({ entryId, message }, index) => {
@@ -76,14 +90,13 @@ export function pruneOldToolResults(entries: ProjectedSessionEntry[], options: {
   // of calls per page. Keep at least the latest review batch in view.
   let pending = candidates.reduce((n, result) => n + (result.preview && !result.reviewed ? result.images : 0), 0);
   const overflow = pending >= OFFICE_REVIEW_BATCH_PAGES * 2;
-  if (!finished && !pressure && !overflow && reviewedPages < OFFICE_REVIEW_BATCH_PAGES
-      && general.length < KEEP_RECENT_RESULTS
-      && general.reduce((n, result) => n + estimateTokens(result.message), 0) < MAX_DEFERRED_TOKENS) return [];
-
-  return candidates.flatMap(({ entryId, message, text, images, old, preview, reviewed }) => {
-    if (!reviewed && !old) return [];
+  const sweep = finished || pressure || overflow || reviewedPages >= OFFICE_REVIEW_BATCH_PAGES
+    || general.length >= KEEP_RECENT_RESULTS
+    || general.reduce((n, result) => n + estimateTokens(result.message), 0) >= MAX_DEFERRED_TOKENS;
+  if (sweep) for (const { entryId, message, text, images, old, preview, reviewed } of candidates) {
+    if (!reviewed && !old) continue;
     if (preview && !reviewed && !finished && !pressure) {
-      if (!overflow || pending - images < OFFICE_REVIEW_BATCH_PAGES) return [];
+      if (!overflow || pending - images < OFFICE_REVIEW_BATCH_PAGES) continue;
       pending -= images;
     }
     const content: TextContent[] = preview ? [{
@@ -91,8 +104,29 @@ export function pruneOldToolResults(entries: ProjectedSessionEntry[], options: {
       text: `${PRUNED_PREFIX} Preview images omitted. Render again if needed.]\n`
         + JSON.stringify({ path: preview.path, source_sha256: preview.hash, pages: preview.pages }),
     }] : summarizeResult(message, text, images);
-    return [{ type: "context_edit" as const, targetId: entryId, replacement: { content } }];
-  });
+    changes.set(entryId, content);
+  }
+
+  if (options.report && changes.size) {
+    // Report Pi estimates for the edited results, independently of provider
+    // usage for the whole request. No arguments, filenames or content.
+    const totals = new Map<string, ToolContextChange>();
+    for (const { entryId, message } of results) {
+      const content = changes.get(entryId);
+      if (!content) continue;
+      const tool = message.toolName;
+      const total = totals.get(tool) ?? { tool, newResults: 0, earlierResults: 0,
+        beforeEstimatedTokens: 0, afterEstimatedTokens: 0, omittedImages: 0 };
+      if (fresh.has(entryId)) total.newResults++;
+      else total.earlierResults++;
+      total.beforeEstimatedTokens += estimateTokens(message);
+      total.afterEstimatedTokens += estimateTokens({ ...message, content });
+      total.omittedImages += message.content.filter(part => part.type === "image").length - content.filter(part => part.type === "image").length;
+      totals.set(tool, total);
+    }
+    options.report([...totals.values()]);
+  }
+  return Array.from(changes, ([targetId, content]) => ({ type: "context_edit", targetId, replacement: { content } }));
 }
 
 function summarizeResult(message: ToolResultMessage, text: string, images: number): TextContent[] {
@@ -113,7 +147,12 @@ function summarizeResult(message: ToolResultMessage, text: string, images: numbe
 
 function resultReferences(details: unknown, text: string): string[] {
   const references = new Set<string>();
-  const add = (value: string) => { if (references.size < 64) references.add(value); };
+  let remaining = 2000;
+  const add = (value: string) => {
+    if (references.size >= 64 || value.length > remaining || references.has(value)) return;
+    remaining -= value.length + 1;
+    references.add(value);
+  };
   const visit = (value: unknown, depth: number) => {
     if (depth > 8 || references.size >= 64 || !value || typeof value !== "object") return;
     for (const [key, item] of Object.entries(value)) {

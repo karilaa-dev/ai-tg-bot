@@ -6,7 +6,7 @@ import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
 import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
 import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
-import { IconAlertCircle, IconArchive, IconArrowDown, IconBrandTelegram, IconCalendarClock, IconCornerDownRight, IconDots, IconFile, IconFold, IconGitFork, IconMessage, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { IconAlertCircle, IconArchive, IconArrowDown, IconCalendarClock, IconCornerDownRight, IconDots, IconFile, IconFold, IconGitFork, IconMessage, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useUiLanguage } from "../i18n.js";
 import { activityLabel } from "../thread-activity.js";
 import { chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
@@ -255,7 +255,6 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   const sentAt = pending.find(item => item.status === "sent")?.sentAt ?? null;
   const canStop = Boolean(activity && activity.state !== "interrupted" && activity.state !== "stopping");
   const live = useLiveChain(activity, sentAt);
-  const web = thread?.origin === "web";
   const maxBytes = history?.maxFileBytes ?? maxFileBytes;
   const actionError = action?.phase === "failed" ? describeError(action.error, t.actionFailed, language) : "";
 
@@ -267,8 +266,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
           <h1>{thread?.title ?? (loadError !== null ? t.chatUnavailable : <SkeletonLine minWidth={40} maxWidth={60} />)}</h1>
           {history && <p>{last !== undefined && <>{new Date(last).toDateString() === new Date().toDateString() ? t.groupToday : format.day(last)} · </>}{t.messageCount(count, history.olderCursor !== null)}</p>}
         </div>
-        {thread && <span className="chat-view-marks">
-          {!web && <Tooltip content={thread.topicId !== null ? t.telegramTopic : t.telegram} render={<span className="chat-view-mark" tabIndex={0} aria-label={thread.topicId !== null ? t.telegramTopic : t.telegram}><IconBrandTelegram size={16} aria-hidden="true" /></span>} />}
+        {thread && (thread.parentThreadId !== null || thread.archived) && <span className="chat-view-marks">
           {thread.parentThreadId !== null && <Tooltip content={t.fork} render={<span className="chat-view-mark" tabIndex={0} aria-label={t.fork}><IconGitFork size={16} aria-hidden="true" /></span>} />}
           {thread.archived && <Badge variant="secondary">{t.archived}</Badge>}
         </span>}
@@ -305,7 +303,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
           {history && history.olderCursor !== null && <div className="chat-older"><Button variant="secondary" loading={olderBusy} onClick={() => void load(true)}>{t.showEarlier}</Button></div>}
           {history && !history.messages.length && !pending.length && !history.thread.archived && <div className="chat-empty-state">
             <h2>{t.startConversation}</h2>
-            <p className="chat-muted">{web ? t.emptyWeb : t.emptyTelegram}</p>
+            <p className="chat-muted">{t.emptyChat}</p>
           </div>}
           <TranscriptContent history={history} threadId={threadId} source={chatFiles} onFork={forkFrom} onAction={followUp} live={live} onRendered={scheduleAck}>
             {pending.map(item => {

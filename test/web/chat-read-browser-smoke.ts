@@ -42,13 +42,13 @@ try {
     await page.goto(root);
     await rowFor(page, "Compare two laptop options").waitFor();
     await page.getByRole("button", { name: "Search chats", exact: true }).click();
-    await page.getByRole("option", { name: /Compare two laptop options.*unread.*started on the web/ }).waitFor();
-    const readWeb = page.getByRole("option", { name: /Planning the autumn trip.*started on the web/ });
+    await page.getByRole("option", { name: /Compare two laptop options.*unread/ }).waitFor();
+    const readWeb = page.getByRole("option", { name: /Planning the autumn trip/ });
     await readWeb.waitFor();
     assert.equal(await readWeb.locator(".chat-unread-dot").count(), 0);
     await page.unrouteAll({ behavior: "wait" });
     await page.close();
-    console.log("PASS: search exposes unread and source information in accessible option names");
+    console.log("PASS: search exposes unread status in accessible option names");
   }
 
   // The server can confirm a lower cursor when a pending delivery makes the old watermark unsafe.

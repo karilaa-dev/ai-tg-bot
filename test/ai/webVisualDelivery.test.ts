@@ -134,7 +134,7 @@ async function fixture(options: {
   };
 }
 
-describe("web-created visual answers mirrored to Telegram", () => {
+describe("website visual answers mirrored to Telegram", () => {
   it.each([
     { answer: "Here is the comparison.", language: "en", preference: "ru", marker: EN_MARKER },
     { answer: "Вот сравнение вариантов.", language: "ru", preference: "en", marker: RU_MARKER },
@@ -194,17 +194,20 @@ describe("web-created visual answers mirrored to Telegram", () => {
     expect(JSON.parse(f.initialRows[0]?.content_json ?? "null")).toEqual({ text: f.answer });
   });
 
-  it("uses immutable thread origin for a Telegram turn in a web-created thread", async () => {
-    const f = await fixture({ turnOrigin: "telegram" });
+  it("accepts a website visualization in a Telegram-created thread", async () => {
+    const f = await fixture({ threadOrigin: "telegram", turnOrigin: "web" });
     await f.deliver();
+    const history = await f.chat.history(f.env.user.id, f.thread.id);
+    expect(history.thread.origin).toBe("telegram");
+    expect(history.messages.at(-1)?.openui).toBe(OPENUI);
     expect(f.richCalls()[0]?.markdown).toContain(EN_MARKER);
     expect(f.confirmed).toHaveBeenCalledOnce();
   });
 
   it.each([
-    { threadOrigin: "telegram", inference: { openui: OPENUI }, error: /threads created on the website/u },
-    { threadOrigin: "web", inference: { openui: "invalid source" }, error: /OpenUI/u },
-  ] satisfies Array<{ threadOrigin: ThreadRow["origin"]; inference: TurnInferenceMetadata; error: RegExp }>) (
+    { threadOrigin: "web", turnOrigin: "telegram", inference: { openui: OPENUI }, error: /messages sent from the website/u },
+    { threadOrigin: "telegram", turnOrigin: "web", inference: { openui: "invalid source" }, error: /OpenUI/u },
+  ] satisfies Array<{ threadOrigin: ThreadRow["origin"]; turnOrigin: TurnInput["origin"]; inference: TurnInferenceMetadata; error: RegExp }>) (
     "rejects unadmitted UI before storage or Telegram delivery: $threadOrigin", async scenario => {
       const f = await fixture(scenario);
       await f.deliver();

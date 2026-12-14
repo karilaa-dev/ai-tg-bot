@@ -9,6 +9,7 @@ import { telegramConversationLink } from "../telegram/conversationLink.js";
 import type { FileRow, ThreadRow, UserRow } from "../db/types.js";
 import type { AcceptedTurnRun } from "../db/repos/turnRuns.js";
 import { ingestFileBytes } from "../files/ingest.js";
+import { uploadMessage, type UploadItem } from "../files/uploadMessage.js";
 import { downloadTelegramFile, type TelegramFileDownloader } from "../files/telegram.js";
 import { MAX_CHAT_UPLOAD_FILES, webFileLimits } from "../files/limits.js";
 import { WebHttpError } from "./auth.js";
@@ -142,7 +143,7 @@ export class BotChatService implements ChatService {
     if (files.length) await this.input.uploadRecovery?.recover().catch(error => this.input.services.logger.warn("upload recovery failed", { error: String(error) }));
     const budget = files.length ? await new UploadBudget(this.input.services.db.db, this.input.services.config)
       .reserve(userId, files.reduce((sum, file) => sum + file.size, 0)) : undefined;
-    const prepared: Awaited<ReturnType<typeof ingestFileBytes>>[] = [];
+    const prepared: UploadItem[] = [];
     const createdIds: FileRow["id"][] = [];
     try {
       for (const file of files) {
@@ -165,17 +166,14 @@ export class BotChatService implements ChatService {
         // Recovery may have claimed this request's lease and removed its files while bytes were being written.
         await budget!.assertActive();
         await budget!.written(file.size);
-        prepared.push(result);
+        prepared.push({ ...result, name: stored.name });
       }
-      const text = [input.text.trim(), ...prepared.map(file => file.card)].filter(Boolean).join("\n\n");
-      const content = { text, webText: input.text.trim(), caption: input.text.trim(),
-        files: prepared.map(file => ({ id: file.fileId, type: file.type, inline: file.inline })) };
+      const { kind, text, content } = uploadMessage(prepared, input.text);
       // Acceptance must not outlive the lease that owns these files.
       await budget?.assertActive();
       const accepted = await this.conversations.accept({
         userId, threadId, source: { kind: "web", requestId: input.requestId },
-        kind: prepared.length ? (prepared.every(file => file.type === "image") ? "image" : "file") : "text",
-        text, content,
+        kind, text, content: { ...content, webText: input.text.trim() },
         attachments: prepared.map(file => ({ fileId: file.fileId })),
       });
       return sendResult(accepted);

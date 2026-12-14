@@ -65,8 +65,9 @@ export async function requestCodex(
         if (item) items.set(typeof item.id === "string" ? item.id : Number(event.output_index), item);
       }
       if (event?.type === "response.completed") {
-        completed = true;
-        const output = asRecord(event.response)?.output;
+        const response = asRecord(event.response);
+        completed = response?.status === "completed";
+        const output = response?.output;
         if (Array.isArray(output) && output.length) {
           items.clear();
           output.forEach((item, index) => { const record = asRecord(item); if (record) items.set(index, record); });

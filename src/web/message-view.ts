@@ -42,10 +42,12 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
       const start = tail.startsWith(`[image #${file.id}: `) ? `[image #${file.id}: `
         : tail.startsWith(`[Generated image #${file.id}: `) ? `[Generated image #${file.id}: ` : null;
       if (!start) continue;
-      const exact = `${start}${file.description ?? file.name}]`;
-      const end = tail.startsWith(exact) ? exact.length : bracketEnd(tail);
+      // New uploads use the filename. Older cards can carry a stored description.
+      const exact = [file.name, file.description].find(value => value && tail.startsWith(`${start}${value}]`));
+      const end = exact ? start.length + exact.length + 1 : bracketEnd(tail);
       if (end === null) continue;
-      file.description = tail.slice(start.length, end - 1);
+      const description = tail.slice(start.length, end - 1);
+      file.description = description === file.name ? null : description;
       visible.push(prefix);
       cursor = marker.index + marker[0].length + end;
     } else if (attachmentKind(file) === "audio") {

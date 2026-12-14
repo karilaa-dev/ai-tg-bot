@@ -1,6 +1,6 @@
 import { buildSessionProjection, SessionManager, type InlineExtension, type SessionMessageEntry, type TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createContextPruningExtension, pruneOldToolResults } from "../../src/pi/contextPruning.js";
 import { inferenceUsageFromEntries } from "../../src/pi/usage.js";
 
@@ -24,7 +24,12 @@ describe("Pi context pruning", () => {
     const usage = inferenceUsageFromEntries(originals);
     const originalLeaf = manager.getLeafId()!;
 
-    const edits = pruneOldToolResults(buildSessionProjection(manager.getBranch()).entries);
+    const report = vi.fn();
+    const edits = pruneOldToolResults(buildSessionProjection(manager.getBranch()).entries, { report });
+    expect(report).toHaveBeenCalledExactlyOnceWith([
+      { tool: "web_extract", newResults: 0, earlierResults: 1, beforeEstimatedTokens: expect.any(Number), afterEstimatedTokens: expect.any(Number), omittedImages: 0 },
+      { tool: "inspect_workspace_images", newResults: 0, earlierResults: 1, beforeEstimatedTokens: expect.any(Number), afterEstimatedTokens: expect.any(Number), omittedImages: 1 },
+    ]);
     expect(edits.map((edit) => edit.targetId)).toEqual([research, vision]);
     for (const edit of edits) manager.appendContextEdit(edit.targetId, edit.replacement);
     const projected = buildSessionProjection(manager.getBranch()).entries;
@@ -47,6 +52,82 @@ describe("Pi context pruning", () => {
     manager.branch(originalLeaf);
     expect(buildSessionProjection(manager.getBranch()).entries.find((entry) => entry.sourceEntry.id === vision)!.messages[0])
       .toEqual(originals.find((entry): entry is SessionMessageEntry => entry.id === vision && entry.type === "message")!.message);
+  });
+
+  it("bounds a burst of new text before first use without losing image blocks, Unicode or original results", () => {
+    const manager = SessionManager.inMemory();
+    const image = { type: "image" as const, data: "preview", mimeType: "image/jpeg" };
+    const text = "start-" + "🙂я".repeat(20_000) + "-end";
+    const ids = Array.from({ length: 12 }, () => appendResult(manager, {
+      toolName: "bash", content: [{ type: "text", text }, { type: "text", text: "label" }, image],
+    }));
+    const small = appendResult(manager, {});
+    const entries = manager.buildSessionProjection().entries;
+    const report = vi.fn();
+    const edits = pruneOldToolResults(entries, { currentIds: [...ids, small], report });
+    expect(report).toHaveBeenCalledExactlyOnceWith([{
+      tool: "bash", newResults: 12, earlierResults: 0, omittedImages: 0,
+      beforeEstimatedTokens: expect.any(Number), afterEstimatedTokens: expect.any(Number),
+    }]);
+    const [summary] = report.mock.calls[0]![0];
+    expect(summary.beforeEstimatedTokens).toBeGreaterThan(summary.afterEstimatedTokens);
+    expect(edits.map(edit => edit.targetId)).toEqual(ids);
+    const excerpts = edits.map(edit => {
+      const content = edit.replacement!.content;
+      expect(content).toEqual([{ type: "text", text: expect.stringMatching(/^start-.*truncated.*-end$/su) }, { type: "text", text: "label" }, image]);
+      if (!Array.isArray(content) || content[0]?.type !== "text") throw new Error("Expected text");
+      expect(content[0].text).not.toContain("�");
+      return Buffer.byteLength(content[0].text) + 5;
+    });
+    expect(excerpts.reduce((total, bytes) => total + bytes, 6)).toBeLessThanOrEqual(96_000);
+    expect(manager.getEntry(ids[0]!)).toMatchObject({ message: { content: [{ type: "text", text }, { type: "text", text: "label" }, image] } });
+  });
+
+  it("keeps every source and extraction failure visible when a tool returns multiple long pages", () => {
+    const manager = SessionManager.inMemory();
+    const results = Array.from({ length: 5 }, (_, index) => ({
+      url: `https://example.org/${index}`, content: 'a\n"🙂'.repeat(4000), chars: 20000, truncated: false,
+    }));
+    const failed_results = [{ url: "https://example.org/error", error: "404" }];
+    const text = JSON.stringify({ results, failed_results });
+    const id = appendResult(manager, { toolName: "web_extract", content: [{ type: "text", text }], details: { results, failed_results } });
+    const edits = pruneOldToolResults(manager.buildSessionProjection().entries, { currentIds: [id] });
+    const content = edits[0]!.replacement!.content;
+    if (!Array.isArray(content) || content[0]?.type !== "text") throw new Error("Expected text");
+    expect(Buffer.byteLength(content[0].text)).toBeLessThanOrEqual(32_000);
+    expect(JSON.parse(content[0].text)).toMatchObject({ failed_results,
+      results: results.map(({ url }) => ({ url, chars: 20000, truncated: true, content: expect.stringContaining("truncated") })),
+    });
+  });
+
+  it("retains citations, diagnostics and short fields when balancing structured responses", () => {
+    const manager = SessionManager.inMemory();
+    const long = "漢字🙂".repeat(6000);
+    const citations = [{ title: "A", url: "https://example.org/cited" }];
+    const results = [{ ...citations[0], snippet: "Brief" }];
+    const command = { stdout: long, stderr: long, exit_code: 10, stdout_truncated: false, stderr_truncated: false };
+    const add = (toolName: string, data: ToolResultMessage["details"]) => appendResult(manager, {
+      toolName, content: [{ type: "text", text: JSON.stringify(data) }], details: data,
+    });
+    const currentIds = [add("web_search", { answer: long, citations, results }), add("bash", command)];
+    const [search, shell] = pruneOldToolResults(manager.buildSessionProjection().entries, { currentIds }).map(edit => {
+      const content = edit.replacement!.content;
+      if (!Array.isArray(content) || content[0]?.type !== "text") throw new Error("Expected text");
+      expect(Buffer.byteLength(content[0].text)).toBeLessThanOrEqual(32_000);
+      return JSON.parse(content[0].text);
+    });
+    expect(search).toEqual({ citations, results, answer: expect.stringContaining("truncated") });
+    expect(shell).toEqual({ stdout: expect.stringContaining("truncated"), stderr: expect.stringContaining("truncated"),
+      exit_code: 10, stdout_truncated: true, stderr_truncated: true });
+  });
+
+  it("does not reintroduce oversized URLs while shortening old output", () => {
+    const manager = SessionManager.inMemory();
+    const url = "https://example.org/" + "a".repeat(90_000);
+    appendResult(manager, { toolName: "web_extract", content: [{ type: "text", text: url }], details: { url } });
+    for (let index = 0; index < 6; index++) appendResult(manager, {});
+    const edits = pruneOldToolResults(manager.buildSessionProjection().entries);
+    expect(JSON.stringify(edits[0]!.replacement).length).toBeLessThan(6000);
   });
 
   it("keeps structured failures even when an older tool did not set isError", () => {
@@ -149,7 +230,7 @@ describe("Pi context pruning", () => {
     appendResult(manager, { content: [{ type: "image", data: "old", mimeType: "image/png" }] });
     for (let index = 0; index < 6; index++) appendResult(manager, {});
     let handler!: (event: TurnEndEvent) => unknown;
-    const extension = createContextPruningExtension({ pagesPassed: () => false }, () => 200_000) as Exclude<InlineExtension, Function>;
+    const extension = createContextPruningExtension({ pagesPassed: () => false }, () => 120_000) as Exclude<InlineExtension, Function>;
     await extension.factory({ on: (name: string, fn: typeof handler) => { if (name === "turn_end") handler = fn; } } as never);
     const previous = { type: "custom" as const, customType: "other-extension", data: {} };
     const event = { outcome: "completed", entries: [previous], message: { role: "assistant", usage: { totalTokens: 100 } },

@@ -167,7 +167,7 @@ describe("arbitrary Telegram documents", () => {
     ]);
     const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
     const message = (await env.repos.messages.listThread(thread.id)).find(row => row.kind === "image");
-    expect(message?.text_plain).toContain("Telegram image");
+    expect(message?.text_plain).toContain(`[image #${original.id}: my-image.png]`);
     expect(message?.text_plain).not.toContain("private image generation prompt");
     expect(message?.text_plain).not.toContain("private-image-name.png");
     expect((await env.repos.files.get(original.id))?.summary).toBe("private image generation prompt");

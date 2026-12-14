@@ -39,10 +39,8 @@ const ConfigSchema = z.object({
   CODEX_AUTH_FILE: OptionalStringSchema,
   CODEX_FAST_MODE: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   CODEX_SERVER_COMPACTION: z.enum(["true", "false"]).default("true").transform(value => value === "true"),
-  WEB_SEARCH_PROVIDER: z.enum(["auto", "codex", "tavily"]).default("auto"),
-  CODEX_WEB_SEARCH_MODE: z.enum(["live", "cached"]).default("live"),
   // Pi starts automatic compaction above the window minus its 16,384-token reserve.
-  MODEL_CONTEXT_TOKENS: z.coerce.number().int().positive().default(200_000 + 16_384),
+  MODEL_CONTEXT_TOKENS: z.coerce.number().int().positive().default(120_000 + 16_384),
   PI_THINKING_LEVEL: PiThinkingLevelSchema.default("low"),
   PI_TURN_TIMEOUT_MS: z.coerce.number().int().min(0).default(0),
   PI_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(900_000),
@@ -102,16 +100,6 @@ function normalizeOptionalString(value: unknown): unknown {
 }
 
 export type AppConfig = z.infer<typeof ConfigSchema>;
-
-export function availableWebTools(
-  config: Partial<Pick<AppConfig, "WEB_SEARCH_PROVIDER" | "TAVILY_API_KEY">> | undefined,
-  codexConfigured: boolean,
-) {
-  const extract = Boolean(config?.TAVILY_API_KEY);
-  const provider = config?.WEB_SEARCH_PROVIDER ?? "auto";
-  const search = (provider !== "tavily" && codexConfigured) || (provider !== "codex" && extract);
-  return { search, extract };
-}
 
 export function isBrowserUseConfigured(
   config: Pick<AppConfig, "BROWSER_USE_API_KEY">,

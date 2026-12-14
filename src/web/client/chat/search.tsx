@@ -3,8 +3,7 @@ import { Button } from "@cloudflare/kumo/components/button";
 import { CommandPalette } from "@cloudflare/kumo/components/command-palette";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
-import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
-import { IconArrowLeft, IconBrandTelegram, IconCheck, IconChevronDown, IconEye, IconFile, IconLayoutGrid, IconMessage, IconSearch, IconX } from "@tabler/icons-react";
+import { IconArrowLeft, IconEye, IconFile, IconLayoutGrid, IconMessage, IconSearch, IconX } from "@tabler/icons-react";
 import type { ChatHistory, ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { routeChunk, useRoute } from "../route-chunk.js";
@@ -19,7 +18,6 @@ const DEBOUNCE_MS = 250;
 const PREVIEW_DELAY_MS = 120;
 const SNIPPET_LEAD = 36;
 
-type Origin = "all" | ChatThread["origin"];
 /** Server results always remember the query they answer. */
 interface Results { query: string; items: ChatThread[]; next: number | null; more: "idle" | "loading" | "failed" }
 type Preview = { status: "loading" } | { status: "ready"; history: ChatHistory } | { status: "failed"; error: unknown };
@@ -75,7 +73,6 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
   const narrow = useNarrow();
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
-  const [origin, setOrigin] = useState<Origin>("all");
   const [results, setResults] = useState<Results | null>(null);
   const [failure, setFailure] = useState<{ query: string; error: unknown } | null>(null);
   const [highlighted, setHighlighted] = useState<ChatThread | null>(null);
@@ -90,7 +87,7 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
   // Each opening starts fresh; closing keeps the list steady during the exit animation.
   useEffect(() => {
     if (!open) return;
-    setQuery(""); setSearch(""); setResults(null); setFailure(null); setOrigin("all");
+    setQuery(""); setSearch(""); setResults(null); setFailure(null);
     setHighlighted(null); setMobileMode("open-chat"); previews.current.clear();
   }, [open]);
   const typed = query.trim();
@@ -115,8 +112,7 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
   const shown = typed ? results : null;
   const shownQuery = shown?.query ?? "";
   const pending = !failed && typed !== shownQuery;
-  const source = shown ? shown.items : recent.slice(0, RECENT_LIMIT);
-  const threads = failed ? [] : origin === "all" ? source : source.filter(thread => thread.origin === origin);
+  const threads = failed ? [] : shown?.items ?? recent.slice(0, RECENT_LIMIT);
 
   const loadMore = () => {
     if (pending || !results || results.next === null || results.more === "loading") return;
@@ -145,11 +141,10 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
   useEffect(() => {
     const target = sentinel.current;
     if (!open || !canLoadMore || !target) return;
-    // A filter can leave the first page nearly empty; the sentinel then shows at once and keeps paging.
     const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) loadMoreRef.current(); }, { root: list.current, rootMargin: "120px" });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [open, canLoadMore, origin, threads.length]);
+  }, [open, canLoadMore, threads.length]);
 
   const now = Date.now();
   const choose = (thread: ChatThread, newTab = false) => {
@@ -168,10 +163,6 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
 
   // The preview follows the highlighted row, and stays on it while newer results load.
   const previewed = highlighted ? threads.find(item => item.id === highlighted.id) ?? (pending ? highlighted : null) : null;
-  const filters = [
-    { value: "all", label: t.searchEverything }, { value: "web", label: t.searchWeb }, { value: "telegram", label: t.searchTelegram },
-  ] satisfies { value: Origin; label: string }[];
-  const filterLabel = filters.find(filter => filter.value === origin)!.label;
   const count = shown ? `${threads.length}${shown.next !== null ? "+" : ""}` : String(threads.length);
   const showPane = !narrow || paneOpen;
   const showList = !narrow || !paneOpen;
@@ -195,17 +186,6 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
         trailing={<span className="chat-search-tools">
           {pending && <span className="chat-search-pending" role="status"><Loader size={14} /><span className="sr-only">{t.searching}</span></span>}
           {query && <Button variant="ghost" size="sm" shape="square" aria-label={t.searchClear} onClick={() => { setQuery(""); focusInput(); }}><IconX size={14} aria-hidden="true" /></Button>}
-          <DropdownMenu>
-            <DropdownMenu.Trigger render={<Button variant="ghost" size="sm" className="chat-search-filter" aria-label={`${t.searchFilter}: ${filterLabel}`}>
-              {filterLabel}<IconChevronDown size={14} aria-hidden="true" /></Button>} />
-            <DropdownMenu.Content align="end" sideOffset={6}>
-              <DropdownMenu.RadioGroup value={origin} onValueChange={(value: Origin) => setOrigin(value)}>
-                {filters.map(filter => <DropdownMenu.RadioItem key={filter.value} value={filter.value} closeOnClick>
-                  {filter.label}<DropdownMenu.RadioItemIndicator className="chat-search-filter-check"><IconCheck size={14} aria-hidden="true" /></DropdownMenu.RadioItemIndicator>
-                </DropdownMenu.RadioItem>)}
-              </DropdownMenu.RadioGroup>
-            </DropdownMenu.Content>
-          </DropdownMenu>
           <Button variant="ghost" size="sm" shape="square" aria-label={t.searchClose} onClick={() => onOpenChange(false)}><IconX size={16} aria-hidden="true" /></Button>
         </span>}
         onKeyDownCapture={event => {
@@ -235,16 +215,15 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
                 {(thread: ChatThread) => {
                   const snippet = shown && thread.searchMatch ? matchSnippet(thread.searchMatch.text, shownQuery) : threadPreview(thread.preview);
                   return <CommandPalette.Item key={thread.id} value={thread} disabled={pending} onClick={event => activate(thread, event.metaKey || event.ctrlKey)} className="chat-search-item">
-                    <span className="chat-search-icon" aria-hidden="true">{thread.origin === "telegram" ? <IconBrandTelegram size={16} /> : <IconMessage size={16} />}</span>
+                    <span className="chat-search-icon" aria-hidden="true"><IconMessage size={16} /></span>
                     <span className="chat-search-main">
                       <span className="chat-search-line">
                         <CommandPalette.HighlightedText className="chat-search-title" text={thread.title} highlights={matchRanges(thread.title, shownQuery)} />
-                        <span className="chat-search-origin">{t.originLabel(thread.origin)}</span>
                         <ThreadDate thread={thread} format={format} now={now} />
                       </span>
                       {snippet && <CommandPalette.HighlightedText className="chat-search-snippet" text={snippet} highlights={matchRanges(snippet, shownQuery)} />}
                     </span>
-                    <span className="sr-only">{t.threadExtras({ origin: thread.origin, fork: thread.parentThreadId !== null, archived: thread.archived,
+                    <span className="sr-only">{t.threadExtras({ fork: thread.parentThreadId !== null, archived: thread.archived,
                       working: isWorking(thread), unread: isUnread(thread) })}</span>
                   </CommandPalette.Item>;
                 }}
@@ -338,7 +317,6 @@ function SearchPreview({ thread, query, cache, narrow, canOpen, onOpen, onBack }
       {narrow && <Button variant="ghost" size="sm" icon={<IconArrowLeft size={14} aria-hidden="true" />} onClick={onBack}>{t.searchBack}</Button>}
       {thread && <>
         <h2 id={titleId} className="chat-search-preview-title"><span className="sr-only">{t.searchPreviewLabel(thread.title)}</span><span aria-hidden="true">{thread.title}</span></h2>
-        <span className="chat-search-origin">{t.originLabel(thread.origin)}</span>
         <Button variant="primary" size="sm" disabled={!canOpen} onClick={onOpen}>{t.searchOpen}</Button>
       </>}
     </div>
