@@ -76,6 +76,18 @@ export class Interactions {
       threadId: input.thread.id, role: "assistant", kind: options.length ? "question" : "text", content, textPlain: text,
     });
     let telegramId: number | null = null;
+    const dismiss = async () => {
+      if (!options.length) return;
+      // A stopped or auto-resolved prompt may still be the newest message.
+      // Retain its readable transcript and withdraw its reply actions.
+      await input.repos.messages.setDeliveryContent({
+        messageId: message.id, textPlain: text, content: { text }, tgMessageId: telegramId,
+      });
+      if (telegramId) {
+        await input.api.editMessageReplyMarkup(input.chatId, telegramId, {},
+          AbortSignal.timeout(2_000) as Parameters<typeof input.api.editMessageReplyMarkup>[3]).catch(() => undefined);
+      }
+    };
     // Persist first so the web client can answer even if its Telegram mirror is offline.
     try {
       const sent = await sendPlainWithThreadFallback(input, text.slice(0, 4000), options.length ? {
@@ -90,24 +102,13 @@ export class Interactions {
         });
       }
     } catch (error) {
-      if (input.origin !== "web") throw error;
+      if (input.origin !== "web") {
+        if (!asynchronous) await dismiss();
+        throw error;
+      }
       input.logger.warn("Telegram mirror of Codex question unavailable", { messageId: message.id });
     }
-    return {
-      id: message.id,
-      dismiss: async () => {
-        if (!options.length) return;
-        // A stopped or auto-resolved prompt may still be the newest message.
-        // Retain its readable transcript and withdraw its reply actions.
-        await input.repos.messages.setDeliveryContent({
-          messageId: message.id, textPlain: text, content: { text }, tgMessageId: telegramId,
-        });
-        if (telegramId) {
-          await input.api.editMessageReplyMarkup(input.chatId, telegramId, {},
-            AbortSignal.timeout(2_000) as Parameters<typeof input.api.editMessageReplyMarkup>[3]).catch(() => undefined);
-        }
-      },
-    };
+    return { id: message.id, dismiss };
   }
 
   // Async questions and notices do not block model execution. A later reply
@@ -139,7 +140,7 @@ export class Interactions {
         ? params.autoResolutionMs : 15 * 60_000;
       const signal = AbortSignal.any([this.signal, cancelled, AbortSignal.timeout(timeout)]);
       for (const question of list) {
-        if (signal.aborted) break;
+        if (signal.aborted || !this.input.steering || this.input.steering.available?.() === false) break;
         const options = question.options ?? [];
         let resolve!: Pending["resolve"];
         const waiting = new Promise<string | undefined>(done => { resolve = done; });
@@ -147,7 +148,7 @@ export class Interactions {
         try {
           const published = await this.publish(question.question, options);
           prompt.after = published.id;
-          const text = this.input.steering && this.input.steering.available?.() !== false
+          const text = this.input.steering.available?.() !== false
             ? await raceWithAbort(waiting, signal).catch(() => undefined) : undefined;
           if (text === undefined) {
             await published.dismiss();

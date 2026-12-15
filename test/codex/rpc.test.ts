@@ -74,6 +74,18 @@ it("serializes concurrent media responses in bounded writes without interleaving
   expect(h.sent()).toEqual([{ id: "a", result: { id: "A", audio } }, { id: "b", result: { id: "B", audio } }]);
 });
 
+it("extracts only a leading provider status from a Codex title error", async () => {
+  const h = fixture();
+  for (const [i, message] of ["unexpected status 503 Service Unavailable: private", "private unexpected status 503"].entries()) {
+    const sample = h.rpc.request("thread/sample");
+    h.write({ id: i + 1, error: { code: -32603, message } });
+    const error = await sample.catch(error => error);
+    expect(error).toBeInstanceOf(RpcError);
+    expect(error.data).toEqual(i === 0 ? { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } } } : undefined);
+    expect(String(error) + JSON.stringify(error)).not.toContain("private");
+  }
+});
+
 it("drops late responses and hides server diagnostics, stderr and tool exceptions", async () => {
   const h = fixture();
   const cancelled = new AbortController();

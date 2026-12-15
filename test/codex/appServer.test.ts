@@ -203,6 +203,26 @@ it("lets Codex compact its own rollout and sample a title without adding a chat 
   expect(JSON.stringify(h.requests.at(-1)?.payload.input)).toContain("test_compaction");
 }, 30_000);
 
+it.each([401, 429, 400])("handles HTTP %i when sampling a title without replaying chat", async status => {
+  const h = await fixture((_body, n, _url, key) => n === 1 ? "First reply"
+    : key === "Bearer test-openai" ? "Garden plans" : { status });
+  await h.manager.credentials.saveLogin(credential);
+  const oauth = h.manager.credentials.oauth.bind(h.manager.credentials);
+  h.manager.credentials.oauth = async (signal, previous) => { if (previous) throw new Error("expired"); return oauth(signal); };
+  await h.run("Plant a garden");
+  const title = h.manager.generateThreadTitle({ threadId: h.thread.id, userText: "Plant a garden" });
+  if (status === 400) {
+    await expect(title).rejects.toBeInstanceOf(RpcError);
+    expect(h.requests.every(req => req.key !== "Bearer test-openai")).toBe(true);
+  } else {
+    expect(await title).toBe("Garden plans");
+    expect(h.requests.filter(req => req.key === "Bearer test-openai")).toMatchObject([{ url: "/v1/responses" }]);
+  }
+  expect(await h.manager.credentials.status()).toBe(status === 401 ? "invalid" : "available");
+  expect(h.methods.filter(method => method === "turn/start")).toHaveLength(1);
+  expect(h.methods).not.toContain("thread/revert");
+}, 40_000);
+
 it("retries a rejected native compaction once via the official API", async () => {
   const h = await fixture((_request, n, _url, key) => n === 1 ? "Initial"
     : key !== "Bearer test-openai" ? { status: 401 }
@@ -296,14 +316,45 @@ it("returns each answer under its own native question id", async () => {
   expect(h.methods).not.toContain("turn/steer");
 }, 20_000);
 
+const timeQuestion = {
+  name: "request_user_input", arguments: { questions: [{
+    id: "time", header: "Time", question: "When?", options: [
+      { label: "Now", description: "Immediately" }, { label: "Later", description: "Tomorrow" },
+    ],
+  }] },
+};
+
+it("skips a blocking question when the queue is already closed", async () => {
+  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const sendMessage = vi.fn(async () => ({ message_id: 0 }));
+  const result = await h.run("Start", h.thread.id, {
+    origin: "telegram", api: { sendMessage } as unknown as TurnInput["api"],
+    steering: { open: async () => {}, pending: async () => [], applied: async () => {}, available: () => false },
+  });
+  expect(result.text).toBe("Continuing");
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect((await h.repos.messages.latest(h.thread.id))?.role).toBe("user");
+}, 20_000);
+
+it("withdraws stored question buttons when Telegram delivery is stopped", async () => {
+  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const controller = new AbortController();
+  const sendMessage = vi.fn(async () => {
+    controller.abort(new Error("Stopped during delivery"));
+    throw controller.signal.reason;
+  });
+  await expect(h.run("Start", h.thread.id, {
+    signal: controller.signal, origin: "telegram", api: { sendMessage } as unknown as TurnInput["api"],
+    steering: { open: async () => {}, pending: async () => [], applied: async () => {} },
+  })).rejects.toThrow("Stopped during delivery");
+  expect(sendMessage).toHaveBeenCalledOnce();
+  const last = await h.repos.messages.latest(h.thread.id);
+  expect(last?.text_plain).toContain("When?");
+  expect(JSON.parse(last!.content_json)).not.toHaveProperty("question");
+}, 20_000);
+
 it("releases a pending question when compaction closes the intake queue", async () => {
-  const h = await fixture((_, n) => n === 1 ? {
-    name: "request_user_input", arguments: { questions: [{
-      id: "time", header: "Time", question: "When?", options: [
-        { label: "Now", description: "Immediately" }, { label: "Later", description: "Tomorrow" },
-      ],
-    }] },
-  } : "Continuing");
+  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
   let open = true;
   const result = await h.run("Start", h.thread.id, { origin: "web", steering: {
     open: async () => {},
@@ -383,6 +434,22 @@ function inventory(payload: Params) {
   expect(names).toContain("audio__inspect_media");
   return new Set(names);
 }
+
+it("recognizes an API-only CLI file and uses only the configured worker key", async () => {
+  const h = await fixture((_body, n) => n === 1 ? listTools("api-file") : "Done");
+  const login = { auth_mode: "apikey", OPENAI_API_KEY: "cli-only" };
+  await fs.writeFile(h.config.CODEX_AUTH_FILE!, JSON.stringify(login));
+  expect(await h.manager.credentials.status()).toBe("missing");
+  h.config.OPENAI_API_KEY = undefined;
+  await expect(h.run("No worker key")).rejects.toThrow("credentials unavailable");
+  expect(h.requests).toHaveLength(0);
+  h.config.OPENAI_API_KEY = "test-openai";
+  await h.run("Check tools");
+  expect(h.requests.every(req => req.key === "Bearer test-openai")).toBe(true);
+  expect(inventory(h.requests.at(-1)!.payload).has("images__generate_image")).toBe(true);
+  await fs.writeFile(h.config.CODEX_AUTH_FILE!, JSON.stringify({ ...login, tokens: {} }));
+  expect(await h.manager.credentials.status()).toBe("invalid");
+}, 20_000);
 
 it("hides tools saved by older App Servers when resuming and forking", async () => {
   const h = await fixture((_body, n) => n === 2 || n === 4 ? listTools(String(n)) : "Done");

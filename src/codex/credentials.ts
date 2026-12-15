@@ -19,6 +19,9 @@ const auth = z.looseObject({
     id_token: z.string().min(1),
   }),
 });
+// Only recognize the CLI's explicit API-key-only format. Never use its key
+// or infer API-only mode from a partial or damaged ChatGPT credential.
+const apiKeyLogin = z.strictObject({ auth_mode: z.literal("apikey"), OPENAI_API_KEY: z.string().trim().min(1) });
 export type CodexCredential = z.infer<typeof auth>;
 export type DeviceCode = { userCode: string; verificationUri: string; expiresInSeconds?: number };
 export type DeviceLogin = (input: { notify(code: DeviceCode): void; signal: AbortSignal }) => Promise<CodexCredential>;
@@ -135,9 +138,13 @@ export class CodexCredentials {
   }
 
   private async current() {
-    try { return { file: this.managed, value: await read(this.managed) }; }
-    catch (error) { if (!missing(error) || this.managed === this.cli) throw error; }
-    return { file: this.cli, value: await read(this.cli) };
+    if (this.managed !== this.cli) {
+      try { return { file: this.managed, value: await read(this.managed) }; }
+      catch (error) { if (!missing(error)) throw error; }
+    }
+    const data: unknown = JSON.parse(await fs.readFile(this.cli, "utf8"));
+    if (apiKeyLogin.safeParse(data).success) return;
+    return { file: this.cli, value: auth.parse(data) };
   }
 
   private serial<T>(action: () => Promise<T>) {
@@ -148,7 +155,9 @@ export class CodexCredentials {
 
   async status(): Promise<"available" | "missing" | "invalid"> {
     try {
-      const { value } = await this.current();
+      const current = await this.current();
+      if (!current) return "missing";
+      const { value } = current;
       return this.observed?.rejected && this.observed.tokenHash === sha256Hex(value.tokens.access_token) ? "invalid" : "available";
     } catch (error) { return missing(error) ? "missing" : "invalid"; }
   }
@@ -175,9 +184,12 @@ export class CodexCredentials {
     return raceWithAbort(this.serial(async () => {
       signal.throwIfAborted();
       const current = await this.current().catch(error => {
-        if (!previous && missing(error)) throw new NoChatGPTLogin("No ChatGPT login configured.");
-        throw error;
+        if (!missing(error)) throw error;
       });
+      if (!current) {
+        if (previous) throw new Error("Codex credentials changed during refresh.");
+        throw new NoChatGPTLogin("No ChatGPT login configured.");
+      }
       let { tokens } = current.value;
       if (previous && tokens.account_id !== previous.chatgptAccountId) throw new Error("Codex account changed.");
       this.observe(tokens.access_token);
@@ -196,7 +208,7 @@ export class CodexCredentials {
           throw new Error("Codex refresh failed.");
         }
         const latest = await this.current();
-        if (latest.file !== current.file || latest.value.tokens.refresh_token !== tokens.refresh_token) {
+        if (latest?.file !== current.file || latest.value.tokens.refresh_token !== tokens.refresh_token) {
           throw new Error("Codex credentials changed during refresh.");
         }
         await write(current.file, refreshed);

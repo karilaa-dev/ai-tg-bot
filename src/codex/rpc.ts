@@ -23,6 +23,20 @@ export class RpcError extends Error {
   }
 }
 
+function rpcError(method: string, error: Params) {
+  const code = Number(error.code);
+  const data = asRecord(error.data);
+  // Codex 0.177.4 reports thread/sample HTTP failures as plain internal
+  // errors. Keep only the status from known prefixes, never the provider body.
+  if (method === "thread/sample" && code === -32603 && !data && typeof error.message === "string") {
+    const status = /^(?:exceeded retry limit, last status: |unexpected status )(\d{3})\b/.exec(error.message)?.[1];
+    if (status) return new RpcError(method, code, {
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: Number(status) } },
+    });
+  }
+  return new RpcError(method, code, data);
+}
+
 // Codex's stdio transport is newline-delimited JSON-RPC, without jsonrpc headers.
 // Server request ids are independent of ours, and can include zero.
 export class CodexRpc {
@@ -108,7 +122,7 @@ export class CodexRpc {
       const pending = this.pending.get(id);
       if (!pending) return;
       this.pending.delete(id);
-      if (message.error) pending.reject(new RpcError(pending.method, Number(message.error.code), asRecord(message.error.data)));
+      if (message.error) pending.reject(rpcError(pending.method, message.error));
       else pending.resolve(asRecord(message.result) ?? {});
       return;
     }

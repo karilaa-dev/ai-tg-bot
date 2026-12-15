@@ -39,6 +39,7 @@ export interface CodexRuntimeService {
 type Connection = {
   rpc: CodexRpc; provider: CodexProvider; imageGeneration: ImageGeneration; signal: AbortSignal; allowRetry: boolean;
   recordAuth?: (accepted: boolean) => void;
+  refreshFailed: () => boolean;
 };
 type Dependencies = { config: AppConfig; db: AppDatabase; repos: Repos; logger: Logger; commandRuntime?: CommandRuntime };
 
@@ -134,32 +135,43 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     const run = (login: Login) => commandRuntime.withCodex!(scope, async rpc => {
       let current = login;
       let refreshing: Promise<typeof current> | undefined;
+      let refreshFailed = false;
+      const recordAuth = (accepted: boolean) => {
+        if (current.type === "chatgptAuthTokens") this.credentials.recordAuth(current.accessToken, accepted);
+      };
       rpc.onRequest = async (method, params, cancelled) => {
         if (method !== "account/chatgptAuthTokens/refresh" || current.type !== "chatgptAuthTokens") return;
         if (params.previousAccountId && params.previousAccountId !== current.chatgptAccountId) {
           throw new Error("Unexpected Codex account.");
         }
-        refreshing ??= this.credentials.oauth(AbortSignal.any([signal, cancelled]), current);
+        const active = AbortSignal.any([signal, cancelled]);
+        refreshing ??= this.credentials.oauth(active, current).catch(error => {
+          if (!active.aborted) {
+            refreshFailed = true;
+            recordAuth(false);
+          }
+          throw error;
+        });
         current = await refreshing;
         refreshing = undefined;
         if (current.type !== "chatgptAuthTokens") throw new Error("Expected a ChatGPT login.");
         return { accessToken: current.accessToken, chatgptAccountId: current.chatgptAccountId, chatgptPlanType: null };
       };
       const chatgpt = login.type === "chatgptAuthTokens";
-      const recordAuth = (accepted: boolean) => {
-        if (current.type === "chatgptAuthTokens") this.credentials.recordAuth(current.accessToken, accepted);
-      };
       try {
         const result = await rpc.request("account/login/start", login, signal);
         if (result.type !== login.type) throw new RetryableCodexFailure();
         return await operation({
-          rpc, signal, recordAuth, provider: chatgpt ? "openai-codex" : "openai", allowRetry: chatgpt && !!apiKey,
+          rpc, signal, recordAuth, refreshFailed: () => refreshFailed,
+          provider: chatgpt ? "openai-codex" : "openai", allowRetry: chatgpt && !!apiKey,
           imageGeneration: chatgpt ? "native" : apiOnly ? "api" : "off",
         });
       } catch (error) {
         if (chatgpt && error instanceof RpcError) {
           if (unauthorized(error.data?.codexErrorInfo)) recordAuth(false);
-          if (error.method === "account/login/start") throw new RetryableCodexFailure();
+          if (error.method === "account/login/start" || (error.method === "thread/sample" && refreshFailed)) {
+            throw new RetryableCodexFailure();
+          }
         }
         throw error;
       }

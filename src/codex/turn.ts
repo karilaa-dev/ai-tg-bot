@@ -69,6 +69,7 @@ export async function executeTurn(options: {
   prompt?: Prompt; start?: Params; allowRetry: boolean; onStarted?: () => Promise<void>;
   imageGeneration: ImageGeneration; video?: ReturnType<typeof videoAccess>;
   recordAuth?: (accepted: boolean) => void;
+  refreshFailed: () => boolean;
 }) {
   const { rpc, threadId, signal, prompt, model, provider, fastMode, imageGeneration } = options;
   const { emit, bridge } = prompt ?? {};
@@ -79,7 +80,6 @@ export async function executeTurn(options: {
   let totalUsage: number | undefined;
   let answer = "";
   let seenWork = false;
-  let refreshFailed = false;
   let compacted = false;
   const messages = new Map<string, { commentary: boolean; async: boolean; streamed: boolean }>();
   const images = new Map<string, Params>();
@@ -105,10 +105,7 @@ export async function executeTurn(options: {
 
   const previous = rpc.onRequest;
   rpc.onRequest = async (method, params, cancelled) => {
-    if (method === "account/chatgptAuthTokens/refresh") {
-      try { return await previous?.(method, params, cancelled); }
-      catch (error) { refreshFailed = true; throw error; }
-    }
+    if (method === "account/chatgptAuthTokens/refresh") return previous?.(method, params, cancelled);
     const current = params.threadId === threadId && !!activeTurnId && params.turnId === activeTurnId;
     if (method === "mcpServer/elicitation/request") {
       const allowed = current
@@ -238,8 +235,8 @@ export async function executeTurn(options: {
     if (turn.status === "interrupted") throw new TurnCancelledError();
     if (turn.status !== "completed") {
       const code = asRecord(turn.error)?.codexErrorInfo;
-      if (refreshFailed || unauthorized(code)) options.recordAuth?.(false);
-      if (options.allowRetry && !seenWork && (refreshFailed || unavailable(code))) {
+      if (unauthorized(code)) options.recordAuth?.(false);
+      if (options.allowRetry && !seenWork && (options.refreshFailed() || unavailable(code))) {
         if (options.start) await rpc.request("thread/revert", { threadId, beforeTurnId: turnId }, signal);
         retry = true;
         throw new RetryableCodexFailure(turnId);
