@@ -1,3 +1,4 @@
+import { savedQuestion } from "../application/question.js";
 import type { Api } from "grammy";
 import type { TurnFrontend } from "../application/turnFrontend.js";
 import type { TurnRunner } from "../ai/types.js";
@@ -18,6 +19,28 @@ export function telegramTurnFrontend(options: {
     async run(input, { run, message }) {
       const { thread } = input;
       const api = run.origin === "web" ? quietTelegramApi(options.api) : options.api;
+      // A reply can arrive from either surface, including while steering.
+      // Telegram button replies have no separate user bubble, so retain the
+      // selection on the card. Ordinary messages need no duplicate echo.
+      const handled = new Set<number>();
+      const closeQuestion = async ({ run, message }: TurnRunMessage) => {
+        if (handled.has(message.id)) return;
+        handled.add(message.id);
+        const prompt = await options.repos.messages.latestQuestion(thread.id, message.id);
+        if (!prompt?.tg_message_id) return;
+        const question = savedQuestion(prompt.content_json);
+        if (!question) return;
+        if (asRecord(turnMessageContent(prompt))?.telegramDraft) await options.repos.messages.setQuestionDraft(prompt, undefined);
+        const signal = AbortSignal.timeout(2000) as Parameters<Api["editMessageReplyMarkup"]>[3];
+        if (run.origin === "telegram" && asRecord(turnMessageContent(message))?.questionId === prompt.id) {
+          const title = question.items.length === 1 ? question.items[0].title + "\n" : "";
+          const edited = await api.editMessageText(run.chat_id, prompt.tg_message_id,
+            (title + "✓ " + message.text_plain).slice(0, 3900), {}, signal).catch(() => false);
+          if (edited) return;
+        }
+        await api.editMessageReplyMarkup(run.chat_id, prompt.tg_message_id, {}, signal).catch(() => undefined);
+      };
+      await closeQuestion({ run, message });
       const mirror = async (api: Api, { run, message }: TurnRunMessage) => {
         // Recovery can pick up a steering input after its echo but before Codex recorded it.
         if (message.tg_message_id) return;
@@ -47,6 +70,7 @@ export function telegramTurnFrontend(options: {
           async pending(final) {
             const pending = await steering.pending(final);
             for (const item of pending) {
+              await closeQuestion(item);
               if (item.run.origin === "web") await mirror(quietTelegramApi(options.api), item);
             }
             return pending;

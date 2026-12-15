@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { interactiveQuestion, questionText, type QuestionItem } from "../application/question.js";
+import { telegramQuestion } from "../telegram/question.js";
 import { sendPlainWithThreadFallback } from "../ai/responseDelivery.js";
 import type { TurnInput } from "../ai/types.js";
 import type { ImageGeneration } from "../ai/tools/types.js";
@@ -15,14 +17,19 @@ const questions = z.array(z.object({
   options: z.array(z.object({ label: z.string(), description: z.string() })).nullish(),
 })).min(1);
 const asyncQuestions = z.array(z.object({ title: z.string(), options: z.array(z.string()).nullish() }));
-type Choice = { label: string; description?: string };
 type Pending = { after: number; resolve(reply?: TurnRunMessage): void };
 
-function answer(text: string, options: Choice[]) {
-  // Button replies carry the literal label, which can itself be a number.
-  if (options.some(option => option.label === text)) return text;
+function answersFor(text: string, { choices, multiple }: QuestionItem) {
+  // A label can itself be a number or include a comma. Split a multi-select
+  // only when every part is an unambiguous choice. Preserve free text intact.
+  const labels = new Set(choices.map(choice => choice.label));
+  if (labels.has(text)) return [text];
+  if (multiple && !choices.some(choice => choice.label.includes(","))) {
+    const parts = text.split(/,\s*/);
+    if (parts.every(part => labels.has(part))) return parts;
+  }
   const index = /^[1-9]\d*$/.test(text) ? Number(text) - 1 : -1;
-  return options[index]?.label ?? text;
+  return [choices[index]?.label ?? text];
 }
 
 /** The normal durable intake queue owns both corrections and question replies.
@@ -66,26 +73,27 @@ export class Interactions {
     if (final) await this.input.steering?.pending(true);
   }
 
-  private async publish(title: string, choices: Choice[] = [], asynchronous = false) {
+  private async publish(items: QuestionItem[], asynchronous = false, notice = false) {
     this.signal.throwIfAborted();
     // Native questions and notices bypass the final answer presenter.
-    title = withoutChatFileMarkers(title);
-    if (!title.trim()) return;
-    choices = choices.map(({ label, description }) => ({
-      label: withoutChatFileMarkers(label),
-      description: description && withoutChatFileMarkers(description),
-    })).filter(option => option.label.trim());
-    const text = [title, ...choices.map((option, i) =>
-      `${i + 1}. ${option.label}${option.description ? " — " + option.description : ""}`)].join("\n");
+    const cleaned = items.map(item => ({
+      title: withoutChatFileMarkers(item.title).trim(),
+      choices: item.choices.map(({ label, description }) => ({
+        label: withoutChatFileMarkers(label).trim(),
+        description: description && withoutChatFileMarkers(description),
+      })).filter(option => option.label),
+    })).filter(item => item.title);
+    if (!cleaned.length) return;
+    const question = !notice && interactiveQuestion(cleaned, asynchronous);
+    const text = questionText(question ? question.items : cleaned);
     const { input } = this;
-    const options = choices.map(choice => choice.label).filter(label => label.trim() && label.length <= 512).slice(0, 12);
-    const content = { text, ...(options.length && { question: { options, async: asynchronous } }) };
+    const content = { text, ...(question && { question }) };
     const message = await input.repos.messages.insert({
-      threadId: input.thread.id, role: "assistant", kind: options.length ? "question" : "text", content, textPlain: text,
+      threadId: input.thread.id, role: "assistant", kind: question ? "question" : "text", content, textPlain: text,
     });
     let telegramId: number | null = null;
     const dismiss = async () => {
-      if (!options.length) return;
+      if (!question) return;
       // A stopped or auto-resolved prompt may still be the newest message.
       // Retain its readable transcript and withdraw its reply actions.
       await input.repos.messages.setDeliveryContent({
@@ -98,11 +106,9 @@ export class Interactions {
     };
     // Persist first so the web client can answer even if its Telegram mirror is offline.
     try {
-      const sent = await sendPlainWithThreadFallback(input, text.slice(0, 4000), options.length ? {
-        reply_markup: { inline_keyboard: options.map((label, i) => [
-          { text: Array.from(label).slice(0, 64).join(""), callback_data: `cq:${message.id}:${i}` },
-        ]) },
-      } : {});
+      const card = question ? telegramQuestion(message.id, question, input.t) : undefined;
+      const sent = await sendPlainWithThreadFallback(input, card?.text ?? text.slice(0, 4000),
+        card?.keyboard.inline_keyboard.length ? { reply_markup: card.keyboard } : {});
       if (sent.message_id > 0) {
         telegramId = sent.message_id;
         await input.repos.messages.setDeliveryContent({
@@ -116,7 +122,7 @@ export class Interactions {
       }
       input.logger.warn("Telegram mirror of Codex question unavailable", { messageId: message.id });
     }
-    return { id: message.id, dismiss, choices };
+    return { id: message.id, dismiss, item: question ? question.items[0] : cleaned[0] };
   }
 
   // Async questions and notices do not block model execution. A later reply
@@ -124,17 +130,11 @@ export class Interactions {
   async announce(item: Params) {
     const parsed = asyncQuestions.safeParse(item.questions);
     if (parsed.success && parsed.data.length) {
-      const list = parsed.data;
-      if (list.length === 1) {
-        await this.publish(list[0].title, list[0].options?.map(label => ({ label })), true);
-      } else {
-        const titles = list.map((question, index) => `${index + 1}. ${question.title}`);
-        const choices = list.flatMap((question, index) => (question.options ?? []).map(label =>
-          ({ label: `${index + 1}. ${label}` })));
-        await this.publish(titles.join("\n"), choices, true);
-      }
+      await this.publish(parsed.data.map(({ title, options }) => ({
+        title, choices: (options ?? []).map(label => ({ label })),
+      })), true);
     } else if (typeof item.text === "string" && item.text.trim()) {
-      await this.publish(item.text);
+      await this.publish([{ title: item.text, choices: [] }], true, true);
     }
   }
 
@@ -153,7 +153,7 @@ export class Interactions {
         const waiting = new Promise<TurnRunMessage | undefined>(done => { resolve = done; });
         const prompt = this.pending = { after: Infinity, resolve };
         try {
-          const published = await this.publish(question.question, question.options ?? []);
+          const published = await this.publish([{ title: question.question, choices: question.options ?? [] }]);
           if (!published) break;
           prompt.after = published.id;
           const reply = this.input.steering.available?.() !== false
@@ -166,7 +166,7 @@ export class Interactions {
             break;
           }
           await this.applied(reply, false);
-          answers[question.id] = { answers: [answer(reply.message.text_plain.trim(), published.choices)] };
+          answers[question.id] = { answers: answersFor(reply.message.text_plain.trim(), published.item) };
         } finally {
           if (this.pending === prompt) this.pending = undefined;
         }

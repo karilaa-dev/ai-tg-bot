@@ -357,10 +357,14 @@ it("presents a native question and sends the numbered answer back on the origina
   expect(h.methods).not.toContain("turn/steer");
 }, 20_000);
 
-it("preserves a literal numeric choice instead of reinterpreting the button as an index", async () => {
+it.each([
+  ["How many?", "2", ["2"]],
+  ["Choose multiple sizes", "2, 3", ["2", "3"]],
+  ["Choose multiple sizes", "2, maybe more", ["2, maybe more"]],
+] as const)("returns literal numbers and native multi-select answers for %s / %s", async (question, textPlain, answers) => {
   const h = await fixture((_, n) => n === 1 ? {
     name: "request_user_input", arguments: { questions: [{
-      id: "pages", header: "Pages", question: "How many?", options: [
+      id: "pages", header: "Pages", question, options: [
         { label: "2", description: "Two" }, { label: "3", description: "Three" },
       ],
     }] },
@@ -369,13 +373,13 @@ it("preserves a literal numeric choice instead of reinterpreting the button as a
     open: async () => {},
     pending: async final => {
       if (final || (await h.repos.messages.latest(h.thread.id))?.kind !== "question") return [];
-      const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", content: {}, textPlain: "2" });
+      const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", content: {}, textPlain });
       return [{ run: { id: 1, origin: "web" }, message }] as never;
     },
     applied: async () => {},
   } });
   const answer = (h.requests.at(-1)?.payload.input as { output?: string }[]).at(-1)?.output;
-  expect(JSON.parse(answer!)).toMatchObject({ answers: { pages: { answers: ["2"] } } });
+  expect(JSON.parse(answer!)).toMatchObject({ answers: { pages: { answers } } });
 }, 20_000);
 
 it("returns each answer under its own native question id", async () => {

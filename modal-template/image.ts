@@ -9,8 +9,10 @@ import { quoteShellToken } from "../src/util/shell.js";
 
 export const MODAL_BASE = "node:24-bookworm-slim";
 // Use the identical CLI (and app-server protocol) on the host and Modal.
-const codexVersion: string = createRequire(import.meta.url)("@openai/codex/package.json").version;
-export const CODEX_SKILLS = ["docx-cli", "fframes-video", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "xlsx"];
+const require = createRequire(import.meta.url);
+const codexVersion: string = require("@openai/codex/package.json").version;
+const bunVersion: string = require("../package.json").packageManager.split("@")[1];
+export const CODEX_SKILLS = ["docx-cli", "fframes-video", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
 const assets = new URL("./assets/", import.meta.url);
 const share = "/usr/local/share/ai-tg-bot";
 
@@ -82,6 +84,10 @@ export async function modalImageLayers(): Promise<string[][]> {
     ],
     [
       `RUN npm install --global --no-audit --no-fund @openai/codex@${codexVersion} && codex --version && npm cache clean --force`,
+    ],
+    [
+      `RUN npm install --global --no-audit --no-fund bun@${bunVersion} && bun --version && npm cache clean --force`,
+      "RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium-headless-shell fonts-noto-color-emoji && rm -rf /var/lib/apt/lists/*",
     ],
     [
       ...await installAssets({

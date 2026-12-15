@@ -1,4 +1,4 @@
-import { savedQuestion } from "../application/question.js";
+import { questionButton, writeQuestionAnswer } from "./questions.js";
 import { maxStoredFileBytes } from "../files/limits.js";
 import { telegramTurnFrontend } from "../telegram/turnFrontend.js";
 import { DraftStreamer } from "../telegram/draftStreamer.js";
@@ -19,7 +19,6 @@ import type { AppDatabase } from "../db/index.js";
 import { createRepos, type Repos } from "../db/repos/index.js";
 import type { Locale } from "../db/types.js";
 import type { Logger } from "../logger.js";
-import { handleUserText } from "./turns.js";
 import { runTurn } from "../ai/agentTurnEngine.js";
 import { type TurnRunner } from "../ai/types.js";
 import { formatUtcOffset } from "./timezone.js";
@@ -243,20 +242,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
       reply_markup: languageKeyboard(),
     });
   });
-  bot.callbackQuery(/^cq:([1-9]\d*):(\d+)$/, async ctx => {
-    await ctx.answerCallbackQuery();
-    const thread = ctx.thread, source = ctx.callbackQuery.message;
-    if (!thread || !source || source.chat.id !== ctx.from.id || thread.user_id !== ctx.from.id) return;
-    const prompt = await services.repos.messages.latestInputOrQuestion(thread.id);
-    if (!prompt || prompt.id !== Number(ctx.match[1]) || prompt.role !== "assistant"
-      || prompt.tg_message_id !== source.message_id) return;
-    const question = savedQuestion(prompt.content_json);
-    if (!question || (!question.async && (await services.repos.messages.latest(thread.id))?.id !== prompt.id)) return;
-    const selected = question.options[Number(ctx.match[2])];
-    if (typeof selected !== "string" || !selected.trim()) return;
-    await handleUserText(ctx, selected);
-    await ctx.editMessageReplyMarkup().catch(() => undefined);
-  });
+  bot.callbackQuery(/^cq:([1-9]\d*):(\w+)(?::(\d+):(\d+))?$/, ctx => questionButton(ctx, ctx.match));
   bot.callbackQuery(/^lang:(en|ru|uk)$/, async (ctx) => {
     const lang = ctx.match[1] as Locale;
     logCallback(ctx, "lang:set", { lang });
@@ -494,7 +480,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
       return;
     }
     ctx.services.logger.debug("text message received", ctxLogMeta(ctx, { chars: ctx.message.text.length }));
-    await enqueueUserText(ctx, ctx.message.text);
+    if (!await writeQuestionAnswer(ctx, ctx.message.text)) await enqueueUserText(ctx, ctx.message.text);
   });
   bot.on("message", async (ctx) => {
     if (isIgnoredServiceMessage(ctx.message)) {

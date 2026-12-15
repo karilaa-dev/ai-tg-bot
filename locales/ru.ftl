@@ -110,3 +110,17 @@ memory-page-missing = На этой странице нет записей. На
 memory-first = Первая страница
 memory-previous = Назад
 memory-next = Далее
+
+question-next = Далее
+question-back = Назад
+question-custom = Свой ответ
+question-cancel = Отмена
+question-send = Отправить
+question-single = Выберите или напишите свой ответ.
+question-multiple = Можно выбрать несколько или написать свой ответ.
+question-write = Напишите ответ сообщением.
+question-empty = Сначала выберите вариант.
+question-closed = Вопрос уже закрыт.
+question-failed = Не удалось обновить вопрос. Попробуйте ещё раз.
+question-details = Подробнее
+question-less = Свернуть

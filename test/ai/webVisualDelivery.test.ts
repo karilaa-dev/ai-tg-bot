@@ -311,3 +311,23 @@ describe("website visual answers mirrored to Telegram", () => {
     expect(f.confirmed).toHaveBeenCalledOnce();
   });
 });
+
+it.each([true, false])("makes a standalone follow-up selectable in web and Telegram (placeholder: %s)", async placeholder => {
+  const answer = "А какие сюрпризы тебе нравятся больше всего? 😊\n\n1. 🎁 Подарки\n2. ✈️ Путешествия\n3. Свой вариант\n\nМожно выбрать несколько.";
+  const f = await fixture({ answer, placeholder, inference: {} });
+  await f.deliver();
+  expect(f.deliveryError()).toBeUndefined();
+  const row = await f.assistant();
+  expect(row).toMatchObject({ kind: "question", text_plain: answer });
+  const web = (await f.chat.history(f.env.user.id, f.thread.id)).messages.at(-1);
+  expect(web?.questionItems).toEqual([{ title: "А какие сюрпризы тебе нравятся больше всего? 😊",
+    multiple: true, choices: [{ label: "🎁 Подарки" }, { label: "✈️ Путешествия" }] }]);
+  expect(web?.canFork).toBe(true);
+  const delivery = f.richCalls().at(-1);
+  expect(delivery?.method).toBe(placeholder ? "editMessageText" : "sendRichMessage");
+  expect(delivery?.markdown).not.toContain("Подарки");
+  expect(delivery?.payload).toMatchObject({ reply_markup: { inline_keyboard: [
+    [{ callback_data: `cq:${row!.id}:0` }], [{ callback_data: `cq:${row!.id}:1` }],
+    [{ callback_data: `cq:${row!.id}:send` }],
+  ] } });
+});

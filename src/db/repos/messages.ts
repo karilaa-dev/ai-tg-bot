@@ -70,6 +70,16 @@ export class MessagesRepo {
     });
   }
 
+  /** A competing stop or delivery update must never resurrect an old prompt. */
+  setQuestionDraft(message: MessageRow, telegramDraft: unknown): Promise<MessageRow | undefined> {
+    const content = { ...JSON.parse(message.content_json), telegramDraft };
+    return queryOne(this.db, sql`
+      update messages set content_json = ${JSON.stringify(content)}
+      where id = ${message.id} and kind = 'question' and content_json = ${message.content_json}
+      returning *
+    `);
+  }
+
   async setThinking(messageId: number, thinking: string, tgMessageId?: number): Promise<void> {
     await this.db.execute(sql`
       update messages
@@ -110,10 +120,13 @@ export class MessagesRepo {
   }
 
   /** An async question can be answered after other assistant progress and the final message. */
-  latestInputOrQuestion(threadId: string): Promise<MessageRow | undefined> {
+  latestQuestion(threadId: string, beforeId?: number): Promise<MessageRow | undefined> {
     return queryOne<MessageRow>(this.db, sql`
-      select * from messages where thread_id = ${threadId} and (role = 'user' or kind = 'question')
-      order by id desc limit 1
+      select * from messages where kind = 'question' and id = (
+        select id from messages where thread_id = ${threadId} and (role = 'user' or kind = 'question')
+        ${beforeId === undefined ? sql`` : sql`and id < ${beforeId}`}
+        order by id desc limit 1
+      )
     `);
   }
 

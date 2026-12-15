@@ -110,3 +110,17 @@ memory-page-missing = На цій сторінці немає нотаток. Н
 memory-first = Перша сторінка
 memory-previous = Назад
 memory-next = Далі
+
+question-next = Далі
+question-back = Назад
+question-custom = Своя відповідь
+question-cancel = Скасувати
+question-send = Надіслати
+question-single = Оберіть або напишіть власну відповідь.
+question-multiple = Можна обрати кілька або написати свою відповідь.
+question-write = Напишіть відповідь у повідомленні.
+question-empty = Спершу оберіть варіант.
+question-closed = Питання вже закрито.
+question-failed = Не вдалося оновити питання. Спробуйте ще раз.
+question-details = Докладніше
+question-less = Згорнути

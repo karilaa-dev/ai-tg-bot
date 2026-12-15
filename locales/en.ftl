@@ -110,3 +110,17 @@ memory-page-missing = No saved notes on this page. Use /memory view to start aga
 memory-first = First page
 memory-previous = Previous
 memory-next = Next
+
+question-next = Next
+question-back = Back
+question-custom = Write in
+question-cancel = Cancel
+question-send = Send
+question-single = Choose or type your answer.
+question-multiple = Select one or more, or type your answer.
+question-write = Send your answer in a message.
+question-empty = Select an option first.
+question-closed = This question is closed.
+question-failed = Could not update the question. Try again.
+question-details = Details
+question-less = Hide details

@@ -460,6 +460,57 @@ try {
   await mobile.close();
   console.log("PASS: mobile Russian sidebar without origin labels, unread dot cleared after viewing");
 
+  // Exercise real touch targets, paging, multi-select and free text in a single async request.
+  const quiz = await browser.newPage({ viewport: { width: 320, height: 740 }, hasTouch: true });
+  quiz.setDefaultTimeout(10_000);
+  const quizPath = `/api/chat/threads/${fixtureUuid(3)}/messages`;
+  const posts: string[] = [];
+  await quiz.route(`**${quizPath}*`, async route => {
+    if (route.request().method() === "POST") {
+      posts.push(route.request().postData() ?? "");
+      return route.continue();
+    }
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const json: ChatHistory = await response.json();
+    const last = json.messages.findLast(message => message.role !== "system");
+    if (last?.role === "assistant") Object.assign(last, { text: "Текст для истории", questionAsync: true, questionItems: [
+      { title: "Любишь сюрпризы?", choices: [{ label: "Да" }, { label: "Смотря какие", description: "Зависит от ситуации" }] },
+      { title: "Какие сюрпризы тебе нравятся? 😊", multiple: true,
+        choices: ["🎁 Неожиданные подарки", "✈️ Спонтанные путешествия", "💌 Приятные сообщения"].map(label => ({ label })) },
+      { title: "Куда поедем?", choices: [] },
+      { title: "Насколько хочешь поехать?", choices: Array.from({ length: 10 }, (_, i) => ({ label: String(i + 1) })) },
+    ] });
+    await route.fulfill({ response, json });
+  });
+  await quiz.goto(`${root}?thread=${fixtureUuid(3)}`);
+  const card = quiz.locator(".chat-question-choices");
+  const button = (name: RegExp) => card.getByRole("button", { name });
+  await button(/Смотря какие/).tap();
+  assert.equal(await quiz.getByText("Текст для истории").count(), 0);
+  assert.equal(await card.getByText("Зависит от ситуации").count(), 1);
+  await button(/Далее/).tap();
+  await button(/подарки/).tap();
+  await button(/путешествия/).tap();
+  assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth && [...node.querySelectorAll("button")].every(b => b.clientHeight >= 44)));
+  await button(/Далее/).tap();
+  await card.getByRole("textbox").fill("Киото");
+  await button(/Назад/).tap();
+  assert.equal(await card.locator('[aria-pressed="true"]').count(), 2);
+  await button(/Далее/).tap();
+  assert.equal(await card.getByRole("textbox").inputValue(), "Киото");
+  await button(/Далее/).tap();
+  await button(/^9$/).tap();
+  assert.equal(await card.locator(".chat-question-scale button").count(), 10);
+  assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth));
+  assert.equal(posts.length, 0);
+  await button(/Отправить/).tap();
+  await quiz.locator('article[data-role="user"]').filter({ hasText: "Киото" }).waitFor();
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], /Смотря какие[\s\S]*подарки, ✈️ Спонтанные путешествия[\s\S]*Киото[\s\S]* — 9/);
+  await quiz.close();
+  console.log("PASS: touch answers stay grouped until submission, including multiple choices and custom text");
+
   assert(requests.filter(request => request.path.startsWith("/api/chat/") && !request.path.startsWith("/api/chat/session")).every(request => request.user === "1001"));
   assert(requests.filter(request => ["DELETE", "PATCH"].includes(request.method)).every(request => request.write === "1"));
   assert(!requests.some(request => request.path.includes("/usage")));

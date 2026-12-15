@@ -138,6 +138,12 @@ describe("renderSystemPrompt", () => {
     expect(render("web", "web")).toBe(web);
     expect(render("telegram", "telegram")).toBe(telegram);
     expect(web.split("Current reply surface")[0]).toEqual(telegram.split("Current reply surface")[0]);
+    const instructions = await renderSystemPrompt(config);
+    for (const rule of ["request_user_input_async", "web-preview"]) {
+      expect(instructions).toContain(rule);
+      expect(web).not.toContain(rule);
+      expect(telegram).not.toContain(rule);
+    }
     expect(web.length).toBeLessThan(10_000);
     expect(telegram.length).toBeLessThan(7_000);
   });

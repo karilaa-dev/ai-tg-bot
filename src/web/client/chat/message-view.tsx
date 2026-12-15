@@ -16,6 +16,7 @@ import { RichText } from "../rich-text.js";
 import { LiveDraft } from "./live-draft.js";
 import { ResponseChain, type LiveChainState } from "../tool-details.js";
 import type { ChatMessage } from "./api.js";
+import { QuestionCard } from "./question-card.js";
 import { CompactionStatus } from "./compaction-status.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 
@@ -79,7 +80,7 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
   const language = useUiLanguage();
   const format = useMemo(() => chatFormat(language), [language]);
   const today = new Date().toDateString();
-  const lastInput = history.messages.findLastIndex(message => message.role === "user" || Boolean(message.questionOptions));
+  const lastInput = history.messages.findLastIndex(message => message.role === "user" || Boolean(message.questionItems || message.questionOptions));
   return history.messages.map((message, index) => {
     const previous = history.messages[index - 1];
     const newDay = !previous || new Date(previous.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
@@ -113,6 +114,8 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
     ? <CompactionStatus action={message.action} messageId={message.id} language={language} />
     : <div className="chat-system" role="note" data-message-id={message.id}><RichText text={message.text} /></div>;
   const assistant = message.role === "assistant";
+  const questions = assistant && answerable && onAction && (message.questionItems ??
+    (message.questionOptions?.length && [{ title: message.text, choices: message.questionOptions.map(label => ({ label })) }]));
   const openui = assistant && message.openui ? message.openui : null;
   // Tool-only records (for example a cancelled run) have nothing to copy or fork from.
   const hasContent = Boolean(message.text || message.attachments.length || openui);
@@ -129,11 +132,8 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
   return <article className="chat-message" data-role={message.role} data-message-id={message.id}>
     {assistant && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
       durationMs={message.durationMs ?? null} stopped={stopped} />}
-    {message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
-    {assistant && answerable && onAction && message.questionOptions && <div className="chat-question-choices">
-      {message.questionOptions.map((label, index) =>
-        <Button key={index} variant="secondary" onClick={() => onAction(label)}>{label}</Button>)}
-    </div>}
+    {questions && onAction ? <QuestionCard items={questions} send={onAction} />
+      : message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
     {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}
     {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => {
       if (photos.length < 2 || attachmentKind(file) !== "image") return renderFile(file);

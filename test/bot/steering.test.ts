@@ -159,6 +159,11 @@ it.each(["text", "video"])("queues an incoming video behind a live %s turn and r
 
 it.each(["telegram", "web"])("returns a %s reply to a blocking Codex question without a second turn", async client => {
   const h = await setup((_, n) => n === 1 ? question : "Thanks");
+  const closed: number[] = [];
+  h.bot.api.config.use(async (previous, method, payload, signal) => {
+    if (method === "editMessageReplyMarkup" && "message_id" in payload && payload.message_id) closed.push(payload.message_id);
+    return previous(method, payload, signal);
+  });
   await h.send("Prepare a report");
   const prompt = await vi.waitFor(async () => {
     const message = await h.repos.messages.latest(h.thread.id);
@@ -190,6 +195,7 @@ it.each(["telegram", "web"])("returns a %s reply to a blocking Codex question wi
     client === "web" ? "Plain text please" : "DOCX", "Thanks"]);
   expect(JSON.stringify(h.local.requests.at(-1)?.payload.input)).toContain(client === "web" ? "Plain text please" : "DOCX");
   expect((await h.history()).messages.at(-1)?.canFork).toBe(true);
+  if (client === "web") expect(closed).toContain(prompt.tg_message_id);
   await h.bot.clickButton(h.user, h.chat, callback, source);
   expect((await h.repos.messages.listThread(h.thread.id)).length).toBe(4);
 }, 20_000);
@@ -238,4 +244,54 @@ it("withdraws unanswered choices on stop without executing another turn", async 
   });
   expect(h.runner).toHaveBeenCalledOnce();
   expect(h.local.methods).toContain("turn/interrupt");
+}, 20_000);
+
+it("keeps async questions grouped and submits checked Telegram choices as one reply", async () => {
+  const h = await setup((_, n) => n === 1 ? { name: "request_user_input_async", arguments: { questions: [
+    { title: "Surprises?", options: ["Yes", "Depends"] },
+    { title: "Choose multiple gifts", options: ["Trips", "Music"] },
+    { title: "Where would you go?" },
+  ] } } : n === 2 ? "Ready" : "Thanks");
+  const edits: string[] = [];
+  h.bot.api.config.use(async (previous, method, payload, signal) => {
+    if (method === "editMessageText") {
+      edits.push(JSON.stringify(payload));
+    }
+    return previous(method, payload, signal);
+  });
+  await h.send("Quiz");
+  await h.wait();
+  const prompt = (await h.repos.messages.listThread(h.thread.id)).find(row => row.kind === "question")!;
+  expect(prompt.text_plain).toBe("Surprises?\n1. Yes\n2. Depends\n\nChoose multiple gifts\n1. Trips\n2. Music\n\nWhere would you go?");
+  const web = (await h.history()).messages.find(message => message.id === prompt.id);
+  expect(web?.questionItems).toHaveLength(3);
+  expect(web?.questionItems?.[2].choices).toEqual([]);
+  const source = {
+    message_id: prompt.tg_message_id!, date: Math.floor(Date.now()/1000), message_thread_id: h.thread.topicId!,
+    text: prompt.text_plain, chat: h.chat, from: h.bot.botInfo,
+  };
+  const click = (action: string) => h.bot.clickButton(h.user, h.chat, `cq:${prompt.id}:${action}`, source);
+  await click("send:0:0");
+  await click("3:0:0"); // Not a visible choice.
+  expect(edits).toHaveLength(0);
+  await click("1:0:0");
+  expect(edits.at(-1)).toContain("2/3 · Choose multiple gifts");
+  await click("0:0:0"); // Stale callback from the previous step.
+  await click("0:1:0");
+  await click("1:1:0");
+  expect(edits.at(-1)).toContain("✓ Trips");
+  expect(edits.at(-1)).toContain("✓ Music");
+  await click("back:1:0");
+  expect(edits.at(-1)).toContain("✓ Depends");
+  await click("next:0:0");
+  await click("next:1:0");
+  await click("write:2:0");
+  await h.send("Kyoto");
+  expect(edits.at(-1)).toContain("✓ Kyoto");
+  expect(h.runner).toHaveBeenCalledTimes(1);
+  await click("send:2:0");
+  await h.wait();
+  await click("send:2:0");
+  expect(h.runner).toHaveBeenCalledTimes(2);
+  expect((await h.history()).messages.at(-2)?.text).toBe("Surprises? — Depends\nChoose multiple gifts — Trips, Music\nWhere would you go? — Kyoto");
 }, 20_000);

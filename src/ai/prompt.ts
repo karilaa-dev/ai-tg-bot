@@ -112,7 +112,7 @@ export function renderDeliveryPrompt(input: {
       : "This bot has no configured website. Never invent a chat link or substitute a provider's site.",
     turnAllowsOpenUi(input) ? "Current reply surface is the website.\n" + openUiInstructions()
       : "Current reply surface is Telegram. Deliver text and attachments without OpenUI."
-        + " For interactive requests explain that Telegram cannot display it inline."
+        + " For OpenUI visualizations explain that Telegram cannot display it inline."
         + (site ? " Link to the chat on the website for supported views." : "")
         + " Offer a standalone HTML file only as an alternative. Send it only on request or acceptance.",
   ].filter(Boolean).join("\n\n");
@@ -207,7 +207,7 @@ function browserGuidance(
   if (!config || !isBrowserUseConfigured(config)) return "";
   return [
     "",
-    "Use browser_* for interactions, screenshots, login and downloads. The browser runs remotely. Local Chromium and Playwright are unavailable. Refresh snapshots after navigation, verify results and close finished sessions. Leave session_busy to idle cleanup.",
+    "Use browser_* for remote websites, login and downloads. This cloud browser cannot reach local previews. Refresh snapshots after navigation, verify results and close finished sessions. Leave session_busy to idle cleanup.",
     `New sessions default to ${config.BROWSER_USE_DEFAULT_TIMEOUT_MINUTES} minutes. Extend only for long tasks because extension loses transient form state.\n`,
   ].join("\n");
 }

@@ -1,3 +1,4 @@
+import type { QuestionItem } from "../application/question.js";
 import { type Locale } from "../locales.js";
 import type { InferenceUsageCall, VmUsage } from "../codex/usage.js";
 import type { CompactionAction } from "../application/compactionAction.js";
@@ -82,6 +83,7 @@ export interface WebMessage {
   text: string;
   thinking: string | null;
   toolActivity?: ToolActivity;
+  questionItems?: QuestionItem[];
   questionOptions?: string[];
   questionAsync?: boolean;
   canFork?: boolean;

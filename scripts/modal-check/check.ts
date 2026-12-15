@@ -173,6 +173,11 @@ TOML`);
       for db in ~/.codex/*.sqlite; do if test -r "$db"; then exit 46; fi; done
       for comm in /proc/[0-9]*/comm; do if grep -qx codex "$comm" 2>/dev/null; then exit 47; fi; done
       node -e 'require("fs").writeFileSync("node-check","yes")'
+      bun --version
+      if command -v playwright-core; then exit 50; fi
+      printf '<main>Local preview</main>' > preview.html
+      chromium-headless-shell --no-sandbox --disable-dev-shm-usage --window-size=390,844 --screenshot="$PWD/web-check.png" "file://$PWD/preview.html"
+      python -c 'from PIL import Image; assert Image.open("web-check.png").size == (390, 844)'
       python -c 'import requests, bs4'
       python3 -c 'import pathlib, numpy, PIL; assert pathlib.Path("node-check").read_text() == "yes"'
       ffmpeg -v error -f lavfi -i color=blue:s=32x32 -frames:v 1 -threads 1 -y check.png

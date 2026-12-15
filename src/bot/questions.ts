@@ -1,0 +1,113 @@
+import { formatAnswers } from "../application/answers.js";
+import { savedQuestion, type Question } from "../application/question.js";
+import type { MessageRow } from "../db/types.js";
+import { questionDraft, telegramQuestion, type QuestionDraft } from "../telegram/question.js";
+import type { BotContext } from "./context.js";
+import { handleUserText } from "./turns.js";
+
+async function activeQuestion(ctx: BotContext) {
+  const thread = ctx.thread;
+  if (!thread || thread.user_id !== ctx.from?.id || ctx.chat?.id !== thread.user_id) return;
+  const messages = ctx.services.repos.messages;
+  const prompt = await messages.latestQuestion(thread.id);
+  if (prompt?.role !== "assistant" || !prompt.tg_message_id) return;
+  const question = savedQuestion(prompt.content_json);
+  if (!question || (!question.async && (await messages.latest(thread.id))?.id !== prompt.id)) return;
+  return { prompt, question, state: questionDraft(question, prompt.content_json) };
+}
+
+function move(state: QuestionDraft, step: number) {
+  state.step = step;
+  state.page = 0;
+  state.writing = false;
+  state.details = false;
+}
+
+async function update(ctx: BotContext, prompt: MessageRow, question: Question, state: QuestionDraft) {
+  const messages = ctx.services.repos.messages;
+  const next = await messages.setQuestionDraft(prompt, state);
+  if (!next) return false;
+  const card = telegramQuestion(prompt.id, question, ctx.t, state);
+  try {
+    await ctx.api.editMessageText(ctx.chat!.id, prompt.tg_message_id!, card.text, { reply_markup: card.keyboard });
+  } catch {
+    // A rejected edit must not leave an invisible request for the next text message.
+    await messages.setQuestionDraft(next, JSON.parse(prompt.content_json).telegramDraft);
+    ctx.services.logger.warn("Could not update Telegram question", { messageId: prompt.id });
+    return false;
+  }
+  return true;
+}
+
+export async function questionButton(ctx: BotContext, match: string | RegExpMatchArray) {
+  if (typeof match === "string") return;
+  const current = await activeQuestion(ctx);
+  const source = ctx.callbackQuery?.message;
+  const [, id, action, step, page] = match;
+  if (!current || !source || current.prompt.id !== Number(id) || current.prompt.tg_message_id !== source.message_id
+      || current.state.step !== Number(step ?? 0) || current.state.page !== Number(page ?? 0)) {
+    await ctx.answerCallbackQuery({ text: ctx.t("question-closed") });
+    return;
+  }
+  const { prompt, question, state } = current;
+  const { items } = question;
+  const i = state.step;
+  const item = items[i];
+  const card = telegramQuestion(prompt.id, question, ctx.t, state);
+  // Never accept a callback for a hidden option or from a previous page.
+  if (!card.keyboard.inline_keyboard.flat().some(button => "callback_data" in button && button.callback_data === match[0])) {
+    await ctx.answerCallbackQuery({ text: ctx.t("question-closed") });
+    return;
+  }
+  let answer: string | undefined;
+  switch (action) {
+    case "details": state.details = !state.details; break;
+    case "write": state.writing = true; break;
+    case "cancel": state.writing = false; break;
+    case "back": move(state, i - 1); break;
+    case "next": move(state, i + 1); break;
+    case "prevPage": state.page--; break;
+    case "nextPage": state.page++; break;
+    case "send": answer = formatAnswers(items, state.selected, state.custom); break;
+    default: {
+      const n = Number(action);
+      if (item.multiple) {
+        const selected = state.selected[i];
+        state.selected[i] = selected.includes(n) ? selected.filter(value => value !== n) : [...selected, n];
+      } else if (items.length === 1) {
+        answer = item.choices[n].label;
+      } else {
+        state.selected[i] = [n];
+        state.custom[i] = "";
+        if (i + 1 < items.length) move(state, i + 1);
+      }
+    }
+  }
+  if (answer === undefined) {
+    const ok = await update(ctx, prompt, question, state);
+    await ctx.answerCallbackQuery(ok ? {} : { text: ctx.t("question-failed") });
+    return;
+  }
+  if (!answer) {
+    await ctx.answerCallbackQuery({ text: ctx.t("question-empty") });
+    return;
+  }
+  await ctx.answerCallbackQuery();
+  await handleUserText(ctx, answer, { userMessageContent: { text: answer, questionId: prompt.id } });
+}
+
+// Only an explicit “Write in” tap captures text for a batch. All other input
+// follows normal steering, including free-form replies to a single question.
+export async function writeQuestionAnswer(ctx: BotContext, text: string) {
+  const current = await activeQuestion(ctx);
+  if (!current?.state.writing || !text.trim()) return false;
+  const { prompt, question, state } = current;
+  const i = state.step;
+  if (!question.items[i].multiple) state.selected[i] = [];
+  state.custom[i] = text.trim();
+  move(state, Math.min(i + 1, question.items.length - 1));
+  if (!await update(ctx, prompt, question, state)) {
+    await ctx.reply(ctx.t("question-failed"), { message_thread_id: ctx.message?.message_thread_id });
+  }
+  return true;
+}
