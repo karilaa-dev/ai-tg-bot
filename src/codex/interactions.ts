@@ -151,6 +151,7 @@ export class Interactions {
   async announce(item: Params) {
     const parsed = asyncQuestions.safeParse(item.questions);
     if (parsed.success && parsed.data.length) {
+      if (!this.input.config.CODEX_QUESTIONS_ENABLED) return;
       await this.publish(parsed.data.map(({ title, options }) => ({
         title, choices: (options ?? []).map(label => ({ label })),
       })), true);
@@ -160,6 +161,7 @@ export class Interactions {
   }
 
   request(params: Params, cancelled: AbortSignal) {
+    if (!this.input.config.CODEX_QUESTIONS_ENABLED) return Promise.resolve({ answers: {} });
     const timeout = typeof params.autoResolutionMs === "number" && params.autoResolutionMs > 0
       ? params.autoResolutionMs : 15 * 60_000;
     const signal = AbortSignal.any([this.signal, cancelled, AbortSignal.timeout(timeout)]);

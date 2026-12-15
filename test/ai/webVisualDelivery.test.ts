@@ -312,9 +312,21 @@ describe("website visual answers mirrored to Telegram", () => {
   });
 });
 
+it("keeps numbered follow-ups as plain text by default on both clients", async () => {
+  const answer = "Which format?\n1. PDF\n2. DOCX";
+  const f = await fixture({ answer, inference: {} });
+  await f.deliver();
+  expect(await f.assistant()).toMatchObject({ kind: "text", text_plain: answer });
+  const web = (await f.chat.history(f.env.user.id, f.thread.id)).messages.at(-1);
+  expect(web?.text).toBe(answer);
+  expect(web?.questionItems).toBeUndefined();
+  expect(f.richCalls().at(-1)?.payload).toMatchObject({ reply_markup: undefined });
+});
+
 it.each([true, false])("makes a standalone follow-up selectable in web and Telegram (placeholder: %s)", async placeholder => {
   const answer = "А какие сюрпризы тебе нравятся больше всего? 😊\n\n1. 🎁 Подарки\n2. ✈️ Путешествия\n3. Свой вариант\n\nМожно выбрать несколько.";
   const f = await fixture({ answer, placeholder, inference: {} });
+  f.env.config.CODEX_QUESTIONS_ENABLED = true;
   await f.deliver();
   expect(f.deliveryError()).toBeUndefined();
   const row = await f.assistant();

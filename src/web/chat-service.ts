@@ -104,7 +104,9 @@ export class BotChatService implements ChatService {
 
   async history(userId: number, threadId: ThreadRow["id"], before?: number, after?: number) {
     const thread = await this.thread(userId, threadId);
-    const history = await this.input.repository.history(threadId, before, after, { includeQuestionDraft: true });
+    const history = await this.input.repository.history(threadId, before, after, {
+      questionsEnabled: this.input.services.config.CODEX_QUESTIONS_ENABLED,
+    });
     return { ...history, thread: { ...history.thread, origin: thread.origin, topicId: thread.topic_id },
       draft: this.input.services.turnCoordinator.draft(threadId),
       ...webFileLimits(this.input.services.config) };
@@ -130,6 +132,9 @@ export class BotChatService implements ChatService {
     const thread = await this.thread(userId, threadId);
     const prior = await this.repos.turnRuns.webRequest(userId, threadId, input.requestId);
     if (prior) return sendResult(prior);
+    if (input.questionId && !this.input.services.config.CODEX_QUESTIONS_ENABLED) {
+      throw new WebHttpError(409, "This question is closed.");
+    }
     if (thread.archived) throw new WebHttpError(409, "Fork this archived conversation to continue it.");
     const files = input.files ?? [];
     if (!input.text.trim() && !files.length) throw new WebHttpError(400, "Write a message or attach a file.");

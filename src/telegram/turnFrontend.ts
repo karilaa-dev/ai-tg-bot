@@ -26,7 +26,7 @@ export function telegramTurnFrontend(options: {
       const handled = new Set<number>();
       const answeredOnCard = new Set<number>();
       const closeQuestion = async ({ run, message }: TurnRunMessage) => {
-        if (handled.has(message.id)) return;
+        if (!input.config.CODEX_QUESTIONS_ENABLED || handled.has(message.id)) return;
         handled.add(message.id);
         const questionId = asRecord(turnMessageContent(message))?.questionId;
         const prompt = typeof questionId === "number"

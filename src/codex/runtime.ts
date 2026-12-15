@@ -97,6 +97,9 @@ export class CodexRuntimeManager implements CodexRuntimeService {
         "features.multi_agent_v2": false,
         "features.goals": false,
         "tools.update_plan.enabled": false,
+        // Astra exposes both question tools independently of the default-mode flag.
+        "tools.experimental_request_user_input.enabled": config.CODEX_QUESTIONS_ENABLED,
+        "features.default_mode_request_user_input": config.CODEX_QUESTIONS_ENABLED,
         "features.image_generation": imageGeneration === "native",
         "features.plugins": false,
         "features.remote_plugin": false,

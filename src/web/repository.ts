@@ -196,7 +196,7 @@ export class ConversationRepository {
     return { thread, chain, scopes };
   }
 
-  async history(threadId: string, before?: number, after?: number, options?: { includeQuestionDraft?: boolean }) {
+  async history(threadId: string, before?: number, after?: number, options?: { questionsEnabled?: boolean }) {
     const { thread, chain, scopes } = await this.scope(threadId);
     // Capture the acknowledgement bound before rendering. A delivery that
     // completes during projection must be acknowledged on a subsequent read.
@@ -219,7 +219,7 @@ export class ConversationRepository {
         and status in (${activeTurnStatuses}) and lease_expires_at > ${Date.now()}
     `) : [];
     const messages = selected.map(m => messageView(m, attachments.get(m.id) ?? [], transcripts,
-      delivering.some(run => run.id === attachmentDeliveryTurnId(m) && run.thread_id === m.thread_id), options?.includeQuestionDraft && threadId === m.thread_id));
+      delivering.some(run => run.id === attachmentDeliveryTurnId(m) && run.thread_id === m.thread_id), options?.questionsEnabled && threadId === m.thread_id));
     const replyIds = selected.filter(m => m.role === "assistant").map(m => m.id);
     const usage = await this.usage.messages(replyIds);
     const durations = await this.replyDurations(replyIds);

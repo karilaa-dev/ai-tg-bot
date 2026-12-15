@@ -15,7 +15,7 @@ function message(text: string, content: unknown = {}): MessageRow {
 
 it("preserves a native plain notice while inferring historical numbered questions", () => {
   const text = "Which color?\n1. Red\n2. Blue";
-  const row = (content: unknown) => messageView({ ...message(text, content), role: "assistant", kind: "text" }, []);
+  const row = (content: unknown) => messageView({ ...message(text, content), role: "assistant", kind: "text" }, [], [], false, true);
   expect(row({ text, notice: true }).questionItems).toBeUndefined();
   expect(row({ text }).questionOptions).toEqual(["Red", "Blue"]);
 });

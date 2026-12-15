@@ -139,10 +139,13 @@ describe("renderSystemPrompt", () => {
     expect(render("telegram", "telegram")).toBe(telegram);
     expect(web.split("Current reply surface")[0]).toEqual(telegram.split("Current reply surface")[0]);
     const instructions = await renderSystemPrompt(config);
-    for (const rule of ["request_user_input_async", "web-preview"]) {
-      expect(instructions).toContain(rule);
-      expect(web).not.toContain(rule);
-      expect(telegram).not.toContain(rule);
+    expect(instructions).toContain("web-preview");
+    expect(instructions + web + telegram).not.toContain("request_user_input");
+    for (const origin of ["telegram", "web"] as const) {
+      const enabled = renderDeliveryPrompt({ origin, config: { ...config, CODEX_QUESTIONS_ENABLED: true } });
+      expect(enabled).toContain("request_user_input ");
+      expect(enabled).toContain("request_user_input_async");
+      expect(enabled).not.toContain("web-preview");
     }
     expect(web.length).toBeLessThan(10_000);
     expect(telegram.length).toBeLessThan(7_000);

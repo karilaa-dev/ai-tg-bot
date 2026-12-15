@@ -89,7 +89,8 @@ export async function sendFinalVisible(
   const visualContent = openui
     ? { openui, openuiLanguage: resolveOpenUiLanguage(initialPersistedText, inference?.openuiLanguage) }
     : undefined;
-  const question = !visualContent && !outboundAttachments.length ? numberedQuestion(initialPersistedText) : undefined;
+  const question = input.config.CODEX_QUESTIONS_ENABLED && !visualContent && !outboundAttachments.length
+    ? numberedQuestion(initialPersistedText) : undefined;
   const assistantMessage = await input.repos.messages.insert({
     threadId: input.thread.id,
     role: "assistant",

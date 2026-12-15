@@ -57,6 +57,13 @@ describe("website access configuration", () => {
 });
 
 describe("Codex app server configuration", () => {
+  it("enables interactive questions only on explicit opt-in", () => {
+    expect(loadConfig(required).CODEX_QUESTIONS_ENABLED).toBe(false);
+    expect(loadConfig({ ...required, CODEX_QUESTIONS_ENABLED: "false" }).CODEX_QUESTIONS_ENABLED).toBe(false);
+    expect(loadConfig({ ...required, CODEX_QUESTIONS_ENABLED: "true" }).CODEX_QUESTIONS_ENABLED).toBe(true);
+    expect(() => loadConfig({ ...required, CODEX_QUESTIONS_ENABLED: "yes" })).toThrow("CODEX_QUESTIONS_ENABLED");
+  });
+
   it("supports OAuth without auxiliary services and the direct OpenAI fallback", () => {
     const config = loadConfig({ ...required, TAVILY_API_KEY: " ", OPENROUTER_API_KEY: "", OPENAI_API_KEY: "sk-test" });
     expect(config.TAVILY_API_KEY).toBeUndefined();

@@ -328,8 +328,14 @@ it("retries a rejected native compaction once via the official API", async () =>
   expect(h.requests.at(-1)?.url).toMatch(/^\/v1\/responses/);
 }, 20_000);
 
+async function questionFixture(respond: Parameters<typeof localCodex>[0]) {
+  const h = await fixture(respond);
+  h.config.CODEX_QUESTIONS_ENABLED = true;
+  return h;
+}
+
 it("presents a native question and sends the numbered answer back on the original request", async () => {
-  const h = await fixture((_, n) => n === 1 ? {
+  const h = await questionFixture((_, n) => n === 1 ? {
     name: "request_user_input", arguments: { questions: [{
       id: "size", header: "Paper", question: "Which paper?", options: [
         { label: "A4", description: "Small" }, { label: "A3", description: "Large" },
@@ -364,7 +370,7 @@ it.each([
   ["Choose multiple sizes", "2, maybe more", ["2, maybe more"]],
   ["Select multiple colors", "Red, dark, Blue, custom", ["Red, dark", "Blue", "custom"]],
 ] as const)("returns literal numbers and native multi-select answers for %s / %s", async (question, textPlain, answers) => {
-  const h = await fixture((_, n) => n === 1 ? {
+  const h = await questionFixture((_, n) => n === 1 ? {
     name: "request_user_input", arguments: { questions: [{
       id: "pages", header: "Pages", question, options: question.includes("colors") ? [
         { label: "Red, dark", description: "Warm" }, { label: "Blue", description: "Cold" },
@@ -389,7 +395,7 @@ it.each([
 }, 20_000);
 
 it("returns each answer under its own native question id", async () => {
-  const h = await fixture((_, n) => n === 1 ? {
+  const h = await questionFixture((_, n) => n === 1 ? {
     name: "request_user_input", arguments: { questions: ["Size", "Color"].map(id => ({
       id, header: id, question: id + "?", options: [
         { label: id + " one", description: "First" }, { label: id + " two", description: "Second" },
@@ -433,7 +439,7 @@ it("delivers the completed answer if the user checkpoint cannot be written", asy
 }, 10_000);
 
 it("skips a blocking question when the queue is already closed", async () => {
-  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const h = await questionFixture((_, n) => n === 1 ? timeQuestion : "Continuing");
   const sendMessage = vi.fn(async () => ({ message_id: 0 }));
   const result = await h.run("Start", h.thread.id, {
     origin: "telegram", api: { sendMessage } as unknown as TurnInput["api"],
@@ -445,7 +451,7 @@ it("skips a blocking question when the queue is already closed", async () => {
 }, 20_000);
 
 it("withdraws stored question buttons when Telegram delivery is stopped", async () => {
-  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const h = await questionFixture((_, n) => n === 1 ? timeQuestion : "Continuing");
   const controller = new AbortController();
   const sendMessage = vi.fn(async () => {
     controller.abort(new Error("Stopped during delivery"));
@@ -462,7 +468,7 @@ it("withdraws stored question buttons when Telegram delivery is stopped", async 
 }, 20_000);
 
 it("expires during publication and removes buttons from a late Telegram response", async () => {
-  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const h = await questionFixture((_, n) => n === 1 ? timeQuestion : "Continuing");
   const request = Interactions.prototype.request;
   const timeout = vi.spyOn(Interactions.prototype, "request").mockImplementation(function (this: Interactions, params, signal) {
     return request.call(this, { ...params, autoResolutionMs: 100 }, signal);
@@ -485,7 +491,7 @@ it("expires during publication and removes buttons from a late Telegram response
 }, 10_000);
 
 it("keeps late replies queued while Telegram withdraws a timed-out question", async () => {
-  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const h = await questionFixture((_, n) => n === 1 ? timeQuestion : "Continuing");
   const request = Interactions.prototype.request;
   const timeout = vi.spyOn(Interactions.prototype, "request").mockImplementation(function (this: Interactions, params, signal) {
     return request.call(this, { ...params, autoResolutionMs: 50 }, signal);
@@ -520,7 +526,7 @@ it("keeps late replies queued while Telegram withdraws a timed-out question", as
 }, 20_000);
 
 it("releases a pending question when compaction closes the intake queue", async () => {
-  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const h = await questionFixture((_, n) => n === 1 ? timeQuestion : "Continuing");
   let open = true;
   const result = await h.run("Start", h.thread.id, { origin: "web", steering: {
     open: async () => {},
@@ -538,7 +544,7 @@ it("releases a pending question when compaction closes the intake queue", async 
 
 it("announces native async questions without blocking completion", async () => {
   const marker = "[[chat-file:d15a9ac0-4791-4f73-9487-a855f08b76ca]]";
-  const h = await fixture((_, n) => n === 1 ? { name: "request_user_input_async",
+  const h = await questionFixture((_, n) => n === 1 ? { name: "request_user_input_async",
     arguments: { questions: [{ title: "Your size? " + marker, options: ["A3 " + marker, "A4"] }] } } : "Proceeding");
   const result = await h.run("Start now", h.thread.id, { origin: "web" });
   expect(result.text).toBe("Proceeding");
@@ -548,7 +554,7 @@ it("announces native async questions without blocking completion", async () => {
 }, 20_000);
 
 it.each(["audio", "image"] as const)("keeps a failed %s correction queued without losing the current result", async type => {
-  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Original result");
+  const h = await questionFixture((_, n) => n === 1 ? timeQuestion : "Original result");
   const stage = vi.spyOn(h.commandRuntime, "materializeFiles").mockRejectedValue(new Error("offline"));
   const applied = vi.fn(async () => {});
   let queued = false;
@@ -725,6 +731,8 @@ it.each(["managed", "missing", "unprotected", "unsupported", "API first"])("isol
       "features.multi_agent_v2": false,
       "features.goals": false,
       "tools.update_plan.enabled": false,
+      "tools.experimental_request_user_input.enabled": false,
+      "features.default_mode_request_user_input": false,
       "features.image_generation": true,
       "features.code_mode.excluded_tool_namespaces": ["video_understanding", "images"],
       skills: { config: [{ path: "/etc/codex/skills/video-understanding/SKILL.md", enabled: false }] },
@@ -824,6 +832,41 @@ it.each(["generate", "edit", "rejected"])("uses only native ChatGPT credentials 
   }
 }, 20_000);
 
+it("rejects stale question calls after disabling the tools without interrupting chat", async () => {
+  const h = await questionFixture((_, n) => {
+    if (n === 1) return "Ready";
+    if (n === 2) return timeQuestion;
+    if (n === 3) return { name: "request_user_input_async", arguments: { questions: [{ title: "Which size?" }] } };
+    return "Complete";
+  });
+  await h.run("Start");
+  h.config.CODEX_QUESTIONS_ENABLED = false;
+  const sent = vi.fn();
+  const result = await h.run("Continue", h.thread.id, {
+    api: { sendMessage: sent } as never,
+    steering: { open: async () => {}, pending: async () => [], applied: async () => {} },
+  });
+  expect(result.text).toBe("Complete");
+  expect(sent).not.toHaveBeenCalled();
+  expect((await h.repos.messages.listThread(h.thread.id)).map(row => row.role)).toEqual(["user", "user"]);
+}, 20_000);
+
+it.each(["OAuth", "API"])("updates both native question tools on resume (%s)", async mode => {
+  const h = await fixture((_, n) => n % 2 ? listTools(String(n)) : "Done");
+  if (mode === "OAuth") await h.manager.credentials.saveLogin(credential);
+  for (const enabled of [true, false, true]) {
+    h.config.CODEX_QUESTIONS_ENABLED = enabled;
+    await h.run("List available tools");
+    // The App Server preserves past tool lists and applies deltas on resume.
+    const input = h.requests.at(-2)!.payload.input as Params[];
+    const current = input.slice(input.findLastIndex(item => item.role === "assistant") + 1);
+    const direct = JSON.stringify(current.filter(item => item.type === "additional_tools"));
+    expect(direct.includes("request_user_input_async")).toBe(enabled);
+    if (!enabled) expect(JSON.stringify(current)).toMatch(/no longer available.*functions\.request_user_input_async/);
+    expect(inventory(h.requests.at(-1)!.payload).has("message_user__request_user_input")).toBe(enabled);
+  }
+}, 20_000);
+
 it.each([false, true])("checks available native tools OAuth=%s", async oauth => {
   const h = await fixture((_, n) => n === 1 ? listTools("available") : "Ok");
   if (oauth) await h.manager.credentials.saveLogin(credential);
@@ -835,9 +878,9 @@ it.each([false, true])("checks available native tools OAuth=%s", async oauth => 
   expect(tools).toContain("apply_patch");
   expect(tools).toContain("web__run");
   const direct = (h.requests[0].payload.input as Array<{ tools?: unknown }>)[0].tools;
-  expect(JSON.stringify(direct)).toContain("request_user_input");
+  expect(JSON.stringify(direct) + tools).not.toContain("request_user_input");
+  expect(JSON.stringify(direct)).toContain("send_message_to_user_async");
   expect(JSON.stringify(direct) + tools).not.toMatch(/collaboration|spawn_agent|list_agent_models|goals__|update_plan|create_goal|get_goal|update_goal/);
-  expect(tools).toContain("request_user_input");
   expect(tools).toContain("browser_use__browser_open");
   expect(tools).toContain("audio__inspect_media");
   expect(tools).not.toMatch(/video_understanding|video_view|get_metadata/);

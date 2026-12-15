@@ -106,7 +106,7 @@ export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_A
 export function renderDeliveryPrompt(input: {
   origin?: ThreadRow["origin"];
   thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id">>;
-  config?: Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL">;
+  config?: Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL"> & Partial<Pick<AppConfig, "CODEX_QUESTIONS_ENABLED">>;
 }): string {
   const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
@@ -114,6 +114,13 @@ export function renderDeliveryPrompt(input: {
       ? `For this bot's website, give a clickable link to ${site} (New chat). Sign in with the same Telegram account.`
         + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only to reopen this chat.` : "")
       : "This bot has no configured website. Never invent a chat link or substitute a provider's site.",
+    // The native thread can outlive a change to the worker's question setting.
+    input.config?.CODEX_QUESTIONS_ENABLED
+      ? "Use request_user_input when an answer is needed before continuing. Use request_user_input_async for a quiz or a set of independent questions on either client."
+        + " Group related questions in one call. Put short choices or scale values in options. Omit options for open answers."
+        + " For multiple selections include “Choose multiple”, “Выберите несколько” or “Оберіть кілька” in the title in the user's language. Free text is built in."
+        + " The form itself is visible. End a questionnaire without a separate announcement, waiting message or recap. When answers arrive, use them directly. Summarize them only on request."
+      : "Interactive questions are disabled. Ask for any essential clarification in a plain chat reply.",
     turnAllowsOpenUi(input) ? "Current reply surface is the website.\n" + openUiInstructions()
       : "Current reply surface is Telegram. Deliver text and attachments without OpenUI."
         + " For OpenUI visualizations explain that Telegram cannot display it inline."

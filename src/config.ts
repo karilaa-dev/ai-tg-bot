@@ -39,6 +39,7 @@ const ConfigSchema = z.object({
   CODEX_HELPER_MODEL: z.string().trim().min(1).default("gpt-6-luna"),
   CODEX_REASONING_EFFORT: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "ultra"]).default("low"),
   CODEX_FAST_MODE: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  CODEX_QUESTIONS_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   CODEX_TURN_TIMEOUT_MS: z.coerce.number().int().min(0).default(0),
   LEGACY_TURN_RECOVERY_GRACE_MS: z.coerce.number().int().positive().default(960_000),
   THREAD_TITLE_TIMEOUT_MS: z.coerce.number().int().min(0).default(30_000),

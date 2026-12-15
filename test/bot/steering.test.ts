@@ -127,6 +127,12 @@ it("steers one live Codex turn with Telegram text and a web attachment in order"
   expect(await h.repos.turnActivity.pending(Date.now())).toEqual([]);
 }, 20_000);
 
+async function setupQuestions(respond: Parameters<typeof localCodex>[0]) {
+  const h = await setup(respond);
+  h.config.CODEX_QUESTIONS_ENABLED = true;
+  return h;
+}
+
 const question = {
   name: "request_user_input", arguments: { questions: [{
     id: "format", header: "File", question: "Which format?", options: [
@@ -136,7 +142,7 @@ const question = {
 };
 
 it.each(["text", "video"])("queues an incoming video behind a live %s turn and rechecks connector permissions", async first => {
-  const h = await setup((_, n) => n === 1 ? question : "Done");
+  const h = await setupQuestions((_, n) => n === 1 ? question : "Done");
   await h.codex.credentials.saveLogin(credential);
   const video = (name: string) => h.web.send(h.user.id, h.thread.id, {
     text: "Inspect " + name, requestId: randomUUID(), files: [new File([name], name, { type: "video/mp4" })],
@@ -158,7 +164,7 @@ it.each(["text", "video"])("queues an incoming video behind a live %s turn and r
 }, 20_000);
 
 it.each(["telegram", "web"])("returns a %s reply to a blocking Codex question without a second turn", async client => {
-  const h = await setup((_, n) => n === 1 ? question : "Thanks");
+  const h = await setupQuestions((_, n) => n === 1 ? question : "Thanks");
   const closed: number[] = [];
   h.bot.api.config.use(async (previous, method, payload, signal) => {
     if (method === "editMessageReplyMarkup" && "message_id" in payload && payload.message_id) closed.push(payload.message_id);
@@ -202,7 +208,7 @@ it.each(["telegram", "web"])("returns a %s reply to a blocking Codex question wi
 
 it("rejects a late Telegram tap after the web answer advances to the next blocking question", async () => {
   const first = question.arguments.questions[0];
-  const h = await setup((_, n) => n === 1 ? { ...question, arguments: {
+  const h = await setupQuestions((_, n) => n === 1 ? { ...question, arguments: {
     questions: [first, { ...first, id: "copy", question: "Copy format?" }],
   } } : "Thanks");
   const tapped = deferred<void>();
@@ -245,7 +251,7 @@ it("rejects a late Telegram tap after the web answer advances to the next blocki
 it("hands the native answer to Codex while the previous Telegram keyboard edit is still pending", async () => {
   const editing = deferred<void>();
   const release = deferred<void>();
-  const h = await setup((_, n) => n === 1 ? question : "Thank you");
+  const h = await setupQuestions((_, n) => n === 1 ? question : "Thank you");
   h.bot.api.config.use(async (previous, method, payload, signal) => {
     if (method === "editMessageReplyMarkup") {
       editing.resolve();
@@ -267,7 +273,7 @@ it("hands the native answer to Codex while the previous Telegram keyboard edit i
 }, 15_000);
 
 it("keeps a question answerable on web without dead Telegram buttons after topic deletion", async () => {
-  const h = await setup((_, n) => n === 1 ? question : "Thanks");
+  const h = await setupQuestions((_, n) => n === 1 ? question : "Thanks");
   const general: Record<string, unknown>[] = [];
   h.bot.api.config.use(async (previous, method, payload, signal) => {
     if (method === "sendMessage" && "text" in payload && String(payload.text).includes("Which format?")) {
@@ -289,8 +295,32 @@ it("keeps a question answerable on web without dead Telegram buttons after topic
   expect((await h.history()).messages.at(-1)?.text).toBe("Thanks");
 }, 15_000);
 
+it("closes existing cards on both clients when questions are disabled", async () => {
+  const h = await setupQuestions(() => "Which format?\n1. PDF\n2. DOCX");
+  await h.send("Start");
+  await h.wait();
+  const prompt = (await h.history()).messages.at(-1)!;
+  expect(prompt.questionOptions).toEqual(["PDF", "DOCX"]);
+  const saved = (await h.repos.messages.get(prompt.id))!;
+  h.config.CODEX_QUESTIONS_ENABLED = false;
+  const plain = (await h.history()).messages.at(-1)!;
+  expect(plain.text).toBe(prompt.text);
+  expect(plain.questionItems).toBeUndefined();
+  await expect(h.submit("PDF", prompt.id)).rejects.toThrow("question is closed");
+  await h.bot.clickButton(h.user, h.chat, `cq:${prompt.id}:0`, {
+    message_id: saved.tg_message_id!, date: Math.floor(Date.now()/1000), message_thread_id: h.thread.topicId!,
+    text: prompt.text, chat: h.chat, from: h.bot.botInfo,
+  });
+  await h.wait();
+  expect(h.runner).toHaveBeenCalledOnce();
+  await h.send("Just text");
+  await h.wait();
+  expect(h.runner).toHaveBeenCalledTimes(2);
+  expect((await h.history()).messages.at(-1)?.questionItems).toBeUndefined();
+}, 20_000);
+
 it("accepts an async choice once after the final answer, then rejects its old keyboard", async () => {
-  const h = await setup((_, n) => n === 1
+  const h = await setupQuestions((_, n) => n === 1
     ? { name: "request_user_input_async", arguments: { questions: [{ title: "Which format?", options: ["PDF", "DOCX"] }] } }
     : n === 2 ? "The PDF is smaller than the DOCX" : "Using PDF");
   await h.send("Start");
@@ -314,7 +344,7 @@ it("accepts an async choice once after the final answer, then rejects its old ke
 }, 20_000);
 
 it("withdraws unanswered choices on stop without executing another turn", async () => {
-  const h = await setup(() => question);
+  const h = await setupQuestions(() => question);
   await h.send("Prepare a report");
   const prompt = await vi.waitFor(async () => {
     const row = await h.repos.messages.latest(h.thread.id);
@@ -336,7 +366,7 @@ it("withdraws unanswered choices on stop without executing another turn", async 
 }, 20_000);
 
 it("keeps async questions grouped and submits checked Telegram choices as one reply", async () => {
-  const h = await setup((_, n) => n === 1 ? { name: "request_user_input_async", arguments: { questions: [
+  const h = await setupQuestions((_, n) => n === 1 ? { name: "request_user_input_async", arguments: { questions: [
     { title: "Surprises?", options: ["Yes", "Depends"] },
     { title: "Choose multiple gifts", options: ["Trips", "Music"] },
     { title: "Where would you go?" },
@@ -389,7 +419,7 @@ it("keeps async questions grouped and submits checked Telegram choices as one re
 }, 20_000);
 
 it.each(["telegram", "web"])("keeps a %s quiz visible on both clients without a second receipt", async client => {
-  const h = await setup((_, n) => n === 1 ? { name: "request_user_input_async", arguments: { questions: [
+  const h = await setupQuestions((_, n) => n === 1 ? { name: "request_user_input_async", arguments: { questions: [
     { title: "Любишь концерты?", options: ["Да", "Нет"] },
     { title: "На сколько из 10 ты оцениваешь свой талант?" },
     { title: "Какой песней ты бы открыл концерт?" },

@@ -31,11 +31,14 @@ enabled = false
 [tools.update_plan]
 enabled = false
 
+[tools.experimental_request_user_input]
+enabled = false
+
 [features]
 multi_agent_v2 = false
 goals = false
 image_generation = true
-default_mode_request_user_input = true
+default_mode_request_user_input = false
 send_message_to_user_async = true
 apps = false
 plugins = false

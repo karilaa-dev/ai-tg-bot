@@ -8,6 +8,7 @@ import type { BotContext } from "./context.js";
 import { handleUserText } from "./turns.js";
 
 async function activeQuestion(ctx: BotContext) {
+  if (!ctx.services.config.CODEX_QUESTIONS_ENABLED) return;
   const thread = ctx.thread;
   if (!thread || thread.user_id !== ctx.from?.id || ctx.chat?.id !== thread.user_id) return;
   const messages = ctx.services.repos.messages;
