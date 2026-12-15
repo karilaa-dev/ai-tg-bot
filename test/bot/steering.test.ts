@@ -10,7 +10,7 @@ import { ConversationRepository } from "../../src/web/repository.js";
 import { deferred } from "../helpers/async.js";
 import { audioFixture } from "../helpers/audio.js";
 import { createGrammyEmulator } from "../helpers/grammy-emulate.js";
-import { localCodex } from "../helpers/localCodex.js";
+import { credential, localCodex } from "../helpers/localCodex.js";
 import { TEST_PNG } from "../helpers/codexMedia.js";
 import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
 
@@ -134,6 +134,28 @@ const question = {
     ],
   }] },
 };
+
+it.each(["text", "video"])("queues an incoming video behind a live %s turn and rechecks connector permissions", async first => {
+  const h = await setup((_, n) => n === 1 ? question : "Done");
+  await h.codex.credentials.saveLogin(credential);
+  const video = (name: string) => h.web.send(h.user.id, h.thread.id, {
+    text: "Inspect " + name, requestId: randomUUID(), files: [new File([name], name, { type: "video/mp4" })],
+  });
+  if (first === "text") await h.send("Prepare a report");
+  else await video("earlier.mp4");
+  await vi.waitFor(async () => {
+    expect((await h.repos.messages.latest(h.thread.id))?.kind).toBe("question");
+  }, { timeout: 5000 });
+  expect((await video("later.mp4")).queued).toBe(true);
+  await h.wait();
+  expect(h.runner).toHaveBeenCalledTimes(2);
+  expect(h.local.methods).not.toContain("turn/steer");
+  expect(h.local.methods.filter(method => method === "configRequirements/read")).toHaveLength(first === "text" ? 1 : 2);
+  expect(JSON.stringify(h.local.requests[1]!.payload.input)).not.toContain("later.mp4");
+  expect(JSON.stringify(h.local.requests[2]!.payload.input)).toContain("later.mp4");
+  const prompt = (await h.repos.messages.listThread(h.thread.id)).find(message => message.kind === "question");
+  expect(JSON.parse(prompt!.content_json)).not.toHaveProperty("question");
+}, 20_000);
 
 it.each(["telegram", "web"])("returns a %s reply to a blocking Codex question without a second turn", async client => {
   const h = await setup((_, n) => n === 1 ? question : "Thanks");

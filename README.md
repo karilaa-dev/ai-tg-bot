@@ -17,7 +17,7 @@ The worker runs the same pinned `@openai/codex` version as the Modal image. The 
 
 The bot sends user input and renders App Server notifications. A normal final message completes the reply. `prepare_response` stages attachments and optional OpenUI for the website. It is unnecessary for ordinary text. The bot releases pending attachments on failure or cancellation.
 
-A new message during generation goes to the same turn with `turn/steer`. Corrections that arrive after the turn closes, or behind an existing queue barrier, wait for another turn. `/stop` interrupts an active Codex turn and cancels its pending corrections.
+During generation, corrections usually join the same turn through `turn/steer`. A new video waits for a fresh turn so Codex can check connector access for that upload. Later messages stay in order behind it. Corrections that arrive after the turn closes or during compaction also wait for another turn. `/stop` interrupts an active Codex turn and cancels its pending corrections.
 
 Codex can ask a question and wait for an answer, or it can ask asynchronously and continue. Choose a Telegram button, a web choice, a number or a custom text reply. A blocking answer goes back on the original server request. An asynchronous answer follows normal steering and queue rules. An async question stays actionable after the final reply until the next user input or another question. Secret requests are declined because chat replies are persistent. The bot also declines unrecognized permission and approval requests.
 

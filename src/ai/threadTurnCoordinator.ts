@@ -627,10 +627,11 @@ export class ThreadTurnCoordinator {
           available: () => steeringOpen && !this.reservations.has(thread.id),
           pending: async final => {
             const cutoffs = this.reservations.get(thread.id);
-            const pending = await this.input.repos.turnRuns.pendingSteering(run, this.ownerId, final,
+            const { inputs, blocked } = await this.input.repos.turnRuns.pendingSteering(run, this.ownerId, final,
               cutoffs?.length ? Math.min(...cutoffs) : undefined);
-            for (const child of pending) await this.input.repos.turnRuns.indexMessageForRun(child.run);
-            return pending;
+            if (blocked && !inputs.length) steeringOpen = false;
+            for (const child of inputs) await this.input.repos.turnRuns.indexMessageForRun(child.run);
+            return inputs;
           },
           applied: async (id, turnId) => {
             await this.input.repos.turnRuns.markSteered(run, this.ownerId, id, turnId);

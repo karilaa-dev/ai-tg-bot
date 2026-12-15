@@ -163,13 +163,13 @@ describe("ThreadTurnCoordinator", () => {
     const correction = request(userId, threadId, 60_002, "change it");
     const update = await runs.accept(correction);
     expect(update.queuedBehind).toBe(false);
-    expect(await runs.pendingSteering(active, "other", true)).toEqual([]);
+    expect((await runs.pendingSteering(active, "other", true)).inputs).toEqual([]);
     await expect(runs.markSteered(active, "other", update.turnRun.id, "wrong")).rejects.toThrow();
-    expect(await runs.pendingSteering(active, "owner", true)).toMatchObject([{ message: { id: update.userMessage.id } }]);
+    expect((await runs.pendingSteering(active, "owner", true)).inputs).toMatchObject([{ message: { id: update.userMessage.id } }]);
     await runs.markSteered(active, "owner", update.turnRun.id, "entry");
     expect(await runs.accept(correction)).toMatchObject({ created: false, turnRun: { status: "steered" } });
     expect(await repos.turnActivity.state(update.turnRun.id)).toMatchObject({ working: 1 });
-    expect(await runs.pendingSteering(active, "owner", true)).toEqual([]);
+    expect((await runs.pendingSteering(active, "owner", true)).inputs).toEqual([]);
     const late = await runs.accept(request(userId, threadId, 60_003, "next turn"));
     expect(late).toMatchObject({ queuedBehind: true, turnRun: { steer_into_id: null } });
     await runs.markSucceeded(active.id, null, "owner");
@@ -184,7 +184,7 @@ describe("ThreadTurnCoordinator", () => {
     const active = (await runs.claimRunning(first.turnRun.id, "owner"))!;
     await runs.openSteering(active, "owner");
     const update = await runs.accept(request(userId, threadId, 61_002, "change it"));
-    expect(await runs.pendingSteering(active, "owner", true)).toHaveLength(1);
+    expect((await runs.pendingSteering(active, "owner", true)).inputs).toHaveLength(1);
     expect(await runs.claimRunning(update.turnRun.id, "other")).toBeUndefined();
     await runs.interruptStaleRunning({ now: Date.now() + 120_000 });
     expect(await runs.claimRunning(update.turnRun.id, "other")).toMatchObject({

@@ -1,5 +1,6 @@
 import { unfinishedTurnStatuses, activeTurnStatuses, finishTurnFrom } from "../turnLifecycle.js";
 import { isUuid } from "../../utils/uuid.js";
+import { isVideoFile } from "../../files/mediaType.js";
 import { sql } from "drizzle-orm";
 import { messageScopePredicate, type TextSearch } from "../search.js";
 import { insertReturning, queryOne, valueList, type SqlExecutor } from "../sql.js";
@@ -153,7 +154,6 @@ export class TurnRunsRepo {
             and status in (${unfinishedTurnStatuses})
           order by case when status = 'queued' and steer_into_id is null then 0 else 1 end, id asc limit 1
         `);
-        const target = input.scheduled || input.waitForCompaction ? null : earlier?.target ?? null;
         const userMessage = await insertReturning<MessageRow>(tx, sql`
           insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, codex_turn_id, created_at)
           values (
@@ -162,6 +162,10 @@ export class TurnRunsRepo {
           )
           returning *
         `);
+        // Native video permissions cover only the uploads visible when Codex
+        // starts or resumes. Open a new turn for videos and preserve FIFO.
+        const hasVideo = await attachFilesToAcceptedMessage(tx, userMessage.id, attachmentsForSources(attachments, acceptedSources));
+        const target = input.scheduled || input.waitForCompaction || hasVideo ? null : earlier?.target ?? null;
         const turnRun = await insertReturning<TurnRunRow>(tx, sql`
           insert into turn_runs(
             user_id, thread_id, user_message_id, chat_id, message_thread_id, locale,
@@ -172,11 +176,6 @@ export class TurnRunsRepo {
           ) returning *
         `);
         await tx.execute(sql`insert into turn_activity_sync(turn_run_id) values (${turnRun.id})`);
-        await attachFilesToAcceptedMessage(
-          tx,
-          userMessage.id,
-          attachmentsForSources(attachments, acceptedSources),
-        );
         for (const source of acceptedSources) {
           await tx.execute(sql`
             insert into turn_run_sources(turn_run_id, telegram_update_id, telegram_message_id, created_at)
@@ -337,12 +336,13 @@ export class TurnRunsRepo {
   }
 
   /** Close intake under the same lock used for acceptance. */
-  pendingSteering(run: TurnRunRow, ownerId: string, final: boolean, maxId?: number): Promise<TurnRunMessage[]> {
+  pendingSteering(run: TurnRunRow, ownerId: string, final: boolean, maxId?: number) {
     return this.db.transaction(async tx => {
       await lockThreadTransaction(tx, run.thread_id);
       const rows = await tx.query<TurnRunRow>(sql`
         select * from turn_runs
-        where steer_into_id = ${run.id} and thread_id = ${run.thread_id} and user_id = ${run.user_id}
+        where (steer_into_id = ${run.id} or (steer_into_id is null and id > ${run.id}))
+          and thread_id = ${run.thread_id} and user_id = ${run.user_id}
           and status = 'queued' ${maxId === undefined ? sql`` : sql`and id <= ${maxId}`}
           and exists (select 1 from turn_runs parent where parent.id = ${run.id}
             and parent.status = 'running' and parent.steering_open = 1 and parent.owner_id = ${ownerId}
@@ -356,13 +356,15 @@ export class TurnRunsRepo {
       }
       const inputs: TurnRunMessage[] = [];
       for (const child of rows) {
+        // An independent turn blocks subsequent replies to a live question.
+        if (child.steer_into_id === null) return { inputs, blocked: true };
         const message = await queryOne<MessageRow>(tx, sql`
           select * from messages where id = ${child.user_message_id} and thread_id = ${run.thread_id} and role = 'user'
         `);
         if (!message) throw new Error("Steering input is missing its user message.");
         inputs.push({ run: child, message });
       }
-      return inputs;
+      return { inputs, blocked: false };
     });
   }
 
@@ -764,16 +766,18 @@ async function attachFilesToAcceptedMessage(
   tx: SqlExecutor,
   messageId: number,
   attachments: DurableTurnAttachment[],
-): Promise<void> {
+): Promise<boolean> {
+  let hasVideo = false;
   for (const attachment of attachments) {
-    const file = await queryOne<{ id: string; name: string }>(tx, sql`
+    const file = await queryOne<{ id: string; name: string; type: string; mime_type: string | null }>(tx, sql`
       update files
       set message_id = case when thread_id = (select thread_id from messages where id = ${messageId})
         then coalesce(message_id, ${messageId}) else message_id end
       where id = ${attachment.fileId}
-      returning id, name
+      returning id, name, type, mime_type
     `);
     if (!file) throw new Error(`File #${attachment.fileId} does not exist for the accepted turn.`);
+    if (file.type === "other" && isVideoFile(file.name, file.mime_type)) hasVideo = true;
     await tx.execute(sql`
       insert into message_files(message_id, file_id, display_name, caption, created_at)
       values (
@@ -785,6 +789,7 @@ async function attachFilesToAcceptedMessage(
         caption = excluded.caption
     `);
   }
+  return hasVideo;
 }
 
 function unfinishedPredicate(maxQueuedId: number | undefined) {
