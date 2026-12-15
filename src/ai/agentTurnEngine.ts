@@ -20,6 +20,7 @@ import {
 import { resolveTurnAnswer } from "./turnOutput.js";
 import { turnAllowsOpenUi } from "./openui.js";
 import { ToolActivityCollector, type ToolActivity } from "./toolActivity.js";
+import { isQuestionReceipt } from "../application/question.js";
 import { TurnCancelledError } from "./turnFinalizer.js";
 
 const TYPING_ACTION_INTERVAL_MS = 5000;
@@ -119,6 +120,22 @@ export const runTurn: TurnRunner = async (input) => {
     if (runtime.bridge.outgoingFiles.unresolved.length) {
       failureCode = "attachment_preparation_failed";
       answer = [answer, input.t("files-withheld")].filter(Boolean).join("\n\n");
+    }
+    // Reuse the already delivered question for accounting and forks. Avoid
+    // creating a second assistant message while the user fills in the card.
+    const questionId = input.asyncQuestionId;
+    if (questionId && !failureCode && !createdFiles.length && !assistantResult.openui && isQuestionReceipt(answer)) {
+      if (input.onDeliveryStarting && !input.onDeliveryStarting()) throw new TurnCancelledError();
+      deliveryStarted = true;
+      await streamer?.stop();
+      await status?.remove();
+      await input.repos.messages.setCodexTurnId(questionId, completionTurnId);
+      await input.onAwaitingDelivery?.({
+        assistantMessageId: questionId, provider: inferenceBackend.inferenceProvider,
+        model: inferenceBackend.inferenceModel, usage: inferenceUsage,
+      });
+      await input.onDeliveryConfirmed?.({ assistantMessageId: questionId });
+      return;
     }
     normalizeTelegramAttachmentDeliveries(createdFiles);
     const resolvedAnswer = resolveTurnAnswer({
@@ -327,6 +344,8 @@ function createStreamPresenter(
       if (input.onDraft && input.user.stream_mode) draftThinking = shaper.runSummary().reasoningSummaries.join("\n\n");
       if (streamer) telegramThinking = shaper.streamingThinkingMd();
     }
+    // Wait for the complete result to distinguish a receipt from real work.
+    if (input.asyncQuestionId) return;
     const text = shaper.finalAnswer();
     input.onDraft?.({ text: input.user.stream_mode ? text : "",
       thinking: draftThinking,
@@ -431,6 +450,15 @@ class TurnStatusMessage {
     } catch (err) {
       this.input.logger.warn("failed to finish thinking status message", { err: String(err) });
     }
+  }
+
+  async remove(): Promise<void> {
+    this.updates?.stop();
+    if (!this.messageId) return;
+    if (this.input.telegramPlaceholder) this.input.telegramPlaceholder.state = "attempted";
+    const { api, chatId } = this.input;
+    await api.deleteMessage(chatId, this.messageId, AbortSignal.timeout(3_000) as Parameters<typeof api.deleteMessage>[2])
+      .catch(() => this.input.logger.warn("Could not clear question progress", { messageId: this.messageId }));
   }
 
   async fail(): Promise<void> {

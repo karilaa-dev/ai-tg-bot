@@ -2,6 +2,7 @@ import type { MessageKind } from "../db/types.js";
 import type { BotContext } from "./context.js";
 import { ctxLogMeta } from "./logging.js";
 import { replyWithThreadFallback, threadExtra } from "./replies.js";
+import { QuestionClosedError } from "../db/repos/turnRuns.js";
 import type { TelegramTurnSource } from "../db/repos/turnRuns.js";
 import type { DurableTurnAttachment } from "../db/repos/turnRuns.js";
 import { throwIfAborted } from "../files/cancel.js";
@@ -45,6 +46,7 @@ export async function handleUserText(
     ctx.thread.id,
     `telegram updates ${updateIds.join(",")}`,
     (signal) => ctx.services.conversations.accept({ ...input, signal }).catch((error: unknown) => {
+      if (error instanceof QuestionClosedError) return null;
       ctx.services.logger.warn("turn durable acceptance attempt failed", ctxLogMeta(ctx, { updateIds, err: String(error) }));
       throw error;
     }),
@@ -66,6 +68,7 @@ export async function handleUserText(
     return;
   }
   const accepted = outcome.value;
+  if (!accepted) return;
   if (accepted.created && accepted.queuedBehind) {
     await replyWithThreadFallback(ctx, ctx.t("busy"), threadExtra(ctx.thread)).catch((error: unknown) => {
       ctx.services.logger.warn("queued turn acknowledgement could not be sent", ctxLogMeta(ctx, {

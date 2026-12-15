@@ -648,7 +648,7 @@ export class ThreadTurnCoordinator {
         resolveFile: (file, signal) => this.input.fileResolver.resolveFile(file, signal),
         fileResolver: this.input.fileResolver,
         codex: this.input.codex,
-        t: (key, params) => this.input.t(run.locale, key, params),
+        t: (key, params, locale) => this.input.t(locale ?? run.locale, key, params),
         onInferenceUsage: (result) => this.input.repos.turnRuns.recordUsage(run.id, this.ownerId, result),
         onAwaitingDelivery: (result) => {
           this.drafts.delete(thread.id);

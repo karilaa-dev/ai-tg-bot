@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { interactiveQuestion, numberedQuestion, savedQuestion } from "../../src/application/question.js";
+import { interactiveQuestion, isQuestionReceipt, numberedQuestion, savedQuestion } from "../../src/application/question.js";
 import { questionDraft, telegramQuestion } from "../../src/telegram/question.js";
 import { Localizer } from "../../src/bot/i18n.js";
 
@@ -48,4 +48,35 @@ it("recognizes the surprise follow-up, leaving explanations, links and code alon
   expect(question.items[0].choices).toHaveLength(5);
   for (const text of ["Steps:\n1. Open\n2. Save", "Why?\n1. A\n2. B\nExplanation", "Which?\n1. A\n3. B",
     "Which?\n1. https://example.com\n2. B", "What?\n1. `cmd`\n2. B"]) expect(numberedQuestion(text)).toBeUndefined();
+});
+
+it("offers buttons for explicit ratings without converting unrelated counts or custom scales", () => {
+  const items = ["На сколько баллов от 1 до 10 ты любишь спонтанные планы?",
+    "На сколько из 10 ты оцениваешь свой талант?", "Оцініть від 0 до 5", "Rate the concert from 1–10",
+    "Which of 10 tracks?", "How many from 1 to 10?", "Rate it out of 100"].map(title => ({ title, choices: [] }));
+  const sheet = interactiveQuestion(items, true)!;
+  expect(sheet.items.map(item => item.choices.length)).toEqual([10, 10, 6, 10, 0, 0, 0]);
+  expect(sheet.items[2].choices[0].label).toBe("0");
+  expect(savedQuestion(JSON.stringify({ question: { items, async: true } }))).toEqual(sheet);
+  const choices = options(["0", "5", "10"]);
+  expect(interactiveQuestion([{ ...items[0], choices }], true)?.items[0].choices).toEqual(choices);
+});
+
+it("only folds a standalone question receipt into the card", () => {
+  for (const text of ["", "Жду ответа.", "Отправил ещё 4 вопроса 🎵 Жду ответы!",
+    "Отправил 4 новых вопроса для теста с разными форматами ответов. 😊", "Waiting for a choice",
+    "Надіслав 4 питання. Чекаю на відповіді."]) expect(isQuestionReceipt(text), text).toBe(true);
+  for (const text of ["Да", "Отправил документ. Жду ответа.", "Which file?", "I sent the questions to Sam.",
+    "Отправил вопросы. Также подготовил слайды.", "Жду ответов\nhttps://example.org", "🤔"]) {
+    expect(isQuestionReceipt(text), text).toBe(false);
+  }
+});
+
+it("shows Send only when a Telegram multiple choice has a reply", () => {
+  const question = interactiveQuestion([{ title: "Выберите несколько", choices: options(["A", "B"]) }], true)!;
+  const state = questionDraft(question);
+  const keyboard = () => telegramQuestion(3, question, t, state).keyboard.inline_keyboard;
+  expect(keyboard()).toHaveLength(1);
+  state.selected[0] = [0, 1];
+  expect(keyboard().at(-1)?.at(-1)).toMatchObject({ text: "Отправить", callback_data: "cq:3:send" });
 });

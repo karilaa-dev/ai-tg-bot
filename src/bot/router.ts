@@ -155,7 +155,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
   bot.api.config.use(silentSends());
   bot.use(async (ctx, next) => {
     ctx.services = services;
-    ctx.t = (key, params) => localizer.t(ctx.user?.lang ?? ctx.from?.language_code, key, params);
+    ctx.t = (key, params, locale) => localizer.t(locale ?? ctx.user?.lang ?? ctx.from?.language_code, key, params);
     await next();
   });
   // Shutdown waits for updates that are still being handled before it closes the database.

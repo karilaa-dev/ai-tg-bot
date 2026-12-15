@@ -1,4 +1,4 @@
-import { numberedQuestion, savedQuestion } from "../application/question.js";
+import { numberedQuestion, savedQuestion, savedQuestionDraft } from "../application/question.js";
 import type { MessageRow } from "../db/types.js";
 import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import type { WebAttachment, WebMessage } from "./types.js";
@@ -13,7 +13,7 @@ export interface SavedTranscript { id: string; messageId: number; fileId: string
 export interface SavedAttachment extends WebAttachment { inlineContent?: string | null }
 
 /** Separate the bot's saved media cards from the words a person actually sent. */
-export function messageView(message: MessageRow, attachments: SavedAttachment[], transcripts: SavedTranscript[] = [], attachmentDeliveryPending = false): WebMessage {
+export function messageView(message: MessageRow, attachments: SavedAttachment[], transcripts: SavedTranscript[] = [], attachmentDeliveryPending = false, includeQuestionDraft = false): WebMessage {
   const action = message.role === "system" ? savedCompactionAction(message.content_json) : undefined;
   const pending = message.role === "assistant" && attachmentDeliveryPending;
   const files = attachments.map(({ inlineContent, ...file }) => file);
@@ -22,11 +22,14 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
   const question = message.role !== "assistant" ? undefined
     : message.kind === "question" ? savedQuestion(message.content_json)
     : message.kind === "text" && !visualization && !files.length ? numberedQuestion(message.text_plain) : undefined;
+  const progress = includeQuestionDraft && message.kind === "question" && question && savedQuestionDraft(question, message.content_json);
   const view = { id: message.id, threadId: message.thread_id, role: message.role, text: message.text_plain,
     thinking: toolActivity ? toolActivity.reasoning.join("\n\n") || null : message.thinking,
     createdAt: message.created_at, attachments: pending ? [] : files, ...visualization,
     ...(toolActivity ? { toolActivity } : {}),
     ...(question ? { questionItems: question.items, questionAsync: question.async,
+      ...(message.kind === "question" ? { questionId: message.id } : {}),
+      ...(progress ? { questionProgress: { step: progress.step, selected: progress.selected, custom: progress.custom } } : {}),
       ...(question.items.length === 1 && !question.items[0].multiple && question.items[0].choices.length
         ? { questionOptions: question.items[0].choices.map(choice => choice.label) } : {}) } : {}),
     ...(message.role === "assistant" && message.codex_turn_id ? { canFork: true } : {}),

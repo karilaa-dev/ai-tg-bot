@@ -91,6 +91,10 @@ export class Interactions {
     const message = await input.repos.messages.insert({
       threadId: input.thread.id, role: "assistant", kind: question ? "question" : "text", content, textPlain: text,
     });
+    if (question && asynchronous) {
+      input.asyncQuestionId = message.id;
+      input.onDraft?.({ text: "", thinking: "" });
+    }
     let telegramId: number | null = null;
     const dismiss = async () => {
       if (!question) return;
@@ -221,6 +225,8 @@ export class Interactions {
   private async applied({ message, run }: TurnRunMessage, reset: boolean) {
     const { input, bridge } = this;
     await input.steering!.applied(run.id, this.turnId);
+    // A real answer or correction starts a new response within the same turn.
+    input.asyncQuestionId = undefined;
     input.replyOrigin = run.origin;
     input.userMessageId = message.id;
     await bridge.applySteering(message.id, run.origin, reset);

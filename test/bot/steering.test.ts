@@ -49,7 +49,7 @@ async function setup(respond: Parameters<typeof localCodex>[0]) {
     return previous(method, payload, signal);
   });
   const send = (text: string) => bot.sendMessage(user, chat, text, { messageThreadId: thread.topicId! });
-  const submit = (text: string) => web.send(user.id, thread.id, { text, requestId: randomUUID(), files: [] });
+  const submit = (text: string, questionId?: number) => web.send(user.id, thread.id, { text, questionId, requestId: randomUUID(), files: [] });
   const wait = () => services.turnCoordinator.waitForIdle(thread.id);
   const history = () => web.history(user.id, thread.id);
   return { ...env, local, codex, runner, send, submit, history, thread, sends, wait, web };
@@ -203,13 +203,13 @@ it.each(["telegram", "web"])("returns a %s reply to a blocking Codex question wi
 it("accepts an async choice once after the final answer, then rejects its old keyboard", async () => {
   const h = await setup((_, n) => n === 1
     ? { name: "request_user_input_async", arguments: { questions: [{ title: "Which format?", options: ["PDF", "DOCX"] }] } }
-    : n === 2 ? "Waiting for a choice" : "Using PDF");
+    : n === 2 ? "The PDF is smaller than the DOCX" : "Using PDF");
   await h.send("Start");
   await h.wait();
   const messages = (await h.history()).messages;
   const prompt = messages.find(message => message.questionAsync)!;
   expect(prompt.questionOptions).toEqual(["PDF", "DOCX"]);
-  expect(messages.at(-1)?.text).toBe("Waiting for a choice");
+  expect(messages.at(-1)?.text).toBe("The PDF is smaller than the DOCX");
   const stored = await h.repos.messages.get(prompt.id);
   const source = {
     message_id: stored!.tg_message_id!, date: Math.floor(Date.now()/1000), message_thread_id: h.thread.topicId!,
@@ -285,13 +285,55 @@ it("keeps async questions grouped and submits checked Telegram choices as one re
   expect(edits.at(-1)).toContain("✓ Depends");
   await click("next:0:0");
   await click("next:1:0");
-  await click("write:2:0");
-  await h.send("Kyoto");
-  expect(edits.at(-1)).toContain("✓ Kyoto");
+  expect(edits.at(-1)).toContain("Send your answer in a message.");
+  expect(edits.at(-1)).not.toContain("Write in");
   expect(h.runner).toHaveBeenCalledTimes(1);
-  await click("send:2:0");
+  await h.send("Kyoto");
   await h.wait();
+  expect(edits.some(edit => edit.includes("✓ Answers sent") && !edit.includes("Kyoto"))).toBe(true);
   await click("send:2:0");
   expect(h.runner).toHaveBeenCalledTimes(2);
   expect((await h.history()).messages.at(-2)?.text).toBe("Surprises? — Depends\nChoose multiple gifts — Trips, Music\nWhere would you go? — Kyoto");
+}, 20_000);
+
+it.each(["telegram", "web"])("keeps a %s quiz visible on both clients without a second receipt", async client => {
+  const h = await setup((_, n) => n === 1 ? { name: "request_user_input_async", arguments: { questions: [
+    { title: "Любишь концерты?", options: ["Да", "Нет"] },
+    { title: "На сколько из 10 ты оцениваешь свой талант?" },
+    { title: "Какой песней ты бы открыл концерт?" },
+  ] } } : n === 2 ? "Отправил ещё 4 вопроса 🎵 Жду ответы!" : "Спасибо");
+  await (client === "web" ? h.submit("Ещё раз") : h.send("Ещё раз"));
+  await h.wait();
+  const { messages } = await h.history();
+  expect(messages).toHaveLength(2);
+  const prompt = messages[1];
+  expect(prompt.questionItems?.[1].choices).toHaveLength(10);
+  expect(prompt.canFork).toBe(true);
+  expect(h.sends.join(" ")).not.toMatch(/Жду ответы|Thought for|Write in/);
+  expect(h.sends.join(" ")).toContain("Свой ответ");
+  expect(h.sends.find(payload => payload.includes("Свой ответ"))).not.toContain("reply_parameters");
+  const stored = await h.repos.messages.get(prompt.id);
+  const callback = 'cq:' + prompt.id + ':0:0:0';
+  const source = {
+    message_id: stored!.tg_message_id!, date: Math.floor(Date.now()/1000), message_thread_id: h.thread.topicId!,
+    text: prompt.text, chat: h.chat, from: h.bot.botInfo,
+  };
+  if (client === "web") {
+    await h.bot.clickButton(h.user, h.chat, callback, source);
+    await h.send("8");
+    expect((await h.history()).messages.at(-1)?.questionProgress).toMatchObject({ step: 2, selected: [[0], [7], []] });
+    expect(h.runner).toHaveBeenCalledOnce();
+    await h.send("Книга");
+  } else {
+    const answer = "Любишь концерты? — Да\nНа сколько из 10 ты оцениваешь свой талант? — 8\nКакой песней ты бы открыл концерт? — Книга";
+    const submissions = await Promise.allSettled([h.submit(answer, prompt.id), h.submit(answer, prompt.id)]);
+    expect(submissions.filter(item => item.status === "fulfilled")).toHaveLength(1);
+    expect(submissions.find(item => item.status === "rejected")).toMatchObject({ reason: { status: 409 } });
+  }
+  await h.wait();
+  await h.bot.clickButton(h.user, h.chat, callback, source);
+  expect(h.runner).toHaveBeenCalledTimes(2);
+  await expect(h.submit("Another answer", prompt.id)).rejects.toMatchObject({ status: 409 });
+  expect(h.sends.join(" ")).not.toContain("талант? — 8");
+  expect((await h.history()).messages.at(-2)?.text).toContain("талант? — 8\nКакой песней ты бы открыл концерт? — Книга");
 }, 20_000);

@@ -20,7 +20,7 @@ import { readChatUpload } from "./chat-upload.js";
 import { uploadStorageInstance } from "./upload-budget.js";
 const MAX_JSON_BYTES = 256 * 1024;
 const TitleSchema = z.object({ title: z.string().trim().min(1).refine(value => Array.from(value).length <= 128).optional() }).strict();
-const SendSchema = z.object({ text: z.string().max(32_000), requestId: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/) }).strict();
+const SendSchema = z.object({ text: z.string().max(32_000), questionId: z.number().int().positive().optional(), requestId: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/) }).strict();
 const ForkSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() }).strict();
 const ReadSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
 const SettingsSchema = z.object({

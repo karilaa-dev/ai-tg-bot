@@ -124,3 +124,4 @@ question-closed = Вопрос уже закрыт.
 question-failed = Не удалось обновить вопрос. Попробуйте ещё раз.
 question-details = Подробнее
 question-less = Свернуть
+question-done = ✓ Ответы отправлены

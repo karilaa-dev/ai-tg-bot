@@ -15,6 +15,28 @@ const sheet = z.object({
 export type QuestionItem = z.infer<typeof questionItem>;
 export type Question = z.infer<typeof sheet>;
 
+const draft = z.object({
+  step: z.number().int().nonnegative(),
+  page: z.number().int().nonnegative(),
+  selected: z.array(z.array(z.number().int().nonnegative())),
+  custom: z.array(z.string()),
+  writing: z.boolean(),
+  details: z.boolean(),
+});
+export type QuestionDraft = z.infer<typeof draft>;
+
+export function savedQuestionDraft(question: Question, content: string): QuestionDraft | undefined {
+  const { items } = question;
+  const saved = draft.safeParse(asRecord(JSON.parse(content))?.telegramDraft).data;
+  if (saved && saved.step < items.length && saved.selected.length === items.length && saved.custom.length === items.length
+    && saved.selected.every((indices, i) => indices.every(n => n < items[i].choices.length))) return saved;
+}
+
+export function questionDraft(question: Question, content?: string): QuestionDraft {
+  const { items } = question;
+  return (content && savedQuestionDraft(question, content)) || { step: 0, page: 0, selected: items.map(() => []), custom: items.map(() => ""), writing: false, details: false };
+}
+
 // Older messages stored only button labels, with the prompt in the transcript.
 export function savedQuestion(content: string): Question | undefined {
   try {
@@ -25,7 +47,7 @@ export function savedQuestion(content: string): Question | undefined {
       const title = data.text.split("\n1. ")[0];
       return sheet.parse({ async: question.async === true, items: [{ title, choices: question.options.map(label => ({ label })) }] });
     }
-    return sheet.parse(question);
+    return withScales(sheet.parse(question));
   } catch { /* A malformed message is still readable as plain text. */ }
 }
 
@@ -34,15 +56,32 @@ export function questionText(items: QuestionItem[]) {
     `${i + 1}. ${label}${description ? " — " + description : ""}`)].join("\n")).join("\n\n");
 }
 
+// The model sometimes gives a bounded rating as an open question. Keep
+// unrelated counts (e.g. "Which of 10 tracks?") as free-form input.
+function withScales(question: Question) {
+  for (const item of question.items) {
+    if (item.choices.length) continue;
+    const title = item.title.toLowerCase();
+    const range = /(?:^|\s)([01])\s*(?:до|to|[-–—])\s*(5|10)(?!\d)/u.exec(title);
+    const outOf = /(?:^|\s)(?:из|із|з|out of)\s*(5|10)(?!\d)/u.exec(title);
+    const rating = /балл|балів|оц[еі]н|шкал|на ?сколько|наскільки|\brate\b|\brating\b|\bscale\b|\bscore\b/u.test(title);
+    if (!rating || item.multiple || (!range && !outOf)) continue;
+    const from = Number(range?.[1] ?? 1), to = Number(range?.[2] ?? outOf?.[1]);
+    item.choices = Array.from({ length: to - from + 1 }, (_, n) => ({ label: String(n + from) }));
+  }
+  return question;
+}
+
 // App Server supplies labels and a title, but no multi-select flag.
 const multiple = /(?:\b(?:choose|select|pick|check) (?:multiple|several|more than one|all that apply|one or more)\b|(?:выбрать|выбери(?:те)?|отметь(?:те)?|обрати|вибрати|обери|оберіть|вибери|виберіть|позначте) (?:несколько|один или несколько|все подходящие|декілька|кілька|усі відповідні))/iu;
 const custom = /^(?:свой вариант|свой ответ|власний варіант|свій варіант|other|your own answer)[.…]*$/iu;
 
 export function interactiveQuestion(items: QuestionItem[], asynchronous: boolean): Question | undefined {
-  return sheet.safeParse({ async: asynchronous, items: items.map(({ title, choices, multiple: multi }) => ({
+  const question = sheet.safeParse({ async: asynchronous, items: items.map(({ title, choices, multiple: multi }) => ({
     title, choices: choices.filter(choice => !custom.test(choice.label.trim())),
     ...(multi || multiple.test(title) ? { multiple: true } : {}),
   })) }).data;
+  return question && withScales(question);
 }
 
 // Some follow-ups arrive as a final message. Only promote a standalone
@@ -66,4 +105,18 @@ export function numberedQuestion(text: string): Question | undefined {
   if (!question || question.items[0].choices.length < 2) return;
   if (hasHint) question.items[0].multiple = true;
   return question;
+}
+
+// Async Codex prompts already have their own visible message. A short receipt
+// for sending the questions must not bury it. Keep substantive answers.
+export function isQuestionReceipt(answer: string): boolean {
+  if (!answer.trim()) return true;
+  if (answer.length > 160 || /[\n\x60?]/u.test(answer)) return false;
+  const text = answer.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  if (!text) return false;
+  const sent = text.replace(/(?:^| )(?:жду (?:твоих |ваших )?ответ(?:а|ов|ы)?|чекаю (?:на )?відповіді|waiting for (?:your |a )?(?:answers?|reply|choice))$/u, "");
+  if (!sent) return true;
+  if (/^(?:i ve |i )?(?:sent|asked) (?:you )?(?:the )?(?:\d+ )?(?:more |new )?questions?$/u.test(sent)) return true;
+  const delivery = sent.replace(/^(?:отправил[аи]?|задал[аи]?|надіслав|надіслала|поставив|поставила) (?:ещё |еще |ще )?(?:\d+ )?(?:новых |нових )?(?:вопрос(?:а|ов|ы)?|питань|питання)/u, "");
+  return delivery !== sent && /^(?: для (?:теста|тесту))?(?: с разными форматами ответов)?$/u.test(delivery);
 }

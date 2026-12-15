@@ -328,6 +328,5 @@ it.each([true, false])("makes a standalone follow-up selectable in web and Teleg
   expect(delivery?.markdown).not.toContain("Подарки");
   expect(delivery?.payload).toMatchObject({ reply_markup: { inline_keyboard: [
     [{ callback_data: `cq:${row!.id}:0` }], [{ callback_data: `cq:${row!.id}:1` }],
-    [{ callback_data: `cq:${row!.id}:send` }],
   ] } });
 });

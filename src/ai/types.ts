@@ -58,6 +58,8 @@ export interface TurnInput {
   };
   /** Request cancellation of this exact turn, even if a later turn has started. */
   onCancel?: () => Promise<boolean>;
+  /** An async prompt is already visible and can be the sole result of this turn. */
+  asyncQuestionId?: number;
   onDraft?: (draft: TurnDraft) => void;
   telegramPlaceholder?: { messageId: number; state: "pending" | "attempted" };
   outgoingBuffers?: OutgoingBuffers;
@@ -78,7 +80,7 @@ export interface TurnInput {
   resolveFile?: (file: FileRow, signal?: AbortSignal) => Promise<ResolvedChatFile>;
   fileResolver?: FileResolver;
   codex?: Pick<CodexRuntimeService, "runtime">;
-  t: (key: string, params?: Record<string, string | number>) => string;
+  t: (key: string, params?: Record<string, string | number>, locale?: UserRow["lang"]) => string;
 }
 
 export type TurnRunner = (input: TurnInput) => Promise<void>;

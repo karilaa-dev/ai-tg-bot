@@ -83,7 +83,9 @@ export interface WebMessage {
   text: string;
   thinking: string | null;
   toolActivity?: ToolActivity;
+  questionId?: number;
   questionItems?: QuestionItem[];
+  questionProgress?: { step: number; selected: number[][]; custom: string[] };
   questionOptions?: string[];
   questionAsync?: boolean;
   canFork?: boolean;

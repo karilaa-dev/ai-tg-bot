@@ -3,36 +3,46 @@ import { Button } from "@cloudflare/kumo/components/button";
 import { IconArrowUp, IconCheck, IconChevronLeft, IconChevronRight, IconPencil } from "@tabler/icons-react";
 import { formatAnswers } from "../../../application/answers.js";
 import type { QuestionItem } from "../../../application/question.js";
-import { useChatStrings } from "./strings.js";
+import { resolveOpenUiLanguage } from "../../../openui/language.js";
+import type { WebMessage } from "../../types.js";
+import { chatStrings } from "./strings.js";
 
-export function QuestionCard({ items, send }: { items: QuestionItem[]; send: (answer: string) => void }) {
-  const t = useChatStrings();
+export function QuestionCard({ items, progress, send }: {
+  items: QuestionItem[]; progress?: WebMessage["questionProgress"]; send: (answer: string) => void;
+}) {
+  const t = chatStrings(resolveOpenUiLanguage(items.map(item => item.title).join(" ")));
   const heading = useRef<HTMLHeadingElement>(null);
-  const [step, setStep] = useState(0);
-  const [selected, setSelected] = useState(() => items.map(() => [] as number[]));
-  const [custom, setCustom] = useState(() => items.map(() => ""));
+  // Follow Telegram until the first local edit. A polling refresh must
+  // never overwrite text the user is currently typing on the website.
+  const [local, setLocal] = useState<WebMessage["questionProgress"]>();
+  const state = local ?? progress ?? { step: 0, selected: items.map(() => [] as number[]), custom: items.map(() => "") };
+  const { step, selected, custom } = state;
   const [writing, setWriting] = useState(false);
   const { title, choices, multiple } = items[step];
   const batch = items.length > 1;
   const last = step === items.length - 1;
   const showInput = !choices.length || writing || !!custom[step];
   const scale = choices.length > 1 && choices.every(({ label, description }) => !description && /^\d{1,3}$/.test(label));
-  const answer = formatAnswers(items, selected, custom);
+  const showNext = last ? batch || multiple || showInput : multiple || showInput || selected[step].length > 0;
+  const answered = Boolean(selected[step].length || custom[step].trim());
 
-  function move(index: number) {
+  function move(index: number, next = state) {
     setWriting(false);
-    setStep(index);
+    setLocal({ ...next, step: index });
     heading.current?.focus({ preventScroll: true });
   }
 
   function choose(index: number) {
     if (!batch && !multiple) return send(choices[index].label);
-    if (!multiple) {
-      setCustom(custom.map((text, i) => i === step ? "" : text));
-      setWriting(false);
-    }
-    setSelected(selected.map((value, i) => i !== step ? value
-      : value.includes(index) ? value.filter(n => n !== index) : multiple ? [...value, index] : [index]));
+    const next = {
+      step,
+      custom: multiple ? custom : custom.map((text, i) => i === step ? "" : text),
+      selected: selected.map((value, i) => i !== step ? value
+        : !multiple ? [index] : value.includes(index) ? value.filter(n => n !== index) : [...value, index]),
+    };
+    if (!multiple && !last) return move(step + 1, next);
+    if (!multiple) setWriting(false);
+    setLocal(next);
   }
 
   return <section className="chat-question-choices" aria-label={title}>
@@ -55,17 +65,19 @@ export function QuestionCard({ items, send }: { items: QuestionItem[]; send: (an
     </div>
     {showInput && <textarea key={step} rows={2} aria-label={t.questionCustom} placeholder={t.questionCustom}
       autoFocus={writing} value={custom[step]} onChange={event => {
-        setCustom(custom.map((text, i) => i === step ? event.target.value : text));
-        if (!multiple) setSelected(selected.map((value, i) => i === step ? [] : value));
+        setLocal({
+          step, custom: custom.map((text, i) => i === step ? event.target.value : text),
+          selected: multiple ? selected : selected.map((value, i) => i === step ? [] : value),
+        });
       }} />}
     <div className="chat-question-nav">
       {step > 0 && <Button variant="ghost" onClick={() => move(step - 1)}><IconChevronLeft size={16} aria-hidden="true" />{t.questionBack}</Button>}
-      {!showInput && <Button className="chat-question-custom" variant="ghost" onClick={() => setWriting(true)}>
+      {!showInput && <Button className="chat-question-custom" variant="ghost" onClick={() => { setLocal(state); setWriting(true); }}>
         <IconPencil size={16} aria-hidden="true" />{t.questionCustom}
       </Button>}
-      {(batch || multiple || showInput) && (last ? <Button variant="primary" disabled={!answer} onClick={() => send(answer)}>
+      {showNext && (last ? <Button variant="primary" disabled={!answered} onClick={() => send(formatAnswers(items, selected, custom))}>
         {t.questionSend}<IconArrowUp size={16} aria-hidden="true" />
-      </Button> : <Button variant="primary" onClick={() => move(step + 1)}>
+      </Button> : <Button variant="primary" disabled={!answered} onClick={() => move(step + 1)}>
         {t.questionNext}<IconChevronRight size={16} aria-hidden="true" />
       </Button>)}
     </div>

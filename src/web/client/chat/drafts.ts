@@ -3,7 +3,7 @@ import { z } from "zod";
 /** `requestId` is kept while the content is unchanged so a retried send cannot post twice. */
 export interface Draft { text: string; files: File[]; requestId: string | null }
 export type DraftKey = string;
-export type PendingSend = { requestId: string; text: string } & (
+export type PendingSend = { requestId: string; questionId?: number; text: string } & (
   | { status: "sending"; files: File[] }
   | { status: "sent"; messageId: number; fileNames: string[]; sentAt: number }
   | { status: "failed"; files: File[]; error: unknown }

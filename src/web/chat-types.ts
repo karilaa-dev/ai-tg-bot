@@ -63,7 +63,7 @@ export interface ChatService {
   requireThread(userId: number, threadId: string): Promise<void>;
   markRead(userId: number, threadId: string, messageId: number): Promise<{ readMessageId: number | null; unread: boolean }>;
   createThread(userId: number, title?: string): Promise<ChatThread>;
-  send(userId: number, threadId: string, input: { text: string; requestId: string; files?: ChatUploadFile[] }): Promise<ChatSendResult>;
+  send(userId: number, threadId: string, input: { text: string; requestId: string; questionId?: number; files?: ChatUploadFile[] }): Promise<ChatSendResult>;
   stop(userId: number, threadId: string): Promise<void>;
   fork(userId: number, threadId: string, messageId?: number): Promise<ChatThread>;
   compact(userId: number, threadId: string): Promise<{ messageId: number }>;

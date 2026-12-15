@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 
 import { Button } from "@cloudflare/kumo/components/button";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
 import { IconGitFork } from "@tabler/icons-react";
+import { isQuestionReceipt } from "../../../application/question.js";
 import { resolveOpenUiLanguage } from "../../../openui/language.js";
 import { attachmentKind } from "../../media.js";
 import type { WebAttachment } from "../../types.js";
@@ -37,7 +38,7 @@ interface MessagesProps {
   threadId: string;
   files: TranscriptFiles;
   onFork?: (message: ChatMessage) => void;
-  onAction?: (text: string) => void;
+  onAction?: (text: string, questionId?: number) => void;
   sending?: boolean;
   /** Extra content shown under a message, such as usage details. */
   after?: (message: ChatMessage) => ReactNode;
@@ -83,6 +84,12 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
   const lastInput = history.messages.findLastIndex(message => message.role === "user" || Boolean(message.questionItems || message.questionOptions));
   return history.messages.map((message, index) => {
     const previous = history.messages[index - 1];
+    // Older conversations can have a separate delivery receipt under the
+    // form. Keep its message ID for read tracking, but leave the card last.
+    if (onAction && previous?.questionAsync && previous.threadId === threadId && message.role === "assistant" &&
+        !message.attachments.length && !message.openui && !message.questionItems && isQuestionReceipt(message.text)) {
+      return <span key={message.id} data-message-id={message.id} />;
+    }
     const newDay = !previous || new Date(previous.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
     const boundary = message.threadId !== previous?.threadId && (message.threadId !== threadId || index > 0);
     return <div key={message.id} className="chat-turn">
@@ -102,7 +109,7 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
   answerable: boolean;
   message: ChatMessage; format: ReturnType<typeof chatFormat>; files?: Map<string, LoadedAttachment>; maxBytes: number; autoLoadMaxBytes: number; autoLoad: (file: WebAttachment) => void; language: UiLanguage;
   imageSource: { threadId: string; source: AttachmentSource };
-  load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string) => void;
+  load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string, questionId?: number) => void;
 }) {
   const t = useChatStrings();
   const [renderedImages, setRenderedImages] = useState<{ source: ChatMessage["openui"]; ids: ReadonlySet<string> }>();
@@ -130,9 +137,12 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
     state={files?.get(file.id)} maxBytes={maxBytes} autoLoad={visibleLoader(file)} load={action => load(file, action)} />;
   const stopped = assistant && !hasContent && Boolean(message.toolActivity?.calls.some(call => call.status === "cancelled"));
   return <article className="chat-message" data-role={message.role} data-message-id={message.id}>
-    {assistant && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
+    {assistant && !questions && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
       durationMs={message.durationMs ?? null} stopped={stopped} />}
-    {questions && onAction ? <QuestionCard items={questions} send={onAction} />
+    {questions && onAction ? <QuestionCard items={questions} progress={message.questionProgress} send={text => onAction(text, message.questionId)} />
+      : assistant && message.questionItems && message.questionItems.length > 1 && onAction
+        ? <details className="chat-question-history"><summary>{message.questionItems[0].title} (+{message.questionItems.length - 1})</summary>
+          <RichText text={message.text} /></details>
       : message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
     {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}
     {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => {
@@ -144,7 +154,7 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
       }))} />;
     })}</div>}
     {message.telegramSyncFailed && <p className="chat-message-meta" role="note">{t.syncFailed}</p>}
-    {hasContent && <footer className="chat-message-actions" role="group" aria-label={assistant ? t.responseActions : t.messageActions}>
+    {hasContent && !questions && <footer className="chat-message-actions" role="group" aria-label={assistant ? t.responseActions : t.messageActions}>
       <time className="chat-message-time" dateTime={new Date(message.createdAt).toISOString()} title={format.full(message.createdAt)}>{format.time(message.createdAt)}</time>
       {message.text && <CopyButton variant="message" text={message.text} />}
       {onFork && <Tooltip content={t.forkFromHere} render={<Button variant="ghost" size="sm" className="chat-action-button" aria-label={t.forkFromHere} onClick={() => onFork(message)}><IconGitFork size={16} aria-hidden="true" />{t.fork}</Button>} />}

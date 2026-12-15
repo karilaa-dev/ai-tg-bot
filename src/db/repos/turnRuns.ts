@@ -4,7 +4,8 @@ import { isVideoFile } from "../../files/mediaType.js";
 import { sql } from "drizzle-orm";
 import { messageScopePredicate, type TextSearch } from "../search.js";
 import { insertReturning, queryOne, valueList, type SqlExecutor } from "../sql.js";
-import { messageSearchScopesForChain } from "./messages.js";
+import { asRecord } from "../../util/records.js";
+import { MessagesRepo, messageSearchScopesForChain } from "./messages.js";
 import { ThreadsRepo } from "./threads.js";
 import { lockThreadTransaction } from "../threadLock.js";
 import type {
@@ -48,6 +49,8 @@ export function turnMessageContent(message: MessageRow): unknown {
   try { return JSON.parse(message.content_json); }
   catch { return { text: message.text_plain }; }
 }
+
+export class QuestionClosedError extends Error {}
 
 interface TurnAcceptanceInput {
   userId: number;
@@ -143,6 +146,18 @@ export class TurnRunsRepo {
         // the whole album. Only rebuild a subset after discarding updates.
         const acceptedPayload = acceptedSources.length === input.sources.length
           ? input : turnPayloadForSources(input, acceptedSources);
+        // Validate both clients' card submissions under the thread lock, after
+        // request deduplication. A stale button must never start another turn.
+        const questionId = asRecord(acceptedPayload.content)?.questionId;
+        if (typeof questionId === "number") {
+          const messages = new MessagesRepo(tx);
+          const prompt = await messages.latestQuestion(input.threadId);
+          const question = prompt && asRecord(asRecord(turnMessageContent(prompt))?.question);
+          if (!prompt || prompt.id !== questionId || !question ||
+              (question.async !== true && (await messages.latest(input.threadId))?.id !== prompt.id)) {
+            throw new QuestionClosedError("This question is closed.");
+          }
+        }
         const now = Date.now();
         // Acceptance and the final steering check take the same thread lock.
         // Give any separate queued turn priority so later updates cannot pass it.

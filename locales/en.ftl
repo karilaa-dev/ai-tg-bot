@@ -124,3 +124,4 @@ question-closed = This question is closed.
 question-failed = Could not update the question. Try again.
 question-details = Details
 question-less = Hide details
+question-done = ✓ Answers sent

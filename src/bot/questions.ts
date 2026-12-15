@@ -96,15 +96,30 @@ export async function questionButton(ctx: BotContext, match: string | RegExpMatc
   await handleUserText(ctx, answer, { userMessageContent: { text: answer, questionId: prompt.id } });
 }
 
-// Only an explicit “Write in” tap captures text for a batch. All other input
-// follows normal steering, including free-form replies to a single question.
+// A grouped free-text field is ready for typing immediately. Do not turn a
+// number typed for a rating into a separate model turn.
 export async function writeQuestionAnswer(ctx: BotContext, text: string) {
   const current = await activeQuestion(ctx);
-  if (!current?.state.writing || !text.trim()) return false;
+  if (!current || !text.trim()) return false;
   const { prompt, question, state } = current;
   const i = state.step;
-  if (!question.items[i].multiple) state.selected[i] = [];
-  state.custom[i] = text.trim();
+  const item = question.items[i];
+  const batch = question.items.length > 1;
+  const rating = item.choices.length && item.choices.every(choice => /^\d+$/.test(choice.label));
+  const numeric = rating ? item.choices.findIndex(choice => choice.label === text.trim()) : -1;
+  if (!state.writing && !(batch && (!item.choices.length || numeric >= 0))) return false;
+  if (!item.multiple) state.selected[i] = [];
+  if (numeric >= 0) {
+    state.selected[i] = [numeric];
+    state.custom[i] = "";
+  } else {
+    state.custom[i] = text.trim();
+  }
+  if (batch && i === question.items.length - 1 && !item.multiple) {
+    const answer = formatAnswers(question.items, state.selected, state.custom);
+    await handleUserText(ctx, answer, { userMessageContent: { text: answer, questionId: prompt.id } });
+    return true;
+  }
   move(state, Math.min(i + 1, question.items.length - 1));
   if (!await update(ctx, prompt, question, state)) {
     await ctx.reply(ctx.t("question-failed"), { message_thread_id: ctx.message?.message_thread_id });

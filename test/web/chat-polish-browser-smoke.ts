@@ -470,26 +470,32 @@ try {
       posts.push(route.request().postData() ?? "");
       return route.continue();
     }
+    if (posts.length) return route.continue();
     const response = await route.fetch();
     if (response.status() !== 200) return route.fulfill({ response });
     const json: ChatHistory = await response.json();
     const last = json.messages.findLast(message => message.role !== "system");
-    if (last?.role === "assistant") Object.assign(last, { text: "Текст для истории", questionAsync: true, questionItems: [
-      { title: "Любишь сюрпризы?", choices: [{ label: "Да" }, { label: "Смотря какие", description: "Зависит от ситуации" }] },
-      { title: "Какие сюрпризы тебе нравятся? 😊", multiple: true,
-        choices: ["🎁 Неожиданные подарки", "✈️ Спонтанные путешествия", "💌 Приятные сообщения"].map(label => ({ label })) },
-      { title: "Куда поедем?", choices: [] },
-      { title: "Насколько хочешь поехать?", choices: Array.from({ length: 10 }, (_, i) => ({ label: String(i + 1) })) },
-    ] });
+    if (last?.role === "assistant") {
+      // Older transcripts have a separate acknowledgement after the form.
+      json.messages.push({ ...last, id: last.id + 1, text: "Отправил ещё 4 вопроса 🎵 Жду ответы!" });
+      Object.assign(last, { text: "Текст для истории", questionId: last.id, questionAsync: true, questionItems: [
+        { title: "Любишь сюрпризы?", choices: [{ label: "Да" }, { label: "Смотря какие", description: "Зависит от ситуации" }] },
+        { title: "Какие сюрпризы тебе нравятся? 😊", multiple: true,
+          choices: ["🎁 Неожиданные подарки", "✈️ Спонтанные путешествия", "💌 Приятные сообщения"].map(label => ({ label })) },
+        { title: "Куда поедем?", choices: [] },
+        { title: "Насколько хочешь поехать?", choices: Array.from({ length: 10 }, (_, i) => ({ label: String(i + 1) })) },
+      ] });
+    }
     await route.fulfill({ response, json });
   });
   await quiz.goto(`${root}?thread=${fixtureUuid(3)}`);
   const card = quiz.locator(".chat-question-choices");
   const button = (name: RegExp) => card.getByRole("button", { name });
-  await button(/Смотря какие/).tap();
+  await button(/Смотря какие/).waitFor();
   assert.equal(await quiz.getByText("Текст для истории").count(), 0);
+  assert.equal(await quiz.getByText(/Жду ответы/).count(), 0);
   assert.equal(await card.getByText("Зависит от ситуации").count(), 1);
-  await button(/Далее/).tap();
+  await button(/Смотря какие/).tap();
   await button(/подарки/).tap();
   await button(/путешествия/).tap();
   assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth && [...node.querySelectorAll("button")].every(b => b.clientHeight >= 44)));
@@ -507,7 +513,9 @@ try {
   await button(/Отправить/).tap();
   await quiz.locator('article[data-role="user"]').filter({ hasText: "Киото" }).waitFor();
   assert.equal(posts.length, 1);
+  assert.ok(JSON.parse(posts[0]).questionId);
   assert.match(posts[0], /Смотря какие[\s\S]*подарки, ✈️ Спонтанные путешествия[\s\S]*Киото[\s\S]* — 9/);
+  await quiz.unrouteAll({ behavior: "wait" });
   await quiz.close();
   console.log("PASS: touch answers stay grouped until submission, including multiple choices and custom text");
 

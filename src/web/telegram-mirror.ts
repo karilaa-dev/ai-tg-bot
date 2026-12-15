@@ -21,6 +21,10 @@ export function quietTelegramApi(base: Api): Api {
 export function replyToWebMessage(api: Api, chatId: number, messageId: number): void {
   api.config.use((previous, method, payload, signal) => previous(method,
     method.startsWith("send") && method !== "sendChatAction" && !method.endsWith("Draft")
+      // A question already follows the website echo. Quoting it again pushes
+      // the choices off small screens.
+      && !("reply_markup" in payload && payload.reply_markup && "inline_keyboard" in payload.reply_markup
+        && payload.reply_markup.inline_keyboard.some(row => row.some(button => "callback_data" in button && button.callback_data.startsWith("cq:"))))
       && "chat_id" in payload && payload.chat_id === chatId
       ? { ...payload, reply_parameters: "reply_parameters" in payload && payload.reply_parameters
         ? payload.reply_parameters : { message_id: messageId, allow_sending_without_reply: true } }
