@@ -1,5 +1,5 @@
 import { type Locale } from "../locales.js";
-import type { InferenceUsageCall, VmUsage } from "../pi/usage.js";
+import type { InferenceUsageCall, VmUsage } from "../codex/usage.js";
 import type { CompactionAction } from "../application/compactionAction.js";
 import type { MemoryPage } from "../memory/view.js";
 import type { ToolActivity } from "../ai/toolActivity.js";
@@ -82,6 +82,9 @@ export interface WebMessage {
   text: string;
   thinking: string | null;
   toolActivity?: ToolActivity;
+  questionOptions?: string[];
+  questionAsync?: boolean;
+  canFork?: boolean;
   createdAt: number;
   attachments: WebAttachment[];
   usage?: WebMessageUsage | null;

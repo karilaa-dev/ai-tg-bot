@@ -1,7 +1,7 @@
 import { locales } from "../locales.js";
 import { FileTooLargeError, MAX_TRANSCRIPTION_BYTES, webFileLimits } from "../files/limits.js";
 import { audioFormat, EmptyTranscriptError, InvalidAudioError, TranscriptionHttpError } from "../audio/transcription.js";
-import { transcribeDictation } from "./dictation.js";
+import { transcribeRecording } from "../audio/recording.js";
 import { matchesIfNoneMatch, privateMediaHeaders } from "./http-cache.js";
 import { createHash } from "node:crypto";
 import type { BunRequest, Server } from "bun";
@@ -183,7 +183,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           const bytes = await readBoundedBytes(request, Math.min(MAX_TRANSCRIPTION_BYTES, options.config.WEB_FILE_MAX_BYTES));
           if (!bytes.length) throw new WebHttpError(400, "The recording is empty.");
           const signal = AbortSignal.any([request.signal, shutdownSignal]);
-          const { text } = await transcribeDictation(options.config, bytes, format, signal);
+          const { text } = await transcribeRecording(options.config, { bytes, format, signal });
           return Response.json({ text });
         } catch (error) {
           if (error instanceof WebHttpError || request.signal.aborted) throw error;

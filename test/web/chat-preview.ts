@@ -102,7 +102,8 @@ const messages = new Map<string, WebMessage[]>([
       openui: `root = Stack([picture])\npicture = Image("file:${fixtureUuid(502)}", "Map of the two-day lakeside route", "Day 2 is the longest stretch")`,
     }),
   ]],
-  [fixtureUuid(2), [message(fixtureUuid(2), "user", "Milk, eggs, spinach", now - 3 * 60 * minute), message(fixtureUuid(2), "assistant", "Added. Want me to remind you on Saturday morning?", now - 3 * 60 * minute + 20_000, { durationMs: 4_200 })]],
+  [fixtureUuid(2), [message(fixtureUuid(2), "user", "Milk, eggs, spinach", now - 3 * 60 * minute), message(fixtureUuid(2), "assistant", "Added. Want me to remind you on Saturday morning?", now - 3 * 60 * minute + 20_000, { durationMs: 4_200, questionOptions: ["Saturday morning", "No reminder"], questionAsync: true }),
+    message(fixtureUuid(2), "assistant", "The list is ready.", now - 3 * 60 * minute + 21_000)]],
   [fixtureUuid(3), [message(fixtureUuid(3), "user", "Compare a 14-inch and a 16-inch laptop for travel.", daysAgo(1, 18)), message(fixtureUuid(3), "assistant", "For frequent travel the 14-inch wins on weight and battery life; the 16-inch is better for long editing sessions.", daysAgo(1, 18) + 40_000)]],
   [fixtureUuid(4), []],
 ]);

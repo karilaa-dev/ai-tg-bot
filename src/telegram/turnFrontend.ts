@@ -19,7 +19,7 @@ export function telegramTurnFrontend(options: {
       const { thread } = input;
       const api = run.origin === "web" ? quietTelegramApi(options.api) : options.api;
       const mirror = async (api: Api, { run, message }: TurnRunMessage) => {
-        // Recovery can pick up a steering input after its echo but before Pi recorded it.
+        // Recovery can pick up a steering input after its echo but before Codex recorded it.
         if (message.tg_message_id) return;
         try {
           await mirrorWebMessage({ api, run, message, title: thread.title, repos: options.repos, resolver: options.fileResolver, signal: input.signal ?? new AbortController().signal });

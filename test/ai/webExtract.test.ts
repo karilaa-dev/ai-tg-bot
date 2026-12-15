@@ -1,7 +1,7 @@
 import { fixtureUuid } from "./uuid.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWebExtractTool } from "../../src/ai/tools/webExtract.js";
-import { toolResultFailed } from "../../src/pi/toolOutcome.js";
+import { toolResultFailed } from "../../src/codex/toolOutcome.js";
 import { loadTestConfig } from "../../src/config.js";
 
 const fetchMock = vi.fn<typeof fetch>();

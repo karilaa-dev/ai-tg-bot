@@ -37,6 +37,7 @@ interface MessagesProps {
   files: TranscriptFiles;
   onFork?: (message: ChatMessage) => void;
   onAction?: (text: string) => void;
+  sending?: boolean;
   /** Extra content shown under a message, such as usage details. */
   after?: (message: ChatMessage) => ReactNode;
 }
@@ -73,11 +74,12 @@ export function TranscriptBody({ history, threadId, source, live, children, ...a
 }
 
 /** Typing in the composer should not walk the whole conversation. */
-const TranscriptMessages = memo(function TranscriptMessages({ history, threadId, files, onFork, onAction, after }: MessagesProps) {
+const TranscriptMessages = memo(function TranscriptMessages({ history, threadId, files, onFork, onAction, after, sending }: MessagesProps) {
   const t = useChatStrings();
   const language = useUiLanguage();
   const format = useMemo(() => chatFormat(language), [language]);
   const today = new Date().toDateString();
+  const lastInput = history.messages.findLastIndex(message => message.role === "user" || Boolean(message.questionOptions));
   return history.messages.map((message, index) => {
     const previous = history.messages[index - 1];
     const newDay = !previous || new Date(previous.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
@@ -86,14 +88,17 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
       {newDay && (index > 0 || new Date(message.createdAt).toDateString() !== today) && <div className="chat-day" role="separator"><span>{format.day(message.createdAt)}</span></div>}
       {boundary && <div className="chat-boundary">{message.threadId === threadId ? t.continuedInFork : t.fromChat(history.chain.find(item => item.id === message.threadId)?.title ?? t.originalChat)}</div>}
       <MessageView message={message} format={format} files={message.attachments.length ? files.files : undefined} maxBytes={history.maxFileBytes} autoLoadMaxBytes={history.autoLoadMaxBytes} autoLoad={files.autoLoad} language={language}
-        imageSource={files.imageSource} load={files.load} onFork={onFork} onAction={onAction} />
+        imageSource={files.imageSource} load={files.load} onFork={message.canFork ? onFork : undefined} onAction={onAction}
+        answerable={!sending && message.threadId === threadId && history.newerCursor === null
+          && index === (message.questionAsync ? lastInput : history.messages.length - 1)} />
       {after?.(message)}
     </div>;
   });
 });
 
 /** Messages re-render only when their own data, files, or language change. */
-const MessageView = memo(function MessageView({ message, format, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction }: {
+const MessageView = memo(function MessageView({ message, format, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction, answerable }: {
+  answerable: boolean;
   message: ChatMessage; format: ReturnType<typeof chatFormat>; files?: Map<string, LoadedAttachment>; maxBytes: number; autoLoadMaxBytes: number; autoLoad: (file: WebAttachment) => void; language: UiLanguage;
   imageSource: { threadId: string; source: AttachmentSource };
   load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string) => void;
@@ -125,6 +130,10 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
     {assistant && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
       durationMs={message.durationMs ?? null} stopped={stopped} />}
     {message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
+    {assistant && answerable && onAction && message.questionOptions && <div className="chat-question-choices">
+      {message.questionOptions.map((label, index) =>
+        <Button key={index} variant="secondary" onClick={() => onAction(label)}>{label}</Button>)}
+    </div>}
     {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}
     {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => {
       if (photos.length < 2 || attachmentKind(file) !== "image") return renderFile(file);

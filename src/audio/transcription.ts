@@ -154,6 +154,7 @@ export async function transcribeAudio(
   input: { bytes: Buffer; format: AudioFormat; language?: string; signal?: AbortSignal } & TranscriptLayout,
 ) {
   input.signal?.throwIfAborted();
+  if (!config.OPENROUTER_API_KEY) throw new Error("Audio service is not configured.");
   if (!input.bytes.length) throw new Error("The audio file is empty.");
   if (input.bytes.length > MAX_TRANSCRIPTION_BYTES) throw new FileTooLargeError("Audio exceeds the 20 MB file size limit.");
   await detectAudioType(input.bytes, input.format);

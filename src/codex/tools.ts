@@ -1,0 +1,94 @@
+import { z } from "zod";
+import { buildTool, buildToolRegistry, type ToolBuildInput } from "../ai/tools/index.js";
+import type { ToolEvent } from "../ai/toolActivity.js";
+import { userMemoryState } from "../memory/userMemory.js";
+import { asRecord, safeJson } from "../util/records.js";
+import { toolResultFailed } from "./toolOutcome.js";
+import type { Params } from "./rpc.js";
+
+export type ContentItem =
+  | { type: "inputText"; text: string }
+  | { type: "inputImage"; imageUrl: string }
+  | { type: "inputAudio"; audioUrl: string };
+
+// Dynamic tools are persisted on thread/start and restored by Codex on resume.
+// A chat can switch clients. Always validate against the current client at call time.
+export function dynamicTools(input: ToolBuildInput) {
+  const registry = buildToolRegistry({ ...input, origin: "web" });
+  const groups: Record<string, { description: string; tools: ReturnType<typeof toolSpec>[] }> = {
+    images: { description: "Generate and edit images with the OpenAI Images API.", tools: [] },
+    audio: { description: "Listen to recordings, transcribe speech or synthesize narration.", tools: [] },
+    office: { description: "Inspect, preview and validate documents, slides and spreadsheets.", tools: [] },
+    browser_use: { description: "Interact with browser sessions, capture pages and deliver downloads.", tools: [] },
+    chat: { description: "Schedule reminders, search attachments, render PDF pages and extract URLs.", tools: [] },
+  };
+  function toolSpec(name: string, tool: (typeof registry)[string]) {
+    const { $schema, ...inputSchema } = z.toJSONSchema(tool.inputSchema, { io: "input" });
+    return { type: "function", name, description: tool.description, inputSchema, deferLoading: false };
+  }
+  const direct = [];
+  for (const [name, tool] of Object.entries(registry)) {
+    const spec = toolSpec(name, tool);
+    const group = namespace(name);
+    if (group) groups[group].tools.push({ ...spec, deferLoading: true });
+    else direct.push(spec);
+  }
+  return [...direct, ...Object.entries(groups).filter(([, group]) => group.tools.length)
+    .map(([name, group]) => ({ type: "namespace", name, ...group }))];
+}
+
+function namespace(name: string) {
+  if (name === "generate_image") return "images";
+  if (["inspect_media", "transcribe_audio", "generate_speech"].includes(name)) return "audio";
+  if (name.includes("_office_")) return "office";
+  if (name.startsWith("browser_")) return "browser_use";
+  if (["schedule_chat", "search_in_file", "read_file_section", "render_pdf_pages", "web_extract"].includes(name)) return "chat";
+}
+
+function content(value: unknown, fallback: unknown): ContentItem[] {
+  const result = asRecord(value);
+  if (!result) return [{ type: "inputText", text: safeJson(fallback) }];
+  if (result.type === "text" || result.type === "error-text") {
+    return [{ type: "inputText", text: String(result.value ?? "") }];
+  }
+  if (result.type !== "content" || !Array.isArray(result.value)) {
+    return [{ type: "inputText", text: safeJson(result.value ?? fallback) }];
+  }
+  return result.value.map((item): ContentItem => {
+    if (item.type === "text") return { type: "inputText", text: String(item.text) };
+    if (item.type === "image-data") return { type: "inputImage", imageUrl: `data:${item.mediaType};base64,${item.data}` };
+    if (item.type === "audio-data") return { type: "inputAudio", audioUrl: `data:${item.mediaType};base64,${item.data}` };
+    throw new Error("Unsupported tool content.");
+  });
+}
+
+export async function callTool(input: ToolBuildInput, request: Params, signal: AbortSignal, emit: (event: ToolEvent) => void) {
+  const name = String(request.tool);
+  const toolCallId = String(request.callId);
+  const tool = (request.namespace ?? undefined) === namespace(name) && buildTool(input, name);
+  const failure = (message: string) => ({ success: false, contentItems: [{ type: "inputText", text: message }] });
+  if (!tool) return failure("This tool is unavailable in the current chat.");
+  const parsed = tool.inputSchema.safeParse(request.arguments);
+  if (!parsed.success) return failure(z.prettifyError(parsed.error));
+  if (name === "memo" && await userMemoryState(input.db.db, input.user.tg_id) === "disabled") {
+    return failure("Memory is disabled.");
+  }
+  const common = { toolName: name, toolCallId };
+  emit({ ...common, type: "tool_execution_start", args: name === "memo" ? {} : parsed.data });
+  try {
+    signal.throwIfAborted();
+    const output = await tool.execute(parsed.data, signal);
+    signal.throwIfAborted();
+    const args = { toolCallId, input: parsed.data, output };
+    const value = await tool.toModelOutput?.(args);
+    const contentItems = content(value, output);
+    const details = await tool.toToolDetails?.(args) ?? output;
+    const success = !toolResultFailed(details) && !String(asRecord(value)?.type).startsWith("error-");
+    emit({ ...common, type: "tool_execution_end", result: { details: name === "memo" ? {} : details }, isError: !success });
+    return { success, contentItems };
+  } catch {
+    emit({ ...common, type: "tool_execution_end", result: { details: { error: "Tool failed." } }, isError: true });
+    signal.throwIfAborted();
+    return failure("The operation failed. Check its inputs and the available files.");
+  }
+}

@@ -39,6 +39,7 @@ const thread: ThreadRow = {
   title_source: "explicit",
   title_attempts: 0,
   topic_title_synced: 1,
+  codex_thread_id: null,
   pi_session_file: null,
   pi_session_id: null,
   archived: 0,
@@ -61,17 +62,18 @@ function browserConfig(defaultMinutes = 5) {
 }
 
 describe("renderSystemPrompt", () => {
-  it.each(["telegram", "web"] as const)("routes %s motion graphics to FFrames and preserves video analysis", async origin => {
+  it.each(["telegram", "web"] as const)("keeps %s video creation instructions independent of per-turn video analysis", async origin => {
     const prompt = await renderSystemPrompt({ user: baseUser, thread: { origin } });
-    expect(prompt).toMatch(/motion graphics, animated charts.*read the fframes-video skill and use fframes-run by default/);
-    expect(prompt).toContain("FFmpeg directly for simple trims and conversions");
-    expect(prompt).toContain("video (video_view) analysis uses Codex only");
+    expect(prompt).toContain("fframes-video skill");
+    expect(prompt).toContain("FFmpeg for simple conversions");
+    expect(prompt).not.toMatch(/video-understanding|video_view|get_metadata/);
   });
 
-  it("explains elastic limits without asking the agent to boot a VM for general hardware questions", async () => {
+  it("uses configured elastic limits without probing the guest for general hardware questions", async () => {
     const prompt = await renderSystemPrompt({ user: baseUser, thread });
     expect(prompt).toContain("elastic limits of 4 physical CPU cores and 8 GiB RAM");
-    expect(prompt).toContain("without starting the sandbox");
+    expect(prompt).toContain("without running commands");
+    expect(prompt).not.toContain("without starting the sandbox");
     expect(prompt).toContain("distinguish current guest readings from limits");
   });
 
@@ -85,7 +87,7 @@ describe("renderSystemPrompt", () => {
       expect(ui.split("\n")).toContain(component.signature);
     }
     expect(ui).toContain("standalone conclusion");
-    expect(ui).toContain("finish_response.openui_language (en, ru, uk) to the answer");
+    expect(ui).toContain("prepare_response.openui_language (en, ru, uk) to the answer");
     expect(ui).toContain("file:UUID");
     expect(ui).toContain("verified public HTTPS");
     expect(ui).toContain("No expressions");
@@ -96,7 +98,7 @@ describe("renderSystemPrompt", () => {
     expect(web).not.toContain("Hoisting & Streaming");
     for (const origin of [undefined, { origin: "telegram" }] satisfies (Pick<ThreadRow, "origin"> | undefined)[]) {
       const prompt = await renderSystemPrompt({ user: baseUser, thread: origin });
-      expect(prompt).not.toContain("finish_response.openui");
+      expect(prompt).not.toContain("prepare_response.openui");
       expect(prompt).not.toContain("Image(source:");
       expect(prompt).not.toContain("BarChart(title:");
     }
@@ -113,9 +115,9 @@ describe("renderSystemPrompt", () => {
     if (origin === "telegram") {
       expect(prompt).toContain("Telegram cannot display it inline");
       expect(prompt).toContain(`Link to https://bot.example/?thread=${thread.id}`);
-      expect(prompt).not.toContain("finish_response.openui");
+      expect(prompt).not.toContain("prepare_response.openui");
     } else {
-      expect(prompt).toContain("directly in this chat with finish_response.openui");
+      expect(prompt).toContain("directly in this chat with prepare_response.openui");
       expect(prompt).not.toContain("Telegram cannot display it inline");
     }
     const offline = await renderSystemPrompt({ user: baseUser, thread, config: { ...config, WEB_ENABLED: false } });

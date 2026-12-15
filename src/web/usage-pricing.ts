@@ -1,5 +1,5 @@
-import { codexCacheModel } from "../pi/codexCache.js";
-import type { InferenceUsageCall } from "../pi/usage.js";
+import { codexCacheModel } from "./cache-policy.js";
+import type { InferenceUsageCall } from "../codex/usage.js";
 
 export const PRICING_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 export const MAX_PRICING_BYTES = 16 * 1024 * 1024;
@@ -7,7 +7,7 @@ export type PricingCatalog = Record<string, Record<string, unknown>>;
 
 /** ccusage's token calculation method. Rates are USD per token, not per million.
  * https://ccusage.com/guide/cost-modes
- * Pi input excludes cache reads/writes; reasoning is already part of output.
+ * Normalized input excludes cache reads and writes. Output includes reasoning tokens.
  */
 export function estimateCallCost(call: InferenceUsageCall, catalog: PricingCatalog, perCall = true): number | null {
   const codex = call.provider === "openai-codex";

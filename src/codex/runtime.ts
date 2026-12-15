@@ -1,0 +1,285 @@
+import type { AppConfig } from "../config.js";
+import type { AppDatabase } from "../db/index.js";
+import type { Repos } from "../db/repos/index.js";
+import type { MessageRow, ThreadRow, UserRow } from "../db/types.js";
+import type { Logger } from "../logger.js";
+import type { TurnInput } from "../ai/types.js";
+import { renderSystemPrompt } from "../ai/prompt.js";
+import type { CodexProvider, ImageGeneration } from "../ai/tools/types.js";
+import { isBrowserUseConfigured } from "../config.js";
+import { BrowserUseRuntimeManager } from "../browserUse/runtime.js";
+import { SANDBOX_WORKSPACE } from "../sandbox/paths.js";
+import type { CommandRuntime } from "../sandbox/types.js";
+import { asRecord, stringField } from "../util/records.js";
+import { CodexCredentials, NoChatGPTLogin, type Login } from "./credentials.js";
+import { additionalContext, userInput } from "./inputs.js";
+import { RpcError, type CodexRpc, type Params } from "./rpc.js";
+import { ThreadBridge } from "./threadBridge.js";
+import { buildThreadTitlePrompt, THREAD_TITLE_SYSTEM_PROMPT, type ThreadTitlePromptInput } from "./threadTitle.js";
+import { dynamicTools } from "./tools.js";
+import { executeTurn, RetryableCodexFailure, unavailable, type Emit } from "./turn.js";
+import { hasVideoIsolation, videoAccess } from "./video.js";
+
+type ThreadRuntime = {
+  bridge: ThreadBridge;
+  run(input: TurnInput, message: MessageRow, emit: Emit): Promise<{
+    text: string; turnId: string; provider: string; model: string;
+  }>;
+};
+
+export interface CodexRuntimeService {
+  runtime(thread: ThreadRow, user: UserRow, origin?: ThreadRow["origin"]): Promise<ThreadRuntime>;
+  compact(thread: ThreadRow, user: UserRow, signal?: AbortSignal): Promise<number | null>;
+  fork(source: ThreadRow, target: ThreadRow, user: UserRow, lastTurnId?: string | null, signal?: AbortSignal): Promise<void>;
+  generateThreadTitle(input: ThreadTitlePromptInput & { threadId: string }): Promise<string>;
+  abort(threadId: string): Promise<boolean>;
+  dispose(): Promise<void>;
+}
+
+type Connection = {
+  rpc: CodexRpc; provider: CodexProvider; imageGeneration: ImageGeneration; signal: AbortSignal; allowRetry: boolean;
+};
+type Dependencies = { config: AppConfig; db: AppDatabase; repos: Repos; logger: Logger; commandRuntime?: CommandRuntime };
+
+function threadId(response: Params) {
+  const id = stringField(asRecord(response.thread), "id");
+  if (!id) throw new Error("Codex returned no thread id.");
+  return id;
+}
+
+function timeout(signal: AbortSignal | undefined, ms: number) {
+  return AbortSignal.any([...(signal ? [signal] : []), ...(ms ? [AbortSignal.timeout(ms)] : [])]);
+}
+
+export class CodexRuntimeManager implements CodexRuntimeService {
+  readonly credentials: CodexCredentials;
+  private readonly browserRuntime?: BrowserUseRuntimeManager;
+  private readonly active = new Map<string, AbortController>();
+  private readonly shutdown = new AbortController();
+
+  constructor(private readonly deps: Dependencies) {
+    this.credentials = new CodexCredentials(deps.config);
+    if (isBrowserUseConfigured(deps.config)) {
+      this.browserRuntime = new BrowserUseRuntimeManager({ config: deps.config, repos: deps.repos, logger: deps.logger });
+    }
+  }
+
+  async initialize() {
+    const status = await this.credentials.status();
+    this.deps.logger.info("Codex app-server configured", {
+      oauth: status, openaiApiFallback: !!this.deps.config.OPENAI_API_KEY,
+    });
+    if (status !== "available" && !this.deps.config.OPENAI_API_KEY) {
+      this.deps.logger.warn("Sign in to Codex from the admin panel or configure OPENAI_API_KEY before chatting.");
+    }
+  }
+
+  private settings(imageGeneration: ImageGeneration, video?: ReturnType<typeof videoAccess>) {
+    const { config } = this.deps;
+    return {
+      model: config.CODEX_MODEL, cwd: SANDBOX_WORKSPACE,
+      permissions: "chat",
+      approvalPolicy: video ? { granular: {
+        sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true,
+      } } : "never",
+      // ChatGPT apps and plugin bundles are independent. Apply the full policy
+      // on every start, resume and fork, including on a previous Modal image.
+      useSearchMcp: false,
+      config: {
+        // agents.enabled covers the original backend. V2 takes precedence
+        // when enabled, so explicitly turn both off for every thread operation.
+        "agents.enabled": false,
+        "features.multi_agent_v2": false,
+        "features.goals": false,
+        "tools.update_plan.enabled": false,
+        "features.image_generation": imageGeneration === "native",
+        "features.plugins": false,
+        "features.remote_plugin": false,
+        "features.recommended_plugins": false,
+        "features.skill_mcp_dependency_install": false,
+        plugins: { _default: { enabled: false } },
+        "features.apps": !!video,
+        apps: { _default: { enabled: false }, ...video?.apps },
+        // Rollouts can retain the former local video tools. The native
+        // connector uses codex_apps and is independent of this namespace.
+        "features.code_mode.excluded_tool_namespaces": imageGeneration === "api"
+          ? ["video_understanding"] : ["video_understanding", "images"],
+        skills: { config: [
+          { path: "/etc/codex/skills/video-understanding/SKILL.md", enabled: false },
+          // The bundled skill describes native imagegen and a standalone CLI.
+          // Neither is a valid generation path when signed in with an API key.
+          ...(imageGeneration === "native" ? [] : [{ name: "imagegen", enabled: false }]),
+        ] },
+      },
+      serviceTier: config.CODEX_FAST_MODE ? "priority" : "default",
+    };
+  }
+
+  private async connect<T>(thread: ThreadRow, external: AbortSignal, operation: (connection: Connection) => Promise<T>) {
+    const { config, commandRuntime, logger } = this.deps;
+    if (!commandRuntime?.withCodex) throw new Error("Codex requires the Modal app-server runtime.");
+    const signal = AbortSignal.any([external, this.shutdown.signal]);
+    signal.throwIfAborted();
+    const apiKey = config.OPENAI_API_KEY;
+    // An invalid login or a failed token refresh is still an OAuth setup.
+    // The API key may recover chat but must never silently pay for images.
+    let apiOnly = false;
+    const oauth = await this.credentials.oauth(signal).catch(error => {
+      signal.throwIfAborted();
+      apiOnly = error instanceof NoChatGPTLogin;
+      return undefined;
+    });
+    const scope = { userId: thread.user_id, threadId: thread.id, signal };
+    const run = (login: Login) => commandRuntime.withCodex!(scope, async rpc => {
+      let current = login;
+      let refreshing: Promise<typeof current> | undefined;
+      rpc.onRequest = async (method, params, cancelled) => {
+        if (method !== "account/chatgptAuthTokens/refresh" || current.type !== "chatgptAuthTokens") return;
+        if (params.previousAccountId && params.previousAccountId !== current.chatgptAccountId) {
+          throw new Error("Unexpected Codex account.");
+        }
+        refreshing ??= this.credentials.oauth(AbortSignal.any([signal, cancelled]), current);
+        current = await refreshing;
+        refreshing = undefined;
+        if (current.type !== "chatgptAuthTokens") throw new Error("Expected a ChatGPT login.");
+        return { accessToken: current.accessToken, chatgptAccountId: current.chatgptAccountId, chatgptPlanType: null };
+      };
+      const chatgpt = login.type === "chatgptAuthTokens";
+      try {
+        const result = await rpc.request("account/login/start", login, signal);
+        if (result.type !== login.type) throw new RetryableCodexFailure();
+      } catch (error) {
+        if (chatgpt && error instanceof RpcError) throw new RetryableCodexFailure();
+        throw error;
+      }
+      return operation({
+        rpc, signal, provider: chatgpt ? "openai-codex" : "openai", allowRetry: chatgpt && !!apiKey,
+        imageGeneration: chatgpt ? "native" : apiOnly ? "api" : "off",
+      });
+    });
+    if (oauth) {
+      try { return await run(oauth); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (!apiKey || !(error instanceof RetryableCodexFailure
+          || (error instanceof RpcError && ["thread/start", "thread/resume", "thread/sample"].includes(error.method)
+            && unavailable(error.data?.codexErrorInfo)))) throw error;
+        logger.warn("Codex OAuth unavailable, using the OpenAI API", { threadId: thread.id });
+      }
+    }
+    if (!apiKey) throw new Error("Codex login and OpenAI API credentials unavailable.");
+    // A fresh process prevents an API key and external ChatGPT tokens sharing an auth store.
+    return run({ type: "apiKey", apiKey });
+  }
+
+  private async owned(thread: ThreadRow, user: UserRow) {
+    const current = await this.deps.repos.threads.get(thread.id);
+    if (!current || current.user_id !== user.tg_id) throw new Error("Invalid Codex conversation owner.");
+    return current;
+  }
+
+  async runtime(thread: ThreadRow, user: UserRow, origin?: ThreadRow["origin"]): Promise<ThreadRuntime> {
+    const current = await this.owned(thread, user);
+    const bridge = new ThreadBridge({ ...this.deps, browserRuntime: this.browserRuntime, user, thread: current, origin });
+    return { bridge, run: async (input, message, emit) => {
+      if (this.active.has(thread.id)) throw new Error("This conversation already has an active turn.");
+      const controller = new AbortController();
+      this.active.set(thread.id, controller);
+      const { config, repos } = this.deps;
+      const signal = timeout(AbortSignal.any([controller.signal, ...(input.signal ? [input.signal] : [])]), config.CODEX_TURN_TIMEOUT_MS);
+      try {
+        const start = await userInput(bridge, message, signal);
+        const developerInstructions = await renderSystemPrompt(bridge);
+        let saved = current.codex_thread_id;
+        return await this.connect(current, signal, async connection => {
+          const { rpc, signal, provider, imageGeneration } = connection;
+          const videos = bridge.currentTurnVideos();
+          const video = provider === "openai-codex" && videos.length && await hasVideoIsolation(rpc, signal)
+            ? videoAccess(videos) : undefined;
+          const settings = { ...this.settings(imageGeneration, video), developerInstructions };
+          const response = saved
+            ? await rpc.request("thread/resume", { ...settings, threadId: saved, excludeTurns: true }, signal)
+            : await rpc.request("thread/start", {
+              ...settings, historyMode: "paginated", dynamicTools: dynamicTools(bridge.buildInput(imageGeneration)),
+            }, signal);
+          const id = threadId(response);
+          if (saved && id !== saved) throw new Error("Codex resumed a different thread.");
+          const model = stringField(response, "model") ?? config.CODEX_MODEL;
+          const result = await executeTurn({
+            ...connection, threadId: id, model, video, fastMode: config.CODEX_FAST_MODE, prompt: { input, bridge, emit },
+            start: { ...start, effort: config.CODEX_REASONING_EFFORT, additionalContext: await additionalContext(bridge, signal, imageGeneration, !!video) },
+            // A new thread has no resumable rollout until Codex accepts a turn.
+            onStarted: async () => {
+              if (saved) return;
+              await repos.threads.setCodexThread(current.id, id);
+              saved = id;
+            },
+          });
+          await repos.messages.setCodexTurnId(message.id, result.turnId);
+          return { ...result, model, provider: connection.provider };
+        });
+      } finally {
+        this.active.delete(thread.id);
+      }
+    } };
+  }
+
+  async compact(thread: ThreadRow, user: UserRow, signal?: AbortSignal) {
+    const current = await this.owned(thread, user);
+    const id = current.codex_thread_id;
+    if (!id) throw new Error("No native context to compact.");
+    const { config } = this.deps;
+    return this.connect(current, timeout(signal, config.CODEX_TURN_TIMEOUT_MS), async connection => {
+      await connection.rpc.request("thread/resume", { ...this.settings(connection.imageGeneration), threadId: id, excludeTurns: true }, connection.signal);
+      await executeTurn({ ...connection, threadId: id, model: config.CODEX_MODEL, fastMode: config.CODEX_FAST_MODE });
+      // The protocol confirms the checkpoint, but doesn't report a message count.
+      return null;
+    });
+  }
+
+  async fork(source: ThreadRow, target: ThreadRow, user: UserRow, lastTurnId?: string | null, signal?: AbortSignal) {
+    const current = await this.owned(source, user);
+    const destination = await this.owned(target, user);
+    if (destination.parent_thread_id !== source.id || destination.codex_thread_id) throw new Error("Invalid Codex fork target.");
+    if (!current.codex_thread_id) {
+      if (lastTurnId) throw new Error("Missing Codex source checkpoint.");
+      return;
+    }
+    await this.connect(destination, timeout(signal, 0), async ({ rpc, signal, imageGeneration }) => {
+      const response = await rpc.request("thread/fork", {
+        ...this.settings(imageGeneration), threadId: current.codex_thread_id, lastTurnId, excludeTurns: true,
+      }, signal);
+      await this.deps.repos.threads.setCodexThread(destination.id, threadId(response));
+    });
+  }
+
+  async generateThreadTitle(input: ThreadTitlePromptInput & { threadId: string }) {
+    const { config, repos } = this.deps;
+    const thread = await repos.threads.get(input.threadId);
+    const id = thread?.codex_thread_id;
+    if (!thread || !id) throw new Error("No completed Codex conversation for a title.");
+    return this.connect(thread, timeout(undefined, config.THREAD_TITLE_TIMEOUT_MS), async ({ rpc, signal, imageGeneration }) => {
+      await rpc.request("thread/resume", { ...this.settings(imageGeneration), threadId: id, excludeTurns: true }, signal);
+      const page = await rpc.request("thread/turns/list", { threadId: id, limit: 1 }, signal);
+      const last = Array.isArray(page.data) ? asRecord(page.data[0]) : undefined;
+      if (!last?.id) throw new Error("No turn available for title generation.");
+      const result = await rpc.request("thread/sample", {
+        threadId: id, expectedTurnId: last.id, disableMcp: true, model: config.CODEX_HELPER_MODEL,
+        prompt: THREAD_TITLE_SYSTEM_PROMPT + "\n" + buildThreadTitlePrompt(input),
+      }, signal, 0);
+      return stringField(result, "text") ?? "";
+    });
+  }
+
+  async abort(threadId: string) {
+    const active = this.active.get(threadId);
+    active?.abort();
+    return !!active;
+  }
+
+  async dispose() {
+    this.shutdown.abort();
+    for (const controller of this.active.values()) controller.abort();
+    await this.browserRuntime?.dispose();
+  }
+}

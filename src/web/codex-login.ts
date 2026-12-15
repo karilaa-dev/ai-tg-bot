@@ -1,5 +1,4 @@
-import type { AuthEvent, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
-import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import { deviceLogin, type DeviceCode, type CodexCredential, type DeviceLogin } from "../codex/credentials.js";
 import type { CodexStatus } from "./admin-types.js";
 
 const DEVICE_LOGIN_TIMEOUT_MS = 15 * 60_000;
@@ -20,8 +19,8 @@ type LoginState =
 
 export interface CodexLoginOptions {
   credentialStatus(): Promise<CodexStatus["credentialStatus"]>;
-  saveCredential(credential: OAuthCredential, signal: AbortSignal): Promise<void>;
-  login?: OAuthAuth["login"];
+  saveCredential(credential: CodexCredential, signal: AbortSignal): Promise<void>;
+  login?: DeviceLogin;
 }
 
 export class CodexLoginManager {
@@ -67,14 +66,9 @@ export class CodexLoginManager {
   private async run(attempt: LoginAttempt): Promise<void> {
     try {
       attempt.controller.signal.throwIfAborted();
-      const login = this.options.login ?? openaiCodexProvider().auth.oauth!.login;
+      const login = this.options.login ?? deviceLogin;
       const credential = await abortable(login({
         signal: attempt.controller.signal,
-        prompt: async (prompt) => {
-          attempt.controller.signal.throwIfAborted();
-          if (prompt.type === "select" && prompt.options.some((option) => option.id === "device_code")) return "device_code";
-          throw new Error("Unsupported Codex login prompt.");
-        },
         notify: (event) => this.onEvent(attempt, event),
       }), attempt.controller.signal);
       attempt.controller.signal.throwIfAborted();
@@ -102,8 +96,8 @@ export class CodexLoginManager {
     }
   }
 
-  private onEvent(attempt: LoginAttempt, event: AuthEvent): void {
-    if (this.state.phase !== "authorizing" || this.state.attempt !== attempt || event.type !== "device_code") return;
+  private onEvent(attempt: LoginAttempt, event: DeviceCode): void {
+    if (this.state.phase !== "authorizing" || this.state.attempt !== attempt) return;
     // Only link the documented OpenAI approval page, never an arbitrary URL from
     // a failed or unexpected provider response.
     const uri = new URL(event.verificationUri);

@@ -6,9 +6,9 @@ import type { TurnRunMessage } from "../db/repos/turnRuns.js";
 import type { MessageKind, MessageRow, ThreadRow, TurnRunRow, UserRow } from "../db/types.js";
 import type { Logger } from "../logger.js";
 import type { FileRow } from "../db/types.js";
-import type { PiRuntimeService } from "../pi/runtime.js";
+import type { CodexRuntimeService } from "../codex/runtime.js";
 import type { ResolvedChatFile } from "../files/source.js";
-import { type InferenceUsageDelta } from "../pi/usage.js";
+import { type InferenceUsageDelta } from "../codex/usage.js";
 import { OutgoingBuffers } from "../files/outgoingBuffers.js";
 import type { ToolActivity } from "./toolActivity.js";
 import type { OpenUiLanguage } from "../openui/language.js";
@@ -51,9 +51,10 @@ export interface TurnInput {
   signal?: AbortSignal;
   steering?: {
     open(): Promise<void>;
+    available?(): boolean;
     /** Close intake if this is the final model cycle and there are no pending messages. */
     pending(final: boolean): Promise<TurnRunMessage[]>;
-    applied(runId: number, entryId: string): Promise<void>;
+    applied(runId: number, turnId: string): Promise<void>;
   };
   /** Request cancellation of this exact turn, even if a later turn has started. */
   onCancel?: () => Promise<boolean>;
@@ -76,7 +77,7 @@ export interface TurnInput {
   onExecutionFailure?: (failureCode: string) => Promise<void>;
   resolveFile?: (file: FileRow, signal?: AbortSignal) => Promise<ResolvedChatFile>;
   fileResolver?: FileResolver;
-  pi?: Pick<PiRuntimeService, "runtime">;
+  codex?: Pick<CodexRuntimeService, "runtime">;
   t: (key: string, params?: Record<string, string | number>) => string;
 }
 

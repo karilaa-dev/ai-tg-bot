@@ -15,14 +15,14 @@ export class MessagesRepo {
     textPlain: string;
     thinking?: string | null;
     tgMessageId?: number | null;
-    piEntryId?: string | null;
+    codexTurnId?: string | null;
   }): Promise<MessageRow> {
     return this.db.transaction(async (tx) => {
       await lockThreadTransaction(tx, input.threadId);
       const inserted = await insertReturning<MessageRow>(
         tx,
         sql`
-          insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, pi_entry_id, created_at)
+          insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, codex_turn_id, created_at)
           values (
             ${input.threadId},
             ${input.role},
@@ -31,7 +31,7 @@ export class MessagesRepo {
             ${input.textPlain},
             ${input.thinking ?? null},
             ${input.tgMessageId ?? null},
-            ${input.piEntryId ?? null},
+            ${input.codexTurnId ?? null},
             ${Date.now()}
           )
           returning *
@@ -46,16 +46,8 @@ export class MessagesRepo {
     });
   }
 
-  async setPiEntryId(messageId: number, entryId: string): Promise<void> {
-    await this.db.execute(sql`update messages set pi_entry_id = ${entryId} where id = ${messageId}`);
-  }
-
-  async latestPiEntryId(threadId: string): Promise<string | undefined> {
-    const row = await queryOne<{ pi_entry_id: string }>(this.db, sql`
-      select pi_entry_id from messages where thread_id = ${threadId} and pi_entry_id is not null
-      order by id desc limit 1
-    `);
-    return row?.pi_entry_id;
+  async setCodexTurnId(messageId: number, turnId: string): Promise<void> {
+    await this.db.execute(sql`update messages set codex_turn_id = ${turnId} where id = ${messageId}`);
   }
 
   async setDeliveryContent(input: {
@@ -91,6 +83,10 @@ export class MessagesRepo {
     return this.db.query<MessageRow>(sql`select * from messages where thread_id = ${threadId} order by id asc`);
   }
 
+  async hasUserMessage(threadId: string): Promise<boolean> {
+    return !!await queryOne(this.db, sql`select 1 from messages where thread_id = ${threadId} and role = 'user' limit 1`);
+  }
+
   async listForThreadChain(threads: ThreadRow[], maxMessageId?: number): Promise<MessageRow[]> {
     const scopes = messageSearchScopesForChain(threads, maxMessageId);
     return this.db.query<MessageRow>(sql`
@@ -111,6 +107,14 @@ export class MessagesRepo {
 
   latest(threadId: string): Promise<MessageRow | undefined> {
     return queryOne<MessageRow>(this.db, sql`select * from messages where thread_id = ${threadId} order by id desc limit 1`);
+  }
+
+  /** An async question can be answered after other assistant progress and the final message. */
+  latestInputOrQuestion(threadId: string): Promise<MessageRow | undefined> {
+    return queryOne<MessageRow>(this.db, sql`
+      select * from messages where thread_id = ${threadId} and (role = 'user' or kind = 'question')
+      order by id desc limit 1
+    `);
   }
 
   get(id: number): Promise<MessageRow | undefined> {

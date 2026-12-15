@@ -5,7 +5,7 @@ const base = z.object({ kind: z.literal("compaction"), requestedAt: z.number(), 
 export const CompactionActionSchema = z.discriminatedUnion("status", [
   base.extend({ status: z.literal("queued") }),
   base.extend({ status: z.literal("running"), startedAt: z.number() }),
-  base.extend({ status: z.literal("succeeded"), startedAt: z.number(), finishedAt: z.number(), messagesCompacted: z.number().int().nonnegative() }),
+  base.extend({ status: z.literal("succeeded"), startedAt: z.number(), finishedAt: z.number(), messagesCompacted: z.number().int().nonnegative().nullable() }),
   base.extend({ status: z.literal("failed"), startedAt: z.number().nullable(), finishedAt: z.number(),
     reason: z.enum(["too_small", "recent", "unchanged", "failed", "interrupted"]), retryAt: z.number().nullable() }),
 ]);

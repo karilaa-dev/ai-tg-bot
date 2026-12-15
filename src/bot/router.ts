@@ -1,3 +1,4 @@
+import { savedQuestion } from "../application/question.js";
 import { maxStoredFileBytes } from "../files/limits.js";
 import { telegramTurnFrontend } from "../telegram/turnFrontend.js";
 import { DraftStreamer } from "../telegram/draftStreamer.js";
@@ -18,6 +19,7 @@ import type { AppDatabase } from "../db/index.js";
 import { createRepos, type Repos } from "../db/repos/index.js";
 import type { Locale } from "../db/types.js";
 import type { Logger } from "../logger.js";
+import { handleUserText } from "./turns.js";
 import { runTurn } from "../ai/agentTurnEngine.js";
 import { type TurnRunner } from "../ai/types.js";
 import { formatUtcOffset } from "./timezone.js";
@@ -29,7 +31,7 @@ import { Localizer } from "./i18n.js";
 import { classifyFile } from "../files/ingest.js";
 import { downloadTelegramFile, type TelegramFileDownloader } from "../files/telegram.js";
 import { TG_DOWNLOAD_MAX_BYTES } from "../files/limits.js";
-import { PiRuntimeManager, type PiRuntimeService } from "../pi/runtime.js";
+import { CodexRuntimeManager, type CodexRuntimeService } from "../codex/runtime.js";
 import {
   clearInlineKeyboard,
   editOrReply,
@@ -69,7 +71,7 @@ interface InstallOptions {
   downloadFile?: TelegramFileDownloader;
   fileResolver?: FileResolver;
   commandRuntime?: CommandRuntime;
-  pi?: PiRuntimeService;
+  codex?: CodexRuntimeService;
   awaitTurnProcessingOnAccept?: boolean;
 }
 
@@ -87,11 +89,11 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
     hasCustomRepos: Boolean(options.repos),
     hasCustomLocalizer: Boolean(options.localizer),
     hasCustomTurnRunner: Boolean(options.turnRunner),
-    hasPiRuntime: Boolean(options.pi),
+    hasCodexRuntime: Boolean(options.codex),
   });
   const repos = options.repos ?? createRepos(options.db.db, options.db.search);
   const localizer = options.localizer ?? new Localizer();
-  const pi = options.pi ?? new PiRuntimeManager({
+  const codex = options.codex ?? new CodexRuntimeManager({
     config: options.config,
     db: options.db,
     repos,
@@ -118,7 +120,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
   ) {
     fileResolver.registry.register(new SandboxFileSourceAdapter(options.config, options.commandRuntime));
   }
-  const threadTitles = new ThreadTitleCoordinator({ repos, pi, logger: options.logger });
+  const threadTitles = new ThreadTitleCoordinator({ repos, codex, logger: options.logger });
   fileResolver.registry.register(new WebFileSourceAdapter(options.db.db));
   const turnRunner = options.turnRunner ?? runTurn;
   const routerState = createRouterState();
@@ -131,7 +133,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
     db: options.db,
     repos,
     logger: options.logger,
-    pi,
+    codex,
     fileResolver,
     t: (locale, key, params) => localizer.t(locale, key, params),
     scheduleThreadTitle: (input) => threadTitles.schedule({
@@ -240,6 +242,20 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
       ...threadExtra(ctx.thread),
       reply_markup: languageKeyboard(),
     });
+  });
+  bot.callbackQuery(/^cq:([1-9]\d*):(\d+)$/, async ctx => {
+    await ctx.answerCallbackQuery();
+    const thread = ctx.thread, source = ctx.callbackQuery.message;
+    if (!thread || !source || source.chat.id !== ctx.from.id || thread.user_id !== ctx.from.id) return;
+    const prompt = await services.repos.messages.latestInputOrQuestion(thread.id);
+    if (!prompt || prompt.id !== Number(ctx.match[1]) || prompt.role !== "assistant"
+      || prompt.tg_message_id !== source.message_id) return;
+    const question = savedQuestion(prompt.content_json);
+    if (!question || (!question.async && (await services.repos.messages.latest(thread.id))?.id !== prompt.id)) return;
+    const selected = question.options[Number(ctx.match[2])];
+    if (typeof selected !== "string" || !selected.trim()) return;
+    await handleUserText(ctx, selected);
+    await ctx.editMessageReplyMarkup().catch(() => undefined);
   });
   bot.callbackQuery(/^lang:(en|ru|uk)$/, async (ctx) => {
     const lang = ctx.match[1] as Locale;

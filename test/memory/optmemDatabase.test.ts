@@ -289,7 +289,7 @@ describe("OptMem database", () => {
   it("uses the database in the operator CLI and prints usable continuations", async () => {
     const { directory, url, store } = await fixture();
     const cli = path.resolve("src/memory/optmem/cli.ts");
-    const env = { ...process.env, DB_URL: url, PI_CODING_AGENT_DIR: directory, OPTMEM_ENTRY_CHARS: "280" };
+    const env = { ...process.env, DB_URL: url, CODEX_AUTH_DIR: directory, OPTMEM_ENTRY_CHARS: "280" };
     const results = await Promise.all(Array.from({ length: 4 }, (_, i) => exec(process.execPath, [cli, "--user", "42", "note", `cli ${i}`], { env })));
     expect(results.map(result => Number(/Saved as #(\d+)/u.exec(result.stdout)?.[1])).sort()).toEqual([0, 1, 2, 3]);
     const result = await exec(process.execPath, [cli, "--user", "42", "nap"], { env });

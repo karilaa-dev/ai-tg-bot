@@ -11,8 +11,9 @@ import type { BrowserUseToolRuntime } from "../../browserUse/runtime.js";
 import type { OutgoingFiles } from "../../files/outgoingFiles.js";
 import type { ThreadScope } from "../../memory/retrieval.js";
 import type { OfficeValidation } from "../../office/validation.js";
-import type { Usage } from "@earendil-works/pi-ai";
-import type { inspectCodexMedia, CodexMedia } from "../../pi/media.js";
+
+export type CodexProvider = "openai" | "openai-codex";
+export type ImageGeneration = "native" | "api" | "off";
 
 export interface ToolBuildInput {
   config: AppConfig;
@@ -21,18 +22,16 @@ export interface ToolBuildInput {
   user: UserRow;
   thread: ThreadRow;
   origin?: ThreadRow["origin"];
+  imageGeneration?: ImageGeneration;
   maxMessageId?: number;
   currentScope?: () => Promise<ThreadScope>;
   outgoingFiles?: OutgoingFiles;
   officeValidation?: OfficeValidation;
-  responseDraft?: { text: string };
+  responseDraft?: { text: string; openui?: string; openuiLanguage?: import("../../openui/language.js").OpenUiLanguage };
   logger?: Logger;
-  inspectCodexMedia?: (media: CodexMedia, signal?: AbortSignal) => ReturnType<typeof inspectCodexMedia>;
   commandRuntime?: CommandRuntime;
   browserRuntime?: BrowserUseToolRuntime;
   resolveFile?: (file: FileRow, signal?: AbortSignal) => Promise<ResolvedChatFile>;
-  selectContextFiles?: (fileIds: string[]) => void;
-  selectDurableContextFiles?: (fileIds: string[]) => void;
 }
 
 export const MAX_LOADED_MESSAGE_CHARS = 8000;
@@ -40,12 +39,10 @@ export const MAX_FILE_MB = MAX_FILE_BYTES / (1024 * 1024);
 
 interface BotToolDefinition<Input = unknown, Output = unknown> {
   description: string;
-  holdsCommandActivity?: boolean;
   inputSchema: z.ZodType<Input>;
   execute: (input: Input, signal?: AbortSignal) => Promise<Output>;
   toModelOutput?: (input: { toolCallId: string; input: Input; output: Output }) => unknown | Promise<unknown>;
   toToolDetails?: (input: { toolCallId: string; input: Input; output: Output }) => unknown | Promise<unknown>;
-  usage?: (output: Output) => Usage | undefined;
 }
 
 export type BotToolRegistry = Record<string, BotToolDefinition<any, any>>;
@@ -61,9 +58,8 @@ interface LoadMessageFileEntry {
   name: string;
   summary: string | null;
   inline: boolean;
-  bash_input_file_id: string;
   source_only: boolean;
-  recommended_tool: "inspect_office_file" | "materialize_chat_files" | "load_message" | "transcribe_audio" | "video_view";
+  recommended_tool: "inspect_office_file" | "materialize_chat_files" | "load_message" | "inspect_media";
 }
 
 interface LoadMessageImageEntry {

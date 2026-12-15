@@ -7,7 +7,7 @@ import { turnMessageContent, type AcceptedTurnRun, type DurableTurnAttachment, t
 import type { Locale, MessageKind, TurnRunRow } from "../db/types.js";
 import type { FileResolver } from "../files/resolver.js";
 import type { Logger } from "../logger.js";
-import type { PiRuntimeService } from "../pi/runtime.js";
+import type { CodexRuntimeService } from "../codex/runtime.js";
 import type { TurnDraft } from "./types.js";
 import { TurnFinalizer } from "./turnFinalizer.js";
 import { raceWithAbort } from "../files/cancel.js";
@@ -53,7 +53,7 @@ export class ThreadTurnCoordinator {
     db: AppDatabase;
     repos: Repos;
     logger: Logger;
-    pi: PiRuntimeService;
+    codex: CodexRuntimeService;
     fileResolver: FileResolver;
     t(locale: Locale, key: string, params?: Record<string, string | number>): string;
     canUse?(userId: number): Promise<boolean>;
@@ -136,7 +136,7 @@ export class ThreadTurnCoordinator {
     if (active) {
       if (active.finalizer.requestCancellation()) {
         active.controller.abort(new Error("Turn cancelled by user."));
-        await this.input.pi.abort(threadId);
+        await this.input.codex.abort(threadId);
       }
     }
     this.input.logger.info(requested.status === "cancelled"
@@ -533,7 +533,7 @@ export class ThreadTurnCoordinator {
         threadId: run.thread_id,
       });
       controller.abort(new Error("Turn owner lease was lost."));
-      void this.input.pi.abort(run.thread_id);
+      void this.input.codex.abort(run.thread_id);
     };
     const leaseDeadline = new LeaseDeadline(
       run.lease_expires_at ?? Date.now() + ThreadTurnCoordinator.OWNER_LEASE_MS,
@@ -577,7 +577,7 @@ export class ThreadTurnCoordinator {
           threadId: run.thread_id,
         });
         controller.abort(new Error("Turn cancelled by user."));
-        void this.input.pi.abort(run.thread_id);
+        void this.input.codex.abort(run.thread_id);
       }).catch((error) => {
         if (!leaseMonitoring) return;
         this.input.logger.warn("turn cancellation polling failed", {
@@ -593,6 +593,7 @@ export class ThreadTurnCoordinator {
     const queueWaitMs = Math.max(0, (run.started_at ?? Date.now()) - run.accepted_at);
     const startedAt = Date.now();
     const steeringIds: number[] = [];
+    let steeringOpen = false;
     this.input.logger.info("queued turn execution starting", {
       turnRunId: run.id,
       threadId: run.thread_id,
@@ -622,7 +623,8 @@ export class ThreadTurnCoordinator {
         origin: run.origin,
         signal: controller.signal,
         steering: {
-          open: () => this.input.repos.turnRuns.openSteering(run, this.ownerId),
+          open: async () => { steeringOpen = await this.input.repos.turnRuns.openSteering(run, this.ownerId); },
+          available: () => steeringOpen && !this.reservations.has(thread.id),
           pending: async final => {
             const cutoffs = this.reservations.get(thread.id);
             const pending = await this.input.repos.turnRuns.pendingSteering(run, this.ownerId, final,
@@ -630,8 +632,8 @@ export class ThreadTurnCoordinator {
             for (const child of pending) await this.input.repos.turnRuns.indexMessageForRun(child.run);
             return pending;
           },
-          applied: async (id, entryId) => {
-            await this.input.repos.turnRuns.markSteered(run, this.ownerId, id, entryId);
+          applied: async (id, turnId) => {
+            await this.input.repos.turnRuns.markSteered(run, this.ownerId, id, turnId);
             steeringIds.push(id);
           },
         },
@@ -644,7 +646,7 @@ export class ThreadTurnCoordinator {
         },
         resolveFile: (file, signal) => this.input.fileResolver.resolveFile(file, signal),
         fileResolver: this.input.fileResolver,
-        pi: this.input.pi,
+        codex: this.input.codex,
         t: (key, params) => this.input.t(run.locale, key, params),
         onInferenceUsage: (result) => this.input.repos.turnRuns.recordUsage(run.id, this.ownerId, result),
         onAwaitingDelivery: (result) => {
@@ -676,7 +678,7 @@ export class ThreadTurnCoordinator {
       clearInterval(cancellationTimer);
       this.active.delete(run.thread_id);
       this.activity.schedule(run.id, run.thread_id);
-      // Stop may also have cancelled corrections that Pi had yet to read.
+      // Stop may also have cancelled corrections that Codex had yet to read.
       const updates = finalizer.cancelRequested ? await this.input.repos.turnActivity.steeringIds(run.id) : steeringIds;
       for (const id of updates) this.activity.schedule(id, run.thread_id);
       this.input.logger.info("queued turn execution finished", {
@@ -690,8 +692,8 @@ export class ThreadTurnCoordinator {
   }
 
   private legacyStaleBefore(now: number): number {
-    const finiteTurnWindow = this.input.config.PI_TURN_TIMEOUT_MS > 0
-      ? Math.max(this.input.config.PI_TURN_TIMEOUT_MS, 60_000) + 60_000
+    const finiteTurnWindow = this.input.config.CODEX_TURN_TIMEOUT_MS > 0
+      ? Math.max(this.input.config.CODEX_TURN_TIMEOUT_MS, 60_000) + 60_000
       : 0;
     return now - Math.max(this.input.config.LEGACY_TURN_RECOVERY_GRACE_MS, finiteTurnWindow);
   }

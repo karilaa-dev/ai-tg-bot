@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
 import { loadTestConfig } from "../../src/config.js";
 import { OfficeValidation } from "../../src/office/validation.js";
-import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { testTools } from "../helpers/codexTools.js";
 import { createValidateOfficeFileTool } from "../../src/ai/tools/validateOfficeFile.js";
 import { createRenderOfficePreviewTool } from "../../src/ai/tools/renderOfficePreview.js";
 import type { ToolBuildInput } from "../../src/ai/tools/types.js";
@@ -67,12 +67,12 @@ describe("actual Office previews", () => {
   );
   it("never sends raw image data as text when a preview could not be presented", async () => {
     const { input, officeValidation } = officeTestSetup();
-    const tool = createPiToolAdapters({ buildInput: () => input }).find(tool => tool.name === "render_office_preview")!;
+    const tool = testTools({ buildInput: () => input }).find(tool => tool.name === "render_office_preview")!;
     vi.spyOn(officeValidation, "markSeen").mockImplementationOnce(() => { throw new Error("Preview expired"); });
-    const output = await tool.execute("preview", { path: "/deck.pptx", pages: [1] }, new AbortController().signal, undefined, {} as never);
-    expect(JSON.stringify(output.content)).toContain("Preview unavailable");
+    const output = await tool.execute("preview", { path: "/deck.pptx", pages: [1] }, new AbortController().signal);
+    expect(output.isError).toBe(true);
     expect(JSON.stringify(output)).not.toContain("image_base64");
-    expect(output.details).toMatchObject({ path: "/deck.pptx", images: [{ page: 1 }] });
+    expect(output.details).toMatchObject({ error: "Tool failed." });
     expect((await officeValidation.validate("/deck.pptx")).approved).toBe(false);
   });
 

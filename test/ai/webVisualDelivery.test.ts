@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GrammyError, InputFile } from "grammy";
 import { z } from "zod";
 import { sendFinalVisible } from "../../src/ai/responseDelivery.js";
-import { currentTurnAssistantResult } from "../../src/ai/currentTurnResult.js";
 import type { TurnInferenceMetadata, TurnInput } from "../../src/ai/types.js";
 import type { MessageRow, ThreadRow } from "../../src/db/types.js";
 import { OutgoingFiles } from "../../src/files/outgoingFiles.js";
@@ -78,7 +77,7 @@ async function fixture(options: {
           onDeliveryConfirmed: async result => { confirmed(result); await input.onDeliveryConfirmed?.(result); },
           onDeliveryUnknown: async result => { unknown(result); await input.onDeliveryUnknown?.(result); },
           onDeliveryFailed: async result => { failed(result); await input.onDeliveryFailed?.(result); },
-        }, "", answer, 0, files.items, "pi-visual-entry", undefined, inference,
+        }, "", answer, 0, files.items, "codex-visual-turn", undefined, inference,
         () => { initialRow = input.repos.messages.latest(input.thread.id); });
       } catch (error) {
         deliveryError = error;
@@ -141,12 +140,7 @@ describe("website visual answers mirrored to Telegram", () => {
     { answer: "OK", language: "ru", preference: "en", marker: RU_MARKER, explicit: "ru" },
   ] satisfies Array<{ answer: string; language: string; preference: "en" | "ru"; marker: string; explicit?: "ru" }>) (
     "persists clean $language prose and language while mirroring the marker", async scenario => {
-      const result = currentTurnAssistantResult([{
-        role: "toolResult", toolCallId: "finish", toolName: "finish_response", isError: false, timestamp: 1,
-        content: [{ type: "text", text: "completed" }], details: {
-          completed: true, text: scenario.answer, openui: OPENUI, ...(scenario.explicit ? { openuiLanguage: scenario.explicit } : {}),
-        },
-      }]);
+      const result = { text: scenario.answer, openui: OPENUI, ...(scenario.explicit ? { openuiLanguage: scenario.explicit } : {}) };
       const f = await fixture({ answer: result.text, inference: result });
       await f.chat.updateSettings(f.env.user.id, { language: scenario.preference });
       const before = JSON.stringify(result);
@@ -155,7 +149,7 @@ describe("website visual answers mirrored to Telegram", () => {
       expect(JSON.stringify(result)).toBe(before);
       const assistant = await f.assistant();
       for (const row of [...f.initialRows, assistant]) {
-        expect(row).toMatchObject({ text_plain: scenario.answer, pi_entry_id: "pi-visual-entry" });
+        expect(row).toMatchObject({ text_plain: scenario.answer, codex_turn_id: "codex-visual-turn" });
         expect(JSON.parse(row?.content_json ?? "null")).toEqual({ text: scenario.answer, openui: OPENUI, openuiLanguage: scenario.language });
       }
       expect(f.initialRows).toHaveLength(1);

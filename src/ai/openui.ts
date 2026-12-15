@@ -13,7 +13,7 @@ export function turnAllowsOpenUi(input: ReplySurface): boolean {
   return (input.replyOrigin ?? input.origin ?? input.thread?.origin) === "web";
 }
 
-export function finishResponseOpenUi(input: ReplySurface, source: string | undefined, fallback: string): string | undefined {
+export function validateReplyOpenUi(input: ReplySurface, source: string | undefined, fallback: string): string | undefined {
   if (source === undefined) return undefined;
   if (!turnAllowsOpenUi(input)) throw new Error("OpenUI is only available for messages sent from the website. Explain the limitation in text. Ask before substituting an HTML file.");
   if (!fallback.trim()) throw new Error("OpenUI requires a short accompanying answer in text.");

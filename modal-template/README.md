@@ -12,6 +12,22 @@ Both commands use paid Modal resources. The check uses synthetic data, an in-mem
 
 To update the toolbox, drain active turns and restart the worker with the new image ID. Keep the deployment ID and volume bindings unchanged. The next workspace operation replaces an outdated VM and remounts the user's volume.
 
+## Codex App Server
+
+The build reads the exact `@openai/codex` version from the installed dependency and installs it in the image. Rebuild and update `MODAL_IMAGE_ID` when changing the CLI, the [permission profile](codex.toml), the [managed policy](requirements.toml), the runner or any installed skill. Keep the same deployment ID and existing volumes.
+
+The image and the worker disable both Codex subagent backends, goals and the plan tool. The bot accepts tool calls only for the current thread and turn. Plugin bundles and remote plugin discovery stay off. The ChatGPT apps integration is separate. The worker enables it only for video input through OAuth and restricts it to two Video Understanding methods. A new process reapplies the defaults for every turn, including when a conversation resumes, forks, or switches to an API key.
+
+The private App Server can still discover account-wide metadata when using Video Understanding. Chat clients have no direct access to its RPC stream. The image blocks shell access to the discovery cache and uses a [managed Codex hook](https://learn.chatgpt.com/docs/hooks) to deny the three generic MCP resource operations. Only managed hooks can run. A worker that cannot verify the policy with `configRequirements/read` keeps apps disabled.
+
+Codex persists dynamic tool definitions at thread creation. All turns hide the former local video namespace. Video analysis requires the native connector. The worker rejects obsolete calls even if a conversation was created on an older image.
+
+ChatGPT turns use native imagegen. A chat retry through the API has no image generation tool. Only threads started without a ChatGPT login can register the separately billed Images API tool. The worker also checks the current authentication mode before dispatching a saved tool or reading any reference images.
+
+The worker opens a private binary exec stream and runs `codex app-server --strict-config --stdio` inside the chat namespace. A temporary Codex home holds local indexes and locks. The runtime mounts the fork family's persistent sessions and only this chat's generated images. The chat profile gives model commands write access to the workspace and temporary files. It blocks the sessions mount, the Codex databases and the private init and server processes in /proc. The worker sends a short-lived ChatGPT access token or an OpenAI API key to the server over stdio for ephemeral sign-in. OAuth refresh credentials remain on the worker. No provider key is baked into the image. Install reviewed skills under `/etc/codex/skills` via the allowlist in [image.ts](image.ts).
+
+The check starts a real server, verifies skill discovery and exercises command permissions while another bot operation uses the workspace. It also runs the full toolbox contract through App Server under the chat permission profile. It uses a dummy login with no inference. The separate `bun run live:codex-tools-check` command uses the configured credentials and consumes paid resources for native inference, compaction, cold resume and fork recall.
+
 ## Local check
 
 The Docker check runs without network access on a Linux host. It needs a trusted image because Bubblewrap requires `SYS_ADMIN` and a relaxed seccomp profile in the temporary container. Use an empty build context to keep local files and credentials out of the build.
@@ -21,7 +37,10 @@ context=$(mktemp -d)
 bun modal-template/build.ts --dockerfile > "$context/Dockerfile"
 docker build -t ai-tg-modal-tools:test "$context"
 bun run modal:check --docker ai-tg-modal-tools:test
+bun run modal:check --docker ai-tg-modal-tools:test --codex
 ```
+
+The Docker `--codex` check runs the application, App Server, dynamic tools, command execution and Volume persistence together. A loopback server in the disposable container supplies synthetic Responses events, including a compaction checkpoint. The test verifies that the initial turn includes a real Ogg recording and PNG as native inputs. The fixture only returns the expected facts if the checkpoint reappears after VM replacement and in the fork. The image and production configuration are unchanged.
 
 ## Office toolbox
 
@@ -42,7 +61,7 @@ The replace command accepts an array of `{part, paragraph, find, replace}` objec
 
 `office-files validate <file> <scratch-directory>` checks and renders a prepared copy. The report contains the draft hash in `input_sha256` and the delivery hash in `source_sha256`. The file `delivery.<extension>` exists when a rewrite was necessary. Only the host can grant visual approval. All slides including hidden ones are rendered for review. A regular PDF export respects hidden slides. Generated PDFs omit producer, creator and XMP metadata. Arbitrary uploaded PDFs are never rewritten by this command.
 
-The installer runs `office-contract` against actual files and the installed renderer. It checks the generated packages, embedded metadata, selective edits, preserved content, imports, hidden slides, cropping, hyperlinks, formulas, corrupt archives and missing tools. To rerun these local checks in an already provisioned sandbox, execute `office-contract`. Keep the approved skill digests in `src/pi/officeSkills.ts` synchronized with changes to the corresponding guides.
+The installer runs `office-contract` against actual files and the installed renderer. It checks the generated packages, embedded metadata, selective edits, preserved content, imports, hidden slides, cropping, hyperlinks, formulas, corrupt archives and missing tools. To rerun these local checks in an already provisioned sandbox, execute `office-contract`. Rebuild the image after changing any [skill](../skills/README.md) and use the App Server check to verify discovery.
 
 ## Python dependency locks
 

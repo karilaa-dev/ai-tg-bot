@@ -10,7 +10,7 @@ import { COMPACTION_ACTION_STALE_MS, compactionDuration, type CompactionAction }
 const image: WebAttachment = { id: fixtureUuid(1), kind: "image", name: "photo.jpg", mimeType: "image/jpeg", size: 500, caption: "Make a picture", description: "A cat [with stripes]." };
 const audio: WebAttachment = { id: fixtureUuid(2), kind: "audio", name: "voice.ogg", mimeType: "audio/ogg", size: 500, caption: null };
 function message(text: string, content: unknown = {}): MessageRow {
-  return { id: 10, thread_id: fixtureUuid(1), role: "user", kind: "file", text_plain: text, content_json: JSON.stringify(content), thinking: null, created_at: 0, tg_message_id: null, pi_entry_id: null };
+  return { id: 10, thread_id: fixtureUuid(1), role: "user", kind: "file", text_plain: text, content_json: JSON.stringify(content), thinking: null, created_at: 0, tg_message_id: null, codex_turn_id: null, pi_entry_id: null };
 }
 
 it("does not turn a filename or a stale cached summary into a new photo description", () => {

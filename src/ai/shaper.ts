@@ -212,12 +212,20 @@ function toolLabel(name: string): string {
       return "📥 Restoring chat files";
     case "render_pdf_pages":
       return "📑 Rendering PDF pages";
-    case "inspect_workspace_images":
+    case "view_image":
       return "🖼️ Inspecting images";
     case "generate_image":
       return "🎨 Generating image";
     case "create_file":
       return "📎 Attaching file";
+    case "exec_command":
+      return "💻 Running a command";
+    case "apply_patch":
+      return "📝 Editing files";
+    case "get_metadata":
+      return "🎥 Reading video metadata";
+    case "compact":
+      return "📚 Compacting context";
     case "bash":
       return "💻 Running bash";
     case "memo":
@@ -230,7 +238,7 @@ function toolLabel(name: string): string {
       return "🎬 Viewing video";
     case "generate_speech":
       return "🎙️ Generating speech";
-    case "finish_response":
+    case "prepare_response":
       return "📬 Preparing response";
     default:
       return `🛠️ Using ${name.replaceAll("_", " ")}`;
@@ -305,7 +313,7 @@ function toolSubject(name: string, input?: unknown): string | undefined {
         : [];
       return [file, pages.length ? `pages ${pages.join(", ")}` : undefined].filter(Boolean).join(" · ") || undefined;
     }
-    case "inspect_workspace_images": {
+    case "view_image": {
       const paths = Array.isArray(record?.paths)
         ? record.paths.filter((value): value is string => typeof value === "string")
         : [];
@@ -330,9 +338,7 @@ function toolSubject(name: string, input?: unknown): string | undefined {
 
 function generateImageSubject(record: Record<string, unknown> | undefined): string | undefined {
   const prompt = truncateSubject(stringField(record, "prompt"), 64);
-  const references = record?.reference_file_ids;
-  const referenceCount = (Array.isArray(references) ? references.length : 0)
-    + (Array.isArray(record?.reference_paths) ? record.reference_paths.length : 0);
+  const referenceCount = Array.isArray(record?.references) ? record.references.length : 0;
   if (!prompt) return referenceCount ? `${referenceCount} reference${referenceCount === 1 ? "" : "s"}` : undefined;
   return referenceCount ? `${prompt} +${referenceCount} ref${referenceCount === 1 ? "" : "s"}` : prompt;
 }

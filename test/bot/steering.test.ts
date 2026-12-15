@@ -1,190 +1,215 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { getCurrentSystemPrompt, getCurrentTools, createAssistantMessageEventStream, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
-import { PiRuntimeManager } from "../../src/pi/runtime.js";
+import { CodexRuntimeManager } from "../../src/codex/runtime.js";
+import { SANDBOX_TELEGRAM_FILES } from "../../src/sandbox/paths.js";
 import { BotChatService } from "../../src/web/chat-service.js";
 import { ConversationRepository } from "../../src/web/repository.js";
 import { deferred } from "../helpers/async.js";
+import { audioFixture } from "../helpers/audio.js";
 import { createGrammyEmulator } from "../helpers/grammy-emulate.js";
-import { TEST_PNG, workspaceRuntime } from "../helpers/workspaceRuntime.js";
+import { localCodex } from "../helpers/localCodex.js";
+import { TEST_PNG } from "../helpers/codexMedia.js";
+import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
 
-it.each(["text", "tool_search", "finish_response", "openui"])("steers a live Pi %s cycle from Telegram and web before a single delivery", async first => {
-  const started = deferred<void>();
-  const release = deferred<void>();
-  const revised = deferred<void>();
-  const final = deferred<void>();
-  const drafts: string[] = [];
-  const draftIds: number[] = [];
-  const contexts: TranscriptContext[] = [];
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+async function setup(respond: Parameters<typeof localCodex>[0]) {
+  const local = await localCodex(respond);
+  cleanups.push(local.close);
+  const runner = vi.fn<typeof runTurn>(input => runTurn({ ...input, codex }));
+  const env = await createGrammyEmulator({
+    privateTopics: true, turnRunner: runner, awaitTurnProcessingOnAccept: false,
+    config: { CODEX_TURN_TIMEOUT_MS: 12_000, CODEX_AUTH_DIR: join(local.root, "managed") },
+  });
+  const { services, config, db, repos, bot, user, chat } = env;
+  cleanups.push(() => env.dispose());
   const workspace = workspaceRuntime();
   workspace.put("/old.txt", Buffer.from("superseded file"));
-  const runner = vi.fn<typeof runTurn>(input => runTurn({ ...input, pi }));
-  const env = await createGrammyEmulator({ privateTopics: true, turnRunner: runner, awaitTurnProcessingOnAccept: false });
-  const { services, config, db, repos, bot, user, chat } = env;
-  const pi = new PiRuntimeManager({
-    config: { ...config, PI_CODING_AGENT_DIR: join(config.FILE_STORAGE_PATH, "pi"),
-      CODEX_AUTH_FILE: join(config.FILE_STORAGE_PATH, "missing.json"), BROWSER_USE_API_KEY: undefined },
-    db, repos, logger: services.logger, commandRuntime: workspace,
-    providerStreams: { openRouter(model, context) {
-      const cycle = contexts.push(structuredClone(context));
-      const stream = createAssistantMessageEventStream();
-      const interactive = cycle === 3 && first === "openui";
-      const tool = interactive || (cycle === 1 && first !== "text" && first !== "openui");
-      const reason = tool ? "toolUse" : "stop";
-      const text = cycle === 1 ? "Old answer" : cycle === 2 ? "Intermediate draft" : "Revised answer";
-      const message: AssistantMessage = {
-        role: "assistant", provider: model.provider, api: model.api, model: model.id, timestamp: Date.now(), stopReason: reason,
-        content: interactive ? [{ type: "toolCall", id: "call-ui", name: "finish_response", arguments: {
-          text, openui: 'root = Stack([Metric("Total","42","Verified count")])', openui_language: "en",
-        } }] : tool ? [{ type: "toolCall", id: "call-first", name: first,
-          arguments: first === "finish_response" ? { text: "Old answer", files: [{ path: "/old.txt" }] } : { query: "search_thread" } }]
-          : [{ type: "text", text }],
-        usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      };
-      stream.push({ type: "start", partial: { ...message, content: [] } });
-      if (cycle === 2 && first === "text") {
-        stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: message });
-        void revised.promise.then(() => stream.push({ type: "done", reason, message }));
-      } else if (cycle <= 2) {
-        const delta = cycle === 1 ? "Reviewing the request" : "Applying corrections";
-        stream.push({ type: "thinking_delta", contentIndex: 0, delta, partial: message });
-        if (cycle === 1) started.resolve();
-        void (cycle === 1 ? release : revised).promise.then(() => stream.push({ type: "done", reason, message }));
-      } else if (interactive) {
-        stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
-        void final.promise.then(() => stream.push({ type: "done", reason, message }));
-      } else {
-        stream.push({ type: "text_delta", contentIndex: 0, delta: "Revised", partial: message });
-        void final.promise.then(() => {
-          stream.push({ type: "text_delta", contentIndex: 0, delta: " answer", partial: message });
-          stream.push({ type: "done", reason, message });
-        });
-      }
-      return stream;
+  const codex = new CodexRuntimeManager({
+    config, db, repos, logger: services.logger,
+    commandRuntime: { ...workspace, ...local.runtime, async materializeFiles({ files }) {
+      const paths = await Promise.all(files.map(async file => {
+        await Bun.write(join(local.root, file.name), file.mimeType === "audio/ogg" ? audioFixture() : TEST_PNG);
+        return { fileId: file.fileId, originalName: file.name, mimeType: file.mimeType, path: SANDBOX_TELEGRAM_FILES + "/" + file.name, status: "available" as const };
+      }));
+      return { directory: SANDBOX_TELEGRAM_FILES, available: files.length, files: paths };
     } },
   });
-  try {
-    await bot.sendCommand(user, chat, "/start");
-    const web = new BotChatService({ services, repository: new ConversationRepository(db.db, repos, 999), api: bot.api });
-    const thread = await web.createThread(user.id, "Steering");
-    const sends: string[] = [];
-    const methods: string[] = [];
-    const edits: { message_id: number; rich_message: { markdown: string }; reply_markup: unknown }[] = [];
-    const deleted: number[] = [];
-    const cleared: unknown[] = [];
-    bot.api.config.use(async (previous, method, payload, signal) => {
-      methods.push(method);
-      if (method === "sendRichMessageDraft") {
-        const draft = payload as { draft_id: number; rich_message: { markdown: string } };
-        drafts.push(draft.rich_message.markdown);
-        draftIds.push(draft.draft_id);
-      }
-      if (method === "sendMessage" && JSON.stringify(payload).includes("turn:stop:") && first === "finish_response") {
-        throw new Error("Preview unavailable");
-      }
-      if (method === "editMessageText" && "rich_message" in payload) edits.push(payload as typeof edits[number]);
-      if (method === "editMessageText" && "text" in payload) cleared.push(payload);
-      if (method === "deleteMessage") {
-        deleted.push((payload as { message_id: number }).message_id);
-        if (first === "tool_search") throw new Error("Cannot delete preview");
-      }
-      if (method.startsWith("send") && !method.endsWith("Draft")) sends.push(JSON.stringify(payload));
-      return previous(method, payload, signal);
-    });
-    const send = (text: string) => bot.sendMessage(user, chat, text, { messageThreadId: thread.topicId! });
-    await send("Make a report");
-    await started.promise;
-    if (first === "text") {
-      await vi.waitFor(() => expect(edits[0]?.rich_message.markdown).toContain("Reviewing the request"), { timeout: 3_000 });
-      expect(edits[0]?.reply_markup).toMatchObject({ inline_keyboard: [[{ text: "Stop", callback_data: "turn:stop:1" }]] });
-    }
-    expect(drafts).toEqual([]);
-    await send("Keep it short");
-    const update = { text: "Use this image", requestId: randomUUID(), files: [new File([new Uint8Array(TEST_PNG)], "sample.png", { type: "image/png" })] };
-    const accepted = await web.send(user.id, thread.id, update);
-    expect(accepted.queued).toBe(false);
-    expect(await web.send(user.id, thread.id, update)).toEqual(accepted);
-    expect((await web.history(user.id, thread.id)).thread.activity).toMatchObject({ state: "generating", queuedTurns: 0 });
-    release.resolve();
-    if (first === "text") {
-      await vi.waitFor(() => expect(drafts).toEqual(["Intermediate draft"]));
-      const correction = await web.send(user.id, thread.id, { text: "Write it in French", requestId: randomUUID(), files: [] });
-      expect(correction.queued).toBe(false);
-    } else {
-      await vi.waitFor(() => expect(services.turnCoordinator.draft(thread.id)?.thinking).toContain("Applying corrections"));
-      expect(drafts).toEqual([]);
-      if (first === "openui") {
-        await web.send(user.id, thread.id, { text: "Show a metric", requestId: randomUUID(), files: [] });
-      } else await send("Write it in French");
-    }
-    revised.resolve();
-    if (first !== "openui") await vi.waitFor(() => expect(drafts.at(-1)).toBe("Revised"));
-    if (first === "text") {
-      expect(sends.filter(payload => payload.includes("turn:stop:"))).toHaveLength(2);
-      expect(draftIds[0]).not.toBe(draftIds[1]);
-      await bot.handleUpdate({ update_id: 99011, stopped_message_generation: {
-        chat, draft_id: draftIds[0]!, message_thread_id: thread.topicId!,
-      } });
-    }
-    final.resolve();
-    await services.turnCoordinator.waitForIdle(thread.id);
+  cleanups.push(async () => { await codex.dispose(); await services.turnCoordinator.waitForIdle(); });
+  await bot.sendCommand(user, chat, "/start");
+  const web = new BotChatService({ services, repository: new ConversationRepository(db.db, repos, 999), api: bot.api });
+  const thread = await web.createThread(user.id, "Steering");
+  const sends: string[] = [];
+  bot.api.config.use(async (previous, method, payload, signal) => {
+    if (method.startsWith("send") && !method.endsWith("Draft")) sends.push(JSON.stringify(payload));
+    return previous(method, payload, signal);
+  });
+  const send = (text: string) => bot.sendMessage(user, chat, text, { messageThreadId: thread.topicId! });
+  const submit = (text: string) => web.send(user.id, thread.id, { text, requestId: randomUUID(), files: [] });
+  const wait = () => services.turnCoordinator.waitForIdle(thread.id);
+  const history = () => web.history(user.id, thread.id);
+  return { ...env, local, codex, runner, send, submit, history, thread, sends, wait, web };
+}
 
-    expect(runner).toHaveBeenCalledOnce();
-    expect(contexts).toHaveLength(3);
-    for (const [cycle, web] of [false, true, first === "text" || first === "openui"].entries()) {
-      const { messages } = contexts[cycle]!;
-      expect(getCurrentSystemPrompt(messages).includes("Proactively compose useful OpenUI")).toBe(web);
-      const finish = getCurrentTools(messages).filter(tool => tool.name === "finish_response");
-      expect(finish).toHaveLength(1);
-      expect(JSON.stringify(finish[0]!.parameters).includes("openui_language")).toBe(web);
+it("keeps both Telegram voice notes in native Codex audio and saves only the opening transcript on web", async () => {
+  const h = await setup(() => "Heard");
+  const speech = vi.fn(async () => Response.json({ text: "Opening words" }));
+  vi.stubGlobal("fetch", speech);
+  try {
+    for (let i = 0; i < 2; i++) {
+      const voice = h.bot.server.fileState.storeVoice(2, { mimeType: "audio/ogg", content: audioFixture() });
+      const update = h.bot.server.updateFactory.createVoiceMessage(h.user, h.chat, voice);
+      update.message!.message_thread_id = h.thread.topicId!;
+      update.message!.is_topic_message = true;
+      await h.bot.processUpdatesConcurrently([update]);
+      await h.wait();
+      const input = h.local.requests.at(-1)!.payload.input as Array<{ role?: string }>;
+      const prompt = JSON.stringify(input.findLast(item => item.role === "user"));
+      expect(prompt).toContain("input_audio");
+      expect(prompt).toContain(audioFixture().toString("base64"));
+      expect(prompt.includes("Opening words")).toBe(i === 0);
     }
-    expect(JSON.stringify(contexts[2]!.messages)).toContain(first === "openui" ? "Show a metric" : "Write it in French");
-    const request = JSON.stringify(contexts[1]!.messages);
-    expect(request).toContain("Make a report");
-    expect(request).toContain("Keep it short");
-    expect(request.indexOf("Use this image")).toBeGreaterThan(request.indexOf("Keep it short"));
-    expect(request).toContain(TEST_PNG.toString("base64"));
-    const messages = await repos.messages.listThread(thread.id);
-    expect(messages.map(m => m.role)).toEqual(["user", "user", "user", "user", "assistant"]);
-    expect(messages.at(-1)?.text_plain).toBe("Revised answer");
-    if (first === "openui") {
-      const history = await web.history(user.id, thread.id);
-      expect(history.messages.at(-1)).toMatchObject({ text: "Revised answer", openuiLanguage: "en", openui: expect.stringContaining("Metric(") });
-    }
-    expect(messages.every(m => m.pi_entry_id)).toBe(true);
-    expect(new Set(messages.map(m => m.pi_entry_id)).size).toBe(messages.length);
-    const runtime = await pi.runtime((await repos.threads.get(thread.id))!, (await repos.users.get(user.id))!);
-    expect(messages.at(-1)?.pi_entry_id).toBe(runtime.session.sessionManager.getLeafId());
-    const runs = await repos.turnRuns.listForThread(thread.id);
-    expect(runs.map(run => run.status)).toEqual(["succeeded", "steered", "steered", "steered"]);
-    expect(JSON.parse(runs[0]!.usage_json!).totalTokens).toBe(45);
-    expect(runs.slice(1).every(run => run.steer_into_id === runs[0]!.id && !run.usage_json)).toBe(true);
-    expect(methods).not.toContain("sendMessageDraft");
-    if (first === "openui") expect(drafts).toEqual(["Revised answer"]);
-    else {
-      expect(drafts).toEqual([...(first === "text" ? ["Intermediate draft"] : []), "Revised", "Revised answer"]);
-      expect(draftIds.at(-1)).toBe(draftIds.at(-2));
-    }
-    if (first === "text") expect(deleted).toContain(edits[0]!.message_id);
-    if (first === "tool_search") {
-      expect(deleted).toHaveLength(1);
-      expect(cleared).toContainEqual(expect.objectContaining({ message_id: deleted[0], reply_markup: { inline_keyboard: [] } }));
-    }
-    if (first === "finish_response") expect(deleted).toHaveLength(0);
-    expect(sends.filter(text => text.includes("🌐 Use this image"))).toHaveLength(1);
-    expect(sends.join(" ")).not.toMatch(/Old answer|Intermediate draft|old\.txt|next turn/);
-    expect(sends.join(" ")).toContain("Revised answer");
-    expect((await repos.files.listForThreads([thread.id])).map(file => file.name)).toEqual(["sample.png"]);
-    expect(await repos.turnActivity.pending(Date.now())).toEqual([]);
+    expect(speech).toHaveBeenCalledOnce();
+    const { messages } = await h.history();
+    expect(messages[0]?.attachments[0]?.transcription).toBe("Opening words");
+    expect(messages[2]?.attachments[0]?.transcription).toBeFalsy();
+    expect(messages.at(-1)?.text).toBe("Heard");
   } finally {
-    release.resolve();
-    revised.resolve();
-    final.resolve();
-    await services.turnCoordinator.waitForIdle();
-    await pi.dispose();
-    await env.dispose();
+    vi.unstubAllGlobals();
   }
-});
+}, 30_000);
+
+it("steers one live Codex turn with Telegram text and a web attachment in order", async () => {
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const h = await setup(async (_, n) => {
+    if (n === 1) {
+      started.resolve();
+      await release.promise;
+      return { name: "search_thread", arguments: { query: "report" } };
+    }
+    return "Revised answer";
+  });
+  try {
+    await h.send("Make a report");
+    await started.promise;
+    await h.send("Keep it short");
+    const update = { text: "Use this image", requestId: randomUUID(), files: [new File([new Uint8Array(TEST_PNG)], "sample.png", { type: "image/png" })] };
+    const accepted = await h.web.send(h.user.id, h.thread.id, update);
+    expect(accepted.queued).toBe(false);
+    expect(await h.web.send(h.user.id, h.thread.id, update)).toEqual(accepted);
+    expect((await h.history()).thread.activity).toMatchObject({ state: "generating", queuedTurns: 0 });
+    await vi.waitFor(() => expect(h.local.methods.filter(m => m === "turn/steer")).toHaveLength(2), { timeout: 4500 });
+  } finally { release.resolve(); }
+  await h.wait();
+  expect(h.runner).toHaveBeenCalledOnce();
+  const context = JSON.stringify(h.local.requests.at(-1)?.payload.input);
+  expect(context).toContain("Make a report");
+  expect(context).toContain("Keep it short");
+  expect(context.indexOf("Use this image")).toBeGreaterThan(context.indexOf("Keep it short"));
+  expect(context).toContain("data:image/");
+  expect(context).toContain("sample.png");
+  expect(context).toContain("Current reply surface is the website.");
+  expect(context).toContain("Proactively compose useful OpenUI");
+  const messages = await h.repos.messages.listThread(h.thread.id);
+  expect(messages.map(m => m.role)).toEqual(["user", "user", "user", "assistant"]);
+  expect(messages.at(-1)?.text_plain).toBe("Revised answer");
+  expect(h.sends.filter(text => text.includes("🌐 Use this image"))).toHaveLength(1);
+  expect(h.sends.join(" ")).toContain("Revised answer");
+  expect((await h.repos.files.listForThreads([h.thread.id])).map(file => file.name)).toEqual(["sample.png"]);
+  expect(await h.repos.turnActivity.pending(Date.now())).toEqual([]);
+}, 20_000);
+
+const question = {
+  name: "request_user_input", arguments: { questions: [{
+    id: "format", header: "File", question: "Which format?", options: [
+      { label: "PDF", description: "Read-only" }, { label: "DOCX", description: "Editable" },
+    ],
+  }] },
+};
+
+it.each(["telegram", "web"])("returns a %s reply to a blocking Codex question without a second turn", async client => {
+  const h = await setup((_, n) => n === 1 ? question : "Thanks");
+  await h.send("Prepare a report");
+  const prompt = await vi.waitFor(async () => {
+    const message = await h.repos.messages.latest(h.thread.id);
+    expect(message?.text_plain).toContain("Which format?");
+    expect(message?.tg_message_id).toBeTruthy();
+    return message!;
+  }, { timeout: 5000 });
+  const projected = (await h.history()).messages.at(-1);
+  expect(projected?.questionOptions).toEqual(["PDF", "DOCX"]);
+  expect(projected?.canFork).toBeFalsy();
+  const source = {
+    message_id: prompt.tg_message_id!, date: Math.floor(Date.now()/1000), message_thread_id: h.thread.topicId!,
+    text: prompt.text_plain, chat: h.chat, from: h.bot.botInfo,
+  };
+  const callback = `cq:${prompt.id}:1`;
+  expect(h.sends.join(" ")).toContain(callback);
+  if (client === "telegram") {
+    await h.bot.clickButton({ ...h.user, id: 222 }, h.chat, callback, source);
+    expect((await h.repos.messages.latest(h.thread.id))?.id).toBe(prompt.id);
+    await h.bot.clickButton(h.user, h.chat, callback, source);
+  } else {
+    await h.submit("Plain text please");
+  }
+  await h.wait();
+  expect(h.runner).toHaveBeenCalledOnce();
+  expect(h.local.methods).not.toContain("turn/steer");
+  const messages = await h.repos.messages.listThread(h.thread.id);
+  expect(messages.map(m => m.text_plain)).toEqual(["Prepare a report", expect.stringContaining("Which format?"),
+    client === "web" ? "Plain text please" : "DOCX", "Thanks"]);
+  expect(JSON.stringify(h.local.requests.at(-1)?.payload.input)).toContain(client === "web" ? "Plain text please" : "DOCX");
+  expect((await h.history()).messages.at(-1)?.canFork).toBe(true);
+  await h.bot.clickButton(h.user, h.chat, callback, source);
+  expect((await h.repos.messages.listThread(h.thread.id)).length).toBe(4);
+}, 20_000);
+
+it("accepts an async choice once after the final answer, then rejects its old keyboard", async () => {
+  const h = await setup((_, n) => n === 1
+    ? { name: "request_user_input_async", arguments: { questions: [{ title: "Which format?", options: ["PDF", "DOCX"] }] } }
+    : n === 2 ? "Waiting for a choice" : "Using PDF");
+  await h.send("Start");
+  await h.wait();
+  const messages = (await h.history()).messages;
+  const prompt = messages.find(message => message.questionAsync)!;
+  expect(prompt.questionOptions).toEqual(["PDF", "DOCX"]);
+  expect(messages.at(-1)?.text).toBe("Waiting for a choice");
+  const stored = await h.repos.messages.get(prompt.id);
+  const source = {
+    message_id: stored!.tg_message_id!, date: Math.floor(Date.now()/1000), message_thread_id: h.thread.topicId!,
+    text: prompt.text, chat: h.chat, from: h.bot.botInfo,
+  };
+  const callback = `cq:${prompt.id}:0`;
+  await h.bot.clickButton(h.user, h.chat, callback, source);
+  await h.wait();
+  await h.bot.clickButton(h.user, h.chat, callback, source);
+  await h.wait();
+  expect((await h.history()).messages.slice(-2).map(message => message.text)).toEqual(["PDF", "Using PDF"]);
+  expect(h.runner).toHaveBeenCalledTimes(2);
+}, 20_000);
+
+it("withdraws unanswered choices on stop without executing another turn", async () => {
+  const h = await setup(() => question);
+  await h.send("Prepare a report");
+  const prompt = await vi.waitFor(async () => {
+    const row = await h.repos.messages.latest(h.thread.id);
+    expect(row?.kind).toBe("question");
+    expect(row?.tg_message_id).toBeTruthy();
+    return row!;
+  }, { timeout: 5000 });
+  await h.bot.sendCommand(h.user, h.chat, "/stop", { messageThreadId: h.thread.topicId! });
+  await h.wait();
+  const saved = (await h.history()).messages.find(message => message.id === prompt.id);
+  expect(saved?.text).toContain("Which format?");
+  expect(saved?.questionOptions).toBeUndefined();
+  await h.bot.clickButton(h.user, h.chat, `cq:${prompt.id}:1`, {
+    message_id: prompt.tg_message_id!, date: Math.floor(Date.now()/1000), message_thread_id: h.thread.topicId!,
+    text: prompt.text_plain, chat: h.chat, from: h.bot.botInfo,
+  });
+  expect(h.runner).toHaveBeenCalledOnce();
+  expect(h.local.methods).toContain("turn/interrupt");
+}, 20_000);

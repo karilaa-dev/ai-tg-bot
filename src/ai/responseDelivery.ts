@@ -14,7 +14,7 @@ import { isAbortError } from "../files/cancel.js";
 import { AttachmentPreparation } from "./attachmentPreparation.js";
 
 import type { TurnInput, ThinkingDelivery, TurnInferenceMetadata } from "./types.js";
-import { finishResponseOpenUi, retainOpenUiImages } from "./openui.js";
+import { validateReplyOpenUi, retainOpenUiImages } from "./openui.js";
 import { resolveOpenUiLanguage, type OpenUiLanguage } from "../openui/language.js";
 import { sha256Hex } from "../files/hash.js";
 import { FileResolver } from "../files/resolver.js";
@@ -50,7 +50,7 @@ export async function sendFinalVisible(
   visibleAnswer: string,
   elapsedMs: number,
   attachments: CreatedFileAttachment[],
-  piEntryId?: string,
+  codexTurnId?: string,
   thinkingDelivery?: ThinkingDelivery,
   inference?: TurnInferenceMetadata,
   onPersisted?: () => void,
@@ -78,7 +78,7 @@ export async function sendFinalVisible(
       });
   let deliveredAnswer = visibleAnswer;
   const initialPersistedText = visibleAnswer.trim() ? visibleAnswer : "";
-  const openui = finishResponseOpenUi(input, inference?.openui, initialPersistedText);
+  const openui = validateReplyOpenUi(input, inference?.openui, initialPersistedText);
   const fileResolver = input.fileResolver ?? new FileResolver(input.repos.files, undefined, new LocalFileStore(input.config.FILE_STORAGE_PATH));
   input = { ...input, fileResolver };
   if (openui) await retainOpenUiImages({ ...input, source: openui, fileResolver,
@@ -111,7 +111,7 @@ export async function sendFinalVisible(
     textPlain: initialPersistedText,
     thinking: visibleThinking,
     tgMessageId: null,
-    piEntryId: piEntryId ?? null,
+    codexTurnId: codexTurnId ?? null,
   });
   onPersisted?.();
   await persistRecoverableAttachments(input, assistantMessage, outboundAttachments);

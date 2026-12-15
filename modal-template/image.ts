@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import type { ModalClient } from "modal";
@@ -7,6 +8,9 @@ import {
 import { quoteShellToken } from "../src/util/shell.js";
 
 export const MODAL_BASE = "node:24-bookworm-slim";
+// Use the identical CLI (and app-server protocol) on the host and Modal.
+const codexVersion: string = createRequire(import.meta.url)("@openai/codex/package.json").version;
+export const CODEX_SKILLS = ["docx-cli", "fframes-video", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "xlsx"];
 const assets = new URL("./assets/", import.meta.url);
 const share = "/usr/local/share/ai-tg-bot";
 
@@ -75,7 +79,18 @@ export async function modalImageLayers(): Promise<string[][]> {
       "RUN cd /home/user/workspace && runuser -u user -- /usr/local/bin/tool-contract.sh",
     ],
     [
-      ...await installAssets({ "/usr/local/libexec/workspace.py": new URL("workspace.py", import.meta.url) }),
+      `RUN npm install --global --no-audit --no-fund @openai/codex@${codexVersion} && codex --version && npm cache clean --force`,
+    ],
+    [
+      ...await installAssets({
+        "/usr/local/libexec/workspace.py": new URL("workspace.py", import.meta.url),
+        [`${share}/codex.toml`]: new URL("codex.toml", import.meta.url),
+        "/etc/codex/requirements.toml": new URL("requirements.toml", import.meta.url),
+        ...Object.fromEntries(CODEX_SKILLS.map(name => [
+          `/etc/codex/skills/${name}/SKILL.md`, new URL(`../skills/${name}/SKILL.md`, import.meta.url),
+        ])),
+        "/etc/codex/skills/docx-cli/LICENSE": new URL("../skills/docx-cli/LICENSE", import.meta.url),
+      }),
       "RUN /usr/bin/python3 -I -m py_compile /usr/local/libexec/workspace.py && bwrap --version",
     ],
   ];

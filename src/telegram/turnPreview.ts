@@ -59,7 +59,7 @@ export class TurnPreview {
     this.input.signal?.throwIfAborted();
     const messageIds = await sendFinalThinkingVisible(this.input, frame.thinkingMd, Date.now() - this.startedAt);
     this.input.signal?.throwIfAborted();
-    // Some models supply the entire answer in a successful finish_response.
+    // Some models supply the entire answer in a successful prepare_response.
     // Only preview that text after validation, never the partial tool arguments.
     if (frame.answerMd.trim()) await this.startAnswer().finish(frame.answerMd);
     else this.answer?.stop();

@@ -72,3 +72,6 @@
   .chat-message[data-role="user"] .chat-message-actions { position: static; margin: 0; opacity: 1; }
   .chat-message-actions .chat-action-button { min-height: 36px; }
 }
+
+.chat-question-choices { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.chat-question-choices button { height: auto; max-width: 100%; padding-block: 0.5rem; white-space: normal; overflow-wrap: anywhere; text-align: start; }

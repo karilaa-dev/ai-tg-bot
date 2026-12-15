@@ -2,7 +2,8 @@ import type { FileRow } from "../db/types.js";
 import { isAbortError, throwIfAborted } from "../files/cancel.js";
 import { sha256Hex } from "../files/hash.js";
 import { cardForFile, classifyFile, ingestFileBytes, type AcceptedFileType, type FileIngestProgress, type FileIngestResult } from "../files/ingest.js";
-import { audioFormat, detectAudioType, EmptyTranscriptError, InvalidAudioError, TranscriptionHttpError, transcribeAudio } from "../audio/transcription.js";
+import { audioFormat, detectAudioType, InvalidAudioError } from "../audio/transcription.js";
+import { transcribeRecording } from "../audio/recording.js";
 import { boundTranscript } from "../audio/transcripts.js";
 import { chatFileMarker } from "../files/contextMarker.js";
 import { FileTooLargeError, TG_DOWNLOAD_MAX_BYTES } from "../files/limits.js";
@@ -224,7 +225,7 @@ export async function handleTelegramFile(ctx: BotContext, input: TelegramFileInp
   if (!ctx.user || !ctx.thread || !ctx.chat) return;
   if (isMediaGroupCancelled(ctx, input.mediaGroupId)) return;
   // Acceptance remains atomic in TurnRunsRepo. This early lookup avoids repeating
-  // paid transcription and status messages when Telegram redelivers accepted audio.
+  // downloads and status messages when Telegram redelivers accepted audio.
   if ((input.mediaKind === "voice" || input.mediaKind === "audio")
     && await ctx.services.repos.turnRuns.hasTelegramUpdate(ctx.update.update_id)) return;
   const activeFileJobs = ctx.services.routerState.activeFileJobs;
@@ -257,44 +258,44 @@ export async function handleTelegramFile(ctx: BotContext, input: TelegramFileInp
   };
   const releaseMediaGroup = holdPendingMediaGroup(ctx, input.mediaGroupId);
   const failureMessages = {
-    downloadingAudio: "audio-download-failed", transcribingAudio: "audio-transcription-failed", ingesting: "error-generic",
+    downloadingAudio: "audio-download-failed", ingesting: "error-generic",
   };
   let phase: keyof typeof failureMessages = "ingesting";
   try {
-    let transcript: Awaited<ReturnType<typeof transcribeAudio>> | undefined;
     let downloadedBytes: Buffer | undefined;
-    // Only voice prompts need speech recognition before acceptance. Uploaded
-    // tracks use the same on-demand tools as documents and website uploads.
+    let transcript: Awaited<ReturnType<typeof transcribeRecording>> | undefined;
+    // Verify the original recording before making it visible to Codex.
     let format = input.type === "audio" ? audioFormat(input.name, input.mime) : undefined;
-    if (input.mediaKind === "voice" || (input.mediaKind === "audio" && !format)) {
+    if (input.mediaKind === "voice" || input.mediaKind === "audio") {
+      if ((input.size ?? 0) > TG_DOWNLOAD_MAX_BYTES) throw new FileTooLargeError();
       phase = "downloadingAudio";
       const downloaded = await ctx.services.fileResolver.resolveSource(telegramFileSource({
         fileId: input.fileId, fileUniqueId: input.fileUniqueId, mimeType: input.mime,
       }), controller.signal);
       downloadedBytes = downloaded.bytes;
       input = { ...input, size: downloaded.size };
+      const detected = await detectAudioType(downloaded.bytes, format);
       if (!format) {
-        const detected = await detectAudioType(downloaded.bytes);
         format = detected.format;
         input = { ...input, name: `${input.name}.${format}`, mime: detected.mimeType };
       }
+      // A first voice note also supplies text for the chat list, title and history.
+      // Always retain the original recording for Codex, including on STT failure.
+      if (input.mediaKind === "voice" && ctx.services.config.OPENROUTER_API_KEY
+        && !ctx.thread.parent_thread_id && !await ctx.services.repos.messages.hasUserMessage(ctx.thread.id)) {
+        await status.updateKey("audio-transcribing");
+        try {
+          transcript = await transcribeRecording(ctx.services.config, { bytes: downloadedBytes, format, signal: controller.signal });
+        } catch (error) {
+          throwIfAborted(controller.signal);
+          ctx.services.logger.warn("initial voice transcription unavailable", ctxLogMeta(ctx, {
+            reason: error instanceof Error ? error.name : "unknown",
+          }));
+        }
+        throwIfAborted(controller.signal);
+      }
     }
     if (input.type === "audio" && format === "webm") input = { ...input, mime: "audio/webm" };
-    if (input.mediaKind === "voice" && downloadedBytes && format) {
-      phase = "transcribingAudio";
-      await status.updateKey("audio-transcribing");
-      try {
-        transcript = await transcribeAudio(ctx.services.config, {
-          bytes: downloadedBytes, format, signal: controller.signal,
-        });
-      } catch (error) {
-        // A captioned recording is still useful when it contains no speech.
-        if (!(error instanceof EmptyTranscriptError) || !input.caption?.trim()) throw error;
-      }
-      throwIfAborted(controller.signal);
-      await status.clear();
-      throwIfAborted(controller.signal);
-    }
     phase = "ingesting";
     const result = await ingestTelegramFile(ctx, input, {
       signal: controller.signal,
@@ -308,16 +309,22 @@ export async function handleTelegramFile(ctx: BotContext, input: TelegramFileInp
       await handlePreparedTelegramFile(ctx, input, result.prepared, controller.signal);
       return;
     }
-    if (transcript !== undefined) {
-      const bounded = await boundTranscript(ctx.services.config, ctx.services.repos.audioTranscripts, {
-        userId: ctx.user.tg_id, threadId: ctx.thread.id, fileId: result.prepared.fileId,
-        telegramUpdateId: ctx.update.update_id,
-      }, transcript);
-      const note = "transcript_id" in bounded
-        ? `[Audio transcript preview; full transcript saved (${bounded.total_chars} characters). Read more with transcribe_audio(${JSON.stringify({ transcript_id: bounded.transcript_id, offset: bounded.next_offset })}).]`
-        : "[Audio message transcribed above]";
-      result.prepared.card = `${bounded.text}\n\n${chatFileMarker(result.prepared.fileId)} ${note}`;
+    if (input.mediaKind === "voice") {
+      await status.clear();
       throwIfAborted(controller.signal);
+      const marker = chatFileMarker(result.prepared.fileId);
+      if (transcript) {
+        const bounded = await boundTranscript(ctx.services.repos.audioTranscripts, {
+          userId: ctx.user.tg_id, threadId: ctx.thread.id, fileId: result.prepared.fileId,
+          telegramUpdateId: ctx.update.update_id,
+        }, transcript);
+        const note = "transcript_id" in bounded
+          ? `[Audio transcript preview; full transcript saved (${bounded.total_chars} characters). Read more with transcribe_audio(${JSON.stringify({ transcript_id: bounded.transcript_id, offset: bounded.next_offset })}).]`
+          : "[Audio message transcribed above]";
+        result.prepared.card = `${bounded.text}\n\n${marker} ${note}`;
+      } else {
+        result.prepared.card = `${marker} [Voice message from the user. Listen and respond to the spoken request.]`;
+      }
       await handlePreparedTelegramFile(ctx, input, result.prepared, controller.signal);
       return;
     }
@@ -351,8 +358,6 @@ export async function handleTelegramFile(ctx: BotContext, input: TelegramFileInp
     ctx.services.logger.warn("file ingestion failed", { err: String(err), name: input.name });
     await status.updateText(ctx.t(err instanceof FileTooLargeError ? "file-too-big"
       : err instanceof InvalidAudioError ? "file-unsupported"
-      : err instanceof EmptyTranscriptError ? "audio-no-speech"
-      : err instanceof TranscriptionHttpError && err.status === 429 ? "audio-transcription-rate-limited"
       : failureMessages[phase]));
   } finally {
     clearJob();

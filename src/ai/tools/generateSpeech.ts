@@ -7,8 +7,7 @@ import { defineBotTool, type ToolBuildInput } from "./types.js";
 
 export function createGenerateSpeechTool(input: ToolBuildInput) {
   return defineBotTool({
-    holdsCommandActivity: true,
-    description: "Generate speech with Fish Audio S3 Pro via OpenRouter only for requested spoken audio, narration or voice messages. Voice and document queue one MP3 for delivery with finish_response. Do not attach it twice. Workspace saves an intermediate asset without sending it.",
+    description: "Generate speech with Fish Audio S3 Pro via OpenRouter only for requested spoken audio, narration or voice messages. Voice and document queue one MP3 for delivery with prepare_response. Do not attach it twice. Workspace saves an intermediate asset without sending it.",
     inputSchema: z.object({
       text: z.string().trim().min(1).max(4000).describe("Words to speak in the requested language. Optional inline directions like [whispering] or [excited] control delivery."),
       voice: z.string().trim().min(1).max(128).optional().describe("Known Fish Audio voice ID. Omit for the default voice. Never invent IDs."),
@@ -17,6 +16,7 @@ export function createGenerateSpeechTool(input: ToolBuildInput) {
     execute: async ({ text, voice, delivery = "voice" }, signal) => {
       try {
         signal?.throwIfAborted();
+        if (!input.config.OPENROUTER_API_KEY) return { error: "Speech synthesis is unavailable." };
         const name = `speech-${randomUUID()}.mp3`;
         const generate = () => synthesizeSpeech(input.config, { text, voice, signal });
         const metadata = { provider: "openrouter", model: input.config.OPENROUTER_SPEECH_MODEL, media_type: "audio/mpeg", delivery };

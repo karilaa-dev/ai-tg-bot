@@ -31,7 +31,6 @@ type Input = {
   officeValidation?: OfficeValidation;
   fileResolver?: FileResolver;
   logger?: Logger;
-  selectContextFiles?(ids: FileRow["id"][]): void;
 };
 
 /** Owns the attachment queue and every export reservation for one turn. */
@@ -117,7 +116,6 @@ export class OutgoingFiles {
     const attachment = await this.prepare(async () => ({ file: await load() }), signal);
     this.items.push(attachment);
     this.slots.set(fileKey(attachment), { phase: "ready" });
-    this.input.selectContextFiles?.([attachment.fileId]);
     return attachment;
   }
 

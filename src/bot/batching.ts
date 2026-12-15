@@ -178,7 +178,7 @@ export function enqueueMediaGroup(ctx: BotContext, groupId: string, item: Omit<P
   ctx.services.logger.debug("media group queued", ctxLogMeta(ctx, { groupId, items: 1 }));
 }
 
-// Keep earlier album items queued while the next attachment downloads or transcribes.
+// Keep earlier album items queued while the next attachment downloads or is processed.
 export function holdPendingMediaGroup(ctx: BotContext, groupId?: string): () => void {
   if (!groupId || !ctx.chat || !ctx.thread) return () => {};
   const key = `${ctx.chat.id}:${ctx.thread.id}:${groupId}`;

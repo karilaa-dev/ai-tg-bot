@@ -8,7 +8,7 @@ import type { ToolBuildInput } from "../../src/ai/tools/types.js";
 import { telegramFileSource } from "../../src/files/telegramSource.js";
 import { audioFixture } from "../helpers/audio.js";
 import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
-import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { testTools } from "../helpers/codexTools.js";
 import type { TranscriptPage } from "../../src/audio/transcripts.js";
 
 describe("transcribe_audio", () => {
@@ -56,7 +56,7 @@ describe("transcribe_audio", () => {
     const result = await createTranscribeAudioTool(input).execute({ file_id: fileId });
     expect(result).toMatchObject({ text: "Words from the recording.", model: "microsoft/mai-transcribe-2" });
     expect(input.resolveFile).toHaveBeenCalledWith(expect.objectContaining({ id: fileId }), undefined);
-    expect(JSON.parse(fetchMock.mock.calls[0]![1].body).input_audio.format).toBe("ogg");
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body).input_audio.format).toBe("mp3");
   });
 
   it("asks for speaker labels and timestamps by default and lets the model turn them off", async () => {
@@ -71,17 +71,16 @@ describe("transcribe_audio", () => {
     expect(plain).not.toHaveProperty("provider");
   });
 
-  it("bounds long transcripts in both Pi content and tool details", async () => {
+  it("bounds long transcripts in both Codex content and tool details", async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ text: "long recording ".repeat(80_000) }));
-    const tool = createPiToolAdapters({ buildInput: () => input }).find((entry) => entry.name === "transcribe_audio")!;
-    const result = await tool.execute("audio-call", { file_id: fileId }, undefined, undefined, {} as never);
+    const tool = testTools({ buildInput: () => input }).find((entry) => entry.name === "transcribe_audio")!;
+    const result = await tool.execute("audio-call", { file_id: fileId }, undefined);
     expect(Buffer.byteLength(JSON.stringify(result.content))).toBeLessThan(10_000);
     expect(Buffer.byteLength(JSON.stringify(result.details))).toBeLessThan(10_000);
     expect(result.details).toMatchObject({ transcript_id: expect.any(String), next_offset: expect.any(Number), truncated: true });
   });
 
-  it.each(["chat", "workspace"])("reads the complete saved %s transcript across Unicode pages with a smaller context", async (source) => {
-    input.config.MODEL_CONTEXT_TOKENS = 8192;
+  it.each(["chat", "workspace"])("reads the complete saved %s transcript across Unicode pages with a fixed byte limit", async (source) => {
     const fullText = `${"你好 🎙️ Привет!\n".repeat(700)}Last words.`;
     fetchMock.mockResolvedValueOnce(Response.json({ text: fullText }));
     const runtime = workspaceRuntime();
@@ -95,7 +94,7 @@ describe("transcribe_audio", () => {
     const pages: string[] = [];
     let page = first;
     do {
-      expect(Buffer.byteLength(page.text)).toBeLessThanOrEqual(512);
+      expect(Buffer.byteLength(page.text)).toBeLessThanOrEqual(8000);
       expect(page.text).toBe(fullText.slice(page.offset, page.next_offset ?? fullText.length));
       expect(page.text).not.toContain("�");
       pages.push(page.text);
@@ -163,7 +162,7 @@ describe("transcribe_audio", () => {
     expect(runtime.readWorkspaceFile).toHaveBeenCalledWith(expect.objectContaining({
       userId: input.user.tg_id, threadId: input.thread.id, virtualPath: "/memo.m4a", maxBytes: 20 * 1024 * 1024, signal: controller.signal,
     }));
-    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toMatchObject({ input_audio: { format: "m4a" }, language: "en" });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toMatchObject({ input_audio: { format: "mp3" }, language: "en" });
   });
 
   it("validates source selection and language hints", () => {
@@ -213,9 +212,9 @@ describe("transcribe_audio", () => {
     await expect(createTranscribeAudioTool(input).execute({ file_id: fileId }, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
   });
 
-  it("loads audio metadata without fetching bytes and recommends transcription", async () => {
+  it("loads audio metadata without fetching bytes and recommends direct listening", async () => {
     const result = await createLoadMessageTool(input).execute({ message_id: messageId, file_ids: [fileId] });
-    expect(result).toMatchObject({ files: [expect.objectContaining({ file_id: fileId, recommended_tool: "transcribe_audio" })] });
+    expect(result).toMatchObject({ files: [expect.objectContaining({ file_id: fileId, recommended_tool: "inspect_media" })] });
     expect(input.resolveFile).not.toHaveBeenCalled();
   });
 });

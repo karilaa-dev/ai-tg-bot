@@ -3,6 +3,13 @@ import { StreamShaper } from "../../src/ai/shaper.js";
 import { fixtureUuid } from "./uuid.js";
 
 describe("StreamShaper", () => {
+  it("counts chat and workspace image references without exposing their identifiers", () => {
+    const s = new StreamShaper();
+    s.onToolCall("generate_image", { prompt: "Blend", references: [{ file_id: fixtureUuid(2) }, { path: "/private.png" }] });
+    expect(s.toolStatusMd()).toContain("Blend +2 refs");
+    expect(s.toolStatusMd()).not.toContain("private.png");
+  });
+
   it("shows UUID file subjects while keeping message IDs numeric", () => {
     const s = new StreamShaper();
     s.onToolCall("search_in_file", { file_id: fixtureUuid(1) });

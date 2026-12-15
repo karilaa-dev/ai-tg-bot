@@ -3,7 +3,7 @@ import { testOutgoingFiles } from "../helpers/outgoingFiles.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserUseRuntimeError } from "../../src/browserUse/pageOperations.js";
 import { loadTestConfig } from "../../src/config.js";
-import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { testTools } from "../helpers/codexTools.js";
 
 const browserDownload = vi.hoisted(() => ({ download: vi.fn() }));
 
@@ -30,27 +30,27 @@ const BROWSER_TOOLS = [
   "browser_close_session",
 ] as const;
 
-describe("Browser Use Pi tools", () => {
+describe("Browser Use Codex tools", () => {
   afterEach(() => browserDownload.download.mockReset());
 
   it("registers only when configured and makes every browser tool sequential", () => {
-    const disabled = createPiToolAdapters(bridge(loadTestConfig()));
+    const disabled = testTools(bridge(loadTestConfig()));
     expect(disabled.some((tool) => tool.name.startsWith("browser_"))).toBe(false);
     expect(disabled.some((tool) => tool.name === "render_office_preview")).toBe(true);
-    expect(disabled.find((tool) => tool.name === "inspect_workspace_images")?.executionMode).toBe("sequential");
+    expect(disabled.find((tool) => tool.name === "inspect_workspace_images")).toBeUndefined();
 
-    const enabled = createPiToolAdapters(bridge(browserConfig(), fakeBrowserRuntime()));
-    expect(BROWSER_TOOLS.every((name) => enabled.find((tool) => tool.name === name)?.executionMode === "sequential"))
+    const enabled = testTools(bridge(browserConfig(), fakeBrowserRuntime()));
+    expect(BROWSER_TOOLS.every((name) => enabled.find((tool) => tool.name === name)?.namespace === "browser_use"))
       .toBe(true);
-    expect(enabled.find((tool) => tool.name === "render_office_preview")?.executionMode).toBe("sequential");
+    expect(enabled.find((tool) => tool.name === "render_office_preview")?.namespace).toBe("office");
   });
 
   it("closes the whole session through the model-facing tool", async () => {
     const browserRuntime = fakeBrowserRuntime();
-    const close = createPiToolAdapters(bridge(browserConfig(), browserRuntime))
+    const close = testTools(bridge(browserConfig(), browserRuntime))
       .find((tool) => tool.name === "browser_close_session")!;
 
-    const result = await close.execute("close", {}, undefined, undefined, {} as never);
+    const result = await close.execute("close", {}, undefined);
 
     expect(browserRuntime.closeSession).toHaveBeenCalledTimes(1);
     expect(result.details).toEqual({ closed: true, tabs_closed: 3, profile_preserved: true });
@@ -61,10 +61,10 @@ describe("Browser Use Pi tools", () => {
     browserRuntime.closeSession.mockRejectedValueOnce(
       new BrowserUseRuntimeError("session_busy", "Another thread is actively using this user's browser session."),
     );
-    const close = createPiToolAdapters(bridge(browserConfig(), browserRuntime))
+    const close = testTools(bridge(browserConfig(), browserRuntime))
       .find((tool) => tool.name === "browser_close_session")!;
 
-    const result = await close.execute("close", {}, undefined, undefined, {} as never);
+    const result = await close.execute("close", {}, undefined);
 
     expect(result.details).toEqual({
       error: "session_busy",
@@ -78,10 +78,10 @@ describe("Browser Use Pi tools", () => {
     browserRuntime.closeSession.mockRejectedValueOnce(
       new Error("secret https://private.cdp.browser-use.test?token=visible"),
     );
-    const close = createPiToolAdapters(bridge(browserConfig(), browserRuntime))
+    const close = testTools(bridge(browserConfig(), browserRuntime))
       .find((tool) => tool.name === "browser_close_session")!;
 
-    const result = await close.execute("close", {}, undefined, undefined, {} as never);
+    const result = await close.execute("close", {}, undefined);
     const serialized = JSON.stringify(result.details);
 
     expect(serialized).not.toContain("secret");
@@ -98,10 +98,10 @@ describe("Browser Use Pi tools", () => {
       });
       return { closed: true, tabs_closed: 0, profile_preserved: true };
     });
-    const close = createPiToolAdapters(bridge(browserConfig(), browserRuntime))
+    const close = testTools(bridge(browserConfig(), browserRuntime))
       .find((tool) => tool.name === "browser_close_session")!;
     const controller = new AbortController();
-    const pending = close.execute("close", {}, controller.signal, undefined, {} as never);
+    const pending = close.execute("close", {}, controller.signal);
 
     controller.abort(reason);
 
@@ -117,7 +117,6 @@ describe("Browser Use Pi tools", () => {
       session_remaining_seconds: 245,
     });
     const createdFiles: unknown[] = [];
-    const selectContextFiles = vi.fn();
     const stored = {
       id: fixtureUuid(71),
       type: "image",
@@ -126,9 +125,8 @@ describe("Browser Use Pi tools", () => {
       size: PNG.length,
       is_inline: 1,
     };
-    const tools = createPiToolAdapters(bridge(browserConfig(), browserRuntime, {
+    const tools = testTools(bridge(browserConfig(), browserRuntime, {
       createdFiles,
-      selectContextFiles,
       repos: {
         files: {
           insertFile: vi.fn(async (value: Record<string, unknown>) => ({ ...stored, ...value, id: stored.id })),
@@ -145,10 +143,7 @@ describe("Browser Use Pi tools", () => {
     const result = await screenshot.execute(
       "screenshot",
       { tab_id: "tab-1", full_page: false, delivery: "photo", caption: "Page" },
-      undefined,
-      undefined,
-      {} as never,
-    );
+      undefined);
 
     expect(result.details).toMatchObject({
       attached: true,
@@ -160,7 +155,6 @@ describe("Browser Use Pi tools", () => {
     });
     expect(result.details).not.toHaveProperty("screenshot_base64");
     expect(createdFiles[0]).toMatchObject({ data: PNG, delivery: "photo", caption: "Page" });
-    expect(selectContextFiles).toHaveBeenCalledWith([fixtureUuid(71)]);
   });
 
   it("attaches Browser Use downloads directly and reports session time", async () => {
@@ -176,7 +170,7 @@ describe("Browser Use Pi tools", () => {
       finalUrl: "https://93.184.216.34/report.zip",
     });
     const createdFiles: unknown[] = [];
-    const tools = createPiToolAdapters(bridge(browserConfig(), browserRuntime, {
+    const tools = testTools(bridge(browserConfig(), browserRuntime, {
       createdFiles,
       repos: {
         files: {
@@ -200,10 +194,7 @@ describe("Browser Use Pi tools", () => {
     const result = await sendFile.execute(
       "download",
       { tab_id: "tab-1", download_index: 0, delivery: "auto" },
-      undefined,
-      undefined,
-      {} as never,
-    );
+      undefined);
 
     expect(result.details).toMatchObject({
       attached: true,
@@ -212,11 +203,11 @@ describe("Browser Use Pi tools", () => {
       session_remaining_seconds: 230,
     });
     expect(createdFiles[0]).toMatchObject({ data: Buffer.from("zip-data"), delivery: "document" });
-    expect(browserRuntime.sessionRemaining).toHaveBeenCalledWith("tab-1", true, undefined);
+    expect(browserRuntime.sessionRemaining).toHaveBeenCalledWith("tab-1", true, expect.any(AbortSignal));
     expect(browserDownload.download).toHaveBeenCalledWith(
       "https://93.184.216.34/report.zip",
       30_000,
-      undefined,
+      expect.any(AbortSignal),
     );
   });
 
@@ -225,9 +216,9 @@ describe("Browser Use Pi tools", () => {
     browserRuntime.sessionRemaining.mockResolvedValue(200);
     browserRuntime.resolveDownload.mockRejectedValue(new BrowserUseRuntimeError("ambiguous_download", "This download can no longer be attributed to this tab."));
     const createdFiles: unknown[] = [];
-    const tools = createPiToolAdapters(bridge(browserConfig(), browserRuntime, { createdFiles }));
+    const tools = testTools(bridge(browserConfig(), browserRuntime, { createdFiles }));
     const sendFile = tools.find((tool) => tool.name === "browser_send_file")!;
-    const result = await sendFile.execute("download", { tab_id: "tab-1", download_index: 0, delivery: "auto" }, undefined, undefined, {} as never);
+    const result = await sendFile.execute("download", { tab_id: "tab-1", download_index: 0, delivery: "auto" }, undefined);
     expect(result.details).toMatchObject({ error: "ambiguous_download" });
     expect(createdFiles).toEqual([]);
     expect(browserDownload.download).not.toHaveBeenCalled();

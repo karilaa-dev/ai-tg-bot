@@ -28,6 +28,7 @@ export interface Machine {
   id: string;
   startedAt: number;
   run(argv: string[], timeoutMs: number, input?: Uint8Array): Promise<RemoteResult>;
+  stream?(argv: string[], timeoutMs: number): Promise<Omit<import("../codex/rpc.js").StdioProcess, "kill">>;
   running(): Promise<boolean>;
   stop(): Promise<void>;
   detach(): void;
@@ -73,6 +74,10 @@ class SdkMachine implements Machine {
       proc.stdout.readBytes(), proc.stderr.readText(), proc.wait(), input !== undefined ? send(input) : undefined,
     ]);
     return { stdout: Buffer.from(stdout), stderr, exitCode };
+  }
+
+  async stream(argv: string[], timeoutMs: number) {
+    return this.sandbox.exec(argv, { mode: "binary", timeoutMs: Math.ceil(timeoutMs / 1000) * 1000 });
   }
 
   async running() {

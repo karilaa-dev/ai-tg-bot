@@ -8,10 +8,9 @@ import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { FileResolver } from "../../src/files/resolver.js";
 import { createLogger } from "../../src/logger.js";
-import type { PiRuntimeService } from "../../src/pi/runtime.js";
+import type { CodexRuntimeService } from "../../src/codex/runtime.js";
 import { deferred } from "../helpers/async.js";
 import { savedCompactionAction } from "../../src/application/compactionAction.js";
-import { CompactionGuardError } from "../../src/pi/compactionPolicy.js";
 
 async function setup() {
   const config = loadTestConfig();
@@ -23,21 +22,21 @@ async function setup() {
   await access.initialize();
   await access.allow(1001);
   await repos.users.ensure({ tgId: 1001, lang: "en", firstName: "Owner" });
-  const fork = vi.fn<PiRuntimeService["fork"]>(async () => undefined);
-  const compact = vi.fn<PiRuntimeService["compact"]>(async () => 2);
-  const pi: PiRuntimeService = {
+  const fork = vi.fn<CodexRuntimeService["fork"]>(async () => undefined);
+  const compact = vi.fn<CodexRuntimeService["compact"]>(async () => 2);
+  const codex: CodexRuntimeService = {
     runtime: async () => { throw new Error("Model runtime is not used in this test."); },
     generateThreadTitle: async () => "Thread",
     fork, compact, abort: async () => false, dispose: async () => undefined,
   };
   const application = createApplication({
-    config, db, repos, access, logger, pi, fileResolver: new FileResolver(repos.files),
+    config, db, repos, access, logger, codex, fileResolver: new FileResolver(repos.files),
     t: (_locale, key) => key, awaitProcessingOnAccept: true,
     frontend: {
       activity: { schedule() {}, recover: async () => {}, waitForIdle: async () => {}, shutdown: async () => {} },
       async run(input) {
         const message = await repos.messages.insert({ threadId: input.thread.id, role: "assistant",
-          textPlain: `Reply: ${input.text}`, content: { text: `Reply: ${input.text}` }, piEntryId: "checkpoint" });
+          textPlain: `Reply: ${input.text}`, content: { text: `Reply: ${input.text}` }, codexTurnId: "checkpoint" });
         await input.onAwaitingDelivery?.({ assistantMessageId: message.id });
         if (!input.onDeliveryStarting?.()) throw new Error("Delivery was cancelled.");
         await input.onDeliveryConfirmed?.({ assistantMessageId: message.id });
@@ -86,10 +85,10 @@ describe("conversation backend without a Telegram client", () => {
     await app.conversations.accept({ userId: 1001, threadId: thread.id, source: { kind: "web", requestId: randomUUID() },
       kind: "text", text: "Before fork", content: { text: "Before fork" } });
     const order: string[] = [];
-    app.fork.mockImplementationOnce(async () => { order.push("pi fork"); });
+    app.fork.mockImplementationOnce(async () => { order.push("codex fork"); });
     const fork = await app.conversations.fork({ userId: 1001, threadId: thread.id, origin: "telegram",
       onPointFixed: () => order.push("point fixed") });
-    expect(order).toEqual(["point fixed", "pi fork"]);
+    expect(order).toEqual(["point fixed", "codex fork"]);
     expect(fork.fork_point_message_id).toBe((await app.repos.messages.latest(thread.id))!.id);
   });
 
@@ -114,13 +113,13 @@ describe("conversation backend without a Telegram client", () => {
     expect((await app.repos.messages.listThread(thread.id))).toHaveLength(1);
   });
 
-  it.each(["too_small", "recent", "unchanged"] as const)("persists a useful %s result without reporting success", async reason => {
-    const thread = await app.conversations.create({ userId: 1001, title: "Guarded", origin: "web" });
-    app.compact.mockRejectedValueOnce(new CompactionGuardError(reason));
+  it("records native compaction without inventing a message count", async () => {
+    const thread = await app.conversations.create({ userId: 1001, title: "Compact", origin: "web" });
+    app.compact.mockResolvedValueOnce(null);
     const run = await app.conversations.compact(1001, thread.id);
-    await expect(run.completion).rejects.toMatchObject({ reason });
+    await expect(run.completion).resolves.toBeNull();
     expect(savedCompactionAction((await app.repos.messages.get(run.messageId))!.content_json))
-      .toMatchObject({ status: "failed", reason });
+      .toMatchObject({ status: "succeeded", messagesCompacted: null });
   });
 
   it("records a provider failure and permits a retry", async () => {

@@ -56,15 +56,15 @@ describe("website access configuration", () => {
   });
 });
 
-describe("Codex server tools configuration", () => {
-  it("enables server compaction independently of the Tavily key", () => {
-    const config = loadConfig({ ...required, TAVILY_API_KEY: " " });
+describe("Codex app server configuration", () => {
+  it("supports OAuth without auxiliary services and the direct OpenAI fallback", () => {
+    const config = loadConfig({ ...required, TAVILY_API_KEY: " ", OPENROUTER_API_KEY: "", OPENAI_API_KEY: "sk-test" });
     expect(config.TAVILY_API_KEY).toBeUndefined();
-    expect(config.CODEX_SERVER_COMPACTION).toBe(true);
-    expect(loadConfig({ ...required, CODEX_SERVER_COMPACTION: "false" }).CODEX_SERVER_COMPACTION).toBe(false);
-  });
-  it("rejects invalid compaction switches", () => {
-    expect(() => loadConfig({ ...required, CODEX_SERVER_COMPACTION: "1" })).toThrow();
+    expect(config.OPENROUTER_API_KEY).toBeUndefined();
+    expect(config.OPENAI_API_KEY).toBe("sk-test");
+    expect(config.CODEX_MODEL).toBe("gpt-6.3-astra");
+    expect(config.CODEX_TURN_TIMEOUT_MS).toBe(0);
+    expect(() => loadConfig({ ...required, CODEX_REASONING_EFFORT: "nonsense" })).toThrow();
   });
 });
 
@@ -110,14 +110,7 @@ describe("Browser Use configuration", () => {
 });
 
 describe("agent execution limits", () => {
-  const names = ["PI_TURN_TIMEOUT_MS", "PI_MAX_MODEL_CYCLES", "PI_MAX_TOOL_CALLS", "PI_MAX_CONSECUTIVE_TOOL_FAILURES", "PI_MAX_IDENTICAL_TOOL_FAILURES"] as const;
-
-  it("keeps a separately configurable provider request deadline", () => {
-    expect(loadConfig({ ...required, PI_REQUEST_TIMEOUT_MS: "60000" }).PI_REQUEST_TIMEOUT_MS).toBe(60_000);
-    for (const value of ["0", "-1", "1.5", "Infinity", "invalid"]) {
-      expect(() => loadConfig({ ...required, PI_REQUEST_TIMEOUT_MS: value })).toThrow();
-    }
-  });
+  const names = ["CODEX_TURN_TIMEOUT_MS"] as const;
 
   it("keeps a finite recovery grace period for legacy ownerless turns", () => {
     expect(loadConfig({ ...required, LEGACY_TURN_RECOVERY_GRACE_MS: "120000" }).LEGACY_TURN_RECOVERY_GRACE_MS).toBe(120_000);

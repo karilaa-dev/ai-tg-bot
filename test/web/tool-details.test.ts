@@ -9,20 +9,20 @@ import type { ToolCallDetail } from "../../src/ai/toolActivity.js";
 
 function row(content: unknown): MessageRow {
   return { id: 1, thread_id: fixtureUuid(1), role: "assistant", kind: "text", text_plain: "Result", content_json: JSON.stringify(content),
-    thinking: "Tool calls: 1\n\nOlder saved tool summary", created_at: 0, tg_message_id: null, pi_entry_id: null };
+    thinking: "Tool calls: 1\n\nOlder saved tool summary", created_at: 0, tg_message_id: null, codex_turn_id: null, pi_entry_id: null };
 }
 const call = { id: "test", name: "bash", status: "error", args: { format: "json", text: JSON.stringify({ script: 'printf "<test>\\n"\necho second' }), truncated: false },
   result: { format: "json", text: JSON.stringify({ stdout: "A full line\nAnother line", stderr: "Failure", exit_code: 7 }), truncated: false }, durationMs: 1250 };
 
-it("validates saved metadata, skips malformed calls and hides finish_response before creating a view", () => {
-  const view = messageView(row({ toolActivity: { version: 1, calls: [call, { ...call, name: "finish_response" }, { name: "broken" }], reasoning: [], omittedCalls: 0 } }), []);
+it("validates saved metadata, skips malformed calls and hides prepare_response before creating a view", () => {
+  const view = messageView(row({ toolActivity: { version: 1, calls: [call, { ...call, name: "prepare_response" }, { name: "broken" }], reasoning: [], omittedCalls: 0 } }), []);
   expect(view.toolActivity?.calls).toHaveLength(1);
   const html = renderToStaticMarkup(createElement(ResponseChain, { activity: view.toolActivity, thinking: null, language: "ru", defaultOpen: true }));
   expect(html).toContain("1 вызов инструмента");
   expect(html).toContain("<summary");
   expect(html).toContain("Выполнение команды");
   expect(html).not.toContain("Older saved");
-  expect(html).not.toContain("finish_response");
+  expect(html).not.toContain("prepare_response");
 });
 
 it("renders command and stdout as code with actual line breaks and retains precise JSON metadata", () => {

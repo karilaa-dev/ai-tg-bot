@@ -26,7 +26,6 @@ type RenderedPdfPages =
 
 export function createRenderPdfPagesTool(input: ToolBuildInput) {
   return defineBotTool({
-    holdsCommandActivity: true,
     description:
       `Inspect up to ${MAX_PAGES_PER_CALL} PDF pages per call as model-only images. Use for scanned, mixed or unreadable pages and to verify tables or layout against extracted text. Pass one-based page numbers. Flag illegible details.`,
     inputSchema: z.object({

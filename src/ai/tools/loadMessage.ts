@@ -3,7 +3,7 @@ import { z } from "zod";
 import { threadChainScope } from "../../memory/retrieval.js";
 import { chatFileMarker } from "../../files/contextMarker.js";
 import { isAbortError } from "../../files/cancel.js";
-import { isVideoFile } from "../../files/mediaType.js";
+import { mediaGuidance } from "./mediaSource.js";
 import type { FileRow } from "../../db/types.js";
 import {
   MAX_LOADED_MESSAGE_CHARS,
@@ -41,7 +41,7 @@ export function createLoadMessageTool(input: ToolBuildInput) {
       if (requestedIds.length) {
         for (const fileId of requestedIds) {
           const file = byId.get(fileId)!;
-          if (file.type === "audio") continue;
+          if (file.type === "audio") { sandboxIds.push(fileId); continue; }
           if (file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only") {
             sandboxIds.push(fileId);
             continue;
@@ -61,9 +61,6 @@ export function createLoadMessageTool(input: ToolBuildInput) {
             });
           }
         }
-        input.selectContextFiles?.(materializedIds);
-        input.selectContextFiles?.(sandboxIds);
-        (input.selectDurableContextFiles ?? input.selectContextFiles)?.(durableIds);
       }
       input.logger?.info("tool load_message complete", {
         threadId: input.thread.id,
@@ -86,17 +83,12 @@ export function createLoadMessageTool(input: ToolBuildInput) {
           name: file.name,
           summary: file.summary,
           inline: Boolean(file.is_inline),
-          bash_input_file_id: file.id,
           source_only: file.extraction_status === "source_only",
-          recommended_tool: file.type === "audio"
-            ? "transcribe_audio" as const
-            : file.type === "other" && isVideoFile(file.name, file.mime_type)
-            ? "video_view" as const
-            : officeFormat(file.name, file.mime_type)
+          recommended_tool: mediaGuidance(file)?.tool ?? (officeFormat(file.name, file.mime_type)
             ? "inspect_office_file" as const
             : file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only"
             ? "materialize_chat_files" as const
-            : "load_message" as const,
+            : "load_message" as const),
         })),
         images: files
           .filter((file) => file.type === "image")
@@ -106,7 +98,7 @@ export function createLoadMessageTool(input: ToolBuildInput) {
             name: file.name,
             caption: file.summary,
             note: materializedIds.includes(file.id)
-              ? "image bytes were selected for transient Pi context"
+              ? "image included in this result"
               : file.extraction_status === "source_only" ? "use materialize_chat_files to inspect the original image in the sandbox"
               : "pass this file_id in load_message.file_ids to restore image bytes for this turn",
           })),
@@ -114,6 +106,23 @@ export function createLoadMessageTool(input: ToolBuildInput) {
         durable_file_ids: durableIds,
         sandbox_file_ids: sandboxIds,
       };
+    },
+    toModelOutput: async ({ output }) => {
+      if ("error" in output) return { type: "error-json", value: output };
+      const value: unknown[] = [{ type: "text", text: JSON.stringify(output) }];
+      const files = await input.repos.files.listForMessage(output.message_id);
+      for (const id of [...output.materialized_file_ids, ...output.durable_file_ids]) {
+        const file = files.find(entry => entry.id === id);
+        if (!file) continue;
+        if (file.type === "image" && input.resolveFile) {
+          const resolved = await input.resolveFile(file);
+          value.push({ type: "text", text: chatFileMarker(id) },
+            { type: "image-data", data: resolved.bytes.toString("base64"), mediaType: resolved.mimeType ?? "image/jpeg" });
+        } else if (file.content_md && file.is_inline) {
+          value.push({ type: "text", text: chatFileMarker(id) + "\n" + file.content_md });
+        }
+      }
+      return { type: "content", value };
     },
   });
 }

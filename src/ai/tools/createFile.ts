@@ -5,7 +5,7 @@ import { toToolError } from "./helpers.js";
 import { MAX_FILE_MB, defineBotTool, type ToolBuildInput } from "./types.js";
 
 export const CreateFileSchema = z.object({
-  path: z.string().regex(/^\//, "path must be an absolute virtual path"),
+  path: z.string().regex(/^\//, "path must be an absolute workspace path"),
   name: z.string().min(1).max(255).optional(),
   mime: z.string().max(255).optional(),
   caption: z.string().max(1024).optional(),
@@ -14,9 +14,8 @@ export const CreateFileSchema = z.object({
 
 export function createCreateFileTool(input: ToolBuildInput) {
   return defineBotTool({
-    holdsCommandActivity: true,
     description:
-      `Queue a workspace file when you need its file_id or more work remains before finish_response. Use logical paths such as /report.txt under /home/user/workspace. Copy read-only chat sources there first. A successful retry at the same path replaces the queued file. Up to ${MAX_CREATED_FILES_PER_ANSWER} files per answer, each at most ${MAX_FILE_MB} MB, any format. Office files require approval. Use document for exact bytes. Images sent as auto or photo may fall back to documents. Use photo_only to forbid fallback.`,
+      `Queue one workspace file for delivery with your final answer. Use an absolute path such as /home/user/workspace/report.txt. Copy read-only chat sources there first. A successful retry at the same path replaces the queued file. Up to ${MAX_CREATED_FILES_PER_ANSWER} files per answer, each at most ${MAX_FILE_MB} MB, any format. Office files require approval. Use document for exact bytes. Images sent as auto or photo may fall back to documents. Use photo_only to forbid fallback.`,
     inputSchema: CreateFileSchema,
     execute: async ({ path: virtualPath, name, mime, caption, delivery = "auto" }, signal) => {
       try {

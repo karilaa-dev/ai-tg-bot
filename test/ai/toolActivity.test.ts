@@ -50,10 +50,10 @@ it("bounds cyclic, deep and large results without invalid JSON or unbounded call
   }
 });
 
-it("removes finish_response, configured credentials, nested secrets and transport-only fields", () => {
+it("removes prepare_response, configured credentials, nested secrets and transport-only fields", () => {
   const activity = new ToolActivityCollector({ OPENROUTER_API_KEY: "provider-opaque-value" });
-  activity.onEvent({ type: "tool_execution_start", toolCallId: "finish", toolName: "finish_response", args: { openui: "private DSL" } });
-  activity.onEvent({ type: "tool_execution_end", toolCallId: "finish", toolName: "finish_response", result: { details: { openui: "private DSL" } }, isError: false });
+  activity.onEvent({ type: "tool_execution_start", toolCallId: "finish", toolName: "prepare_response", args: { openui: "private DSL" } });
+  activity.onEvent({ type: "tool_execution_end", toolCallId: "finish", toolName: "prepare_response", result: { details: { openui: "private DSL" } }, isError: false });
   activity.onEvent({ type: "tool_execution_start", toolCallId: "public", toolName: "web_search", args: { query: "useful query", password: "user-password", nested: { accessToken: "oauth-value" } } });
   activity.onEvent({ type: "tool_execution_end", toolCallId: "public", toolName: "web_search", isError: false,
     result: { content: [{ type: "image", data: "provider-image" }], details: { title: "Search result", url: "https://person:login@example.com/page?api_key=url-value", stdout: "Authorization: Bearer provider-opaque-value", screenshot_base64: "image-data", session_id: "internal-session", transport: "internal-transport", model_hint: "private instruction" } } });

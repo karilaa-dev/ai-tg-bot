@@ -1,3 +1,9 @@
-# Production Pi skills
+# Codex skills for the chat workspace
 
 The Word skill adapts `kklimuk/docx-cli` release 0.25.0, commit `e528738ed22d1294be7938d7614525b4a585fa56`. The original license is [included with the skill](docx-cli/LICENSE). Binary notices ship with the [Office toolbox](../modal-template/assets/office/licenses/docx-cli/NOTICES).
+
+The [Modal image](../modal-template/image.ts) installs the reviewed directories in `/etc/codex/skills`. Codex discovers the metadata at startup and reads the instructions when needed. Keep the image allowlist in sync when adding a skill.
+
+The eight chat skills cover document inspection, Word, Excel, new and existing PowerPoint decks, OpenSCAD, FFrames and speech. FFrames runs locally. Speech uses a deferred host tool so service credentials stay outside the workspace. Video Understanding comes from the native ChatGPT connector. It has no bot skill or local analysis tool.
+
+Use the Code Mode names in the current tool catalog. Dynamic tools return strings. Parse JSON for structured work, pass each image data URL to `image()` and send recordings to `audio()`. Keep credentials, user data and per-chat state out of skills.

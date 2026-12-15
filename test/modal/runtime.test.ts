@@ -8,9 +8,9 @@ import { SandboxConsentRequired } from "../../src/files/source.js";
 import { createLogger } from "../../src/logger.js";
 import { MAX_LIFETIME_MS, type Machine, type RemoteResult, RUNNER } from "../../src/modal/client.js";
 import { ModalRuntime } from "../../src/modal/runtime.js";
-import { ThreadBridge } from "../../src/pi/threadBridge.js";
-import { InferenceUsageCollector } from "../../src/pi/usage.js";
-import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { ThreadBridge } from "../../src/codex/threadBridge.js";
+import { InferenceUsageCollector } from "../../src/codex/usage.js";
+import { testTools } from "../helpers/codexTools.js";
 import { createCommandRuntime } from "../../src/sandbox/runtime.js";
 import { SANDBOX_FILE_SOURCES, SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
 import { deferred } from "../helpers/async.js";
@@ -90,18 +90,16 @@ it("opens previously transferred workspaces only when the original binding is ve
   await expect(ready()).rejects.toThrow("Incomplete Modal workspace transfer");
 });
 
-it("opens a Pi turn and sends text without a VM, volume, attachment sync or lease", async () => {
+it("prepares host-side delivery without starting a second sandbox operation", async () => {
   const { runtime, connect, config, db, repos, user, thread, request } = await setup();
   const hold = vi.spyOn(runtime, "acquireActivityLease");
   const bridge = new ThreadBridge({
     config, db, repos, user, thread, logger: createLogger(config), commandRuntime: runtime,
-    modelRegistry: {} as never, providerRouter: { codexConfigured: () => false } as never,
   });
   await bridge.beginTurn({ api: {} as never, chatId: 1, resolveFile: async () => { throw new Error("unexpected"); } });
-  expect(bridge.currentTurnSystemPrompt()).toContain("Skip sandbox setup");
-  const tools = createPiToolAdapters(bridge);
-  const final = tools.find(t => t.name === "finish_response")!;
-  expect(await final.execute("text", { text: "Привет" }, undefined, undefined, {} as never)).toMatchObject({ details: { completed: true } });
+  const tools = testTools(bridge);
+  const final = tools.find(t => t.name === "prepare_response")!;
+  expect(await final.execute("text", { text: "Привет" }, undefined)).toMatchObject({ details: { completed: true } });
   await bridge.endTurn();
   expect(hold).not.toHaveBeenCalled();
   await runtime.materializeFiles({ ...request, files: [] });

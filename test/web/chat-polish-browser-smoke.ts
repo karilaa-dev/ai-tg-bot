@@ -229,6 +229,23 @@ try {
   assert(acks.every(request => request.method === "POST" && request.write === "1" && request.user === "1001"));
   assert.equal(requests.filter(request => request.path === `/api/chat/threads/${fixtureUuid(1)}/read`).length, 0, "Already-read chats are not acknowledged again");
   await page.unroute("**/api/chat/threads?**");
+  // A native question can be answered from either client. Hide old choices as soon as a reply is sent.
+  const choices = page.locator(".chat-question-choices");
+  const messagesPath = `**/api/chat/threads/${fixtureUuid(2)}/messages`;
+  const heldAnswer = deferred<Route>();
+  await page.route(messagesPath, route => {
+    if (route.request().method() === "POST") { heldAnswer.resolve(route); return; }
+    return route.continue();
+  });
+  await choices.getByRole("button", { name: "No reminder", exact: true }).click();
+  const answer = await heldAnswer.promise;
+  assert.match(answer.request().postData() ?? "", /No reminder/);
+  await choices.waitFor({ state: "hidden" });
+  await answer.continue();
+  await page.unroute(messagesPath);
+  await page.locator('article[data-role="user"][data-message-id]').filter({ hasText: "No reminder" }).waitFor();
+  assert.equal(await choices.count(), 0);
+  console.log("PASS: native question choices send a single answer and disappear before acknowledgement");
   // This query matches message bodies in all 32 older chats, requiring remote pagination.
   await page.getByRole("button", { name: "Search chats", exact: true }).click();
   await search.fill("Saved");

@@ -1,0 +1,698 @@
+import { CODEX_SKILLS } from "../../modal-template/image.js";
+import { sha256Hex } from "../../src/files/hash.js";
+import fs from "node:fs/promises";
+import { telegramFileSource } from "../../src/files/telegramSource.js";
+import { deferred } from "../helpers/async.js";
+import { TEST_PNG, codexMedia } from "../helpers/codexMedia.js";
+import { audioFixture } from "../helpers/audio.js";
+
+import { SANDBOX_TELEGRAM_FILES } from "../../src/sandbox/paths.js";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { createDatabase } from "../../src/db/index.js";
+import { createRepos } from "../../src/db/repos/index.js";
+import { createLogger } from "../../src/logger.js";
+import { loadTestConfig } from "../../src/config.js";
+import { CodexRpc, RpcError, type Params } from "../../src/codex/rpc.js";
+import { CodexRuntimeManager } from "../../src/codex/runtime.js";
+import { InferenceUsageCollector } from "../../src/codex/usage.js";
+import type { TurnInput } from "../../src/ai/types.js";
+import type { TurnEvent } from "../../src/codex/turn.js";
+import type { CommandRuntime, SandboxFileMaterializeRequest } from "../../src/sandbox/types.js";
+import { credential, localCodex } from "../helpers/localCodex.js";
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+async function fixture(handler: Parameters<typeof localCodex>[0], workspaceBytes = audioFixture(), image: Buffer | null = TEST_PNG) {
+  const local = await localCodex(handler, image ?? undefined);
+  cleanups.push(local.close);
+  const config = loadTestConfig({
+    CODEX_AUTH_FILE: path.join(local.root, "missing"), CODEX_AUTH_DIR: path.join(local.root, "managed"),
+    FILE_STORAGE_PATH: path.join(local.root, "files"), CODEX_TURN_TIMEOUT_MS: 15_000, BROWSER_USE_API_KEY: "test-browser",
+  });
+  const db = createDatabase(config);
+  await db.initialize();
+  cleanups.push(() => db.destroy());
+  const logger = createLogger(config);
+  const repos = createRepos(db.db, db.search);
+  const user = await repos.users.ensure({ tgId: 42 });
+  const thread = await repos.threads.activeForUserTopic(user.tg_id, null);
+  const commandRuntime = {
+    ...local.runtime,
+    readWorkspaceFile: async () => ({ bytes: workspaceBytes, size: workspaceBytes.length, sandboxId: "test", canonicalPath: "/sound.ogg" }),
+    materializeFiles: async ({ files }: SandboxFileMaterializeRequest) => ({
+      directory: SANDBOX_TELEGRAM_FILES, available: files.length,
+      files: files.map(file => ({ fileId: file.fileId, status: "available", path: SANDBOX_TELEGRAM_FILES + "/" + file.name })),
+    }),
+  } as unknown as CommandRuntime;
+  const manager = new CodexRuntimeManager({ db, repos, config, logger, commandRuntime });
+  cleanups.push(() => manager.dispose());
+  const run = async (text: string, threadId = thread.id, overrides: Partial<TurnInput> = {}, media: "standard" | "more audio" | false = false) => {
+    const current = (await repos.threads.get(threadId))!;
+    const message = await repos.messages.insert({ threadId, role: "user", textPlain: text, content: { text } });
+    const ids: string[] = [];
+    if (media) {
+      const files = media === "standard" ? codexMedia() : [
+        ["audio", "a.oga", audioFixture(), "audio/ogg"], ["audio", "b.opus", audioFixture(), "audio/ogg"],
+        ["audio", "c.flac", audioFixture("flac"), "audio/flac"], ["audio", "d.aac", audioFixture("aac"), "audio/aac"],
+        ["audio", "e.webm", audioFixture("webm"), "audio/webm"], ["audio", "f.mp3", audioFixture("mp3"), "audio/mpeg"],
+        ["audio", "g.m4a", audioFixture("m4a"), "audio/mp4"], ["audio", "h.wav", audioFixture("wav"), "audio/wav"],
+      ] as const;
+      for (const [type, name, bytes, mimeType] of files) {
+        await fs.writeFile(path.join(local.root, name), bytes);
+        const file = await repos.files.insertFile({ userId: user.tg_id, threadId, messageId: message.id,
+          type, name, mimeType, size: bytes.length, extractionStatus: "source_only", isInline: true });
+        await repos.files.rememberTelegramObservation(file.id, telegramFileSource({ fileId: name }), {
+          direction: "inbound", mediaKind: type === "audio" ? "voice" : "photo", telegramMessageId: message.id, refs: [{ fileId: name, primary: true }],
+        });
+        ids.push(file.id);
+      }
+    }
+    const runtime = await manager.runtime(current, user);
+    const input = { text, thread: current, user, config, repos, db, logger, chatId: user.tg_id,
+      api: {}, userMessageId: message.id, t: (key: string) => key, ...overrides } as TurnInput;
+    const events: TurnEvent[] = [];
+    const usage = new InferenceUsageCollector();
+    try {
+      await runtime.bridge.beginTurn({ ...input, currentFileIds: ids, resolveFile: async file => {
+        if (media !== "more audio" || !ids.includes(file.id)) throw new Error("unexpected file");
+        const bytes = await fs.readFile(path.join(local.root, file.name));
+        return { bytes, size: bytes.length, contentSha256: sha256Hex(bytes), mimeType: file.mime_type,
+          source: telegramFileSource({ fileId: file.name }) };
+      } });
+      const result = await usage.run(() => runtime.run(input, message, event => events.push(event)));
+      const attachments = [...runtime.bridge.attachments];
+      const files = await Promise.all(attachments.map(a => repos.files.get(a.fileId)));
+      return { ...result, usage: usage.usage(), events, attachments, files };
+    } finally {
+      await runtime.bridge.endTurn();
+    }
+  };
+  return { ...local, run, config, manager, user, thread, repos };
+}
+
+it("uses real Codex to call a scoped tool, stream, resume a cold session and fork at a completed turn", async () => {
+  const h = await fixture((_request, n) => n === 1 || n === 4 ? { name: "search_thread", arguments: { query: "PINE" } } : "Ответ " + n);
+  const first = await h.run("PINE");
+  expect(first).toMatchObject({ text: "Ответ 2", provider: "openai", usage: { inputTokens: 800, cacheReadTokens: 200, outputTokens: 28 } });
+  expect(first.events).toContainEqual({ type: "answer", delta: "Ответ 2" });
+  expect(first.events).toContainEqual(expect.objectContaining({ type: "tool_execution_end", toolName: "search_thread", isError: false }));
+  expect(h.requests[0].key).toBe("Bearer test-openai");
+  expect(h.requests[0].url).toBe("/v1/responses");
+  const assistant = await h.repos.messages.insert({ threadId: h.thread.id, role: "assistant", textPlain: first.text, content: {}, codexTurnId: first.turnId });
+  const second = await h.run("NEWER");
+  expect(second.text).toBe("Ответ 3");
+  expect(second.usage).toMatchObject({ inputTokens: 400, cacheReadTokens: 100, outputTokens: 14 });
+  expect(JSON.stringify(h.requests.at(-1)?.payload.input)).toContain("PINE");
+  const child = await h.repos.threads.create({ userId: h.user.tg_id, title: "Branch", topicId: null,
+    parentThreadId: h.thread.id, forkPointMessageId: assistant.id });
+  await h.manager.fork(h.thread, child, h.user, first.turnId);
+  const fork = await h.run("CHILD", child.id);
+  expect(fork.text).toBe("Ответ 5");
+  expect(fork.events).toContainEqual(expect.objectContaining({ type: "tool_execution_end", toolName: "search_thread", isError: false }));
+  const history = JSON.stringify(h.requests.at(-1)?.payload.input);
+  expect(history).toContain("PINE");
+  expect(history).not.toContain("NEWER");
+  expect(h.methods).toContain("thread/resume");
+  expect(h.methods).toContain("thread/fork");
+}, 30_000);
+
+it("does not save a non-resumable thread when Codex rejects the first turn", async () => {
+  const h = await fixture(() => "Recovered");
+  const original = CodexRpc.prototype.request;
+  const intercept = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, params, ...args) {
+    return original.call(this, method, method === "turn/start" ? { ...params, input: null } : params, ...args);
+  });
+  try {
+    await expect(h.run("Invalid")).rejects.toThrow(/rejected turn\/start/);
+    expect((await h.repos.threads.get(h.thread.id))?.codex_thread_id).toBeNull();
+  } finally {
+    intercept.mockRestore();
+  }
+  expect((await h.run("Valid")).text).toBe("Recovered");
+  expect(h.methods).not.toContain("thread/resume");
+}, 20_000);
+
+it("keeps the ChatGPT turn when another session has already refreshed a rejected token", async () => {
+  const rotated = { ...credential, tokens: {
+    ...credential.tokens, access_token: credential.tokens.access_token.replace(/\.test$/, ".rotated"),
+    refresh_token: "second-private-refresh",
+  } };
+  const h = await fixture(async (_request, _index, _url, key) => {
+    if (key === "Bearer " + credential.tokens.access_token) {
+      await h.manager.credentials.saveLogin(rotated);
+      return { status: 401 };
+    }
+    return "Refreshed";
+  });
+  await h.manager.credentials.saveLogin(credential);
+  const result = await h.run("Try once");
+  expect(result).toMatchObject({ text: "Refreshed", provider: "openai-codex" });
+  expect(h.requests.map(request => request.key)).toEqual([
+    "Bearer " + credential.tokens.access_token, "Bearer " + rotated.tokens.access_token,
+  ]);
+  expect(h.methods).not.toContain("thread/revert");
+}, 20_000);
+
+it.each([401, 429, 503])("switches an untouched OAuth turn to the official API after HTTP %i", async status => {
+  const h = await fixture((_request, _index, _url, key) => key !== "Bearer test-openai" ? { status } : "Recovered");
+  await h.manager.credentials.saveLogin(credential);
+  h.config.CODEX_TURN_TIMEOUT_MS = 90_000;
+  const oauth = h.manager.credentials.oauth.bind(h.manager.credentials);
+  h.manager.credentials.oauth = async (signal, previous) => { if (previous) throw new Error("expired"); return oauth(signal); };
+  const result = await h.run("SINGLE_INPUT");
+  expect(result).toMatchObject({ text: "Recovered", provider: "openai" });
+  expect(h.methods).toContain("thread/revert");
+  expect(h.requests.at(-1)?.url).toBe("/v1/responses");
+  expect(JSON.stringify(h.requests.at(-1)?.payload.input).split("SINGLE_INPUT")).toHaveLength(2);
+}, 100_000);
+
+it("lets Codex compact its own rollout and sample a title without adding a chat turn", async () => {
+  const h = await fixture((_request, n) => n === 3 ? { item: { type: "compaction", id: "cmp_1", encrypted_content: "test_compaction" } } : "A title");
+  await h.run("Please review our tree inventory.");
+  const title = await h.manager.generateThreadTitle({ threadId: h.thread.id, userText: "Review trees." });
+  expect(title).toBe("A title");
+  await h.manager.compact(h.thread, h.user, AbortSignal.timeout(10_000));
+  expect(h.methods).toContain("thread/compact/start");
+  await h.run("After compaction");
+  expect(JSON.stringify(h.requests.at(-1)?.payload.input)).toContain("test_compaction");
+}, 30_000);
+
+it("retries a rejected native compaction once via the official API", async () => {
+  const h = await fixture((_request, n, _url, key) => n === 1 ? "Initial"
+    : key !== "Bearer test-openai" ? { status: 401 }
+    : { item: { type: "compaction", id: "cmp_1", encrypted_content: "compacted" } });
+  await h.manager.credentials.saveLogin(credential);
+  const oauth = h.manager.credentials.oauth.bind(h.manager.credentials);
+  h.manager.credentials.oauth = async (signal, previous) => { if (previous) throw new Error("expired"); return oauth(signal); };
+  await h.run("Start");
+  await h.manager.compact(h.thread, h.user, AbortSignal.timeout(10_000));
+  expect(h.methods.filter(m => m === "thread/compact/start")).toHaveLength(2);
+  expect(h.methods).not.toContain("thread/revert");
+  expect(h.requests.at(-1)?.url).toMatch(/^\/v1\/responses/);
+}, 20_000);
+
+it("presents a native question and sends the numbered answer back on the original request", async () => {
+  const h = await fixture((_, n) => n === 1 ? {
+    name: "request_user_input", arguments: { questions: [{
+      id: "size", header: "Paper", question: "Which paper?", options: [
+        { label: "A4", description: "Small" }, { label: "A3", description: "Large" },
+      ],
+    }] },
+  } : "Printed");
+  const applied: string[] = [];
+  let answered = false;
+  const result = await h.run("Print this", h.thread.id, {
+    origin: "web",
+    steering: {
+      open: async () => {},
+      pending: async (final) => {
+        if (final || answered) return [];
+        const last = await h.repos.messages.latest(h.thread.id);
+        if (!last?.text_plain.includes("Which paper?")) return [];
+        answered = true;
+        const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", content: {}, textPlain: "2" });
+        return [{ run: { id: 1, origin: "web" }, message }] as never;
+      },
+      applied: async (_run, turn) => { applied.push(turn); },
+    },
+  });
+  expect(applied).toEqual([result.turnId]);
+  expect(JSON.stringify(h.requests.at(-1)?.payload.input)).toContain("A3");
+  expect(h.methods).not.toContain("turn/steer");
+}, 20_000);
+
+it("preserves a literal numeric choice instead of reinterpreting the button as an index", async () => {
+  const h = await fixture((_, n) => n === 1 ? {
+    name: "request_user_input", arguments: { questions: [{
+      id: "pages", header: "Pages", question: "How many?", options: [
+        { label: "2", description: "Two" }, { label: "3", description: "Three" },
+      ],
+    }] },
+  } : "OK");
+  await h.run("Print", h.thread.id, { origin: "web", steering: {
+    open: async () => {},
+    pending: async final => {
+      if (final || (await h.repos.messages.latest(h.thread.id))?.kind !== "question") return [];
+      const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", content: {}, textPlain: "2" });
+      return [{ run: { id: 1, origin: "web" }, message }] as never;
+    },
+    applied: async () => {},
+  } });
+  const answer = (h.requests.at(-1)?.payload.input as { output?: string }[]).at(-1)?.output;
+  expect(JSON.parse(answer!)).toMatchObject({ answers: { pages: { answers: ["2"] } } });
+}, 20_000);
+
+it("returns each answer under its own native question id", async () => {
+  const h = await fixture((_, n) => n === 1 ? {
+    name: "request_user_input", arguments: { questions: ["Size", "Color"].map(id => ({
+      id, header: id, question: id + "?", options: [
+        { label: id + " one", description: "First" }, { label: id + " two", description: "Second" },
+      ],
+    })) },
+  } : "Printed");
+  const applied: number[] = [];
+  await h.run("Print", h.thread.id, { origin: "web", steering: {
+    open: async () => {},
+    pending: async final => {
+      if (final) return [];
+      const last = await h.repos.messages.latest(h.thread.id);
+      if (last?.kind !== "question") return [];
+      const textPlain = last.text_plain.startsWith("Size?") ? "2" : "purple";
+      const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", content: {}, textPlain });
+      return [{ run: { id: message.id, origin: "web" }, message }] as never;
+    },
+    applied: async id => { applied.push(id); },
+  } });
+  expect(applied).toHaveLength(2);
+  const output = JSON.stringify(h.requests.at(-1)?.payload.input);
+  expect(output).toContain("Size two");
+  expect(output).toContain("purple");
+  expect(h.methods).not.toContain("turn/steer");
+}, 20_000);
+
+it("releases a pending question when compaction closes the intake queue", async () => {
+  const h = await fixture((_, n) => n === 1 ? {
+    name: "request_user_input", arguments: { questions: [{
+      id: "time", header: "Time", question: "When?", options: [
+        { label: "Now", description: "Immediately" }, { label: "Later", description: "Tomorrow" },
+      ],
+    }] },
+  } : "Continuing");
+  let open = true;
+  const result = await h.run("Start", h.thread.id, { origin: "web", steering: {
+    open: async () => {},
+    pending: async () => {
+      if ((await h.repos.messages.latest(h.thread.id))?.kind === "question") open = false;
+      return [];
+    },
+    available: () => open,
+    applied: async () => { throw new Error("Nothing to apply"); },
+  } });
+  expect(open).toBe(false);
+  expect(result.text).toBe("Continuing");
+  expect(h.methods).not.toContain("turn/steer");
+}, 20_000);
+
+it("announces native async questions without blocking completion", async () => {
+  const h = await fixture((_, n) => n === 1 ? { name: "request_user_input_async",
+    arguments: { questions: [{ title: "Your size?", options: ["A3", "A4"] }] } } : "Proceeding");
+  const result = await h.run("Start now", h.thread.id, { origin: "web" });
+  expect(result.text).toBe("Proceeding");
+  expect((await h.repos.messages.latest(h.thread.id))?.text_plain).toContain("Your size?");
+}, 20_000);
+
+it("passes a real Ogg voice and photo through localAudio and localImage on the same native turn", async () => {
+  const h = await fixture(() => "Listened");
+  await h.run("AUDIO_PHOTO", h.thread.id, {}, "standard");
+  expect(h.requests).toHaveLength(1);
+  const payload = JSON.stringify(h.requests[0].payload.input);
+  expect(payload).toContain("input_audio");
+  expect(payload).toContain("data:audio/ogg;base64,");
+  expect(payload).toContain("input_image");
+  expect(payload).toContain("data:image/");
+}, 20_000);
+
+it("preserves Ogg aliases and supplies FLAC, AAC, WebM, MP3, M4A and WAV to Codex as audio", async () => {
+  const h = await fixture(() => "Heard");
+  h.config.OPENROUTER_API_KEY = undefined;
+  await h.run("AUDIO_FORMATS", h.thread.id, {}, "more audio");
+  expect(h.requests).toHaveLength(1);
+  const payload = JSON.stringify(h.requests[0].payload.input);
+  expect(payload.match(/data:audio\/ogg;base64,/g)).toHaveLength(4);
+  expect(payload.split(audioFixture().toString("base64"))).toHaveLength(3);
+  for (const mime of ["webm", "mpeg", "mp4", "wav"]) expect(payload).toContain(`data:audio/${mime};base64,`);
+  expect(payload.match(/input_audio/g)).toHaveLength(8);
+}, 30_000);
+
+it("does not replay an OAuth turn after a tool has executed", async () => {
+  const h = await fixture((_, n) => n === 1 ? { name: "search_thread", arguments: { query: "SIDE_EFFECT" } } : { status: 429 });
+  await h.manager.credentials.saveLogin(credential);
+  await expect(h.run("SIDE_EFFECT")).rejects.toThrow(/Codex turn failed/);
+  expect(h.requests.every(r => r.key !== "Bearer test-openai")).toBe(true);
+  expect(h.methods).not.toContain("thread/revert");
+}, 30_000);
+
+it("executes Codex Code Mode with a deferred namespace and delivers the native dynamic result", async () => {
+  const h = await fixture((_, n) => n === 1 ? {
+    item: { type: "custom_tool_call", name: "exec", namespace: "functions", input: "const result = await tools.audio__inspect_media({path: '/sound.ogg'}); audio(result)", id: "exec_1", call_id: "call_1" },
+  } : "Heard");
+  const result = await h.run("Check the recording");
+  expect(JSON.stringify(h.requests.at(-1)?.payload.input)).toContain("input_audio");
+  expect(result.events).toContainEqual(expect.objectContaining({ toolName: "inspect_media" }));
+}, 20_000);
+
+function listTools(id: string) {
+  return { item: {
+    type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_" + id, call_id: "call_" + id,
+    input: "text(Object.keys(tools));text(ALL_TOOLS.map(t=>t.name))",
+  } };
+}
+
+// Read only the latest execution output. Earlier turns can legitimately
+// contain tools that are no longer available on this connection.
+function inventory(payload: Params) {
+  const input = payload.input as Array<{ output?: Array<{ type: string; text: string }> }>;
+  const output = input.findLast(item => Array.isArray(item.output))?.output ?? [];
+  const names = output.flatMap(item => item.type === "input_text" && item.text.startsWith("[") ? JSON.parse(item.text) as string[] : []);
+  expect(names).toContain("audio__inspect_media");
+  return new Set(names);
+}
+
+it("hides tools saved by older App Servers when resuming and forking", async () => {
+  const h = await fixture((_body, n) => n === 2 || n === 4 ? listTools(String(n)) : "Done");
+  await h.manager.credentials.saveLogin(credential);
+  // Seed a real rollout with the defunct local FFmpeg namespace and the
+  // unconditional Images API registration used by older workers.
+  const original = CodexRpc.prototype.request;
+  const seed = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, params, ...rest) {
+    if (method === "thread/start" && params) {
+      const legacy = (name: string, names: string[]) => ({
+        type: "namespace", name, description: "Legacy tools",
+        tools: names.map(tool => ({ type: "function", name: tool, description: "Legacy tool",
+          inputSchema: { type: "object", properties: {} }, deferLoading: true })),
+      });
+      params = { ...params, config: {}, dynamicTools: [
+        ...params.dynamicTools as unknown[], legacy("video_understanding", ["get_metadata", "video_view"]),
+        legacy("images", ["generate_image"]),
+      ] };
+    }
+    return original.call(this, method, params, ...rest);
+  });
+  const first = await h.run("Start an old chat").finally(() => seed.mockRestore());
+  const assistant = await h.repos.messages.insert({ threadId: h.thread.id, role: "assistant", textPlain: first.text, content: {}, codexTurnId: first.turnId });
+  const fork = await h.repos.threads.create({ userId: h.user.tg_id, title: "Branch", topicId: null,
+    parentThreadId: h.thread.id, forkPointMessageId: assistant.id });
+  await h.manager.fork(h.thread, fork, h.user, first.turnId);
+  for (const id of [h.thread.id, fork.id]) {
+    expect((await h.run("List tools", id)).provider).toBe("openai-codex");
+    const names = inventory(h.requests.at(-1)!.payload);
+    expect(names.has("image_gen__imagegen")).toBe(true);
+    expect([...names].filter(name => /video_understanding|images__generate_image/.test(name))).toEqual([]);
+  }
+}, 30_000);
+
+it.each(["managed", "missing", "unprotected", "unsupported", "API first"])("isolates account tools on upload and API fallback (%s)", async mode => {
+  const h = await fixture((_body, n) => n === 2 ? { status: 429 } : n === 3 ? listTools("fallback") : "Done");
+  const apiFirst = mode === "API first";
+  const managed = mode === "managed" || apiFirst;
+  if (!apiFirst) await h.manager.credentials.saveLogin(credential);
+  // Local tests have no system /etc/codex. Simulate the image's managed policy
+  // response only. The Docker check reads this RPC from the actual image.
+  const policy = Bun.TOML.parse(await fs.readFile("modal-template/requirements.toml", "utf8")) as {
+    allow_managed_hooks_only: boolean; features: object; hooks: { PreToolUse: { hooks: { async?: boolean }[] }[] };
+  };
+  for (const entry of policy.hooks.PreToolUse) for (const hook of entry.hooks) hook.async ??= false;
+  const original = CodexRpc.prototype.request;
+  const spy = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, ...args) {
+    if (method === "configRequirements/read") {
+      if (mode === "unsupported") return Promise.reject(new RpcError(method, -32601));
+      return Promise.resolve({ requirements: mode === "missing" ? null : {
+        allowManagedHooksOnly: policy.allow_managed_hooks_only, featureRequirements: policy.features,
+        hooks: managed ? policy.hooks : { PreToolUse: [] },
+      } });
+    }
+    return original.call(this, method, ...args);
+  });
+  try {
+    expect((await h.run("Start with text only")).provider).toBe(apiFirst ? "openai" : "openai-codex");
+    if (apiFirst) await h.manager.credentials.saveLogin(credential);
+    const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", textPlain: "Clip", content: {} });
+    const file = await h.repos.files.insertFile({
+      userId: h.user.tg_id, threadId: h.thread.id, messageId: message.id, type: "other",
+      name: "clip.mp4", mimeType: "video/mp4", size: 100, extractionStatus: "source_only", isInline: false,
+    });
+    await h.repos.files.rememberTelegramObservation(file.id, telegramFileSource({ fileId: "clip" }), {
+      direction: "inbound", mediaKind: "document", telegramMessageId: message.id, refs: [{ fileId: "clip", primary: true }],
+    });
+    expect((await h.run("Inspect this video")).provider).toBe("openai");
+    const sessions = spy.mock.calls.filter(([method]) => method === "thread/start" || method === "thread/resume");
+    expect(sessions.map(([method]) => method)).toEqual(["thread/start", "thread/resume", "thread/resume"]);
+    expect(spy.mock.calls.filter(([method]) => method === "configRequirements/read")).toHaveLength(1);
+    const locked = {
+      "agents.enabled": false,
+      "features.multi_agent_v2": false,
+      "features.goals": false,
+      "tools.update_plan.enabled": false,
+      "features.image_generation": true,
+      "features.code_mode.excluded_tool_namespaces": ["video_understanding", "images"],
+      skills: { config: [{ path: "/etc/codex/skills/video-understanding/SKILL.md", enabled: false }] },
+      "features.plugins": false,
+      "features.remote_plugin": false,
+      "features.recommended_plugins": false,
+      "features.skill_mcp_dependency_install": false,
+      plugins: { _default: { enabled: false } },
+    };
+    for (const [, params] of sessions) expect(params?.useSearchMcp).toBe(false);
+    const allOff = { ...locked, "features.apps": false, apps: { _default: { enabled: false } } };
+    const apiConfig = {
+      ...allOff, "features.image_generation": false,
+      skills: { config: [...locked.skills.config, { name: "imagegen", enabled: false }] },
+    };
+    expect(sessions[0][1]?.config).toEqual(apiFirst ? {
+      ...apiConfig, "features.code_mode.excluded_tool_namespaces": ["video_understanding"],
+    } : allOff);
+    const registered = JSON.stringify(sessions[0][1]?.dynamicTools);
+    expect(registered).not.toMatch(/video_understanding|video_view|get_metadata/);
+    expect(registered.includes("generate_image")).toBe(apiFirst);
+    expect(sessions[1][1]?.config).toEqual(managed ? {
+      ...locked,
+      "features.apps": true,
+      apps: {
+        _default: { enabled: false },
+        connector_openai_video_tool: {
+          enabled: true, default_tools_enabled: false, tools: {
+            "video_understanding.get_metadata": { enabled: true, approval_mode: "prompt" },
+            "video_understanding.video_view": { enabled: true, approval_mode: "prompt" },
+          },
+        },
+      },
+    } : allOff);
+    if (managed) expect(sessions[1][1]?.approvalPolicy).toMatchObject({ granular: { mcp_elicitations: true, sandbox_approval: false } });
+    else expect(sessions[1][1]?.approvalPolicy).toBe("never");
+    expect(sessions[2][1]?.config).toEqual(apiConfig);
+    expect(sessions[2][1]?.developerInstructions).not.toMatch(/video_view|video-understanding|get_metadata/);
+    expect(sessions[2][1]?.approvalPolicy).toBe("never");
+    const apiInput = JSON.stringify(h.requests.at(-1)?.payload.input);
+    expect(apiInput).not.toContain("mcp__codex_apps__");
+    expect(apiInput).toContain("Video analysis is unavailable");
+    expect(apiInput).toContain("Image generation and editing are unavailable");
+    expect(JSON.stringify(h.requests[1]?.payload.input).includes("native Video Understanding")).toBe(managed);
+    const names = inventory(h.requests.at(-1)!.payload);
+    expect([...names].filter(name => /video_understanding|images__generate_image|image_gen__imagegen/.test(name))).toEqual([]);
+  } finally {
+    spy.mockRestore();
+  }
+}, 30_000);
+
+it("restores only native imagegen on the same thread after an API fallback ends", async () => {
+  const h = await fixture((_, n) => n === 2 ? { status: 429 }
+    : n === 3 || n === 5 ? listTools(String(n)) : "Done");
+  await h.manager.credentials.saveLogin(credential);
+  const currentTools = () => [...inventory(h.requests.at(-1)!.payload)].join(" ");
+  const instructions = () => JSON.stringify(h.requests.at(-1)?.payload.input)
+    .match(/Use only native Codex imagegen|Image generation and editing are unavailable/g)?.at(-1);
+  expect((await h.run("Start")).provider).toBe("openai-codex");
+  expect(instructions()).toBe("Use only native Codex imagegen");
+  expect((await h.run("List during fallback")).provider).toBe("openai");
+  expect(instructions()).toBe("Image generation and editing are unavailable");
+  expect(currentTools()).not.toMatch(/video_understanding|images__generate_image|image_gen__imagegen/);
+  expect((await h.run("List after recovery")).provider).toBe("openai-codex");
+  expect(instructions()).toBe("Use only native Codex imagegen");
+  expect(currentTools()).toContain("image_gen__imagegen");
+  expect(currentTools()).not.toMatch(/video_understanding|images__generate_image/);
+  expect(h.methods.filter(method => method === "thread/start")).toHaveLength(1);
+}, 30_000);
+
+it.each(["generate", "edit", "rejected"])("uses only native ChatGPT credentials for imagegen (%s)", async mode => {
+  const edit = mode === "edit";
+  const h = await fixture((_, n) => n === 1 ? { item: {
+    type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_img", call_id: "call_img",
+    input: "generatedImage(await tools.image_gen__imagegen(" + JSON.stringify({
+      prompt: "blue square", referenced_image_paths: edit ? [path.join(h.cwd, "original.png")] : undefined,
+    }) + "))",
+  } } : "Done", undefined, mode === "rejected" ? null : TEST_PNG);
+  if (edit) await fs.writeFile(path.join(h.cwd, "original.png"), TEST_PNG);
+  await h.manager.credentials.saveLogin(credential);
+  const api = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected direct API request"));
+  try {
+    const result = await h.run("Generate a picture");
+    expect(api).not.toHaveBeenCalled();
+    expect(h.imageRequests).toEqual([{ url: edit ? "/v1/images/edits" : "/v1/images/generations", oauth: true }]);
+    expect(h.requests.every(request => request.key !== "Bearer test-openai")).toBe(true);
+    expect(result.provider).toBe("openai-codex");
+    if (mode === "rejected") {
+      expect(result.attachments).toHaveLength(0);
+      return;
+    }
+    expect(result.attachments).toHaveLength(1);
+    expect(result.attachments[0]).toMatchObject({ mimeType: "image/png", size: TEST_PNG.length, origin: "generated_image" });
+    expect(result.files[0]?.content_sha256).toBe(sha256Hex(TEST_PNG));
+  } finally {
+    api.mockRestore();
+  }
+}, 20_000);
+
+it.each([false, true])("checks available native tools OAuth=%s", async oauth => {
+  const h = await fixture((_, n) => n === 1 ? listTools("available") : "Ok");
+  if (oauth) await h.manager.credentials.saveLogin(credential);
+  const result = await h.run("List tools");
+  expect(result.provider).toBe(oauth ? "openai-codex" : "openai");
+  const names = inventory(h.requests.at(-1)!.payload);
+  const tools = [...names].join(" ");
+  expect(tools).toContain("exec_command");
+  expect(tools).toContain("apply_patch");
+  expect(tools).toContain("web__run");
+  const direct = (h.requests[0].payload.input as Array<{ tools?: unknown }>)[0].tools;
+  expect(JSON.stringify(direct)).toContain("request_user_input");
+  expect(JSON.stringify(direct) + tools).not.toMatch(/collaboration|spawn_agent|list_agent_models|goals__|update_plan|create_goal|get_goal|update_goal/);
+  expect(tools).toContain("request_user_input");
+  expect(tools).toContain("browser_use__browser_open");
+  expect(tools).toContain("audio__inspect_media");
+  expect(tools).not.toMatch(/video_understanding|video_view|get_metadata/);
+  const initial = JSON.stringify(h.requests[0].payload);
+  for (const name of CODEX_SKILLS) {
+    expect(initial).toContain(`/${name}/SKILL.md`);
+    const skill = await fs.readFile(path.join("skills", name, "SKILL.md"), "utf8");
+    for (const [, tool] of skill.matchAll(/\btools\.([a-z_]+)/g)) {
+      expect(names.has(tool), `${name} refers to missing Code Mode tool ${tool}`).toBe(true);
+    }
+  }
+  for (const name of ["openai-docs", "skill-creator", "skill-installer"]) expect(initial).toContain(`/${name}/SKILL.md`);
+  expect(initial.includes("/imagegen/SKILL.md")).toBe(oauth);
+  expect(initial).not.toMatch(/video_understanding|video-understanding|video_view|get_metadata|video_read/);
+  expect(tools.includes("image_gen__imagegen")).toBe(oauth);
+  expect(tools.includes("images__generate_image")).toBe(!oauth);
+  expect(initial.includes("Use only native Codex imagegen")).toBe(oauth);
+  expect(initial.includes("images__generate_image")).toBe(!oauth);
+}, 20_000);
+
+it.each(["timeout", "user stop"])("interrupts an active native turn on %s and waits for termination", async reason => {
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const h = await fixture(async () => { started.resolve(); await release.promise; return "Too late"; });
+  h.config.CODEX_TURN_TIMEOUT_MS = reason === "timeout" ? 2400 : 0;
+  const run = h.run("Slow operation").then(() => null, error => error);
+  try {
+    await started.promise;
+    if (reason !== "timeout") expect(await h.manager.abort(h.thread.id)).toBe(true);
+    const error = await run;
+    expect(error).toBeTruthy();
+    if (reason === "timeout") expect(error.name).toBe("TimeoutError");
+    expect(h.methods.filter(method => method === "turn/interrupt")).toHaveLength(1);
+    expect(h.requests).toHaveLength(1);
+    expect(await h.manager.abort(h.thread.id)).toBe(false);
+  } finally {
+    release.resolve();
+    await run;
+  }
+}, 20_000);
+
+it.each(["generate", "edit", "unscoped"])("uses the official Images API only for authorized API-only requests (%s)", async mode => {
+  const references = mode === "edit" ? [{ path: "/original.png" }] : mode === "unscoped" ? [{ file_id: crypto.randomUUID() }] : [];
+  const args = { prompt: "Blue square", references };
+  const h = await fixture((_, n) => n === 1 ? { item: {
+    type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_image", call_id: "image",
+    input: "text(await tools.images__generate_image(" + JSON.stringify(args) + "))",
+  } } : "Finished", TEST_PNG);
+  const calls: Array<{ url: string; headers: Headers; body: unknown }> = [];
+  const api = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    calls.push({ url: String(url), headers: new Headers(init?.headers), body: init?.body });
+    return Response.json({ data: [{ b64_json: TEST_PNG.toString("base64") }] });
+  });
+  try {
+    const result = await h.run("Try creating an image");
+    const blocked = mode === "unscoped";
+    expect(result.events).toContainEqual(expect.objectContaining({
+      type: "tool_execution_end", toolName: "generate_image", isError: blocked,
+    }));
+    expect(JSON.stringify({ events: result.events, context: h.requests.map(r => r.payload) })).not.toContain(h.config.OPENAI_API_KEY);
+    if (blocked) {
+      expect(calls).toEqual([]);
+      expect(result.attachments).toHaveLength(0);
+      return;
+    }
+    expect(calls).toHaveLength(1);
+    const [{ url, headers, body }] = calls;
+    expect(headers.get("authorization")).toBe("Bearer test-openai");
+    if (mode === "edit") {
+      expect(url).toBe("https://api.openai.com/v1/images/edits");
+      expect(body).toBeInstanceOf(FormData);
+      expect((body as FormData).get("image[]")).toMatchObject({ type: "image/png", size: TEST_PNG.length });
+    } else {
+      expect(url).toBe("https://api.openai.com/v1/images/generations");
+      expect(JSON.parse(String(body))).toEqual({ prompt: args.prompt, model: h.config.OPENAI_IMAGE_MODEL });
+    }
+    expect(result.files[0]?.content_sha256).toBe(sha256Hex(TEST_PNG));
+    expect(result.attachments).toHaveLength(1);
+  } finally {
+    api.mockRestore();
+  }
+}, 20_000);
+
+it("delivers a Codex async status without replacing its final answer", async () => {
+  const h = await fixture((_, n) => n === 1 ? {
+    name: "send_message_to_user_async", arguments: { message: "Still checking" },
+  } : "Complete");
+  const result = await h.run("Please check", h.thread.id, { origin: "web" });
+  expect(result.text).toBe("Complete");
+  expect((await h.repos.messages.latest(h.thread.id))?.text_plain).toBe("Still checking");
+}, 20_000);
+
+it.each(["OAuth", "429 retry", "invalid login", "refresh failure", "API first"])(
+  "never bills the Images API on a ChatGPT turn or retry (%s)", async mode => {
+    const h = await fixture((_, n) => {
+      if (n === 1 && mode === "API first") return "Started";
+      if (n === 1 && mode === "429 retry") return { status: 429 };
+      if (n !== (mode === "429 retry" || mode === "API first" ? 2 : 1)) return "Done";
+      return { item: {
+        type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_image", call_id: "image",
+        input: `
+          const names = ALL_TOOLS.map(t => t.name)
+          text(names)
+          for (const name of ["images__generate_image", "image_gen__imagegen"]) {
+            if (!names.includes(name)) {
+              try { text(await tools[name]({prompt:"Blue square"})) } catch {}
+            }
+          }`,
+      } };
+    });
+    if (mode === "API first") await h.run("Start without a login");
+    await h.manager.credentials.saveLogin(credential);
+    if (mode === "invalid login") await fs.writeFile(path.join(h.config.CODEX_AUTH_DIR, "auth.json"), "{invalid");
+    if (mode === "refresh failure") h.manager.credentials.oauth = async () => { throw new Error("Token refresh failed"); };
+    const api = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected external request"));
+    try {
+      const result = await h.run("Try creating an image");
+      const native = mode === "OAuth" || mode === "API first";
+      expect(result.provider).toBe(native ? "openai-codex" : "openai");
+      const names = inventory(h.requests.at(-1)!.payload);
+      expect(names.has("image_gen__imagegen")).toBe(native);
+      expect(names.has("images__generate_image")).toBe(false);
+      expect(h.imageRequests).toEqual([]);
+      expect(result.events).not.toContainEqual(expect.objectContaining({ toolName: "generate_image" }));
+      expect(result.attachments).toHaveLength(0);
+      expect(api).not.toHaveBeenCalled();
+    } finally {
+      api.mockRestore();
+    }
+  }, 20_000);
+
+it.each([
+  ["collaboration", "spawn_agent", { task_name: "test_helper", message: "CHILD_CHECK" }],
+  ["functions", "update_plan", { plan: [{ step: "Start", status: "in_progress" }] }],
+  ["goals", "create_goal", { objective: "GOAL_CHECK" }],
+] as const)("rejects direct calls to disabled %s.%s", async (namespace, name, args) => {
+  const h = await fixture((_, n) => n === 1 ? { item: {
+    type: "function_call", name, namespace, id: "fc_s", call_id: "call_s", arguments: JSON.stringify(args),
+  } } : "Done");
+  await h.manager.credentials.saveLogin(credential);
+  const result = await h.run("Test the disabled tool");
+  expect(result.text).toBe("Done");
+  expect(h.requests).toHaveLength(2);
+  const output = (h.requests[1].payload.input as Array<{ output?: string }>).at(-1)?.output;
+  expect(output).toContain("unsupported call");
+  expect(output).toContain(name);
+  expect(result.events).not.toContainEqual(expect.objectContaining({ type: "tool_execution_start" }));
+}, 20_000);

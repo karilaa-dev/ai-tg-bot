@@ -2,6 +2,7 @@ import { z } from "zod";
 import { officeFormat } from "../../office/formats.js";
 import { hybridSearch } from "../../memory/retrieval.js";
 import { getScopedFile } from "./helpers.js";
+import { mediaGuidance } from "./mediaSource.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
 export function createSearchInFileTool(input: ToolBuildInput) {
@@ -25,9 +26,8 @@ export function createSearchInFileTool(input: ToolBuildInput) {
         input.logger?.debug("tool search_in_file not found", { threadId: input.thread.id, fileId: file_id });
         return { error: "file not found in this thread" };
       }
-      if (file.type === "audio") {
-        return { error: "transcription_required", file_id, message: "Use transcribe_audio to read this audio file." };
-      }
+      const media = mediaGuidance(file);
+      if (media) return { error: "media_not_indexed", file_id, message: media.hint };
       if (file.extraction_status === "source_only") {
         return {
           error: "sandbox_required",

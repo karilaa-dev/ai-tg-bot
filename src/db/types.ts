@@ -9,7 +9,7 @@ export type { Locale };
 
 export type MessageRole = "user" | "assistant" | "system";
 
-export type MessageKind = "text" | "image" | "file" | "system";
+export type MessageKind = "text" | "image" | "file" | "system" | "question";
 
 export type TurnDeliveryStatus = "pending" | "delivered" | "unknown" | "failed";
 
@@ -39,6 +39,7 @@ interface ThreadsTable {
   title_source: ThreadTitleSource;
   title_attempts: number;
   topic_title_synced: number;
+  codex_thread_id: string | null;
   pi_session_file: string | null;
   pi_session_id: string | null;
   archived: number;
@@ -54,6 +55,7 @@ interface MessagesTable {
   text_plain: string;
   thinking: string | null;
   tg_message_id: number | null;
+  codex_turn_id: string | null;
   pi_entry_id: string | null;
   created_at: number;
 }

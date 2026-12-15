@@ -143,7 +143,7 @@ export class TurnRunsRepo {
         const acceptedPayload = acceptedSources.length === input.sources.length
           ? input : turnPayloadForSources(input, acceptedSources);
         const now = Date.now();
-        // Acceptance and the last Pi boundary take the same thread lock.
+        // Acceptance and the final steering check take the same thread lock.
         // Give any separate queued turn priority so later updates cannot pass it.
         const earlier = await queryOne<{ target: number | null }>(tx, sql`
           select case when status = 'running' and steering_open = 1
@@ -155,7 +155,7 @@ export class TurnRunsRepo {
         `);
         const target = input.scheduled || input.waitForCompaction ? null : earlier?.target ?? null;
         const userMessage = await insertReturning<MessageRow>(tx, sql`
-          insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, pi_entry_id, created_at)
+          insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, codex_turn_id, created_at)
           values (
             ${input.threadId}, 'user', ${acceptedPayload.kind}, ${JSON.stringify(acceptedPayload.content)},
             ${acceptedPayload.textPlain}, null, null, null, ${now}
@@ -321,20 +321,22 @@ export class TurnRunsRepo {
     });
   }
 
-  async openSteering(run: TurnRunRow, ownerId: string): Promise<void> {
-    await this.db.transaction(async tx => {
+  async openSteering(run: TurnRunRow, ownerId: string): Promise<boolean> {
+    return this.db.transaction(async tx => {
       await lockThreadTransaction(tx, run.thread_id);
       // Never jump over an existing backlog or a message waiting for compaction.
-      await tx.execute(sql`
+      const row = await queryOne<{ id: number }>(tx, sql`
         update turn_runs set steering_open = 1
         where id = ${run.id} and status = 'running' and owner_id = ${ownerId}
           and lease_expires_at > ${Date.now()} and cancel_requested_at is null
           and not exists (select 1 from turn_runs where thread_id = ${run.thread_id} and status = 'queued')
+        returning id
       `);
+      return !!row;
     });
   }
 
-  /** Close intake under the acceptance lock only if Pi would otherwise finish. */
+  /** Close intake under the same lock used for acceptance. */
   pendingSteering(run: TurnRunRow, ownerId: string, final: boolean, maxId?: number): Promise<TurnRunMessage[]> {
     return this.db.transaction(async tx => {
       await lockThreadTransaction(tx, run.thread_id);
@@ -347,7 +349,7 @@ export class TurnRunsRepo {
             and parent.lease_expires_at > ${Date.now()} and parent.cancel_requested_at is null)
         order by id
       `);
-      if (!rows.length && final) {
+      if (final) {
         await tx.execute(sql`
           update turn_runs set steering_open = 0 where id = ${run.id} and owner_id = ${ownerId}
         `);
@@ -364,8 +366,8 @@ export class TurnRunsRepo {
     });
   }
 
-  /** Keep the FIFO fallback until Pi has appended the user entry to the session. */
-  async markSteered(run: TurnRunRow, ownerId: string, id: number, entryId: string): Promise<void> {
+  /** Keep the FIFO fallback until Codex accepts the input. */
+  async markSteered(run: TurnRunRow, ownerId: string, id: number, turnId: string): Promise<void> {
     await this.db.transaction(async tx => {
       await lockThreadTransaction(tx, run.thread_id);
       const now = Date.now();
@@ -378,7 +380,7 @@ export class TurnRunsRepo {
         returning user_message_id
       `);
       if (!child) throw new Error("Steering input is no longer owned by this turn.");
-      await tx.execute(sql`update messages set pi_entry_id = ${entryId} where id = ${child.user_message_id}`);
+      await tx.execute(sql`update messages set codex_turn_id = ${turnId} where id = ${child.user_message_id}`);
     });
   }
 

@@ -177,7 +177,7 @@ describe("ThreadTurnCoordinator", () => {
     expect(await runs.nextQueued(threadId)).toEqual(late.turnRun);
   });
 
-  it("recovers a pending correction if the owner dies before Pi records it", async () => {
+  it("recovers a pending correction if the owner dies before Codex records it", async () => {
     const { userId, threadId } = await ownership(repos, 902);
     const runs = repos.turnRuns;
     const first = await runs.accept(request(userId, threadId, 61_001, "original"));
@@ -629,7 +629,7 @@ describe("ThreadTurnCoordinator", () => {
     const coordinator = createCoordinator(db, repos, async (input) => {
       executed.push(input.text);
       await confirmDelivery(input);
-    }, vi.fn(async () => false), { PI_TURN_TIMEOUT_MS: turnTimeoutMs, LEGACY_TURN_RECOVERY_GRACE_MS: 15_000 });
+    }, vi.fn(async () => false), { CODEX_TURN_TIMEOUT_MS: turnTimeoutMs, LEGACY_TURN_RECOVERY_GRACE_MS: 15_000 });
     await coordinator.waitForIdle(idle.threadId);
 
     const graceMs = turnTimeoutMs > 0 ? turnTimeoutMs + 60_000 : 15_000;
@@ -1077,7 +1077,7 @@ describe("ThreadTurnCoordinator", () => {
       role: "assistant",
       content: { text: "stable fork point" },
       textPlain: "stable fork point",
-      piEntryId: "pi-before",
+      codexTurnId: "pi-before",
     });
     const barrierStarted = deferred<void>();
     const releaseBarrier = deferred<void>();
@@ -1324,7 +1324,7 @@ function createCoordinator(
     db,
     repos,
     logger,
-    pi: { abort } as never,
+    codex: { abort } as never,
     fileResolver,
     t: (_locale, key) => key,
   });

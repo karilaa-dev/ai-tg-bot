@@ -305,7 +305,8 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
             <h2>{t.startConversation}</h2>
             <p className="chat-muted">{t.emptyChat}</p>
           </div>}
-          <TranscriptContent history={history} threadId={threadId} source={chatFiles} onFork={forkFrom} onAction={followUp} live={live} onRendered={scheduleAck}>
+          <TranscriptContent history={history} threadId={threadId} source={chatFiles} onFork={forkFrom} onAction={followUp}
+            sending={pending.some(item => item.status !== "failed")} live={live} onRendered={scheduleAck}>
             {pending.map(item => {
               const fileNames = item.status === "sent" ? item.fileNames : item.files.map(file => file.name);
               return <article key={item.requestId} className="chat-message" data-role="user" data-pending={item.status}>

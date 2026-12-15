@@ -3,13 +3,13 @@ import { MAX_FILE_BYTES } from "../../files/limits.js";
 import { z } from "zod";
 import { resolveThreadFiles } from "../../sandbox/threadFiles.js";
 import type { FileRow } from "../../db/types.js";
+import { mediaGuidance } from "./mediaSource.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
 const MAX_FILES_PER_CALL = 5;
 
 export function createMaterializeChatFilesTool(input: ToolBuildInput) {
   return defineBotTool({
-    holdsCommandActivity: true,
     description:
       "Restore selected chat attachments in the sandbox before running sandbox commands on them. Use IDs from chat-file markers, session context or load_message. Check each status and use the exact returned read-only path. Retry only unavailable files when recovery is possible.",
     inputSchema: z.object({
@@ -70,7 +70,8 @@ export function createMaterializeChatFilesTool(input: ToolBuildInput) {
 }
 
 function recommendedTools(file: FileRow): string[] {
-  if (file.type === "audio") return [`transcribe_audio({ file_id: ${JSON.stringify(file.id)} })`];
+  const media = mediaGuidance(file);
+  if (media) return file.type === "audio" ? [media.hint] : [];
   if (file.type === "pdf") {
     return [
       "pdf-inspector detect <path> --json",
@@ -88,7 +89,7 @@ function recommendedTools(file: FileRow): string[] {
     return [...inspect, "docx outline <path>", "docx read <path>"];
   }
   if (file.type === "image") return file.size > MAX_FILE_BYTES
-    ? ["resize the original in the workspace and use inspect_workspace_images or reference_paths"]
+    ? ["resize the original in the workspace and inspect it with view_image"]
     : ["load_message with this file id for model vision"];
   return ["rg, sed, awk, file, or another relevant sandbox command"];
 }

@@ -30,7 +30,7 @@ export interface PromptFileContext {
   summary?: string | null;
 }
 
-export async function renderThreadSessionContext(input: {
+type SessionInput = {
   repos: Repos;
   user: UserRow;
   thread: ThreadRow;
@@ -38,7 +38,13 @@ export async function renderThreadSessionContext(input: {
   fileIds?: string[];
   messageScopes?: MessageSearchScope[];
   now?: Date;
-}): Promise<string> {
+};
+
+export async function renderThreadSessionContext(input: SessionInput) {
+  return (await loadThreadSessionContext(input)).text;
+}
+
+export async function loadThreadSessionContext(input: SessionInput) {
   const scope = input.fileIds && input.messageScopes
     ? { fileIds: input.fileIds, messageScopes: input.messageScopes }
     : await threadChainScope(input.repos, input.thread, input.maxMessageId);
@@ -61,7 +67,10 @@ export async function renderThreadSessionContext(input: {
       summary: video ? null : office && file.extraction_status === "source_only" ? "Use inspect_office_file with this file_id." : file.summary,
     };
   });
-  return renderSessionContext({ ...input, files: promptFiles, omittedFileCount: ids.length - recent.length });
+  return {
+    text: renderSessionContext({ ...input, files: promptFiles, omittedFileCount: ids.length - recent.length }),
+    videos: promptFiles.filter(file => file.type === "video"),
+  };
 }
 
 export async function renderSystemPrompt(input: {
@@ -69,13 +78,13 @@ export async function renderSystemPrompt(input: {
   origin?: ThreadRow["origin"];
   thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id">>;
   config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
-    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "TAVILY_API_KEY" | "WEB_ENABLED" | "WEB_PUBLIC_URL">>;
+    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "TAVILY_API_KEY" | "OPENROUTER_API_KEY" | "WEB_ENABLED" | "WEB_PUBLIC_URL">>;
 }): Promise<string> {
   const base = renderPromptTemplate(await loadTemplate(), {
     language: englishLanguageNames[input.user.lang],
     web_guidance: input.config?.TAVILY_API_KEY
-      ? "Use web_search for discovery, web_extract for readable pages, and bash for raw URLs or APIs."
-      : "Use bash for known URLs and APIs.",
+      ? "Search the web with Codex. Use web_extract for readable pages or the shell for raw URLs and APIs."
+      : "Use Codex web search for sources and the shell for known URLs and APIs.",
     browser_guidance: browserGuidance(input.config),
   });
   const memory = input.user.memory_enabled === 0
@@ -87,13 +96,16 @@ export async function renderSystemPrompt(input: {
   const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
     base.trimEnd(),
-    `The user's chats share a sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Report these without starting the sandbox. For measurements, distinguish current guest readings from limits. The model runs separately.`,
+    `The user's chats share a sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Answer general hardware questions from these limits without running commands. For measurements, distinguish current guest readings from limits. The model runs separately.`,
     "Use schedule_chat for requested reminders or future checks. Resolve ambiguous times in the user's zone and confirm only saved changes.",
     memory,
+    input.config && !input.config.OPENROUTER_API_KEY
+      ? "Speech synthesis and new transcripts are unavailable. You can listen to recordings directly and read saved transcripts." : "",
     site
       ? `For this bot's website, give a clickable link to ${site} (New chat). Sign in with the same Telegram account.`
         + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only to reopen this chat.` : "")
       : "This bot has no configured website. Never invent a chat link or substitute a provider's site.",
+    "Use these delivery rules while the reply surface stays the same. A later client context can switch the reply surface.",
     turnAllowsOpenUi(input) ? openUiInstructions()
       : "For interactive requests explain that Telegram cannot display it inline."
         + (site ? " Link to the chat on the website for supported views." : "")
