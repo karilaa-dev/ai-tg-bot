@@ -17,6 +17,7 @@ import { createLogger } from "../../src/logger.js";
 import { loadTestConfig } from "../../src/config.js";
 import { CodexRpc, RpcError, type Params } from "../../src/codex/rpc.js";
 import { CodexRuntimeManager } from "../../src/codex/runtime.js";
+import { Interactions } from "../../src/codex/interactions.js";
 import { InferenceUsageCollector } from "../../src/codex/usage.js";
 import type { TurnInput } from "../../src/ai/types.js";
 import type { TurnEvent } from "../../src/codex/turn.js";
@@ -233,6 +234,14 @@ it("keeps the ChatGPT turn when another session has already refreshed a rejected
   expect(await h.manager.credentials.status()).toBe("available");
 }, 20_000);
 
+it("flags a malformed ChatGPT token rejected before inference even when API chat succeeds", async () => {
+  const h = await fixture(() => "Recovered");
+  await h.manager.credentials.saveLogin({ ...credential, tokens: { ...credential.tokens, access_token: "bad-access-token" } });
+  expect((await h.run("Hello")).provider).toBe("openai");
+  expect(h.requests.map(r => r.key)).toEqual(["Bearer test-openai"]);
+  expect(await h.manager.credentials.status()).toBe("invalid");
+}, 20_000);
+
 it("ignores results for a replaced login when reporting the admin sign-in warning", async () => {
   const { manager: { credentials } } = await fixture(() => "Unused");
   const signal = AbortSignal.timeout(5_000);
@@ -432,6 +441,41 @@ it("withdraws stored question buttons when Telegram delivery is stopped", async 
   const last = await h.repos.messages.latest(h.thread.id);
   expect(last?.text_plain).toContain("When?");
   expect(JSON.parse(last!.content_json)).not.toHaveProperty("question");
+}, 20_000);
+
+it("keeps late replies queued while Telegram withdraws a timed-out question", async () => {
+  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const request = Interactions.prototype.request;
+  const timeout = vi.spyOn(Interactions.prototype, "request").mockImplementation(function (this: Interactions, params, signal) {
+    return request.call(this, { ...params, autoResolutionMs: 50 }, signal);
+  });
+  cleanups.push(async () => { timeout.mockRestore(); });
+  const polled = deferred<void>();
+  let dismissing = false;
+  const api = {
+    sendMessage: async () => ({ message_id: 1 }),
+    editMessageReplyMarkup: async () => {
+      dismissing = true;
+      await polled.promise;
+      dismissing = false;
+    },
+  };
+  const applied = vi.fn(async () => {});
+  const result = await h.run("Start", h.thread.id, {
+    origin: "telegram", api: api as unknown as TurnInput["api"],
+    steering: {
+      open: async () => {}, applied,
+      pending: async final => {
+        if (final || !dismissing) return [];
+        const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", content: {}, textPlain: "New request" });
+        polled.resolve();
+        return [{ run: { id: 1, origin: "telegram" }, message }] as never;
+      },
+    },
+  });
+  expect(result.text).toBe("Continuing");
+  expect((await h.repos.messages.latest(h.thread.id))?.text_plain).toBe("New request");
+  expect(applied).not.toHaveBeenCalled();
 }, 20_000);
 
 it("releases a pending question when compaction closes the intake queue", async () => {

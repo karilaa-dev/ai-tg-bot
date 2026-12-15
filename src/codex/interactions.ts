@@ -15,7 +15,7 @@ const questions = z.array(z.object({
 })).min(1);
 const asyncQuestions = z.array(z.object({ title: z.string(), options: z.array(z.string()).nullish() }));
 type Choice = { label: string; description?: string };
-type Pending = { after: number; options: Choice[]; resolve(value?: string): void };
+type Pending = { after: number; resolve(reply?: TurnRunMessage): void };
 
 function answer(text: string, options: Choice[]) {
   // Button replies carry the literal label, which can itself be a number.
@@ -143,18 +143,22 @@ export class Interactions {
         if (signal.aborted || !this.input.steering || this.input.steering.available?.() === false) break;
         const options = question.options ?? [];
         let resolve!: Pending["resolve"];
-        const waiting = new Promise<string | undefined>(done => { resolve = done; });
-        const prompt = this.pending = { after: Infinity, options, resolve };
+        const waiting = new Promise<TurnRunMessage | undefined>(done => { resolve = done; });
+        const prompt = this.pending = { after: Infinity, resolve };
         try {
           const published = await this.publish(question.question, options);
           prompt.after = published.id;
-          const text = this.input.steering.available?.() !== false
+          const reply = this.input.steering.available?.() !== false
             ? await raceWithAbort(waiting, signal).catch(() => undefined) : undefined;
-          if (text === undefined) {
+          // Pause intake during delivery or dismissal. Only the winner of the
+          // timeout race may mark a reply as consumed in the durable queue.
+          prompt.after = Infinity;
+          if (!reply) {
             await published.dismiss();
             break;
           }
-          answers[question.id] = { answers: [text] };
+          await this.applied(reply, false);
+          answers[question.id] = { answers: [answer(reply.message.text_plain.trim(), options)] };
         } finally {
           if (this.pending === prompt) this.pending = undefined;
         }
@@ -179,34 +183,39 @@ export class Interactions {
     }
   }
 
-  private async consume({ message, run }: TurnRunMessage) {
-    const { input, bridge } = this;
+  private async consume(child: TurnRunMessage) {
+    const { bridge } = this;
+    const { message, run } = child;
     const prompt = this.pending;
     if (prompt?.after === Infinity) return false;
-    const text = message.text_plain.trim();
-    const replying = prompt && message.id > prompt.after && message.kind === "text" && text;
-    if (!replying) {
-      const update = await userInput(bridge, message, this.signal);
-      try {
-        const result = await this.rpc.request("turn/steer", {
-          threadId: this.threadId, expectedTurnId: this.turnId, ...update,
-          additionalContext: await additionalContext(bridge, this.imageGeneration, this.nativeVideo, { messageId: message.id, origin: run.origin }),
-        }, this.signal);
-        if (result.turnId !== this.turnId) throw new Error("Codex steered a different turn.");
-      } catch (error) {
-        // Completion can race the RPC. Unaccepted messages remain queued.
-        if (error instanceof RpcError) { prompt?.resolve(); return false; }
-        throw error;
-      }
-      this.onCorrection();
+    if (prompt && message.id > prompt.after && message.kind === "text" && message.text_plain.trim()) {
+      prompt.resolve(child);
+      return false;
     }
+    const update = await userInput(bridge, message, this.signal);
+    try {
+      const result = await this.rpc.request("turn/steer", {
+        threadId: this.threadId, expectedTurnId: this.turnId, ...update,
+        additionalContext: await additionalContext(bridge, this.imageGeneration, this.nativeVideo, { messageId: message.id, origin: run.origin }),
+      }, this.signal);
+      if (result.turnId !== this.turnId) throw new Error("Codex steered a different turn.");
+    } catch (error) {
+      // Completion can race the RPC. Unaccepted messages remain queued.
+      if (error instanceof RpcError) { prompt?.resolve(); return false; }
+      throw error;
+    }
+    this.onCorrection();
+    await this.applied(child, true);
+    if (prompt && message.id > prompt.after) prompt.resolve();
+    return !prompt;
+  }
+
+  private async applied({ message, run }: TurnRunMessage, reset: boolean) {
+    const { input, bridge } = this;
     await input.steering!.applied(run.id, this.turnId);
     input.replyOrigin = run.origin;
     input.userMessageId = message.id;
-    await bridge.applySteering(message.id, run.origin, !replying);
+    await bridge.applySteering(message.id, run.origin, reset);
     input.outgoingBuffers = bridge.outgoingBuffers;
-    if (replying) prompt.resolve(answer(text, prompt.options));
-    else if (prompt && message.id > prompt.after) prompt.resolve();
-    return !prompt;
   }
 }

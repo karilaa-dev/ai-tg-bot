@@ -26,6 +26,10 @@ export class RpcError extends Error {
 function rpcError(method: string, error: Params) {
   const code = Number(error.code);
   const data = asRecord(error.data);
+  if (method === "account/login/start" && code === -32603 && !data
+      && error.message === "failed to set external auth: invalid ID token format") {
+    return new RpcError(method, code, { codexErrorInfo: "unauthorized" });
+  }
   // Codex 0.177.4 reports thread/sample HTTP failures as plain internal
   // errors. Keep only the status from known prefixes, never the provider body.
   if (method === "thread/sample" && code === -32603 && !data && typeof error.message === "string") {
