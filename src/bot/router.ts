@@ -1,4 +1,4 @@
-import { questionButton, writeQuestionAnswer } from "./questions.js";
+import { questionButton } from "./questions.js";
 import { maxStoredFileBytes } from "../files/limits.js";
 import { telegramTurnFrontend } from "../telegram/turnFrontend.js";
 import { DraftStreamer } from "../telegram/draftStreamer.js";
@@ -480,7 +480,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
       return;
     }
     ctx.services.logger.debug("text message received", ctxLogMeta(ctx, { chars: ctx.message.text.length }));
-    if (!await writeQuestionAnswer(ctx, ctx.message.text)) await enqueueUserText(ctx, ctx.message.text);
+    await enqueueUserText(ctx, ctx.message.text);
   });
   bot.on("message", async (ctx) => {
     if (isIgnoredServiceMessage(ctx.message)) {

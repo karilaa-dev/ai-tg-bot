@@ -10,7 +10,7 @@ import {
   renderPromptTemplate,
   renderDeliveryPrompt,
   renderMemoryPrompt,
-  renderThreadSessionContext,
+  renderThreadSessionContext, loadThreadSessionContext,
   renderSessionContext,
   renderSystemPrompt,
   type PromptFileContext,
@@ -261,13 +261,17 @@ describe("renderSystemPrompt", () => {
       const ids: string[] = [];
       for (let i = 0; i < 32; i++) {
         const file = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, messageId: message.id,
-          name: `original-${i}.txt`, type: "txt", size: 1, contentMd: "x", isInline: true });
+          name: `original-${i}.txt`, type: "other", size: 1, contentMd: "x", isInline: true });
         ids.push(file.id);
       }
       const ordered = await repos.files.listRecoverableIds(ids);
       await repos.files.attachToMessage(message.id, ordered.at(-1)!, { displayName: "visible-name.txt" });
+      await repos.files.attachToMessage(message.id, ordered[0], { displayName: "earlier.mov" });
       const load = vi.spyOn(repos.files, "listByIds");
-      const context = parseSessionContext(await renderThreadSessionContext({ repos, user, thread })) as {
+      const session = await loadThreadSessionContext({ repos, user, thread });
+      expect(session.videos).toEqual([{ name: "earlier.mov", id: ordered[0] }]);
+      expect(session.text).not.toContain("earlier.mov");
+      const context = parseSessionContext(session.text) as {
         files: Array<{ id: string; name: string }>; omitted_file_count: number;
       };
       expect(load).toHaveBeenCalledOnce();

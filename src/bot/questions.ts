@@ -1,4 +1,6 @@
-import { formatAnswers } from "../application/answers.js";
+import { GrammyError } from "grammy";
+import type { TelegramTurnSource } from "../db/repos/turnRuns.js";
+import { answerValues, formatAnswers } from "../application/answers.js";
 import { savedQuestion, type Question } from "../application/question.js";
 import type { MessageRow } from "../db/types.js";
 import { questionDraft, telegramQuestion, type QuestionDraft } from "../telegram/question.js";
@@ -28,15 +30,22 @@ async function update(ctx: BotContext, prompt: MessageRow, question: Question, s
   const next = await messages.setQuestionDraft(prompt, state);
   if (!next) return false;
   const card = telegramQuestion(prompt.id, question, ctx.t, state);
-  try {
-    await ctx.api.editMessageText(ctx.chat!.id, prompt.tg_message_id!, card.text, { reply_markup: card.keyboard });
-  } catch {
-    // A rejected edit must not leave an invisible request for the next text message.
-    await messages.setQuestionDraft(next, JSON.parse(prompt.content_json).telegramDraft);
-    ctx.services.logger.warn("Could not update Telegram question", { messageId: prompt.id });
-    return false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await ctx.api.editMessageText(ctx.chat!.id, prompt.tg_message_id!, card.text, { reply_markup: card.keyboard });
+      return true;
+    } catch (error) {
+      if (error instanceof GrammyError && /message is not modified/i.test(error.description)) return true;
+      if (error instanceof GrammyError && error.error_code >= 400 && error.error_code < 500) {
+        if (!attempt) await messages.setQuestionDraft(next, JSON.parse(prompt.content_json).telegramDraft);
+        break;
+      }
+      // Retry an ambiguous edit once. The first edit may already be visible.
+      if ((await messages.get(prompt.id))?.content_json !== next.content_json) break;
+    }
   }
-  return true;
+  ctx.services.logger.warn("Could not update Telegram question", { messageId: prompt.id });
+  return false;
 }
 
 export async function questionButton(ctx: BotContext, match: string | RegExpMatchArray) {
@@ -93,12 +102,13 @@ export async function questionButton(ctx: BotContext, match: string | RegExpMatc
     return;
   }
   await ctx.answerCallbackQuery();
-  await handleUserText(ctx, answer, { userMessageContent: { text: answer, questionId: prompt.id } });
+  const questionAnswers = items.length === 1 && item.multiple ? answerValues(item, state.selected[i], state.custom[i]) : undefined;
+  await handleUserText(ctx, answer, { userMessageContent: { text: answer, questionId: prompt.id, questionAnswers } });
 }
 
 // A grouped free-text field is ready for typing immediately. Do not turn a
 // number typed for a rating into a separate model turn.
-export async function writeQuestionAnswer(ctx: BotContext, text: string) {
+export async function writeQuestionAnswer(ctx: BotContext, text: string, sources?: TelegramTurnSource[]) {
   const current = await activeQuestion(ctx);
   if (!current || !text.trim()) return false;
   const { prompt, question, state } = current;
@@ -117,7 +127,7 @@ export async function writeQuestionAnswer(ctx: BotContext, text: string) {
   }
   if (batch && i === question.items.length - 1 && !item.multiple) {
     const answer = formatAnswers(question.items, state.selected, state.custom);
-    await handleUserText(ctx, answer, { userMessageContent: { text: answer, questionId: prompt.id } });
+    await handleUserText(ctx, answer, { sources, userMessageContent: { text: answer, questionId: prompt.id } });
     return true;
   }
   move(state, Math.min(i + 1, question.items.length - 1));

@@ -141,7 +141,7 @@ export async function sendFinalVisible(
       thinkingIds.push(...sent.map((message) => message.message_id));
     }
     for (const rich of answerMessages) {
-      const sent = await sendAnswerReplacingPlaceholder(input, rich, card?.keyboard);
+      const sent = await sendAnswerReplacingPlaceholder(input, rich, answerIds.length ? undefined : card?.keyboard);
       answerIds.push(...sent.map((message) => message.message_id));
       if (input.deliveryTiming) input.deliveryTiming.firstTextMs ??= Date.now() - input.deliveryTiming.startedAt;
     }
@@ -1142,7 +1142,7 @@ async function sendRichWithFallback(
   });
   const ids: number[] = [];
   for (const chunk of splitPlainText(markdown)) {
-    const sent = await sendPlainWithThreadFallback(input, chunk, { reply_markup: keyboard });
+    const sent = await sendPlainWithThreadFallback(input, chunk, { reply_markup: ids.length ? undefined : keyboard });
     ids.push(sent.message_id);
   }
   input.logger.info("plain fallback messages sent", { threadId: input.thread.id, messages: ids.length });
@@ -1165,37 +1165,52 @@ function sendRichMessageWithThreadFallback(
     }, input.signal),
     () => sendRich(input.api, {
       chat_id: input.chatId,
-      reply_markup: keyboard,
-      rich_message: prefixRichForThreadFallback(input.thread.title, rich),
+      // General resolves a different thread and cannot accept these callbacks.
+      rich_message: prefixRichForThreadFallback(fallbackTitle(input, !!keyboard), rich),
     }, input.signal),
   );
+}
+
+function fallbackTitle(input: TurnInput, question: boolean) {
+  return question ? input.thread.title + " · " + input.t("question-fallback") : input.thread.title;
 }
 
 export function sendPlainWithThreadFallback(
   input: TurnInput,
   text: string,
   other: Parameters<Api["sendMessage"]>[2] = {},
+  question = !!other.reply_markup,
 ): Promise<{ message_id: number }> {
+  const send = async (fallback: boolean) => {
+    const prefix = fallback ? prefixPlainForThreadFallback(fallbackTitle(input, question), "", other.parse_mode === "HTML") : "";
+    let first: { message_id: number } | undefined;
+    for (const part of splitPlainText(text, TG_MESSAGE_LIMIT - prefix.length)) {
+      input.signal?.throwIfAborted();
+      const sent = await input.api.sendMessage(input.chatId, prefix + part, {
+        ...other,
+        message_thread_id: fallback ? undefined : input.messageThreadId,
+        reply_markup: fallback || first ? undefined : other.reply_markup,
+      }, telegramSignal(input));
+      first ??= sent;
+    }
+    return first!;
+  };
   return withThreadFallback(
     input,
     { message: "telegram topic send failed; retrying plain message without message_thread_id" },
-    () => input.api.sendMessage(input.chatId, text, {
-      ...other,
-      message_thread_id: input.messageThreadId,
-    }, telegramSignal(input)),
-    () => input.api.sendMessage(input.chatId, prefixPlainForThreadFallback(input.thread.title, text, other.parse_mode === "HTML"), other, telegramSignal(input)),
+    () => send(false), () => send(true),
   );
 }
 
-function splitPlainText(text: string): string[] {
-  const max = TG_MESSAGE_LIMIT;
+function splitPlainText(text: string, max = TG_MESSAGE_LIMIT): string[] {
+  if (max < 2) throw new Error("Telegram topic prefix is too long.");
   if (text.length <= max) return [text || " "];
   const chunks: string[] = [];
   let rest = text;
   while (rest.length > max) {
     const head = rest.slice(0, max);
     const cut = Math.max(head.lastIndexOf("\n\n"), head.lastIndexOf("\n"), head.lastIndexOf(" "));
-    const end = cut > max * MIN_SPLIT_RATIO ? cut : max;
+    const end = cut > max * MIN_SPLIT_RATIO ? cut : /[\uD800-\uDBFF]$/.test(head) ? max - 1 : max;
     chunks.push(rest.slice(0, end));
     rest = rest.slice(end).trimStart();
   }

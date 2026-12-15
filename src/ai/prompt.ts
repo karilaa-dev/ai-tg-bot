@@ -66,9 +66,13 @@ export async function loadThreadSessionContext(input: SessionInput) {
       summary: video ? null : office && file.extraction_status === "source_only" ? "Use inspect_office_file with this file_id." : file.summary,
     };
   });
+  const older = ids.length > recent.length
+    ? await input.repos.files.olderMedia(ids.slice(0, -MAX_SYSTEM_PROMPT_FILES), scope.messageScopes) : [];
+  const videos = [...older, ...files].filter(file => file.type === "other" && isVideoFile(file.name, file.mime_type))
+    .map(({ id, name }) => ({ id, name }));
   return {
     text: renderSessionContext({ ...input, files: promptFiles, omittedFileCount: ids.length - recent.length }),
-    videos: promptFiles.filter(file => file.type === "video"),
+    videos,
   };
 }
 

@@ -27,7 +27,8 @@ function rpcError(method: string, error: Params) {
   const code = Number(error.code);
   const data = asRecord(error.data);
   if (method === "account/login/start" && code === -32603 && !data
-      && error.message === "failed to set external auth: invalid ID token format") {
+      && typeof error.message === "string"
+      && /^failed to set external auth: (?:invalid ID token format$|Invalid (?:symbol|last symbol|input length|padding)\b|.* at line \d+ column \d+$)/.test(error.message)) {
     return new RpcError(method, code, { codexErrorInfo: "unauthorized" });
   }
   // Codex 0.177.4 reports thread/sample HTTP failures as plain internal

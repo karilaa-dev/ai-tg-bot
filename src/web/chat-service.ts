@@ -1,7 +1,7 @@
 import type { ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
 import type { Api } from "grammy";
 import { fileTypeFromBuffer } from "file-type";
-import { z } from "zod";
+import { ChatSendSchema, type ChatSendInput } from "./chat-types.js";
 import type { SqlExecutor } from "../db/sql.js";
 import type { ApplicationServices } from "../application/services.js";
 import { ConversationService } from "../application/conversations.js";
@@ -14,12 +14,11 @@ import { downloadTelegramFile, type TelegramFileDownloader } from "../files/tele
 import { MAX_CHAT_UPLOAD_FILES, webFileLimits } from "../files/limits.js";
 import { WebHttpError } from "./auth.js";
 import { ConversationRepository, WebNotFound } from "./repository.js";
-import type { ChatService, ChatSettings, ChatSettingsPatch, ChatThread, ChatSendResult, ChatUploadFile } from "./chat-types.js";
+import type { ChatService, ChatSettings, ChatSettingsPatch, ChatThread, ChatSendResult } from "./chat-types.js";
 import { deleteUserMemory } from "../memory/view.js";
 import { UploadBudget } from "./upload-budget.js";
 import type { UploadRecovery } from "./upload-recovery.js";
 
-const sendSchema = z.object({ text: z.string().max(32_000), questionId: z.number().int().positive().optional(), requestId: z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/) });
 type Avatar = { bytes: Uint8Array; mime: string };
 const AVATAR_TTL_MS = 60 * 60_000;
 const MAX_CACHED_AVATARS = 256;
@@ -116,8 +115,8 @@ export class BotChatService implements ChatService {
       link: telegramConversationLink(this.input.api, this.input.services.logger) }));
   }
 
-  async send(userId: number, threadId: ThreadRow["id"], input: { text: string; requestId: string; questionId?: number; files?: ChatUploadFile[] }): Promise<ChatSendResult> {
-    const parsed = sendSchema.safeParse(input);
+  async send(userId: number, threadId: ThreadRow["id"], input: ChatSendInput): Promise<ChatSendResult> {
+    const parsed = ChatSendSchema.safeParse(input);
     if (!parsed.success) throw new WebHttpError(400, "Enter a message of at most 32,000 characters and a valid request ID.");
     const key = `${userId}:${threadId}:${input.requestId}`;
     const existing = this.submitting.get(key);
@@ -127,7 +126,7 @@ export class BotChatService implements ChatService {
     try { return await task; } finally { this.submitting.delete(key); }
   }
 
-  private async accept(userId: number, threadId: ThreadRow["id"], input: { text: string; requestId: string; questionId?: number; files?: ChatUploadFile[] }): Promise<ChatSendResult> {
+  private async accept(userId: number, threadId: ThreadRow["id"], input: ChatSendInput): Promise<ChatSendResult> {
     const thread = await this.thread(userId, threadId);
     const prior = await this.repos.turnRuns.webRequest(userId, threadId, input.requestId);
     if (prior) return sendResult(prior);
@@ -173,7 +172,7 @@ export class BotChatService implements ChatService {
       await budget?.assertActive();
       const accepted = await this.conversations.accept({
         userId, threadId, source: { kind: "web", requestId: input.requestId },
-        kind, text, content: { ...content, webText: input.text.trim(), questionId: input.questionId },
+        kind, text, content: { ...content, webText: input.text.trim(), questionId: input.questionId, questionAnswers: input.questionAnswers },
         attachments: prepared.map(file => ({ fileId: file.fileId })),
       });
       return sendResult(accepted);

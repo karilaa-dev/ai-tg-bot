@@ -3,7 +3,7 @@ import { MAX_CREATED_FILES_PER_ANSWER } from "../../files/limits.js";
 import { CreateFileSchema } from "./createFile.js";
 import { toToolError } from "./helpers.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
-import { validateReplyOpenUi, retainOpenUiImages, turnAllowsOpenUi } from "../openui.js";
+import { checkOpenUiAttachments, validateReplyOpenUi, retainOpenUiImages, turnAllowsOpenUi } from "../openui.js";
 import { OPENUI_MAX_SOURCE_CHARS } from "../../openui/library.js";
 import { OpenUiLanguageSchema, resolveOpenUiLanguage } from "../../openui/language.js";
 
@@ -39,10 +39,11 @@ export function createPrepareResponseTool(input: ToolBuildInput) {
         const errors = input.outgoingFiles.unresolved;
         if (errors.length) return { completed: false, error: "Some files could not be prepared. Repair only failed paths, then prepare_response again.", prepared, errors };
         const attachments = input.outgoingFiles.ready;
-        if (ui) await retainOpenUiImages({ repos: input.repos, thread: input.thread, maxMessageId: input.maxMessageId,
-          source: ui, fileResolver: input.outgoingFiles.fileResolver, resolveFile: input.resolveFile,
-          attachments, signal });
         if (ui) {
+          input.responseDraft.openuiAttachmentIds = await retainOpenUiImages({
+            repos: input.repos, thread: input.thread, maxMessageId: input.maxMessageId,
+            source: ui, fileResolver: input.outgoingFiles.fileResolver, resolveFile: input.resolveFile, attachments, signal,
+          });
           input.responseDraft.openui = ui;
           input.responseDraft.openuiLanguage = resolveOpenUiLanguage(input.responseDraft.text, openui_language);
         }
@@ -52,6 +53,8 @@ export function createPrepareResponseTool(input: ToolBuildInput) {
       } catch (error) {
         if (signal?.aborted) throw signal.reason ?? error;
         return { completed: false, ...toToolError(input, "prepare_response", error, { threadId: input.thread.id }) };
+      } finally {
+        checkOpenUiAttachments(input);
       }
     },
     // Keep the full visual source out of the tool result.

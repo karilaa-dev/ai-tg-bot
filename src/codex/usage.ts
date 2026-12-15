@@ -71,7 +71,10 @@ export class InferenceUsageCollector {
   run<T>(work: () => Promise<T>): Promise<T> {
     return activeUsage.run(this, async () => {
       try { return await work(); }
-      finally { this.closed = true; }
+      finally {
+        if (this.vmOperations > 0) this.vm.activeMs += Math.round(performance.now() - this.vmActiveSince);
+        this.closed = true;
+      }
     });
   }
 

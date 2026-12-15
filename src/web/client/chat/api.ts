@@ -123,9 +123,9 @@ export const chatApi = {
     const query = cursor === null ? "" : "before" in cursor ? `?before=${cursor.before}` : `?after=${cursor.after}`;
     return historyJson(`/api/chat/threads/${threadId}/messages${query}`, signal);
   },
-  send: (threadId: string, input: { text: string; requestId: string; questionId?: number; files: File[] }) => {
+  send: (threadId: string, input: { text: string; requestId: string; questionId?: number; questionAnswers?: string[]; files: File[] }) => {
     const url = `/api/chat/threads/${threadId}/messages`;
-    if (!input.files.length) return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, questionId: input.questionId }));
+    if (!input.files.length) return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, questionId: input.questionId, questionAnswers: input.questionAnswers }));
     const form = new FormData();
     form.set("text", input.text);
     form.set("requestId", input.requestId);

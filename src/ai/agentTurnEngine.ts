@@ -18,7 +18,7 @@ import {
   type InferenceUsageDelta,
 } from "../codex/usage.js";
 import { resolveTurnAnswer } from "./turnOutput.js";
-import { turnAllowsOpenUi } from "./openui.js";
+import { checkOpenUiAttachments, turnAllowsOpenUi } from "./openui.js";
 import { ToolActivityCollector, type ToolActivity } from "./toolActivity.js";
 import { isQuestionReceipt } from "../application/question.js";
 import { TurnCancelledError } from "./turnFinalizer.js";
@@ -116,6 +116,7 @@ export const runTurn: TurnRunner = async (input) => {
     let failureCode: string | undefined;
     const assistantResult = runtime.bridge.responseDraft;
     await runtime.bridge.outgoingFiles.verifyOfficeAttachments(input.signal);
+    checkOpenUiAttachments(runtime.bridge);
     const createdFiles = runtime.bridge.attachments;
     if (runtime.bridge.outgoingFiles.unresolved.length) {
       failureCode = "attachment_preparation_failed";
@@ -123,7 +124,7 @@ export const runTurn: TurnRunner = async (input) => {
     }
     // Reuse the already delivered question for accounting and forks. Avoid
     // creating a second assistant message while the user fills in the card.
-    const questionId = input.asyncQuestionId;
+    const questionId = input.asyncQuestionId ?? (!answer.trim() ? input.asyncNoticeId : undefined);
     if (questionId && !failureCode && !createdFiles.length && !assistantResult.openui && isQuestionReceipt(answer)) {
       if (input.onDeliveryStarting && !input.onDeliveryStarting()) throw new TurnCancelledError();
       deliveryStarted = true;
@@ -336,12 +337,12 @@ function createStreamPresenter(
 ): Emit {
   let liveActivity: ToolActivity | undefined;
   let draftThinking = "", telegramThinking = "";
-  const refreshActivity = () => { liveActivity = toolActivity.snapshot(shaper.runSummary().reasoningSummaries, "running"); };
+  const refreshActivity = () => { liveActivity = toolActivity.snapshot(shaper.runSummary(true).reasoningSummaries, "running"); };
   const updatePresenter = (textOnly = false) => {
     // Text deltas change only the answer. Refresh both views on any reasoning
     // or tool event, which may also introduce new values to redact.
     if (!textOnly) {
-      if (input.onDraft && input.user.stream_mode) draftThinking = shaper.runSummary().reasoningSummaries.join("\n\n");
+      if (input.onDraft && input.user.stream_mode) draftThinking = shaper.runSummary(true).reasoningSummaries.join("\n\n");
       if (streamer) telegramThinking = shaper.streamingThinkingMd();
     }
     // Wait for the complete result to distinguish a receipt from real work.
@@ -369,11 +370,11 @@ function createStreamPresenter(
     } else if ("toolName" in event) {
       if (event.toolName === "prepare_response") return;
       toolActivity.onEvent(event, input.signal?.aborted,
-        event.type === "tool_execution_start" ? shaper.runSummary().reasoningSummaries.length : undefined);
+        event.type === "tool_execution_start" ? shaper.runSummary(true).reasoningSummaries.length : undefined);
       refreshActivity();
       if (event.type === "tool_execution_start") shaper.onToolCall(event.toolName);
       if (event.type === "tool_execution_end") {
-        shaper.onToolResult(event.toolName, summarizeToolOutput(event.toolName, event.result));
+        shaper.onToolResult(event.toolName, summarizeToolOutput(event.toolName, event.result, event.isError));
       }
       updatePresenter();
       updateStatus();
@@ -546,14 +547,14 @@ export function buildFinalThinkingSummary(input: {
   return sections.join("\n\n");
 }
 
-function summarizeToolOutput(toolName: string, value: unknown): string {
+function summarizeToolOutput(toolName: string, value: unknown, failed = false): string {
   const wrapper = asRecord(value);
   const record = asRecord(wrapper?.details) ?? wrapper;
   if (toolName === "exec_command" && record) {
     if (record.timed_out === true) return "timed out";
     if (typeof record.exit_code === "number") return `exit ${record.exit_code}`;
   }
-  if (record?.error) return "error";
+  if (failed || record?.error) return "error";
 
   if (toolName === "create_file" && record) {
     return record.file_id === undefined ? "done" : formatCount(1, "file");

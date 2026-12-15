@@ -5,6 +5,9 @@ import { questionDraft, type Question } from "../application/question.js";
 export { questionDraft, type QuestionDraft } from "../application/question.js";
 
 type Translate = TurnInput["t"];
+function clipped(text: string, limit: number) {
+  return text.length > limit ? text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…" : text;
+}
 // Telegram has no wrapping inside a button. Pack scales and short labels,
 // and page longer lists so the current question stays above the keyboard.
 function optionRows(labels: string[]) {
@@ -34,7 +37,8 @@ export function telegramQuestion(id: number, question: Question, translate: Tran
   const button = (text: string, action: string): InlineKeyboardButton => ({
     text, callback_data: `cq:${id}:${action}${batch || pages > 1 ? ":" + step + ":" + page : ""}`,
   });
-  const lines = [batch ? `${step + 1}/${items.length} · ${title}` : title];
+  const lines = [clipped(batch ? `${step + 1}/${items.length} · ${title}` : title, 1600)];
+  const budget = Math.floor((3600 - lines[0].length) / Math.max(1, visible.flat().length));
   if (writing && choices.length) {
     lines.push(t("question-write"));
     keyboard.inline_keyboard.push([button(t("question-cancel"), "cancel")]);
@@ -43,7 +47,10 @@ export function telegramQuestion(id: number, question: Question, translate: Tran
       keyboard.inline_keyboard.push(row.map(n => {
         const { label, description } = choices[n];
         const long = Array.from(label).length > 30;
-        if (long || (state.details && description)) lines.push(`• ${label}${state.details && description ? " — " + description : ""}`);
+        if (state.details && description) {
+          const name = clipped(label, Math.floor(budget / 2));
+          lines.push("• " + name + " — " + clipped(description, budget - name.length - 6));
+        } else if (long) lines.push("• " + clipped(label, budget - 3));
         const mark = selected[step].includes(n) ? "✓ " : multiple ? "☐ " : "";
         return button(mark + (long ? Array.from(label).slice(0, 27).join("") + "…" : label), String(n));
       }));
@@ -55,7 +62,7 @@ export function telegramQuestion(id: number, question: Question, translate: Tran
       if (page + 1 < pages) pager.push(button(`${page + 2}/${pages} ›`, "nextPage"));
       keyboard.inline_keyboard.push(pager);
     }
-    if (custom[step]) lines.push("✓ " + custom[step].slice(0, 120));
+    if (custom[step]) lines.push("✓ " + clipped(custom[step], 120));
     const actions = [];
     if (step) actions.push(button("‹ " + t("question-back"), "back"));
     const answered = selected[step].length || custom[step];
@@ -67,5 +74,5 @@ export function telegramQuestion(id: number, question: Question, translate: Tran
     if (!choices.length) lines.push(t("question-write"));
     else if (!batch && !custom[step]) lines.push(t(multiple ? "question-multiple" : "question-single"));
   }
-  return { text: lines.join("\n").slice(0, 3950), keyboard };
+  return { text: clipped(lines.join("\n"), 3950), keyboard };
 }

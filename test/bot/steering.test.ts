@@ -200,6 +200,95 @@ it.each(["telegram", "web"])("returns a %s reply to a blocking Codex question wi
   expect((await h.repos.messages.listThread(h.thread.id)).length).toBe(4);
 }, 20_000);
 
+it("rejects a late Telegram tap after the web answer advances to the next blocking question", async () => {
+  const first = question.arguments.questions[0];
+  const h = await setup((_, n) => n === 1 ? { ...question, arguments: {
+    questions: [first, { ...first, id: "copy", question: "Copy format?" }],
+  } } : "Thanks");
+  const tapped = deferred<void>();
+  const acknowledge = deferred<void>();
+  h.bot.api.config.use(async (previous, method, payload, signal) => {
+    if (method === "answerCallbackQuery") {
+      tapped.resolve();
+      await acknowledge.promise;
+    }
+    return previous(method, payload, signal);
+  });
+  const waitForPrompt = (title: string) => vi.waitFor(async () => {
+    const prompt = await h.repos.messages.latestQuestion(h.thread.id);
+    expect(prompt?.text_plain).toContain(title);
+    expect(prompt?.tg_message_id).toBeTruthy();
+    return prompt!;
+  }, { timeout: 5000 });
+  await h.send("Choose");
+  const a = await waitForPrompt("Which format?");
+  const click = h.bot.clickButton(h.user, h.chat, "cq:" + a.id + ":1", {
+    message_id: a.tg_message_id!, date: Math.floor(Date.now() / 1000), message_thread_id: h.thread.topicId!,
+    text: a.text_plain, chat: h.chat, from: h.bot.botInfo,
+  });
+  try {
+    await tapped.promise;
+    await h.submit("PDF", a.id);
+    const b = await waitForPrompt("Copy format?");
+    acknowledge.resolve();
+    await click;
+    expect((await h.history()).messages.at(-1)?.questionId).toBe(b.id);
+    await h.submit("My other choice", b.id);
+    await h.wait();
+    const result = (h.local.requests.at(-1)?.payload.input as { output?: string }[]).at(-1)?.output;
+    expect(JSON.parse(result!)).toMatchObject({ answers: { format: { answers: ["PDF"] }, copy: { answers: ["My other choice"] } } });
+  } finally {
+    acknowledge.resolve();
+  }
+}, 15_000);
+
+it("hands the native answer to Codex while the previous Telegram keyboard edit is still pending", async () => {
+  const editing = deferred<void>();
+  const release = deferred<void>();
+  const h = await setup((_, n) => n === 1 ? question : "Thank you");
+  h.bot.api.config.use(async (previous, method, payload, signal) => {
+    if (method === "editMessageReplyMarkup") {
+      editing.resolve();
+      await release.promise;
+    }
+    return previous(method, payload, signal);
+  });
+  await h.send("Choose");
+  await vi.waitFor(async () => expect((await h.history()).messages.at(-1)?.questionOptions).toBeTruthy(), { timeout: 5000 });
+  await h.submit("PDF");
+  try {
+    await editing.promise;
+    await vi.waitFor(() => expect(h.local.requests).toHaveLength(2), { timeout: 3000 });
+    expect(JSON.stringify(h.local.requests[1].payload.input)).toContain("PDF");
+  } finally {
+    release.resolve();
+    await h.wait();
+  }
+}, 15_000);
+
+it("keeps a question answerable on web without dead Telegram buttons after topic deletion", async () => {
+  const h = await setup((_, n) => n === 1 ? question : "Thanks");
+  const general: Record<string, unknown>[] = [];
+  h.bot.api.config.use(async (previous, method, payload, signal) => {
+    if (method === "sendMessage" && "text" in payload && String(payload.text).includes("Which format?")) {
+      if ("message_thread_id" in payload && payload.message_thread_id) {
+        return { ok: false, error_code: 400, description: "Bad Request: message thread not found" } as never;
+      }
+      general.push(payload as Record<string, unknown>);
+    }
+    return previous(method, payload, signal);
+  });
+  await h.send("Choose");
+  await vi.waitFor(() => expect(general).toHaveLength(1), { timeout: 5000 });
+  const prompt = (await h.history()).messages.at(-1)!;
+  expect(prompt.questionOptions).toEqual(["PDF", "DOCX"]);
+  expect(general[0].reply_markup).toBeUndefined();
+  expect(general[0].text).toContain("website");
+  await h.submit("PDF", prompt.id);
+  await h.wait();
+  expect((await h.history()).messages.at(-1)?.text).toBe("Thanks");
+}, 15_000);
+
 it("accepts an async choice once after the final answer, then rejects its old keyboard", async () => {
   const h = await setup((_, n) => n === 1
     ? { name: "request_user_input_async", arguments: { questions: [{ title: "Which format?", options: ["PDF", "DOCX"] }] } }
@@ -288,12 +377,15 @@ it("keeps async questions grouped and submits checked Telegram choices as one re
   expect(edits.at(-1)).toContain("Send your answer in a message.");
   expect(edits.at(-1)).not.toContain("Write in");
   expect(h.runner).toHaveBeenCalledTimes(1);
-  await h.send("Kyoto");
+  const first = "Kyoto".repeat(620);
+  await h.send(first);
+  await h.send("and Tokyo");
+  await vi.waitFor(() => expect(h.runner).toHaveBeenCalledTimes(2), { timeout: 5000 });
   await h.wait();
   expect(edits.some(edit => edit.includes("✓ Answers sent") && !edit.includes("Kyoto"))).toBe(true);
   await click("send:2:0");
   expect(h.runner).toHaveBeenCalledTimes(2);
-  expect((await h.history()).messages.at(-2)?.text).toBe("Surprises? — Depends\nChoose multiple gifts — Trips, Music\nWhere would you go? — Kyoto");
+  expect((await h.history()).messages.at(-2)?.text).toBe("Surprises? — Depends\nChoose multiple gifts — Trips, Music\nWhere would you go? — " + first + "\n\nand Tokyo");
 }, 20_000);
 
 it.each(["telegram", "web"])("keeps a %s quiz visible on both clients without a second receipt", async client => {

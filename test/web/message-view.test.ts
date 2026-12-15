@@ -13,6 +13,13 @@ function message(text: string, content: unknown = {}): MessageRow {
   return { id: 10, thread_id: fixtureUuid(1), role: "user", kind: "file", text_plain: text, content_json: JSON.stringify(content), thinking: null, created_at: 0, tg_message_id: null, codex_turn_id: null, pi_entry_id: null };
 }
 
+it("preserves a native plain notice while inferring historical numbered questions", () => {
+  const text = "Which color?\n1. Red\n2. Blue";
+  const row = (content: unknown) => messageView({ ...message(text, content), role: "assistant", kind: "text" }, []);
+  expect(row({ text, notice: true }).questionItems).toBeUndefined();
+  expect(row({ text }).questionOptions).toEqual(["Red", "Blue"]);
+});
+
 it("hides leaked attachment markers in saved answers and tool results without editing user messages", () => {
   const marker = `[[chat-file:${image.id}]]`;
   const row = message(`Ready\n\n${marker}`, { toolActivity: { version: 1, calls: [{

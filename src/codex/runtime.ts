@@ -1,3 +1,4 @@
+import { MissingCodexContext } from "../application/errors.js";
 import type { AppConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import type { Repos } from "../db/repos/index.js";
@@ -240,7 +241,8 @@ export class CodexRuntimeManager implements CodexRuntimeService {
               saved = id;
             },
           });
-          await repos.messages.setCodexTurnId(message.id, turnId);
+          await repos.messages.setCodexTurnId(message.id, turnId).catch(error =>
+            this.deps.logger.warn("Could not save user turn checkpoint", { messageId: message.id, error: String(error) }));
           if (!compacted && memory.revision !== current.codex_memory_revision) {
             await repos.threads.setCodexMemoryRevision(current.id, memory.revision);
           }
@@ -255,7 +257,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
   async compact(thread: ThreadRow, user: UserRow, signal?: AbortSignal) {
     const current = await this.owned(thread, user);
     const id = current.codex_thread_id;
-    if (!id) throw new Error("No native context to compact.");
+    if (!id) throw new MissingCodexContext("No native context to compact.");
     const { config } = this.deps;
     return this.connect(current, timeout(signal, config.CODEX_TURN_TIMEOUT_MS), async connection => {
       await connection.rpc.request("thread/resume", { ...await this.settings(connection.imageGeneration), threadId: id, excludeTurns: true }, connection.signal);

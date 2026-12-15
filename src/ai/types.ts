@@ -60,6 +60,7 @@ export interface TurnInput {
   onCancel?: () => Promise<boolean>;
   /** An async prompt is already visible and can be the sole result of this turn. */
   asyncQuestionId?: number;
+  asyncNoticeId?: number;
   onDraft?: (draft: TurnDraft) => void;
   telegramPlaceholder?: { messageId: number; state: "pending" | "attempted" };
   outgoingBuffers?: OutgoingBuffers;

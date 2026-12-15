@@ -181,14 +181,19 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     document.addEventListener("visibilitychange", scheduleAck);
     return () => { cancelAnimationFrame(ackFrame.current); window.removeEventListener("focus", scheduleAck); document.removeEventListener("visibilitychange", scheduleAck); };
   }, [scheduleAck]);
-  const send = useCallback(async (input: Draft, questionId?: number) => {
+  const send = useCallback(async (input: Draft, questionId?: number, questionAnswers?: string[]) => {
     if (!drafts.active) return;
-    const requestId = input.requestId ?? newRequestId();
-    const item: PendingSend = { requestId, questionId, text: input.text.trim(), files: input.files, status: "sending" };
+    const text = input.text.trim();
+    // Retrying from the card is the same operation as using the Retry button.
+    const retry = questionId && drafts.pending(threadId).find(item => item.status === "failed"
+      && item.questionId === questionId && item.text === text
+      && JSON.stringify(item.questionAnswers) === JSON.stringify(questionAnswers));
+    const requestId = input.requestId ?? (retry ? retry.requestId : newRequestId());
+    const item: PendingSend = { requestId, questionId, questionAnswers, text, files: input.files, status: "sending" };
     if (!drafts.beginSend(threadId, item)) return;
     following.current = true;
     try {
-      const result = await chatApi.send(threadId, { text: item.text, requestId, questionId, files: item.files });
+      const result = await chatApi.send(threadId, { text: item.text, requestId, questionId, questionAnswers, files: item.files });
       if (!drafts.active) return;
       drafts.confirmSend(threadId, requestId, result.messageId);
       const messages = historyRef.current?.messages;
@@ -249,7 +254,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     void load(); onThreadChange();
   });
   const forkFrom = useCallback((message: ChatMessage) => setDialog({ kind: "fork", message }), []);
-  const followUp = useCallback((text: string, questionId?: number) => void send({ text, files: [], requestId: null }, questionId), [send]);
+  const followUp = useCallback((text: string, questionId?: number, questionAnswers?: string[]) => void send({ text, files: [], requestId: null }, questionId, questionAnswers), [send]);
   const thread = history?.thread;
   const count = history?.messages.length ?? 0;
   const last = history?.messages.at(-1)?.createdAt;
@@ -319,7 +324,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
                 </div>
                 {item.status === "failed" ? <div className="chat-send-failed" role="alert">
                   <IconAlertCircle size={16} aria-hidden="true" /><span>{item.error === null ? t.interruptedSend : describeError(item.error, t.sendFailed, language)}</span>
-                  <Button size="sm" variant="secondary" onClick={() => void send({ text: item.text, files: item.files, requestId: item.requestId }, item.questionId)}>{t.retry}</Button>
+                  <Button size="sm" variant="secondary" onClick={() => void send({ text: item.text, files: item.files, requestId: item.requestId }, item.questionId, item.questionAnswers)}>{t.retry}</Button>
                   <Button size="sm" variant="ghost" icon={<IconPencil size={14} aria-hidden="true" />} onClick={() => editFailed(item)}>{t.edit}</Button>
                   <Button size="sm" variant="ghost" shape="square" aria-label={t.discardMessage} onClick={() => drafts.removeFailedSend(threadId, item.requestId)}><IconTrash size={14} aria-hidden="true" /></Button>
                 </div> : <p className="chat-message-meta" role="status">{item.status === "sending" ? <><Loader size={12} /> {t.sending}</> : t.sent}</p>}

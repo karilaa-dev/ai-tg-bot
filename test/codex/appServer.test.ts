@@ -92,7 +92,7 @@ async function fixture(handler: Parameters<typeof localCodex>[0], workspaceBytes
       await runtime.bridge.endTurn();
     }
   };
-  return { ...local, run, config, manager, user, thread, repos, db };
+  return { ...local, run, config, manager, user, thread, repos, db, commandRuntime };
 }
 
 it.each(["OAuth", "API"])("loads one OptMem snapshot per native context and refreshes after compaction (%s)", async mode => {
@@ -145,6 +145,7 @@ it("delivers pending OptMem compression instructions even when wake exits nonzer
   const input = JSON.stringify(h.requests.at(-1)!.payload.input);
   expect(input).toContain("then run memo wake again");
   expect(input).toContain("memo nap 0-1");
+  expect((await h.repos.threads.get(h.thread.id))?.codex_memory_revision).toBeNull();
 }, 20_000);
 
 it("updates delivery instructions, language and links across native resumes and forks", async () => {
@@ -234,9 +235,9 @@ it("keeps the ChatGPT turn when another session has already refreshed a rejected
   expect(await h.manager.credentials.status()).toBe("available");
 }, 20_000);
 
-it("flags a malformed ChatGPT token rejected before inference even when API chat succeeds", async () => {
+it.each(["bad-access-token", "test.!!!.test", "test.YQ.test"])("flags a malformed ChatGPT token rejected before inference even when API chat succeeds (%#)", async access_token => {
   const h = await fixture(() => "Recovered");
-  await h.manager.credentials.saveLogin({ ...credential, tokens: { ...credential.tokens, access_token: "bad-access-token" } });
+  await h.manager.credentials.saveLogin({ ...credential, tokens: { ...credential.tokens, access_token } });
   expect((await h.run("Hello")).provider).toBe("openai");
   expect(h.requests.map(r => r.key)).toEqual(["Bearer test-openai"]);
   expect(await h.manager.credentials.status()).toBe("invalid");
@@ -361,10 +362,13 @@ it.each([
   ["How many?", "2", ["2"]],
   ["Choose multiple sizes", "2, 3", ["2", "3"]],
   ["Choose multiple sizes", "2, maybe more", ["2, maybe more"]],
+  ["Select multiple colors", "Red, dark, Blue, custom", ["Red, dark", "Blue", "custom"]],
 ] as const)("returns literal numbers and native multi-select answers for %s / %s", async (question, textPlain, answers) => {
   const h = await fixture((_, n) => n === 1 ? {
     name: "request_user_input", arguments: { questions: [{
-      id: "pages", header: "Pages", question, options: [
+      id: "pages", header: "Pages", question, options: question.includes("colors") ? [
+        { label: "Red, dark", description: "Warm" }, { label: "Blue", description: "Cold" },
+      ] : [
         { label: "2", description: "Two" }, { label: "3", description: "Three" },
       ],
     }] },
@@ -373,7 +377,9 @@ it.each([
     open: async () => {},
     pending: async final => {
       if (final || (await h.repos.messages.latest(h.thread.id))?.kind !== "question") return [];
-      const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", content: {}, textPlain });
+      const content = question.includes("colors")
+        ? { questionId: (await h.repos.messages.latest(h.thread.id))!.id, questionAnswers: answers } : {};
+      const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", content, textPlain });
       return [{ run: { id: 1, origin: "web" }, message }] as never;
     },
     applied: async () => {},
@@ -418,6 +424,14 @@ const timeQuestion = {
   }] },
 };
 
+it("delivers the completed answer if the user checkpoint cannot be written", async () => {
+  const h = await fixture(() => "Ready");
+  vi.spyOn(h.repos.messages, "setCodexTurnId").mockRejectedValueOnce(new Error("write failed"));
+  expect((await h.run("Start")).text).toBe("Ready");
+  expect(h.requests).toHaveLength(1);
+  expect((await h.repos.threads.get(h.thread.id))?.codex_thread_id).toBeTruthy();
+}, 10_000);
+
 it("skips a blocking question when the queue is already closed", async () => {
   const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
   const sendMessage = vi.fn(async () => ({ message_id: 0 }));
@@ -446,6 +460,29 @@ it("withdraws stored question buttons when Telegram delivery is stopped", async 
   expect(last?.text_plain).toContain("When?");
   expect(JSON.parse(last!.content_json)).not.toHaveProperty("question");
 }, 20_000);
+
+it("expires during publication and removes buttons from a late Telegram response", async () => {
+  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const request = Interactions.prototype.request;
+  const timeout = vi.spyOn(Interactions.prototype, "request").mockImplementation(function (this: Interactions, params, signal) {
+    return request.call(this, { ...params, autoResolutionMs: 100 }, signal);
+  });
+  cleanups.push(async () => { timeout.mockRestore(); });
+  const delivery = deferred<{ message_id: number }>();
+  const sendMessage = vi.fn((_id, _text, _options, signal: AbortSignal) => {
+    signal.addEventListener("abort", () => setTimeout(() => delivery.resolve({ message_id: 20 }), 20));
+    return delivery.promise;
+  });
+  const editMessageReplyMarkup = vi.fn(async () => {});
+  const result = await h.run("Start", h.thread.id, {
+    origin: "telegram", api: { sendMessage, editMessageReplyMarkup } as unknown as TurnInput["api"],
+    steering: { open: async () => {}, pending: async () => [], applied: async () => {} },
+  });
+  expect(result.text).toBe("Continuing");
+  expect(sendMessage.mock.calls[0][3].aborted).toBe(true);
+  expect(JSON.parse((await h.repos.messages.latest(h.thread.id))!.content_json)).not.toHaveProperty("question");
+  await vi.waitFor(() => expect(editMessageReplyMarkup).toHaveBeenCalledWith(h.user.tg_id, 20, {}, expect.anything()));
+}, 10_000);
 
 it("keeps late replies queued while Telegram withdraws a timed-out question", async () => {
   const h = await fixture((_, n) => n === 1 ? timeQuestion : "Continuing");
@@ -509,6 +546,36 @@ it("announces native async questions without blocking completion", async () => {
   expect(saved?.text_plain).toBe("Your size?\n1. A3\n2. A4");
   expect(saved?.content_json).not.toContain(marker);
 }, 20_000);
+
+it.each(["audio", "image"] as const)("keeps a failed %s correction queued without losing the current result", async type => {
+  const h = await fixture((_, n) => n === 1 ? timeQuestion : "Original result");
+  const stage = vi.spyOn(h.commandRuntime, "materializeFiles").mockRejectedValue(new Error("offline"));
+  const applied = vi.fn(async () => {});
+  let queued = false;
+  const result = await h.run("Start", h.thread.id, { origin: "web", steering: {
+    open: async () => {}, applied,
+    pending: async final => {
+      if (final || queued || (await h.repos.messages.latest(h.thread.id))?.kind !== "question") return [];
+      queued = true;
+      const message = await h.repos.messages.insert({ threadId: h.thread.id, role: "user", content: {}, kind: type === "audio" ? "file" : "image", textPlain: "Correction" });
+      await h.repos.files.insertFile({ userId: h.user.tg_id, threadId: h.thread.id, messageId: message.id, type,
+        name: type === "audio" ? "fix.ogg" : "fix.png", mimeType: type === "audio" ? "audio/ogg" : "image/png",
+        size: 100, extractionStatus: "source_only", isInline: true });
+      return [{ run: { id: 1, origin: "web" }, message }] as never;
+    },
+  } });
+  expect(stage).toHaveBeenCalledOnce();
+  expect(result.text).toBe("Original result");
+  expect(applied).not.toHaveBeenCalled();
+  expect(h.methods).not.toContain("turn/steer");
+}, 10_000);
+
+it("recovers unstaged audio as native data URLs", async () => {
+  const h = await fixture(() => "Heard");
+  vi.spyOn(h.commandRuntime, "materializeFiles").mockRejectedValue(new Error("offline"));
+  await h.run("Please listen", h.thread.id, {}, "more audio");
+  expect(JSON.stringify(h.requests[0].payload.input).match(/data:audio\//g)).toHaveLength(8);
+}, 10_000);
 
 it("passes a real Ogg voice and photo through localAudio and localImage on the same native turn", async () => {
   const h = await fixture(() => "Listened");

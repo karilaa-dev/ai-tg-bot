@@ -1,3 +1,4 @@
+import { clearMemoryRevisions } from "../db/repos/users.js";
 import { locales } from "../locales.js";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -5,7 +6,7 @@ import type { DurableTurnAttachment, TelegramTurnSource } from "../db/repos/turn
 import type { MessageKind, ThreadRow, UserRow } from "../db/types.js";
 import { canonicalTimeZone, userOffsetMinutes, zoneOffsetMinutes } from "../bot/timezone.js";
 import type { ApplicationServices } from "./services.js";
-import { ConversationError } from "./errors.js";
+import { ConversationError, MissingCodexContext } from "./errors.js";
 import { compactionDescription, type CompactionAction } from "./compactionAction.js";
 
 export interface CompactionRun { messageId: number; completion: Promise<number | null> }
@@ -195,7 +196,7 @@ export class ConversationService {
       const finishedAt = Date.now();
       await save({ kind: "compaction", status: "failed", requestedAt: initial.requestedAt,
         startedAt: action.status === "queued" ? null : action.startedAt, finishedAt, updatedAt: finishedAt,
-        reason: operationSignal?.aborted ? "interrupted" : "failed",
+        reason: operationSignal?.aborted ? "interrupted" : error instanceof MissingCodexContext ? "no_context" : "failed",
         retryAt: null });
       throw error;
     } finally { clearInterval(heartbeat); }
@@ -214,14 +215,17 @@ export class ConversationService {
     const value = parsed.data;
     const zone = value.timeZone ? canonicalTimeZone(value.timeZone) : null;
     if (value.timeZone && !zone) throw new ConversationError(400, "Unknown time zone.");
-    await this.services.db.db.execute(sql`
-      update users set lang = coalesce(${value.language ?? null}, lang),
-        tz_name = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone} else tz_name end,
-        tz_offset_min = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone ? zoneOffsetMinutes(zone) : null} else tz_offset_min end,
-        stream_mode = coalesce(${value.streaming === undefined ? null : Number(value.streaming)}, stream_mode),
-        memory_enabled = coalesce(${value.memoryEnabled === undefined ? null : Number(value.memoryEnabled)}, memory_enabled)
-      where tg_id = ${userId}
-    `);
+    await this.services.db.db.transaction(async tx => {
+      await tx.execute(sql`
+        update users set lang = coalesce(${value.language ?? null}, lang),
+          tz_name = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone} else tz_name end,
+          tz_offset_min = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone ? zoneOffsetMinutes(zone) : null} else tz_offset_min end,
+          stream_mode = coalesce(${value.streaming === undefined ? null : Number(value.streaming)}, stream_mode),
+          memory_enabled = coalesce(${value.memoryEnabled === undefined ? null : Number(value.memoryEnabled)}, memory_enabled)
+        where tg_id = ${userId}
+      `);
+      if (value.memoryEnabled === false) await clearMemoryRevisions(tx, userId);
+    });
     return this.settings(userId);
   }
 }

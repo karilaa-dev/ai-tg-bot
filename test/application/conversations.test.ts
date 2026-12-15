@@ -10,6 +10,7 @@ import { FileResolver } from "../../src/files/resolver.js";
 import { createLogger } from "../../src/logger.js";
 import type { CodexRuntimeService } from "../../src/codex/runtime.js";
 import { deferred } from "../helpers/async.js";
+import { MissingCodexContext } from "../../src/application/errors.js";
 import { savedCompactionAction } from "../../src/application/compactionAction.js";
 
 async function setup() {
@@ -54,7 +55,11 @@ describe("conversation backend without a Telegram client", () => {
   it("shares durable turns and settings between frontend sources", async () => {
     const thread = await app.conversations.create({ userId: 1001, title: "Shared", origin: "web" });
     expect(thread.topic_id).toBeNull();
+    await app.repos.threads.setCodexMemoryRevision(thread.id, 1);
+    expect((await app.repos.threads.get(thread.id))!.codex_memory_revision).toBe(1);
     await app.conversations.updateSettings(1001, { language: "ru", memoryEnabled: false });
+    await app.repos.threads.setCodexMemoryRevision(thread.id, 2);
+    expect((await app.repos.threads.get(thread.id))!.codex_memory_revision).toBeNull();
     const first = await app.conversations.accept({ userId: 1001, threadId: thread.id,
       source: { kind: "web", requestId: randomUUID() }, kind: "text", text: "Website", content: { text: "Website" } });
     const second = await app.conversations.accept({ userId: 1001, threadId: thread.id,
@@ -120,6 +125,15 @@ describe("conversation backend without a Telegram client", () => {
     await expect(run.completion).resolves.toBeNull();
     expect(savedCompactionAction((await app.repos.messages.get(run.messageId))!.content_json))
       .toMatchObject({ status: "succeeded", messagesCompacted: null });
+  });
+
+  it("distinguishes a missing Codex context from a transient provider failure", async () => {
+    const thread = await app.conversations.create({ userId: 1001, title: "New", origin: "web" });
+    app.compact.mockRejectedValueOnce(new MissingCodexContext());
+    const run = await app.conversations.compact(1001, thread.id);
+    await expect(run.completion).rejects.toBeInstanceOf(MissingCodexContext);
+    expect(savedCompactionAction((await app.repos.messages.get(run.messageId))!.content_json))
+      .toMatchObject({ status: "failed", reason: "no_context" });
   });
 
   it("records a provider failure and permits a retry", async () => {

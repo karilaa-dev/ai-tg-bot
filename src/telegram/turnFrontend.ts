@@ -28,13 +28,16 @@ export function telegramTurnFrontend(options: {
       const closeQuestion = async ({ run, message }: TurnRunMessage) => {
         if (handled.has(message.id)) return;
         handled.add(message.id);
-        const prompt = await options.repos.messages.latestQuestion(thread.id, message.id);
-        if (!prompt?.tg_message_id) return;
+        const questionId = asRecord(turnMessageContent(message))?.questionId;
+        const prompt = typeof questionId === "number"
+          ? await options.repos.messages.get(questionId)
+          : await options.repos.messages.latestQuestion(thread.id, message.id);
+        if (!prompt?.tg_message_id || prompt.thread_id !== thread.id || prompt.id >= message.id || prompt.kind !== "question") return;
         const question = savedQuestion(prompt.content_json);
         if (!question) return;
         if (asRecord(turnMessageContent(prompt))?.telegramDraft) await options.repos.messages.setQuestionDraft(prompt, undefined);
         const signal = AbortSignal.timeout(2000) as Parameters<Api["editMessageReplyMarkup"]>[3];
-        if (asRecord(turnMessageContent(message))?.questionId === prompt.id) {
+        if (questionId === prompt.id) {
           const title = question.items[0].title;
           const receipt = question.items.length > 1
             ? input.t("question-done", undefined, resolveOpenUiLanguage(title))
@@ -72,20 +75,34 @@ export function telegramTurnFrontend(options: {
         if (mirrored?.tg_message_id) replyToWebMessage(api, run.chat_id, mirrored.tg_message_id);
       }
       const steering = input.steering;
-      await options.turnRunner({
-        ...input, api, chatId: run.chat_id, messageThreadId: run.message_thread_id ?? undefined,
-        steering: steering && {
-          ...steering,
-          async pending(final) {
-            const pending = await steering.pending(final);
-            for (const item of pending) {
-              await closeQuestion(item);
-              if (item.run.origin === "web") await mirror(quietTelegramApi(options.api), item);
-            }
-            return pending;
+      const candidates = new Map<number, TurnRunMessage>();
+      let delivery = Promise.resolve();
+      try {
+        await options.turnRunner({
+          ...input, api, chatId: run.chat_id, messageThreadId: run.message_thread_id ?? undefined,
+          steering: steering && {
+            ...steering,
+            async pending(final) {
+              const pending = await steering.pending(final);
+              if (!final) for (const item of pending) candidates.set(item.run.id, item);
+              return pending;
+            },
+            async applied(id, turnId) {
+              await steering.applied(id, turnId);
+              const item = candidates.get(id);
+              if (!item) return;
+              candidates.delete(id);
+              // Telegram edits and mirrors must not delay the native RPC reply.
+              delivery = delivery.then(async () => {
+                await closeQuestion(item);
+                if (item.run.origin === "web") await mirror(quietTelegramApi(options.api), item);
+              }).catch(error => options.logger.warn("Could not sync accepted reply to Telegram", { turnRunId: id, error: String(error) }));
+            },
           },
-        },
-      });
+        });
+      } finally {
+        await delivery;
+      }
     },
   };
 }

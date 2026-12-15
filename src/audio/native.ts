@@ -23,7 +23,10 @@ export async function nativeAudio(bytes: Buffer, signal?: AbortSignal, expected?
     // Encode one extra second to detect an overlong clip without truncating it.
     const child = Bun.spawn([
       "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output", "-max_alloc", "67108864",
-      "-protocol_whitelist", "pipe", "-f", demuxer, "-threads", "1", "-i", "pipe:0",
+      // The MOV demuxer may find the sample table after all the audio.
+      // Use ffmpeg's seekable cache without allowing file or network URLs.
+      ...(format === "m4a" ? ["-protocol_whitelist", "cache,pipe", "-read_ahead_limit", "-1"] : ["-protocol_whitelist", "pipe"]),
+      "-f", demuxer, "-threads", "1", "-i", format === "m4a" ? "cache:pipe:0" : "pipe:0",
       "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1", "-t", "1201",
       "-c:a", "libopus", "-ac", "2", "-ar", "48000", "-b:a", "96k",
       "-progress", "pipe:2", "-nostats", "-f", "ogg", "pipe:1",

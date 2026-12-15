@@ -1,6 +1,7 @@
 import { uploadMessage } from "../files/uploadMessage.js";
 import type { BotContext, BotServices, PendingMediaGroup, PendingMediaGroupItem } from "./context.js";
 import { ctxLogMeta } from "./logging.js";
+import { writeQuestionAnswer } from "./questions.js";
 import { handleUserText, telegramTurnSource } from "./turns.js";
 
 const mediaGroupFlushMs = 250;
@@ -34,7 +35,7 @@ export async function enqueueUserText(ctx: BotContext, text: string): Promise<vo
   const key = textBurstKey(ctx);
   if (!key) {
     ctx.services.logger.debug("text burst unavailable; dispatching immediately", ctxLogMeta(ctx, { chars: text.length }));
-    await handleUserText(ctx, text);
+    if (!await writeQuestionAnswer(ctx, text)) await handleUserText(ctx, text);
     return;
   }
 
@@ -55,7 +56,7 @@ export async function enqueueUserText(ctx: BotContext, text: string): Promise<vo
 
   if (text.length < splitTextChunkMinChars) {
     ctx.services.logger.debug("text below burst threshold; dispatching immediately", ctxLogMeta(ctx, { chars: text.length }));
-    await handleUserText(ctx, text);
+    if (!await writeQuestionAnswer(ctx, text)) await handleUserText(ctx, text);
     return;
   }
 
@@ -138,7 +139,9 @@ async function flushPendingTextBurst(ctx: BotContext, key: string): Promise<void
     parts: pending.texts.length,
     chars: text.length,
   }));
-  await handleUserText(pending.ctx, text, { sources: pending.sources });
+  if (!await writeQuestionAnswer(pending.ctx, text, pending.sources)) {
+    await handleUserText(pending.ctx, text, { sources: pending.sources });
+  }
 }
 
 function textBurstKey(ctx: BotContext): string | undefined {

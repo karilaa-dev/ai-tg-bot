@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { nativeAudio } from "../../src/audio/native.js";
 import { audioFormat, detectAudioType, EmptyTranscriptError, transcribeAudio } from "../../src/audio/transcription.js";
 import { loadTestConfig } from "../../src/config.js";
 import { audioFixture } from "../helpers/audio.js";
@@ -7,6 +8,18 @@ import { MAX_TRANSCRIPTION_BYTES } from "../../src/audio/transcription.js";
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it("converts an oversized native M4A with the sample index after its media", async () => {
+  const source = audioFixture("m4a");
+  const index = source.indexOf("moov") - 4;
+  expect(index).toBeGreaterThan(source.indexOf("mdat"));
+  const free = Buffer.alloc(38 * 1024 * 1024);
+  free.writeUInt32BE(free.length);
+  free.write("free", 4);
+  const result = await nativeAudio(Buffer.concat([source.subarray(0, index), free, source.subarray(index)]), undefined, "m4a");
+  expect(result.mediaType).toBe("audio/ogg");
+  expect(Buffer.from(result.data, "base64").subarray(0, 4).toString()).toBe("OggS");
 });
 
 describe("OpenRouter transcription", () => {

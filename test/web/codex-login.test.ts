@@ -63,12 +63,26 @@ describe("Codex device login", () => {
     expect((await manager.status()).login).toEqual({ status: "cancelled" });
   });
 
+  it("waits for device cleanup after UI cancellation", async () => {
+    const cleanup = deferred<CodexCredential>();
+    const manager = new CodexLoginManager({ credentialStatus: async () => "missing", saveCredential: vi.fn(), login: () => cleanup.promise });
+    await manager.start();
+    await manager.cancel();
+    const stopped = vi.fn();
+    const stopping = manager.stop().then(stopped);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(stopped).not.toHaveBeenCalled();
+    cleanup.reject(new Error("cancelled"));
+    await stopping;
+    expect(stopped).toHaveBeenCalledOnce();
+  });
+
   it("expires a stalled code and startup request without exposing provider errors", async () => {
     vi.useFakeTimers();
     const save = vi.fn();
     const login = vi.fn(async (interaction: ProviderAuthInteraction) => {
       interaction.notify({ userCode: "ABCD-EFGH", verificationUri: "https://auth.openai.com/codex/device", expiresInSeconds: 5 });
-      return new Promise<CodexCredential>(() => {});
+      return new Promise<CodexCredential>((_, reject) => interaction.signal.addEventListener("abort", () => reject(interaction.signal.reason)));
     });
     const manager = new CodexLoginManager({ credentialStatus: async () => "missing", saveCredential: save, login });
     cleanups.push(() => manager.stop());
@@ -76,7 +90,7 @@ describe("Codex device login", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect((await manager.status()).login).toEqual({ status: "expired", error: expect.any(String) });
     expect(save).not.toHaveBeenCalled();
-    login.mockImplementation(async () => new Promise<CodexCredential>(() => {}));
+    login.mockImplementation(async ({ signal }) => new Promise<CodexCredential>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
     await manager.start();
     await vi.advanceTimersByTimeAsync(30_000);
     expect((await manager.status()).login.status).toBe("expired");

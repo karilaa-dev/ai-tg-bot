@@ -74,12 +74,16 @@ function withScales(question: Question) {
 
 // App Server supplies labels and a title, but no multi-select flag.
 const multiple = /(?:\b(?:choose|select|pick|check) (?:multiple|several|more than one|all that apply|one or more)\b|(?:выбрать|выбери(?:те)?|отметь(?:те)?|обрати|вибрати|обери|оберіть|вибери|виберіть|позначте) (?:несколько|один или несколько|все подходящие|декілька|кілька|усі відповідні))/iu;
+function allowsMultiple(text: string) {
+  // An instruction like "Do not select multiple colors" is not opt-in.
+  return multiple.test(text) && !/(?:\b(?:not|never|only one|cannot|don['’]t|can['’]t)\b|(?:^|\s)(?:не|нельзя|неможна|тільки один|только один)\s)/iu.test(text);
+}
 const custom = /^(?:свой вариант|свой ответ|власний варіант|свій варіант|other|your own answer)[.…]*$/iu;
 
 export function interactiveQuestion(items: QuestionItem[], asynchronous: boolean): Question | undefined {
   const question = sheet.safeParse({ async: asynchronous, items: items.map(({ title, choices, multiple: multi }) => ({
     title, choices: choices.filter(choice => !custom.test(choice.label.trim())),
-    ...(multi || multiple.test(title) ? { multiple: true } : {}),
+    ...(multi || allowsMultiple(title) ? { multiple: true } : {}),
   })) }).data;
   return question && withScales(question);
 }
@@ -92,7 +96,7 @@ export function numberedQuestion(text: string): Question | undefined {
   const title = lines.shift();
   if (!title || !/\?[\s\p{Emoji_Presentation}\uFE0F]*$/u.test(title)) return;
   const hint = lines.at(-1);
-  const hasHint = !!hint && !/^\d/.test(hint) && multiple.test(hint);
+  const hasHint = !!hint && !/^\d/.test(hint) && allowsMultiple(hint);
   if (hasHint) lines.pop();
   if (lines.length < 2 || lines.length > 20) return;
   const choices = [];

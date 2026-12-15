@@ -11,6 +11,8 @@ import type {
 } from "../types.js";
 import type { ChatFileSource } from "../../files/source.js";
 
+type FileMetadata = Pick<FileRow, "id" | "name" | "type" | "thread_id" | "message_id" | "mime_type" | "summary">;
+
 export class FilesRepo {
   constructor(
     private readonly db: SqlExecutor,
@@ -170,7 +172,19 @@ export class FilesRepo {
     return scopes ? this.scopedNames(files, scopes) : files;
   }
 
-  private scopedNames(files: FileRow[], scopes: MessageSearchScope[]): Promise<FileRow[]> {
+  // Permission checks for older uploads need their scoped display names,
+  // never the extracted text or summaries from all previous attachments.
+  async olderMedia(fileIds: string[], scopes: MessageSearchScope[]) {
+    const media: FileMetadata[] = [];
+    for (let i = 0; i < fileIds.length; i += 500) {
+      const rows = await this.db.query<FileMetadata>(sql`select id, name, type, thread_id, message_id, mime_type, null as summary
+        from files where type = 'other' and id in (${valueList(fileIds.slice(i, i + 500))})`);
+      media.push(...await this.scopedNames(rows, scopes));
+    }
+    return media;
+  }
+
+  private scopedNames<T extends FileMetadata>(files: T[], scopes: MessageSearchScope[]): Promise<T[]> {
     const threadIds = scopes.map(scope => scope.threadId);
     return this.projectNames(files,
       messageScopePredicate(sql`m.thread_id`, sql`m.id`, threadIds, scopes),
@@ -181,7 +195,7 @@ export class FilesRepo {
             || scope.priorResultIds?.includes(file.message_id!))));
   }
 
-  private async projectNames(files: FileRow[], visibleMessage: SQL, ownsFile: (file: FileRow) => boolean): Promise<FileRow[]> {
+  private async projectNames<T extends FileMetadata>(files: T[], visibleMessage: SQL, ownsFile: (file: T) => boolean): Promise<T[]> {
     if (!files.length) return files;
     const names = await this.db.query<{ file_id: string; display_name: string }>(sql`
       select mf.file_id, mf.display_name
@@ -514,7 +528,7 @@ export class FilesRepo {
   }
 }
 
-function anonymousFileName(file: FileRow): string {
+function anonymousFileName(file: FileMetadata): string {
   const extension = file.name.match(/\.(txt|csv|pdf|docx|xlsx|pptx|jpe?g|png|webp|wav|mp3|flac|m4a|ogg|oga|opus|webm|aac)$/i)?.[0] ?? "";
   return `attachment-${file.id}${extension.toLowerCase()}`;
 }

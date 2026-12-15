@@ -259,7 +259,11 @@ export class ModalRuntime implements CommandRuntime {
         await rpc.initialize(scope.signal);
         return await operation(rpc);
       } finally {
-        await rpc.close();
+        // Process teardown is best effort. The enclosing workspace operation
+        // still commits the volume and propagates any commit failure.
+        await rpc.close().catch(error => this.input.logger?.warn("Codex process cleanup failed", {
+          threadId: scope.threadId, error: String(error),
+        }));
       }
     }, { streaming: true, writes: true, durationMs: MAX_COMMAND_MS });
   }

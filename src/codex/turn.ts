@@ -42,6 +42,8 @@ export function unavailable(info: unknown) {
   return status === null || status === 401 || status === 429 || (typeof status === "number" && status >= 500);
 }
 
+const attachmentTools = new Set(["create_file", "prepare_response", "generate_image", "generate_speech", "browser_send_file", "browser_screenshot"]);
+
 const nativeTools: Record<string, string> = {
   commandExecution: "exec_command", fileChange: "apply_patch", webSearch: "web_search",
   imageView: "view_image", imageGeneration: "generate_image", contextCompaction: "compact",
@@ -118,8 +120,12 @@ export async function executeTurn(options: {
     if (method === "item/tool/requestUserInput") return interactions!.request(params, cancelled);
     if (method === "item/tool/call") {
       const callSignal = AbortSignal.any([active, cancelled]);
-      return track(callTool(prompt.bridge.buildInput(imageGeneration), params, callSignal, prompt.emit)
-        .catch(error => { if (!callSignal.aborted) throw error; }));
+      const run = async () => {
+        callSignal.throwIfAborted();
+        return callTool(prompt.bridge.buildInput(imageGeneration), params, callSignal, prompt.emit);
+      };
+      const task = attachmentTools.has(String(params.tool)) ? interactions!.ordered(run) : run();
+      return track(task.catch(error => { if (!callSignal.aborted) throw error; }));
     }
     // No automatic grants for new or unrecognized permission requests.
     if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
@@ -171,11 +177,11 @@ export async function executeTurn(options: {
     // Codex announces compaction before the provider checks authentication.
     // Only a completed compaction changes the checkpoint.
     if (kind === "contextCompaction") {
-      if (!starting) {
-        compacted = true;
-        seenWork = true;
-        if (options.onCompacted) track(options.onCompacted());
-      }
+      if (starting) return;
+      compacted = true;
+      seenWork = true;
+      if (options.onCompacted) track(options.onCompacted());
+      emit?.({ type: "tool_execution_start", toolName: nativeTools.contextCompaction, toolCallId: id, args: {} });
     } else if (kind !== "userMessage" && kind !== "reasoning") seenWork = true;
     if (kind === "agentMessage") {
       const commentary = item.phase === "commentary" || item.phase === "partial_answer";

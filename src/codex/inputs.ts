@@ -24,28 +24,34 @@ function nativeKind(file: FileRow) {
   if (format && !["flac", "aac"].includes(format) && file.name.toLowerCase().endsWith("." + format)) return "localAudio";
 }
 
+export class MediaPreparationError extends Error {}
+
 // Never interpret file ids in user-supplied text as permissions or local paths.
-export async function userInput(bridge: ThreadBridge, message: MessageRow, signal: AbortSignal) {
+export async function userInput(bridge: ThreadBridge, message: MessageRow, signal: AbortSignal, steering = false) {
   const input: UserInput[] = [{ type: "text", text: message.text_plain, text_elements: [] }];
   const files = await bridge.repos.files.listForMessage(message.id);
   const selected = files.filter(nativeKind);
   const paths = new Map<string, string>();
-  if (selected.length) {
-    if (!bridge.commandRuntime) throw new Error("Native media requires a workspace.");
-    const descriptors = await resolveThreadFileDescriptors({ repos: bridge.repos, thread: bridge.thread, maxMessageId: message.id }, signal, selected.map(file => file.id));
-    const synced = await bridge.commandRuntime.materializeFiles({
-      userId: bridge.user.tg_id, threadId: bridge.thread.id, files: descriptors, signal,
-    });
-    for (const item of synced.files) {
-      if (item.status === "available" && item.path?.startsWith(SANDBOX_TELEGRAM_FILES + "/") && !item.path.includes("/../")) {
-        paths.set(item.fileId, item.path);
+  if (selected.length && bridge.commandRuntime) {
+    try {
+      const descriptors = await resolveThreadFileDescriptors({ repos: bridge.repos, thread: bridge.thread, maxMessageId: message.id }, signal, selected.map(file => file.id));
+      const synced = await bridge.commandRuntime.materializeFiles({
+        userId: bridge.user.tg_id, threadId: bridge.thread.id, files: descriptors, signal,
+      });
+      for (const item of synced.files) {
+        if (item.status === "available" && item.path?.startsWith(SANDBOX_TELEGRAM_FILES + "/") && !item.path.includes("/../")) {
+          paths.set(item.fileId, item.path);
+        }
       }
+    } catch {
+      signal.throwIfAborted();
+      // A native audio data URL does not depend on workspace staging.
     }
   }
   for (const file of files) {
     const kind = nativeKind(file);
     const path = paths.get(file.id);
-    if (kind && !path) throw new Error("Cannot restore the attached media for Codex.");
+    if (kind === "localImage" && !path) throw new MediaPreparationError("Cannot restore the attached media for Codex.");
     if (kind && path && (kind === "localImage" || /\.(ogg|webm|mp3|wav|m4a)$/i.test(path))) {
       input.push({ type: kind, path });
     } else if (file.type === "audio") {
@@ -58,6 +64,7 @@ export async function userInput(bridge: ThreadBridge, message: MessageRow, signa
         input.push({ type: "audio", url: `data:${audio.mediaType};base64,${audio.data}` });
       } catch {
         signal.throwIfAborted();
+        if (steering) throw new MediaPreparationError("Cannot include the audio correction.");
         input.push({ type: "text", text: `Audio ${file.id} could not be included. Inspect a shorter clip with inspect_media.`, text_elements: [] });
       }
     }
@@ -111,5 +118,5 @@ export async function startupMemory(bridge: ThreadBridge, signal: AbortSignal, r
   const wake = await createMemoTool(bridge.buildInput()).execute({ args: ["wake"] }, signal);
   // Missing summaries produce actionable nap instructions on stdout even
   // with a non-zero exit status. Do not forward private diagnostics.
-  return { revision: wake.stdout ? state.revision : null, output: wake.stdout };
+  return { revision: wake.exit_code === 0 && wake.stdout ? state.revision : null, output: wake.stdout };
 }

@@ -7,6 +7,7 @@ import { sha256Hex } from "../../src/files/hash.js";
 import { SandboxConsentRequired } from "../../src/files/source.js";
 import { createLogger } from "../../src/logger.js";
 import { MAX_LIFETIME_MS, type Machine, type RemoteResult, RUNNER } from "../../src/modal/client.js";
+import { ModalWorkspace } from "../../src/modal/workspace.js";
 import { ModalRuntime } from "../../src/modal/runtime.js";
 import { ThreadBridge } from "../../src/codex/threadBridge.js";
 import { InferenceUsageCollector } from "../../src/codex/usage.js";
@@ -187,6 +188,37 @@ it("keeps separate user volumes and refuses the wrong owner before VM creation",
   const deploymentId = config.SANDBOX_DEPLOYMENT_ID;
   expect((await repos.modalWorkspaces.getVolume(deploymentId, other.tg_id))!.volume_name)
     .not.toBe((await repos.modalWorkspaces.getVolume(deploymentId, request.userId))!.volume_name);
+});
+
+it("keeps the operation result across RPC cleanup failures but still requires the volume commit", async () => {
+  const { runtime, request, run } = await setup();
+  const close = vi.fn(async () => { throw new Error("teardown"); });
+  const mock = vi.spyOn(ModalWorkspace.prototype, "codex").mockResolvedValue({ initialize: async () => {}, close } as never);
+  cleanup.push(async () => { mock.mockRestore(); });
+  await expect(runtime.withCodex(request, async () => "Done")).resolves.toBe("Done");
+  await expect(runtime.withCodex(request, async () => { throw new Error("operation"); })).rejects.toThrow("operation");
+  run.mockImplementation(async argv => argv[0] === "sync" ? { ...ok(), exitCode: 1, stderr: "commit failed" } : ok());
+  await expect(runtime.withCodex(request, async () => "Done")).rejects.toThrow("commit failed");
+  expect(close).toHaveBeenCalledTimes(3);
+});
+
+it("accounts for overlapping VM work still open when the collector closes", async () => {
+  const collector = new InferenceUsageCollector();
+  const now = vi.spyOn(performance, "now").mockReturnValue(100);
+  try {
+    const release = await collector.run(async () => {
+      const first = collector.beginVmOperation(true)!;
+      const second = collector.beginVmOperation(false)!;
+      now.mockReturnValue(124);
+      first();
+      return second;
+    });
+    now.mockReturnValue(500);
+    release();
+    expect(collector.usage().vm).toEqual({ starts: 1, operations: 2, activeMs: 24 });
+  } finally {
+    now.mockRestore();
+  }
 });
 
 it("never replays a command on a failed volume commit", async () => {

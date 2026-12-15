@@ -21,7 +21,7 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
   const toolActivity = message.role === "assistant" ? savedMessageToolActivity(message.content_json) : undefined;
   const question = message.role !== "assistant" ? undefined
     : message.kind === "question" ? savedQuestion(message.content_json)
-    : message.kind === "text" && !visualization && !files.length ? numberedQuestion(message.text_plain) : undefined;
+    : message.kind === "text" && !savedFlag(message.content_json, "notice") && !visualization && !files.length ? numberedQuestion(message.text_plain) : undefined;
   const progress = includeQuestionDraft && message.kind === "question" && question && savedQuestionDraft(question, message.content_json);
   const view = { id: message.id, threadId: message.thread_id, role: message.role, text: message.text_plain,
     thinking: toolActivity ? toolActivity.reasoning.join("\n\n") || null : message.thinking,
@@ -33,7 +33,7 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
       ...(question.items.length === 1 && !question.items[0].multiple && question.items[0].choices.length
         ? { questionOptions: question.items[0].choices.map(choice => choice.label) } : {}) } : {}),
     ...(message.role === "assistant" && message.codex_turn_id ? { canFork: true } : {}),
-    ...(savedTelegramSyncFailure(message.content_json) ? { telegramSyncFailed: true } : {}), ...(action ? { action } : {}) };
+    ...(savedFlag(message.content_json, "telegramSyncFailed") ? { telegramSyncFailed: true } : {}), ...(action ? { action } : {}) };
   if (message.kind === "text" && message.role !== "assistant") return view;
   const captions = savedCaptions(message.content_json, files);
   const visible: string[] = [];
@@ -153,8 +153,8 @@ function savedMessageToolActivity(content: string) {
   try { return savedToolActivity(asRecord(JSON.parse(content))?.toolActivity); } catch { return undefined; }
 }
 
-function savedTelegramSyncFailure(content: string): boolean {
-  try { return asRecord(JSON.parse(content))?.telegramSyncFailed === true; } catch { return false; }
+function savedFlag(content: string, key: "notice" | "telegramSyncFailed"): boolean {
+  try { return asRecord(JSON.parse(content))?.[key] === true; } catch { return false; }
 }
 
 function bracketEnd(text: string): number | null {

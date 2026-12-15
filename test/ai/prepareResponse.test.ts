@@ -104,6 +104,41 @@ describe("prepare_response", () => {
     expect(result.details).toMatchObject({ completed: true, text: "Ready" });
   });
 
+  it.each(["prepare_response", "create_file", "retain_drafts", "failed replacement"])("invalidates a staged image card after %s", async change => {
+    const { input, read } = await setup("web");
+    const files = [{ path: "/photo.jpg" }];
+    await finish(input, { files });
+    const id = input.outgoingFiles!.ready[0].fileId;
+    const openui = 'root = Stack([Image("file:' + id + '","Photo","")])';
+    expect((await finish(input, { text: "Fallback", openui })).details).toMatchObject({ completed: true });
+    await finish(input, { files: [{ path: "/other.stl" }] });
+    expect(input.responseDraft?.openui).toBeTruthy();
+    if (change === "create_file") {
+      await testTools({ buildInput: () => input }).find(tool => tool.name === change)!.execute("replace", files[0]);
+    } else if (change === "retain_drafts") {
+      await finish(input, { retain_drafts: ["/photo.jpg"] });
+    } else {
+      if (change === "failed replacement") read.mockRejectedValueOnce(new Error("missing"));
+      await finish(input, { files });
+    }
+    expect(input.responseDraft).toEqual({ text: "Fallback" });
+  });
+
+  it("reserves the last slot before loading direct bytes and frees it after failure", async () => {
+    const { input } = await setup();
+    await finish(input, { files: Array.from({ length: 24 }, (_, index) => ({ path: "/" + index + ".stl" })) });
+    const queue = input.outgoingFiles!;
+    let fail!: () => void;
+    const wait = new Promise<never>((_, reject) => { fail = () => reject(new Error("export failed")); });
+    const first = queue.bytes(() => wait);
+    const load = vi.fn(async () => { throw new Error("unexpected export"); });
+    await expect(queue.bytes(load)).rejects.toThrow("limit");
+    expect(load).not.toHaveBeenCalled();
+    fail();
+    await expect(first).rejects.toThrow("export failed");
+    expect((await finish(input, { files: [{ path: "/last.stl" }] })).isError).toBe(false);
+  });
+
   it("reserves capacity and rejects duplicate normalized paths before any exports", async () => {
     const { input, read } = await setup();
     await finish(input, { files: Array.from({ length: 25 }, (_, index) => ({ path: `/${index}.stl` })) });

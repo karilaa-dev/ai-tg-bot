@@ -1,14 +1,14 @@
 import { useRef, useState } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { IconArrowUp, IconCheck, IconChevronLeft, IconChevronRight, IconPencil } from "@tabler/icons-react";
-import { formatAnswers } from "../../../application/answers.js";
+import { answerValues, formatAnswers } from "../../../application/answers.js";
 import type { QuestionItem } from "../../../application/question.js";
 import { resolveOpenUiLanguage } from "../../../openui/language.js";
 import type { WebMessage } from "../../types.js";
 import { chatStrings } from "./strings.js";
 
 export function QuestionCard({ items, progress, send }: {
-  items: QuestionItem[]; progress?: WebMessage["questionProgress"]; send: (answer: string) => void;
+  items: QuestionItem[]; progress?: WebMessage["questionProgress"]; send: (answer: string, values?: string[]) => void;
 }) {
   const t = chatStrings(resolveOpenUiLanguage(items.map(item => item.title).join(" ")));
   const heading = useRef<HTMLHeadingElement>(null);
@@ -75,7 +75,8 @@ export function QuestionCard({ items, progress, send }: {
       {!showInput && <Button className="chat-question-custom" variant="ghost" onClick={() => { setLocal(state); setWriting(true); }}>
         <IconPencil size={16} aria-hidden="true" />{t.questionCustom}
       </Button>}
-      {showNext && (last ? <Button variant="primary" disabled={!answered} onClick={() => send(formatAnswers(items, selected, custom))}>
+      {showNext && (last ? <Button variant="primary" disabled={!answered} onClick={() => send(formatAnswers(items, selected, custom),
+        !batch && multiple ? answerValues(items[0], selected[0], custom[0]) : undefined)}>
         {t.questionSend}<IconArrowUp size={16} aria-hidden="true" />
       </Button> : <Button variant="primary" disabled={!answered} onClick={() => move(step + 1)}>
         {t.questionNext}<IconChevronRight size={16} aria-hidden="true" />

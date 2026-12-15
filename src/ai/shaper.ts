@@ -116,7 +116,7 @@ export class StreamShaper {
     return this.thinking
       .map((item) => {
         if (item.kind === "tool") return formatToolLine(item.label, item.summary);
-        return cleanReasoningMarkdown(this.sanitizeThinking(item.text));
+        return cleanReasoningMarkdown(this.sanitizeThinking(item.text), true);
       })
       .filter(Boolean)
       .join("\n\n");
@@ -126,11 +126,11 @@ export class StreamShaper {
     return [...this.toolStatus.values()].map(({ label, summary }) => formatToolLine(label, summary)).join("\n");
   }
 
-  runSummary(): ThinkingRunSummary {
+  runSummary(streaming = false): ThinkingRunSummary {
     return {
       reasoningSummaries: this.thinking.flatMap((item) => {
         if (item.kind !== "reasoning") return [];
-        const summary = cleanReasoningMarkdown(this.sanitizeThinking(item.text));
+        const summary = cleanReasoningMarkdown(this.sanitizeThinking(item.text), streaming);
         return summary ? [summary] : [];
       }),
       toolCallCount: this.toolCalls.filter((tool) => tool.called).length,
@@ -148,8 +148,8 @@ function aggregateToolCounts(tools: ToolCallRecord[]): ToolCountSummary[] {
   return [...counts.entries()].map(([label, count]) => ({ label, count }));
 }
 
-function cleanReasoningMarkdown(text: string): string {
-  return withoutChatFileMarkers(text, true)
+function cleanReasoningMarkdown(text: string, streaming: boolean): string {
+  return withoutChatFileMarkers(text, streaming)
     .replace(/\r\n/g, "\n")
     .replace(/[ \t]*<!--(?:[\s\S]*?-->|[\s\S]*$)[ \t]*/g, "\n\n")
     .replace(/<(?:!|!-)?$/, "")

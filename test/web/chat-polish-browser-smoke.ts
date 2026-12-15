@@ -465,8 +465,15 @@ try {
   quiz.setDefaultTimeout(10_000);
   const quizPath = `/api/chat/threads/${fixtureUuid(3)}/messages`;
   const posts: string[] = [];
+  const failedSubmit = deferred<Route>();
+  let rejectAnswer = true;
   await quiz.route(`**${quizPath}*`, async route => {
     if (route.request().method() === "POST") {
+      if (rejectAnswer) {
+        rejectAnswer = false;
+        failedSubmit.resolve(route);
+        return;
+      }
       posts.push(route.request().postData() ?? "");
       return route.continue();
     }
@@ -511,9 +518,20 @@ try {
   assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth));
   assert.equal(posts.length, 0);
   await button(/Отправить/).tap();
+  const failed = await failedSubmit.promise;
+  await card.waitFor({ state: "hidden" });
+  await failed.fulfill({ status: 503, json: { error: "Temporary failure" } });
+  await card.waitFor({ state: "visible" });
+  assert.equal(await button(/^9$/).getAttribute("aria-pressed"), "true");
+  await button(/Назад/).tap();
+  assert.equal(await card.getByRole("textbox").inputValue(), "Киото");
+  await button(/Далее/).tap();
+  await button(/Отправить/).tap();
   await quiz.locator('article[data-role="user"]').filter({ hasText: "Киото" }).waitFor();
   assert.equal(posts.length, 1);
   assert.ok(JSON.parse(posts[0]).questionId);
+  assert.equal(JSON.parse(posts[0]).requestId, failed.request().postDataJSON().requestId);
+  assert.equal(await quiz.locator('article[data-pending="failed"]').count(), 0);
   assert.match(posts[0], /Смотря какие[\s\S]*подарки, ✈️ Спонтанные путешествия[\s\S]*Киото[\s\S]* — 9/);
   await quiz.unrouteAll({ behavior: "wait" });
   await quiz.close();

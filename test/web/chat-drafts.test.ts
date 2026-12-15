@@ -45,6 +45,13 @@ it("retains text across reloads only for the same account", () => {
   expect(new DraftStore(1).read(fixtureUuid(2))).toEqual({ ...emptyDraft, text: message.text });
 });
 
+it("preserves question identity and separate choices for a retry after reload", () => {
+  const id = fixtureUuid(22);
+  const reply = { text: "Red, dark, Blue", questionId: 28, questionAnswers: ["Red, dark", "Blue"], requestId: "retry_my_question", files: [] };
+  new DraftStore(1).beginSend(id, { ...reply, status: "sending" });
+  expect(new DraftStore(1).pending(id)).toEqual([{ ...reply, status: "failed", error: null }]);
+});
+
 it("recovers an interrupted text send for manual retry and forgets it on acknowledgement", () => {
   const threadId = fixtureUuid(2);
   const draft = { text: "Unsure whether this was received", files: [], requestId: "retry_this_message" };

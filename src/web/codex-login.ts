@@ -26,6 +26,7 @@ export interface CodexLoginOptions {
 export class CodexLoginManager {
   private state: LoginState = { phase: "settled", view: { status: "idle" } };
   private stopped = false;
+  private readonly processes = new Set<Promise<CodexCredential>>();
 
   constructor(private readonly options: CodexLoginOptions) {}
 
@@ -61,16 +62,23 @@ export class CodexLoginManager {
   async stop(): Promise<void> {
     this.stopped = true;
     await this.cancel();
+    await Promise.allSettled(this.processes);
   }
 
   private async run(attempt: LoginAttempt): Promise<void> {
     try {
       attempt.controller.signal.throwIfAborted();
       const login = this.options.login ?? deviceLogin;
-      const credential = await abortable(login({
+      const process = login({
         signal: attempt.controller.signal,
         notify: (event) => this.onEvent(attempt, event),
-      }), attempt.controller.signal);
+      });
+      // Cancelling the UI is immediate. The local App Server still needs to
+      // cancel its device code, close stdio and remove its temporary home.
+      this.processes.add(process);
+      const remove = () => this.processes.delete(process);
+      void process.then(remove, remove);
+      const credential = await abortable(process, attempt.controller.signal);
       attempt.controller.signal.throwIfAborted();
       // Once tokens have arrived, cancellation waits for the atomic commit. It
       // must not report cancellation after the account has already been changed.

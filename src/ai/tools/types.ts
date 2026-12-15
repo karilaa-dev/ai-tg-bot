@@ -27,7 +27,7 @@ export interface ToolBuildInput {
   currentScope?: () => Promise<ThreadScope>;
   outgoingFiles?: OutgoingFiles;
   officeValidation?: OfficeValidation;
-  responseDraft?: { text: string; openui?: string; openuiLanguage?: import("../../openui/language.js").OpenUiLanguage };
+  responseDraft?: { text: string; openui?: string; openuiAttachmentIds?: string[]; openuiLanguage?: import("../../openui/language.js").OpenUiLanguage };
   logger?: Logger;
   commandRuntime?: CommandRuntime;
   browserRuntime?: BrowserUseToolRuntime;

@@ -120,6 +120,7 @@ question-single = Choose or type your answer.
 question-multiple = Select one or more, or type your answer.
 question-write = Send your answer in a message.
 question-empty = Select an option first.
+question-fallback = Topic unavailable. Answer in this chat on the website.
 question-closed = This question is closed.
 question-failed = Could not update the question. Try again.
 question-details = Details

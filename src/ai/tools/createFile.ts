@@ -1,3 +1,4 @@
+import { checkOpenUiAttachments } from "../openui.js";
 import { z } from "zod";
 import { MAX_CREATED_FILES_PER_ANSWER } from "../../files/limits.js";
 import { toToolError } from "./helpers.js";
@@ -45,6 +46,8 @@ export function createCreateFileTool(input: ToolBuildInput) {
         };
       } catch (err) {
         return toToolError(input, "create_file", err, { threadId: input.thread.id, path: virtualPath });
+      } finally {
+        checkOpenUiAttachments(input);
       }
     },
   });

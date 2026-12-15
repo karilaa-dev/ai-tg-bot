@@ -38,7 +38,7 @@ interface MessagesProps {
   threadId: string;
   files: TranscriptFiles;
   onFork?: (message: ChatMessage) => void;
-  onAction?: (text: string, questionId?: number) => void;
+  onAction?: (text: string, questionId?: number, questionAnswers?: string[]) => void;
   sending?: boolean;
   /** Extra content shown under a message, such as usage details. */
   after?: (message: ChatMessage) => ReactNode;
@@ -97,7 +97,7 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
       {boundary && <div className="chat-boundary">{message.threadId === threadId ? t.continuedInFork : t.fromChat(history.chain.find(item => item.id === message.threadId)?.title ?? t.originalChat)}</div>}
       <MessageView message={message} format={format} files={message.attachments.length ? files.files : undefined} maxBytes={history.maxFileBytes} autoLoadMaxBytes={history.autoLoadMaxBytes} autoLoad={files.autoLoad} language={language}
         imageSource={files.imageSource} load={files.load} onFork={message.canFork ? onFork : undefined} onAction={onAction}
-        answerable={!sending && message.threadId === threadId && history.newerCursor === null
+        sending={sending} answerable={message.threadId === threadId && history.newerCursor === null
           && index === (message.questionAsync ? lastInput : history.messages.length - 1)} />
       {after?.(message)}
     </div>;
@@ -105,11 +105,11 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
 });
 
 /** Messages re-render only when their own data, files, or language change. */
-const MessageView = memo(function MessageView({ message, format, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction, answerable }: {
-  answerable: boolean;
+const MessageView = memo(function MessageView({ message, format, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction, answerable, sending }: {
+  answerable: boolean; sending?: boolean;
   message: ChatMessage; format: ReturnType<typeof chatFormat>; files?: Map<string, LoadedAttachment>; maxBytes: number; autoLoadMaxBytes: number; autoLoad: (file: WebAttachment) => void; language: UiLanguage;
   imageSource: { threadId: string; source: AttachmentSource };
-  load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string, questionId?: number) => void;
+  load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string, questionId?: number, questionAnswers?: string[]) => void;
 }) {
   const t = useChatStrings();
   const [renderedImages, setRenderedImages] = useState<{ source: ChatMessage["openui"]; ids: ReadonlySet<string> }>();
@@ -139,7 +139,10 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
   return <article className="chat-message" data-role={message.role} data-message-id={message.id}>
     {assistant && !questions && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
       durationMs={message.durationMs ?? null} stopped={stopped} />}
-    {questions && onAction ? <QuestionCard items={questions} progress={message.questionProgress} send={text => onAction(text, message.questionId)} />
+    {questions && onAction ? <div hidden={sending}>
+      <QuestionCard items={questions} progress={message.questionProgress}
+        send={(text, values) => onAction(text, message.questionId, message.questionId ? values : undefined)} />
+    </div>
       : assistant && message.questionItems && message.questionItems.length > 1 && onAction
         ? <details className="chat-question-history"><summary>{message.questionItems[0].title} (+{message.questionItems.length - 1})</summary>
           <RichText text={message.text} /></details>

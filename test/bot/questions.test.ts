@@ -15,6 +15,21 @@ it("keeps a ten-point rating in two rows and preserves the literal numbers", () 
   expect(card.text).not.toContain("10");
 });
 
+it("budgets space for every visible description", () => {
+  const question = interactiveQuestion([{ title: "Color?", choices: [
+    { label: "Blue", description: "Sky ".repeat(1200) }, { label: "Red", description: "Cherry" },
+  ] }], false)!;
+  const card = telegramQuestion(71, question, t, { ...questionDraft(question), details: true });
+  expect(card.text).toContain("Blue — Sky");
+  expect(card.text).toContain("Red — Cherry");
+  expect(card.text.length).toBeLessThan(4096);
+});
+
+it("does not promote negated multi-select instructions", () => {
+  expect(numberedQuestion("Color?\n1. Red\n2. Blue\nDo not select multiple colors.")).toBeUndefined();
+  expect(interactiveQuestion([{ title: "Do not select multiple colors", choices: options(["Red", "Blue"]) }], true)?.items[0].multiple).toBeFalsy();
+});
+
 it("pages long lists without repeating the labels and expands descriptions on demand", () => {
   const choices = Array.from({ length: 20 }, (_, i) => ({ label: "Длинный вариант " + i, description: "Подсказка " + i }));
   const question = interactiveQuestion([{ title: "Выбери несколько", choices }], true)!;

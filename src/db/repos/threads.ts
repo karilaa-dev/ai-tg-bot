@@ -139,8 +139,16 @@ export class ThreadsRepo {
   }
 
   async setCodexMemoryRevision(threadId: string, revision: number | null): Promise<void> {
-    await this.db.execute(sql`update threads set codex_memory_revision = ${revision} where id = ${threadId}
-      ${revision === null ? sql`` : sql`and exists (select 1 from users where tg_id = threads.user_id and memory_enabled = 1)`}`);
+    await this.db.transaction(async tx => {
+      if (revision !== null) {
+        // Lock in the same order as disabling memory (user, then thread).
+        const user = await queryOne<{ memory_enabled: number }>(tx, sql`select memory_enabled from users
+          where tg_id = (select user_id from threads where id = ${threadId})
+          ${tx.dialect === "postgres" ? sql`for update` : sql``}`);
+        if (!user?.memory_enabled) return;
+      }
+      await tx.execute(sql`update threads set codex_memory_revision = ${revision} where id = ${threadId}`);
+    });
   }
 
   async archive(id: string): Promise<void> {

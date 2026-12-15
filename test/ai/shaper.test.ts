@@ -3,6 +3,14 @@ import { StreamShaper } from "../../src/ai/shaper.js";
 import { fixtureUuid } from "./uuid.js";
 
 describe("StreamShaper", () => {
+  it("keeps a literal trailing bracket once a reasoning block is complete", () => {
+    const shaper = new StreamShaper();
+    shaper.onReasoningDelta("Checking [");
+    expect(shaper.streamingThinkingMd().trim()).toBe("Checking");
+    expect(shaper.runSummary(true).reasoningSummaries.join("").trim()).toBe("Checking");
+    expect(shaper.runSummary().reasoningSummaries).toEqual(["Checking ["]);
+  });
+
   it("never previews partial attachment markers in either stream", () => {
     const shaper = new StreamShaper();
     shaper.onTextDelta("Done");

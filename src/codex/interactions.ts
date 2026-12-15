@@ -7,8 +7,9 @@ import type { TurnInput } from "../ai/types.js";
 import type { ImageGeneration } from "../ai/tools/types.js";
 import { raceWithAbort } from "../files/cancel.js";
 import { withoutChatFileMarkers } from "../files/contextMarker.js";
-import type { TurnRunMessage } from "../db/repos/turnRuns.js";
-import { additionalContext, userInput } from "./inputs.js";
+import { asRecord } from "../util/records.js";
+import { turnMessageContent, type TurnRunMessage } from "../db/repos/turnRuns.js";
+import { additionalContext, MediaPreparationError, userInput } from "./inputs.js";
 import { CodexRpc, RpcError, type Params } from "./rpc.js";
 import type { ThreadBridge } from "./threadBridge.js";
 
@@ -37,6 +38,16 @@ function answersFor(text: string, { choices, multiple }: QuestionItem) {
 export class Interactions {
   private pending?: Pending;
   private prompts = Promise.resolve();
+  private mutations = Promise.resolve();
+  private deferred = false;
+
+  // A tool dispatched as soon as turn/steer succeeds must see the new
+  // outgoing queue. Also finish any previous mutation before disposing it.
+  ordered<T>(run: () => Promise<T>) {
+    const task = this.mutations.then(run);
+    this.mutations = task.then(() => undefined, () => undefined);
+    return task;
+  }
   private pump?: Promise<void>;
   private readonly done = new AbortController();
   private readonly signal: AbortSignal;
@@ -73,10 +84,10 @@ export class Interactions {
     if (final) await this.input.steering?.pending(true);
   }
 
-  private async publish(items: QuestionItem[], asynchronous = false, notice = false) {
-    this.signal.throwIfAborted();
+  private async publish(items: QuestionItem[], asynchronous = false, notice = false, signal = this.signal) {
+    signal.throwIfAborted();
     // Native questions and notices bypass the final answer presenter.
-    const cleaned = items.map(item => ({
+    const cleaned: QuestionItem[] = items.map(item => ({
       title: withoutChatFileMarkers(item.title).trim(),
       choices: item.choices.map(({ label, description }) => ({
         label: withoutChatFileMarkers(label).trim(),
@@ -87,15 +98,18 @@ export class Interactions {
     const question = !notice && interactiveQuestion(cleaned, asynchronous);
     const text = questionText(question ? question.items : cleaned);
     const { input } = this;
-    const content = { text, ...(question && { question }) };
+    const content = { text, ...(question && { question }), ...(notice && { notice }) };
     const message = await input.repos.messages.insert({
       threadId: input.thread.id, role: "assistant", kind: question ? "question" : "text", content, textPlain: text,
     });
+    if (notice) input.asyncNoticeId = message.id;
     if (question && asynchronous) {
       input.asyncQuestionId = message.id;
       input.onDraft?.({ text: "", thinking: "" });
     }
     let telegramId: number | null = null;
+    const withdraw = (id: number) => input.api.editMessageReplyMarkup(input.chatId, id, {},
+      AbortSignal.timeout(2_000) as Parameters<typeof input.api.editMessageReplyMarkup>[3]).catch(() => undefined);
     const dismiss = async () => {
       if (!question) return;
       // A stopped or auto-resolved prompt may still be the newest message.
@@ -103,16 +117,19 @@ export class Interactions {
       await input.repos.messages.setDeliveryContent({
         messageId: message.id, textPlain: text, content: { text }, tgMessageId: telegramId,
       });
-      if (telegramId) {
-        await input.api.editMessageReplyMarkup(input.chatId, telegramId, {},
-          AbortSignal.timeout(2_000) as Parameters<typeof input.api.editMessageReplyMarkup>[3]).catch(() => undefined);
-      }
+      if (telegramId) await withdraw(telegramId);
     };
     // Persist first so the web client can answer even if its Telegram mirror is offline.
     try {
+      signal.throwIfAborted();
       const card = question ? telegramQuestion(message.id, question, input.t) : undefined;
-      const sent = await sendPlainWithThreadFallback(input, card?.text ?? text.slice(0, 4000),
-        card?.keyboard.inline_keyboard.length ? { reply_markup: card.keyboard } : {});
+      const delivery = sendPlainWithThreadFallback({ ...input, signal }, card?.text ?? text,
+        card?.keyboard.inline_keyboard.length ? { reply_markup: card.keyboard } : {}, !!question);
+      const sent = await raceWithAbort(delivery, signal).catch(error => {
+        // Some transports can still return a message after cancellation.
+        if (signal.aborted && question) void delivery.then(sent => withdraw(sent.message_id)).catch(() => undefined);
+        throw error;
+      });
       if (sent.message_id > 0) {
         telegramId = sent.message_id;
         await input.repos.messages.setDeliveryContent({
@@ -120,7 +137,7 @@ export class Interactions {
         });
       }
     } catch (error) {
-      if (input.origin !== "web") {
+      if (signal.aborted || input.origin !== "web") {
         if (!asynchronous) await dismiss();
         throw error;
       }
@@ -143,21 +160,24 @@ export class Interactions {
   }
 
   request(params: Params, cancelled: AbortSignal) {
+    const timeout = typeof params.autoResolutionMs === "number" && params.autoResolutionMs > 0
+      ? params.autoResolutionMs : 15 * 60_000;
+    const signal = AbortSignal.any([this.signal, cancelled, AbortSignal.timeout(timeout)]);
+    let started = false;
     const result = this.prompts.then(async () => {
+      started = true;
       const list = questions.parse(params.questions);
       // Plain chat messages are durable. Never ask a user to enter a secret here.
       if (list.some(q => q.isSecret)) return { answers: {} };
       const answers: Record<string, { answers: string[] }> = Object.create(null);
-      const timeout = typeof params.autoResolutionMs === "number" && params.autoResolutionMs > 0
-        ? params.autoResolutionMs : 15 * 60_000;
-      const signal = AbortSignal.any([this.signal, cancelled, AbortSignal.timeout(timeout)]);
       for (const question of list) {
-        if (signal.aborted || !this.input.steering || this.input.steering.available?.() === false) break;
+        if (signal.aborted || this.deferred || !this.input.steering || this.input.steering.available?.() === false) break;
         let resolve!: Pending["resolve"];
         const waiting = new Promise<TurnRunMessage | undefined>(done => { resolve = done; });
         const prompt = this.pending = { after: Infinity, resolve };
         try {
-          const published = await this.publish([{ title: question.question, choices: question.options ?? [] }]);
+          const published = await this.publish([{ title: question.question, choices: question.options ?? [] }], false, false, signal)
+            .catch(error => { if (!signal.aborted) throw error; });
           if (!published) break;
           prompt.after = published.id;
           const reply = this.input.steering.available?.() !== false
@@ -170,7 +190,12 @@ export class Interactions {
             break;
           }
           await this.applied(reply, false);
-          answers[question.id] = { answers: answersFor(reply.message.text_plain.trim(), published.item) };
+          const text = reply.message.text_plain.trim();
+          const content = asRecord(turnMessageContent(reply.message));
+          const values = content?.questionAnswers;
+          const structured = published.item.multiple && content?.questionId === published.id && Array.isArray(values)
+            && values.every(value => typeof value === "string" && value.trim()) && values.join(", ") === text;
+          answers[question.id] = { answers: structured ? values : answersFor(text, published.item) };
         } finally {
           if (this.pending === prompt) this.pending = undefined;
         }
@@ -178,11 +203,16 @@ export class Interactions {
       return { answers };
     });
     this.prompts = result.then(() => undefined, () => undefined);
-    return result;
+    // Queued requests also expire while an earlier question is open.
+    return raceWithAbort(result, signal).catch(error => {
+      if (!signal.aborted) throw error;
+      if (started) return result; // Finish withdrawal or commit the accepted reply.
+      return { answers: {} };
+    });
   }
 
   private async poll() {
-    while (this.active && !this.signal.aborted) {
+    while (this.active && !this.deferred && !this.signal.aborted) {
       const pending = await this.input.steering!.pending(false);
       // A compaction barrier can close intake after the question was displayed.
       // Later answers have to stay queued behind it, so stop waiting for them.
@@ -197,14 +227,34 @@ export class Interactions {
 
   private async consume(child: TurnRunMessage) {
     const { bridge } = this;
-    const { message, run } = child;
+    const { message } = child;
     const prompt = this.pending;
     if (prompt?.after === Infinity) return false;
+    const questionId = asRecord(turnMessageContent(message))?.questionId;
+    if (prompt && questionId !== undefined && questionId !== prompt.after) {
+      // Preserve FIFO for an older reply. It cannot answer this request.
+      this.deferred = true;
+      prompt.resolve();
+      return false;
+    }
     if (prompt && message.id > prompt.after && message.kind === "text" && message.text_plain.trim()) {
       prompt.resolve(child);
       return false;
     }
-    const update = await userInput(bridge, message, this.signal);
+    const update = await userInput(bridge, message, this.signal, true).catch(error => {
+      if (!(error instanceof MediaPreparationError)) throw error;
+      this.input.logger.warn("Deferring media correction to the next turn", { messageId: message.id });
+      this.deferred = true;
+      prompt?.resolve();
+    });
+    if (!update) return false;
+    return this.ordered(() => this.steer(child, update, prompt));
+  }
+
+  private async steer(child: TurnRunMessage, update: Awaited<ReturnType<typeof userInput>>, prompt?: Pending) {
+    const { bridge } = this;
+    const { message, run } = child;
+    if (!this.active || this.signal.aborted || prompt !== this.pending) return false;
     try {
       const result = await this.rpc.request("turn/steer", {
         threadId: this.threadId, expectedTurnId: this.turnId, ...update,
@@ -227,6 +277,7 @@ export class Interactions {
     await input.steering!.applied(run.id, this.turnId);
     // A real answer or correction starts a new response within the same turn.
     input.asyncQuestionId = undefined;
+    input.asyncNoticeId = undefined;
     input.replyOrigin = run.origin;
     input.userMessageId = message.id;
     await bridge.applySteering(message.id, run.origin, reset);

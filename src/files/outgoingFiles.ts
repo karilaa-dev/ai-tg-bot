@@ -37,6 +37,7 @@ type Input = {
 export class OutgoingFiles {
   readonly buffers = new OutgoingBuffers();
   readonly fileResolver: FileResolver;
+  private pendingBytes = 0;
   private readonly slots = new Map<string, { phase: "reserved" | "ready" } | { phase: "failed"; error: string }>();
   private readonly officeHashes = new Map<CreatedFileAttachment, { input: string; delivery: string }>();
 
@@ -113,10 +114,15 @@ export class OutgoingFiles {
 
   async bytes(load: () => Promise<DirectFile>, signal?: AbortSignal): Promise<CreatedFileAttachment> {
     this.assertCapacity(1);
-    const attachment = await this.prepare(async () => ({ file: await load() }), signal);
-    this.items.push(attachment);
-    this.slots.set(fileKey(attachment), { phase: "ready" });
-    return attachment;
+    this.pendingBytes++;
+    try {
+      const attachment = await this.prepare(async () => ({ file: await load() }), signal);
+      this.items.push(attachment);
+      this.slots.set(fileKey(attachment), { phase: "ready" });
+      return attachment;
+    } finally {
+      this.pendingBytes--;
+    }
   }
 
   async retainDrafts(paths: string[]): Promise<void> {
@@ -177,7 +183,7 @@ export class OutgoingFiles {
   }
 
   private assertCapacity(additional: number): void {
-    if (this.slots.size + additional > MAX_CREATED_FILES_PER_ANSWER) {
+    if (this.slots.size + this.pendingBytes + additional > MAX_CREATED_FILES_PER_ANSWER) {
       throw new Error(`File limit reached: at most ${MAX_CREATED_FILES_PER_ANSWER} files per answer.`);
     }
   }
