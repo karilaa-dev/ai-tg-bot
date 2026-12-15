@@ -128,9 +128,16 @@ export async function writeQuestionAnswer(ctx: BotContext, text: string, sources
     state.custom[i] = text.trim();
   }
   if (batch && i === question.items.length - 1 && !item.multiple) {
-    const answer = formatAnswers(question.items, state.selected, state.custom);
-    await handleUserText(ctx, answer, { sources, userMessageContent: { text: answer, questionId: prompt.id } });
-    return true;
+    for (;;) {
+      const answer = formatAnswers(question.items, state.selected, state.custom);
+      const replay = await handleUserText(ctx, answer, { sources, userMessageContent: { text: answer, questionId: prompt.id } });
+      if (!replay?.remaining.length) return true;
+      // A mixed burst lost one or more chunks to an earlier field. Rebuild
+      // just the last answer, keeping the original prompt and prior choices.
+      sources = replay.remaining;
+      state.custom[i] = sources.map(source => source.payload?.textPlain).join("\n\n").trim();
+      if (!state.custom[i]) return true;
+    }
   }
   move(state, Math.min(i + 1, question.items.length - 1));
   if (!await update(ctx, prompt, question, state, sources)) {

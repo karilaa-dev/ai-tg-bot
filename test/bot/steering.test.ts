@@ -343,6 +343,64 @@ it.each([true, false])("offers web recovery after topic deletion only if enabled
   expect((await h.history()).messages.at(-1)?.text).toBe("Thanks");
 }, 15_000);
 
+it.each([false, true])("ignores a replay during a draft commit while preserving new chunks (%s)", async mixed => {
+  const h = await setupQuestions((_, n) => n === 1 ? { name: "request_user_input_async",
+    arguments: { questions: [{ title: "First city?" }, { title: "Second city?" }] } } : n === 2 ? "Sent 2 questions" : "Thanks");
+  await h.send("Choose cities");
+  await h.wait();
+  const { messages, turnRuns } = h.repos;
+  const writing = deferred<void>();
+  const release = deferred<void>();
+  const committed = deferred<void>();
+  const edit = messages.editTelegramQuestion.bind(messages);
+  vi.spyOn(messages, "editTelegramQuestion").mockImplementationOnce(async (...args) => {
+    writing.resolve();
+    await raceWithAbort(release.promise, AbortSignal.timeout(5000));
+    const saved = await edit(...args);
+    committed.resolve();
+    return saved;
+  });
+  const first = "Kyoto".repeat(620);
+  const second = mixed ? "Osaka".repeat(620) : "Tokyo";
+  const tail = { ...h.bot.server.updateFactory.createTextMessage(h.user, h.chat, "Tokyo",
+    { messageThreadId: h.thread.topicId! }), update_id: 100 };
+  try {
+    await h.send(first);
+    await h.bot.handleUpdate(tail);
+    await raceWithAbort(writing.promise, AbortSignal.timeout(5000));
+    // The timer removed the burst. A replay sees an unclaimed update, then
+    // resumes after the first answer advanced the draft to its final field.
+    if (mixed) await h.send(second);
+    const seen = turnRuns.hasTelegramUpdate.bind(turnRuns);
+    const precheck = vi.spyOn(turnRuns, "hasTelegramUpdate").mockImplementationOnce(async id => {
+      const duplicate = await seen(id);
+      release.resolve();
+      await raceWithAbort(committed.promise, AbortSignal.timeout(5000));
+      return duplicate;
+    });
+    const accept = vi.spyOn(turnRuns, "accept");
+    const sent = h.sends.length;
+    await h.bot.handleUpdate(tail);
+    expect(await precheck.mock.results[0].value).toBe(false);
+    if (mixed) {
+      await vi.waitFor(() => expect(h.runner).toHaveBeenCalledTimes(2), { timeout: 5000 });
+    } else {
+      expect(accept).toHaveBeenCalledOnce();
+      expect(await turnRuns.listForThread(h.thread.id)).toHaveLength(1);
+      expect(h.sends).toHaveLength(sent);
+      expect((await h.history()).messages.at(-1)?.questionProgress?.step).toBe(1);
+      await h.send(second);
+    }
+  } finally {
+    release.resolve();
+  }
+  await h.wait();
+  const rows = await messages.listThread(h.thread.id);
+  expect(rows.filter(row => row.role === "user")).toHaveLength(2);
+  expect(JSON.parse(rows.at(-2)!.content_json).questionId).toBe(rows[1].id);
+  expect(rows.at(-2)?.text_plain).toBe("First city? — " + first + "\n\nTokyo\nSecond city? — " + second);
+}, 15_000);
+
 it.each([false, true])("deduplicates Telegram field updates, including split messages (%s)", async split => {
   const h = await setupQuestions((_, n) => n === 1 ? { name: "request_user_input_async",
     arguments: { questions: [{ title: "First city?" }, { title: "Second city?" }] } } : n === 2 ? "Sent 2 questions" : "Thanks");

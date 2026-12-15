@@ -52,6 +52,13 @@ export function turnMessageContent(message: MessageRow): unknown {
 
 export class QuestionClosedError extends Error {}
 
+/** Only the bot can reformat a grouped answer from the remaining text chunks. */
+export class QuestionUpdateReplay extends Error {
+  constructor(readonly remaining: TelegramTurnSource[]) {
+    super("Telegram already processed part or all of this question reply.");
+  }
+}
+
 interface TurnAcceptanceInput {
   userId: number;
   threadId: string;
@@ -76,11 +83,7 @@ export class TurnRunsRepo {
   ) {}
 
   async hasTelegramUpdate(updateId: number): Promise<boolean> {
-    return Boolean(await queryOne(this.db, sql`
-      select 1 from turn_run_sources where telegram_update_id = ${updateId}
-      union all select 1 from telegram_question_updates where telegram_update_id = ${updateId}
-      limit 1
-    `));
+    return (await existingSourceMappings(this.db, [updateId])).length > 0;
   }
 
   async telegramMessageIds(id: number): Promise<number[]> {
@@ -204,6 +207,7 @@ export class TurnRunsRepo {
       });
     } catch (error) {
       input.signal?.throwIfAborted();
+      if (error instanceof QuestionUpdateReplay) throw error;
       // A concurrent PostgreSQL transaction can win the unique update-id race
       // after our initial read. Resolve that durable winner instead of surfacing
       // an error that would invite Telegram to retry the update.
@@ -694,14 +698,20 @@ export class TurnRunsRepo {
 
 interface ExistingSourceMapping {
   telegram_update_id: number;
-  turn_run_id: number;
+  turn_run_id: number | null;
 }
 
+// A timer can commit a draft after Telegram's early duplicate check. Read
+// both kinds of ownership together under the same lock as draft edits.
 function existingSourceMappings(db: SqlExecutor, updateIds: number[]): Promise<ExistingSourceMapping[]> {
   if (!updateIds.length) return Promise.resolve([]);
+  const ids = valueList(updateIds);
   return db.query<ExistingSourceMapping>(sql`
     select telegram_update_id, turn_run_id from turn_run_sources
-    where telegram_update_id in (${valueList(updateIds)})
+    where telegram_update_id in (${ids})
+    union all
+    select telegram_update_id, null as turn_run_id from telegram_question_updates
+    where telegram_update_id in (${ids})
     order by telegram_update_id asc
   `);
 }
@@ -710,8 +720,8 @@ function existingTurnForMappings(
   db: SqlExecutor,
   mappings: ExistingSourceMapping[],
 ): Promise<TurnRunRow | undefined> {
-  const turnRunIds = [...new Set(mappings.map((mapping) => mapping.turn_run_id))];
-  if (!turnRunIds.length) return Promise.resolve(undefined);
+  const turnRunIds = [...new Set(mappings.flatMap(mapping => mapping.turn_run_id === null ? [] : [mapping.turn_run_id]))];
+  if (!turnRunIds.length) throw new QuestionUpdateReplay([]);
   return queryOne<TurnRunRow>(db, sql`
     select * from turn_runs where id in (${valueList(turnRunIds)}) order by id asc limit 1
   `);
@@ -750,6 +760,8 @@ function turnPayloadForSources(
   fallback: Pick<TurnAcceptanceInput, "kind" | "content" | "textPlain">,
   sources: TelegramTurnSource[],
 ): Pick<TurnAcceptanceInput, "kind" | "content" | "textPlain"> {
+  // Joining raw chunks here would discard the question ID and earlier fields.
+  if (typeof asRecord(fallback.content)?.questionId === "number") throw new QuestionUpdateReplay(sources);
   const payloads = sources.map((source) => source.payload);
   if (payloads.some((payload) => !payload)) return fallback;
   const complete = payloads.filter((payload): payload is NonNullable<TelegramTurnSource["payload"]> => Boolean(payload));
