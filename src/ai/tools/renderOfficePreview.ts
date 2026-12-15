@@ -4,7 +4,7 @@ import { defineBotTool, type ToolBuildInput } from "./types.js";
 export function createRenderOfficePreviewTool(input: ToolBuildInput) {
   return defineBotTool({
     description:
-      "Inspect up to four pages or slides of the saved DOCX, PPTX or XLSX as model-only LibreOffice renders. Use page or pages. In Code Mode, split the result on newlines and pass each image data URL to image(). Check content, clipping, contrast and spacing around wrapped text. In decks also assess image relevance and visual hierarchy. Record findings via validate_office_file for this source_sha256. Already passed pages reuse their review. Set reinspect=true to see them again.",
+      "Inspect up to four pages or slides of the saved DOCX, PPTX or XLSX as model-only LibreOffice renders. Use page or pages. In Code Mode, split the result on newlines and pass each image data URL to image(). Check content, clipping, contrast and spacing around wrapped text. In decks also assess image relevance and visual hierarchy. Use reinspect=true for higher resolution on detailed slides or to revisit passed pages. Record findings via validate_office_file for this source_sha256.",
     inputSchema: z
       .object({
         path: z.string().startsWith("/"),

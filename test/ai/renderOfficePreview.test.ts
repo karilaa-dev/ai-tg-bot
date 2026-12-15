@@ -35,6 +35,18 @@ export function officeTestSetup() {
   };
 }
 describe("actual Office previews", () => {
+  it("uses smaller first-pass previews only for slides and preserves detailed reinspection", async () => {
+    const { runtime, officeValidation } = officeTestSetup();
+    await officeValidation.preview("/deck.pptx", [1]);
+    await officeValidation.preview("/deck.pptx", [1], undefined, true);
+    const calls = runtime.execute.mock.calls.map(([request]) => request);
+    expect(calls.map(call => [call.args[0], call.env])).toEqual([
+      ["validate", { TZ: "UTC" }],
+      ["pages", { TZ: "UTC", OFFICE_SLIDE_PREVIEW: "1" }],
+      ["pages", { TZ: "UTC" }],
+    ]);
+  });
+
   it.each(["rejection", "exit", "timeout"])(
     "retries scratch cleanup after a %s without losing paths",
     async (failure) => {

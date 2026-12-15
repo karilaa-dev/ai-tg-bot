@@ -155,7 +155,9 @@ TOML`);
     assert.deepEqual((installed.marketplaces as { plugins: unknown[] }[]).flatMap(m => m.plugins), []);
     // The outer stream must not hold the thread queue while a nested tool is running.
     assert.equal(await bash(first.threadId, "cat shared.txt"), "first");
-    const command = await rpc.request("command/exec", { cwd, permissionProfile: "chat", command: ["bash", "-ec", `
+    // Codex exec_command runs a login shell by default. /etc/profile can
+    // override the runtime PATH even if the non-login toolbox contract passes.
+    const command = await rpc.request("command/exec", { cwd, permissionProfile: "chat", command: ["bash", "-lec", `
       test "$(id -u)" = 1000
       test ! -e /workspace
       test ! -e ~/.codex/auth.json
@@ -171,7 +173,8 @@ TOML`);
       for db in ~/.codex/*.sqlite; do if test -r "$db"; then exit 46; fi; done
       for comm in /proc/[0-9]*/comm; do if grep -qx codex "$comm" 2>/dev/null; then exit 47; fi; done
       node -e 'require("fs").writeFileSync("node-check","yes")'
-      python3 -c 'import pathlib; assert pathlib.Path("node-check").read_text() == "yes"'
+      python -c 'import requests, bs4'
+      python3 -c 'import pathlib, numpy, PIL; assert pathlib.Path("node-check").read_text() == "yes"'
       ffmpeg -v error -f lavfi -i color=blue:s=32x32 -frames:v 1 -threads 1 -y check.png
       printf ok > native.txt
     `] });

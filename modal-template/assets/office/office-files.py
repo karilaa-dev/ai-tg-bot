@@ -381,8 +381,9 @@ def import_office(source, target):
 
 def pages(pdf, out, selected):
     out.mkdir(parents=True, exist_ok=True)
+    scale = '1280' if os.environ.get('OFFICE_SLIDE_PREVIEW') == '1' else '2000'
     for page in selected:
-        run(['pdftoppm', '-f', str(page), '-l', str(page), '-singlefile', '-scale-to', '2000', '-jpeg', '-jpegopt', 'quality=90', str(pdf), str(out / f'page-{page}')])
+        run(['pdftoppm', '-f', str(page), '-l', str(page), '-singlefile', '-scale-to', scale, '-jpeg', '-jpegopt', 'quality=90', str(pdf), str(out / f'page-{page}')])
     print(json.dumps({'pages': selected}))
 
 

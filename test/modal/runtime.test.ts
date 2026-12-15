@@ -126,6 +126,21 @@ it("tracks only active VM work per turn and attributes a shared start once", asy
   expect(secondTurn.usage().vm).toEqual({ starts: 0, operations: 1, activeMs: 1200 });
 });
 
+it("counts file work nested inside the App Server once in the turn's active time", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const usage = new InferenceUsageCollector();
+  await usage.run(async () => {
+    const server = usage.beginVmOperation(true)!;
+    vi.advanceTimersByTime(700);
+    const preview = usage.beginVmOperation(false)!;
+    vi.advanceTimersByTime(300);
+    preview();
+    vi.advanceTimersByTime(200);
+    server();
+  });
+  expect(usage.usage().vm).toEqual({ starts: 1, operations: 2, activeMs: 1200 });
+});
+
 it("shares one VM across simultaneous chats but serializes work in a single chat", async () => {
   const { request, second, run, runtime, connect, machines } = await setup();
   const entered = deferred<void>();

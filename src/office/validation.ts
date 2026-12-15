@@ -115,7 +115,7 @@ export class OfficeValidation {
       this.scratchDirectories.delete(directory);
   }
 
-  private async command(args: string[], signal?: AbortSignal) {
+  private async command(args: string[], signal?: AbortSignal, env: Record<string, string> = {}) {
     const runtime = this.input.runtime;
     if (!runtime) throw new Error("Sandbox command runtime is unavailable.");
     const result = await runtime.execute({
@@ -123,7 +123,7 @@ export class OfficeValidation {
       threadId: this.input.threadId,
       command: "office-files",
       args,
-      env: { TZ: "UTC" },
+      env: { TZ: "UTC", ...env },
       stdin: "",
       workingDir: SANDBOX_WORKSPACE,
       timeoutMs: this.input.config.BASH_TIMEOUT_MS,
@@ -334,6 +334,9 @@ export class OfficeValidation {
           ...requested.map(String),
         ],
         signal,
+        // Older images ignore this hint. Keep full resolution for dense pages
+        // and for a second look at any slide whose details are hard to read.
+        entry.format === ".pptx" && !reinspect ? { OFFICE_SLIDE_PREVIEW: "1" } : {},
       );
     }
     const images = [];

@@ -64,6 +64,8 @@ const activeUsage = new AsyncLocalStorage<InferenceUsageCollector>();
 export class InferenceUsageCollector {
   private readonly calls: InferenceUsageCall[] = [];
   private readonly vm: VmUsage = { starts: 0, operations: 0, activeMs: 0 };
+  private vmOperations = 0;
+  private vmActiveSince = 0;
   private closed = false;
 
   run<T>(work: () => Promise<T>): Promise<T> {
@@ -81,9 +83,11 @@ export class InferenceUsageCollector {
     if (this.closed) return;
     if (created) this.vm.starts++;
     this.vm.operations++;
-    const start = performance.now();
+    // The App Server remains active while it calls back into the same VM
+    // for previews, file transfers and other host-managed tools.
+    if (this.vmOperations++ === 0) this.vmActiveSince = performance.now();
     return () => {
-      if (!this.closed) this.vm.activeMs += Math.round(performance.now() - start);
+      if (!this.closed && --this.vmOperations === 0) this.vm.activeMs += Math.round(performance.now() - this.vmActiveSince);
     };
   }
 

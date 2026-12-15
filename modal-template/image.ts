@@ -76,6 +76,8 @@ export async function modalImageLayers(): Promise<string[][]> {
       }),
       `RUN /usr/bin/python3 -m venv /opt/toolbox && /opt/toolbox/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: -r ${share}/python/requirements.txt && /opt/toolbox/bin/pip check`,
       "ENV PATH=/opt/toolbox/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
+      // Debian's /etc/profile resets PATH in the login shells used by Codex.
+      `RUN printf '%s\\n' 'export PATH="/opt/toolbox/bin:$PATH"' > /etc/profile.d/toolbox.sh`,
       "RUN cd /home/user/workspace && runuser -u user -- /usr/local/bin/tool-contract.sh",
     ],
     [

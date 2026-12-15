@@ -186,7 +186,7 @@ function formatSessionContext(input: {
         : null,
     })),
     omitted_file_count: (input.omittedFileCount ?? 0) + input.files.length - included.length,
-  }, null, 2)
+  })
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e")
     .replaceAll("&", "\\u0026");
@@ -207,7 +207,7 @@ function browserGuidance(
   if (!config || !isBrowserUseConfigured(config)) return "";
   return [
     "",
-    "Use browser_* for interactions, screenshots, login and downloads. Refresh snapshots after navigation, verify results and close finished sessions. Leave session_busy to idle cleanup.",
+    "Use browser_* for interactions, screenshots, login and downloads. The browser runs remotely. Local Chromium and Playwright are unavailable. Refresh snapshots after navigation, verify results and close finished sessions. Leave session_busy to idle cleanup.",
     `New sessions default to ${config.BROWSER_USE_DEFAULT_TIMEOUT_MINUTES} minutes. Extend only for long tasks because extension loses transient form state.\n`,
   ].join("\n");
 }
