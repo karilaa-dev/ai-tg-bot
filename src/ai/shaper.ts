@@ -1,4 +1,5 @@
 import { isUuid } from "../utils/uuid.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import { asRecord, numberField, stringField } from "../util/records.js";
 import { escapeHtml } from "../util/text.js";
 
@@ -108,7 +109,7 @@ export class StreamShaper {
   }
 
   finalAnswer(): string {
-    return this.text;
+    return withoutChatFileMarkers(this.text, true);
   }
 
   streamingThinkingMd(): string {
@@ -148,7 +149,7 @@ function aggregateToolCounts(tools: ToolCallRecord[]): ToolCountSummary[] {
 }
 
 function cleanReasoningMarkdown(text: string): string {
-  return text
+  return withoutChatFileMarkers(text, true)
     .replace(/\r\n/g, "\n")
     .replace(/[ \t]*<!--(?:[\s\S]*?-->|[\s\S]*$)[ \t]*/g, "\n\n")
     .replace(/<(?:!|!-)?$/, "")

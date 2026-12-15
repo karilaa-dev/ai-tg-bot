@@ -6,6 +6,7 @@ import type { Repos } from "../db/repos/index.js";
 import { messageSearchScopesForChain } from "../db/repos/messages.js";
 import { messageScopePredicate, type MessageSearchScope } from "../db/search.js";
 import type { MessageRow, ThreadRow } from "../db/types.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import type { WebThread, WebThreadActivity, WebUser, WebPage, WebUserProfile } from "./types.js";
 import { userOffsetMinutes } from "../bot/timezone.js";
 import type { ChatThread } from "./chat-types.js";
@@ -165,14 +166,17 @@ export class ConversationRepository {
     const matchIds = rows.slice(0, limit).flatMap(row => row.searchMessageId === null ? [] : [row.searchMessageId]);
     const position = this.db.dialect === "sqlite" ? sql`instr(${lower(sql`text_plain`)}, ${search.toLowerCase()})`
       : sql`strpos(${lower(sql`text_plain`)}, ${search.toLowerCase()})`;
-    const snippets = matchIds.length ? await this.db.query<{ id: number; text: string; position: number }>(sql`
-      select id, ${position} as position,
+    const snippets = matchIds.length ? await this.db.query<{ id: number; role: string; text: string; position: number }>(sql`
+      select id, role, ${position} as position,
         substr(text_plain, case when ${position} > 80 then ${position} - 80 else 1 end, 360) as text
       from messages where id in (${valueList(matchIds)})
     `) : [];
-    const matchesById = new Map(snippets.map(row => [row.id, {
-      messageId: row.id, text: `${row.position > 80 ? "…" : ""}${row.text.replace(/\s+/g, " ")}${row.text.length === 360 ? "…" : ""}`,
-    }]));
+    const matchesById = new Map(snippets.map(row => {
+      const clipped = row.text.length === 360;
+      const body = row.role === "assistant" ? withoutChatFileMarkers(row.text, clipped) : row.text;
+      const text = `${row.position > 80 ? "…" : ""}${body.replace(/\s+/g, " ")}${clipped ? "…" : ""}`;
+      return [row.id, { messageId: row.id, text }];
+    }));
     const activities = await this.threadActivities(rows.map(row => row.id));
     const reads = await this.repos.threadReads.states(userId, rows.map(row => row.id));
     return page(rows.map(row => ({ ...threadView(row, activities.get(row.id)),

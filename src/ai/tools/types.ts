@@ -53,7 +53,6 @@ export function defineBotTool<Input, Output>(definition: BotToolDefinition<Input
 
 interface LoadMessageFileEntry {
   file_id: string;
-  marker: string;
   type: StoredFileType;
   name: string;
   summary: string | null;
@@ -64,7 +63,6 @@ interface LoadMessageFileEntry {
 
 interface LoadMessageImageEntry {
   file_id: string;
-  marker: string;
   name: string;
   caption: string | null;
   note: string;

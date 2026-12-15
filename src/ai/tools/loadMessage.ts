@@ -78,7 +78,6 @@ export function createLoadMessageTool(input: ToolBuildInput) {
         truncated: row.text_plain.length > MAX_LOADED_MESSAGE_CHARS,
         files: files.map((file) => ({
           file_id: file.id,
-          marker: chatFileMarker(file.id),
           type: file.type,
           name: file.name,
           summary: file.summary,
@@ -94,7 +93,6 @@ export function createLoadMessageTool(input: ToolBuildInput) {
           .filter((file) => file.type === "image")
           .map((file) => ({
             file_id: file.id,
-            marker: chatFileMarker(file.id),
             name: file.name,
             caption: file.summary,
             note: materializedIds.includes(file.id)

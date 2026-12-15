@@ -306,6 +306,30 @@ describe("prepare_response", () => {
     expect(JSON.stringify(send.mock.calls)).toContain("Persisted final");
   });
 
+  it("delivers one attachment and clean prose even if Codex repeats an old file marker", async () => {
+    const marker = "[[chat-file:d15a9ac0-4791-4f73-9487-a855f08b76ca]]";
+    const { input, runtime, contexts } = await setupCodex([
+      { name: "create_file", arguments: { path: "/model.stl", caption: "Model" } },
+    ], `Ready\n\n${marker}`, "web");
+    const sendRichMessage = vi.fn(async () => ({ message_id: 7 }));
+    const sendDocument = vi.fn(async () => ({ message_id: 8, document: { file_id: "stl" } }));
+    const onDraft = vi.fn();
+    await runTurn({ ...input, origin: "web", user: { ...input.user, stream_mode: 1 }, logger: input.logger!,
+      api: { raw: { sendRichMessage, editMessageText: async () => true }, sendDocument, sendChatAction: async () => true } as never,
+      chatId: input.user.tg_id, text: "Send the model", codex: { runtime: async () => runtime }, t: key => key, onDraft,
+    });
+    expect(JSON.stringify(contexts.at(-1))).not.toContain("[[chat-file:");
+    expect(JSON.stringify(onDraft.mock.calls)).not.toContain("[[chat-file:");
+    expect(JSON.stringify(sendRichMessage.mock.calls)).toContain("Ready");
+    expect(JSON.stringify(sendRichMessage.mock.calls)).not.toContain("[[chat-file:");
+    expect(sendDocument).toHaveBeenCalledOnce();
+    const rows = await input.repos.messages.listForThreadChain([input.thread]);
+    const assistant = rows.find(message => message.role === "assistant")!;
+    expect(assistant.text_plain).toEqual("Ready");
+    expect(assistant.content_json).not.toContain("[[chat-file:");
+    expect(await input.repos.files.listForMessage(assistant.id)).toHaveLength(1);
+  });
+
   it("persists and sends retained text before files after repair through create_file", async () => {
     const { input, runtime, read, calls } = await setupCodex([
       { name: "prepare_response", arguments: { text: "Ready to print", files: [{ path: "/model.stl" }, { path: "/model.final.png" }] } },

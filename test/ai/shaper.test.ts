@@ -3,6 +3,21 @@ import { StreamShaper } from "../../src/ai/shaper.js";
 import { fixtureUuid } from "./uuid.js";
 
 describe("StreamShaper", () => {
+  it("never previews partial attachment markers in either stream", () => {
+    const shaper = new StreamShaper();
+    shaper.onTextDelta("Done");
+    shaper.onReasoningDelta("Checking");
+    for (const char of `[[chat-file:${fixtureUuid(1)}]]`) {
+      shaper.onTextDelta(char);
+      shaper.onReasoningDelta(char);
+      expect(shaper.finalAnswer()).toBe("Done");
+      expect(shaper.streamingThinkingMd()).toBe("Checking");
+    }
+    shaper.onTextDelta(" in [Japan](https://example.com)");
+    expect(shaper.finalAnswer()).toBe("Done in [Japan](https://example.com)");
+    expect(shaper.runSummary().reasoningSummaries).toEqual(["Checking"]);
+  });
+
   it("counts chat and workspace image references without exposing their identifiers", () => {
     const s = new StreamShaper();
     s.onToolCall("generate_image", { prompt: "Blend", references: [{ file_id: fixtureUuid(2) }, { path: "/private.png" }] });

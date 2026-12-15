@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { asRecord } from "../util/records.js";
 import { toolResultFailed } from "../codex/toolOutcome.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 
 export const TOOL_ACTIVITY_LIMITS = { calls: 64, payloadChars: 24_000, totalChars: 192_000, reasoning: 24 };
 const REDACTED = "[redacted]";
@@ -179,7 +180,7 @@ function safePayload(input: unknown, secrets: ActivitySecrets, limit = TOOL_ACTI
     if (typeof value === "number") return Number.isFinite(value) ? value : null;
     if (typeof value === "string") {
       if (value.length > MAX_SANITIZE_CHARS) truncated = true;
-      const safe = secrets.sanitize(value);
+      const safe = withoutChatFileMarkers(secrets.sanitize(value));
       const available = Math.max(0, remaining);
       const text = safe.slice(0, available);
       remaining -= text.length;
@@ -209,6 +210,7 @@ function safePayload(input: unknown, secrets: ActivitySecrets, limit = TOOL_ACTI
       if (count++ >= 64 || remaining <= 0) { truncated = true; break; }
       if (key.length > 120) { truncated = true; continue; }
       if (internalKey(key)) continue;
+      if (key === "marker" && typeof record?.marker === "string" && record.marker.startsWith("[[chat-file:")) continue;
       const safeKey = secrets.sanitize(key).slice(0, 120);
       remaining -= safeKey.length;
       result[safeKey] = secretKey(key) ? REDACTED : clean(Reflect.get(object, key), depth + 1);

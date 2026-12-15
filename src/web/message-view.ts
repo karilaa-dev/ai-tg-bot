@@ -1,5 +1,6 @@
 import { savedQuestion } from "../application/question.js";
 import type { MessageRow } from "../db/types.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import type { WebAttachment, WebMessage } from "./types.js";
 import { attachmentKind } from "./media.js";
 import { safeOpenUi } from "../openui/validate.js";
@@ -92,6 +93,8 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
   }
   visible.push(message.text_plain.slice(cursor));
   view.text = visible.map(part => part.trim()).filter(Boolean).join("\n\n");
+  // Older assistant messages sometimes echoed a bare marker after the prose.
+  if (message.role === "assistant") view.text = withoutChatFileMarkers(view.text);
   return view;
 }
 

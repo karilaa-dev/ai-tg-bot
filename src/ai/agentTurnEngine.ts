@@ -7,6 +7,7 @@ import { PreviewQueue } from "../telegram/previewQueue.js";
 import { TurnPreview } from "../telegram/turnPreview.js";
 import { isThreadNotFound } from "../telegram/richApi.js";
 import { MAX_CREATED_FILES_PER_ANSWER } from "../files/limits.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import { StreamShaper } from "./shaper.js";
 import type { CreatedFileAttachment } from "../files/types.js";
 import type { CodexRuntimeService } from "../codex/runtime.js";
@@ -98,7 +99,7 @@ export const runTurn: TurnRunner = async (input) => {
       const result = await usage.run(() => runtime.run(input, userMessage, emit));
       completionTurnId = result.turnId;
       inferenceBackend = { inferenceProvider: result.provider, inferenceModel: result.model };
-      answer = result.text || runtime.bridge.responseDraft.text;
+      answer = withoutChatFileMarkers(result.text) || withoutChatFileMarkers(runtime.bridge.responseDraft.text);
     } finally {
       inferenceUsage = usage.usage();
       const last = inferenceUsage.calls?.at(-1);

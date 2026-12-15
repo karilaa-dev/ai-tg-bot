@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { MAX_CREATED_FILES_PER_ANSWER } from "../../files/limits.js";
-import { chatFileMarker } from "../../files/contextMarker.js";
 import { toToolError } from "./helpers.js";
 import { MAX_FILE_MB, defineBotTool, type ToolBuildInput } from "./types.js";
 
@@ -36,7 +35,6 @@ export function createCreateFileTool(input: ToolBuildInput) {
         });
         return {
           file_id: prepared.fileId,
-          marker: chatFileMarker(prepared.fileId),
           name: prepared.name,
           type: prepared.type,
           size: prepared.size,

@@ -9,7 +9,7 @@ import type { CommandRuntime } from "../sandbox/types.js";
 import { SANDBOX_WORKSPACE, sandboxWorkspaceFile } from "../sandbox/paths.js";
 import { sandboxFileSource } from "../sandbox/fileSource.js";
 import { cardForFile, classifyFile, ingestFileBytes } from "./ingest.js";
-import { chatFileMarker } from "./contextMarker.js";
+import { chatFileMarker, withoutChatFileMarkers } from "./contextMarker.js";
 import { sha256Hex } from "./hash.js";
 import { MAX_CREATED_FILES_PER_ANSWER, MAX_FILE_BYTES, TG_PHOTO_MAX_BYTES } from "./limits.js";
 import { OutgoingBuffers, prepareWithTwoWorkers } from "./outgoingBuffers.js";
@@ -269,7 +269,7 @@ export class OutgoingFiles {
     });
     return {
       fileId: stored.id, type: stored.type, name: stored.name, mimeType: stored.mime_type, size: stored.size,
-      caption: file.caption?.trim() || null, inline: Boolean(stored.is_inline),
+      caption: withoutChatFileMarkers(file.caption ?? "").trim() || null, inline: Boolean(stored.is_inline),
       card: file.origin === "generated_image" ? `${chatFileMarker(stored.id)} [Generated image #${stored.id}: ${file.summary}]`
         : card ?? cardForFile(stored),
       delivery: preference === "voice" ? "voice" : preference === "document" || stored.type !== "image" ? "document" : "photo",

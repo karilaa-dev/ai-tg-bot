@@ -4,6 +4,7 @@ import { sendPlainWithThreadFallback } from "../ai/responseDelivery.js";
 import type { TurnInput } from "../ai/types.js";
 import type { ImageGeneration } from "../ai/tools/types.js";
 import { raceWithAbort } from "../files/cancel.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import type { TurnRunMessage } from "../db/repos/turnRuns.js";
 import { additionalContext, userInput } from "./inputs.js";
 import { CodexRpc, RpcError, type Params } from "./rpc.js";
@@ -67,6 +68,13 @@ export class Interactions {
 
   private async publish(title: string, choices: Choice[] = [], asynchronous = false) {
     this.signal.throwIfAborted();
+    // Native questions and notices bypass the final answer presenter.
+    title = withoutChatFileMarkers(title);
+    if (!title.trim()) return;
+    choices = choices.map(({ label, description }) => ({
+      label: withoutChatFileMarkers(label),
+      description: description && withoutChatFileMarkers(description),
+    })).filter(option => option.label.trim());
     const text = [title, ...choices.map((option, i) =>
       `${i + 1}. ${option.label}${option.description ? " — " + option.description : ""}`)].join("\n");
     const { input } = this;
@@ -108,7 +116,7 @@ export class Interactions {
       }
       input.logger.warn("Telegram mirror of Codex question unavailable", { messageId: message.id });
     }
-    return { id: message.id, dismiss };
+    return { id: message.id, dismiss, choices };
   }
 
   // Async questions and notices do not block model execution. A later reply
@@ -141,12 +149,12 @@ export class Interactions {
       const signal = AbortSignal.any([this.signal, cancelled, AbortSignal.timeout(timeout)]);
       for (const question of list) {
         if (signal.aborted || !this.input.steering || this.input.steering.available?.() === false) break;
-        const options = question.options ?? [];
         let resolve!: Pending["resolve"];
         const waiting = new Promise<TurnRunMessage | undefined>(done => { resolve = done; });
         const prompt = this.pending = { after: Infinity, resolve };
         try {
-          const published = await this.publish(question.question, options);
+          const published = await this.publish(question.question, question.options ?? []);
+          if (!published) break;
           prompt.after = published.id;
           const reply = this.input.steering.available?.() !== false
             ? await raceWithAbort(waiting, signal).catch(() => undefined) : undefined;
@@ -158,7 +166,7 @@ export class Interactions {
             break;
           }
           await this.applied(reply, false);
-          answers[question.id] = { answers: [answer(reply.message.text_plain.trim(), options)] };
+          answers[question.id] = { answers: [answer(reply.message.text_plain.trim(), published.choices)] };
         } finally {
           if (this.pending === prompt) this.pending = undefined;
         }

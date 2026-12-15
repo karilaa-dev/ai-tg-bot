@@ -36,4 +36,4 @@ For motion graphics and animated videos use the fframes-video skill. Use FFmpeg 
 
 # Delivery
 
-Give the final answer in chat. To send files, stage the verified deliverables with prepare_response or create_file first. Retry only failed paths. Keep intermediate assets private. Do not link to sandbox paths. Archive files only on request or when required.
+Give the final answer in chat. Stage verified files with prepare_response or create_file. They appear automatically. Mention them by name only, without internal IDs, markers or sandbox paths. Retry only failed paths. Keep intermediate assets private. Archive files only on request or when required.

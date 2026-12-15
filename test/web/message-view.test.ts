@@ -13,6 +13,19 @@ function message(text: string, content: unknown = {}): MessageRow {
   return { id: 10, thread_id: fixtureUuid(1), role: "user", kind: "file", text_plain: text, content_json: JSON.stringify(content), thinking: null, created_at: 0, tg_message_id: null, codex_turn_id: null, pi_entry_id: null };
 }
 
+it("hides leaked attachment markers in saved answers and tool results without editing user messages", () => {
+  const marker = `[[chat-file:${image.id}]]`;
+  const row = message(`Ready\n\n${marker}`, { toolActivity: { version: 1, calls: [{
+    id: "tool-1", name: "create_file", status: "succeeded", args: null, durationMs: 1,
+    result: { format: "json", text: JSON.stringify({ marker, name: image.name }), truncated: false },
+  }] } });
+  const answer = messageView({ ...row, role: "assistant", kind: "text" }, [image]);
+  expect(answer.text).toBe("Ready");
+  expect(answer.attachments).toHaveLength(1);
+  expect(JSON.parse(answer.toolActivity!.calls[0]!.result!.text)).toEqual({ name: image.name });
+  expect(messageView(row, [image]).text).toBe(row.text_plain);
+});
+
 it("does not turn a filename or a stale cached summary into a new photo description", () => {
   const file = { ...image, name: "photo] [1.jpg" };
   const row = message(`Edit it\n\n[[chat-file:${file.id}]] [image #${file.id}: ${file.name}]`);

@@ -496,11 +496,14 @@ it("releases a pending question when compaction closes the intake queue", async 
 }, 20_000);
 
 it("announces native async questions without blocking completion", async () => {
+  const marker = "[[chat-file:d15a9ac0-4791-4f73-9487-a855f08b76ca]]";
   const h = await fixture((_, n) => n === 1 ? { name: "request_user_input_async",
-    arguments: { questions: [{ title: "Your size?", options: ["A3", "A4"] }] } } : "Proceeding");
+    arguments: { questions: [{ title: "Your size? " + marker, options: ["A3 " + marker, "A4"] }] } } : "Proceeding");
   const result = await h.run("Start now", h.thread.id, { origin: "web" });
   expect(result.text).toBe("Proceeding");
-  expect((await h.repos.messages.latest(h.thread.id))?.text_plain).toContain("Your size?");
+  const saved = await h.repos.messages.latest(h.thread.id);
+  expect(saved?.text_plain).toBe("Your size?\n1. A3\n2. A4");
+  expect(saved?.content_json).not.toContain(marker);
 }, 20_000);
 
 it("passes a real Ogg voice and photo through localAudio and localImage on the same native turn", async () => {
