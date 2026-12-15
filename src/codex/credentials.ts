@@ -8,7 +8,8 @@ import { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import type { AppConfig } from "../config.js";
 import { raceWithAbort } from "../files/cancel.js";
-import { CodexRpc } from "./rpc.js";
+import { sha256Hex } from "../files/hash.js";
+import { CodexRpc, RpcError } from "./rpc.js";
 
 const auth = z.looseObject({
   tokens: z.looseObject({
@@ -125,6 +126,7 @@ export class CodexCredentials {
   private readonly managed: string;
   private readonly cli: string;
   private tail = Promise.resolve();
+  private observed?: { tokenHash: string; rejected: boolean };
 
   constructor(config: Pick<AppConfig, "CODEX_AUTH_DIR" | "CODEX_AUTH_FILE">) {
     this.managed = path.resolve(config.CODEX_AUTH_DIR, "auth.json");
@@ -145,12 +147,28 @@ export class CodexCredentials {
   }
 
   async status(): Promise<"available" | "missing" | "invalid"> {
-    try { await this.current(); return "available"; }
-    catch (error) { return missing(error) ? "missing" : "invalid"; }
+    try {
+      const { value } = await this.current();
+      return this.observed?.rejected && this.observed.tokenHash === sha256Hex(value.tokens.access_token) ? "invalid" : "available";
+    } catch (error) { return missing(error) ? "missing" : "invalid"; }
+  }
+
+  private observe(accessToken: string) {
+    const tokenHash = sha256Hex(accessToken);
+    if (this.observed?.tokenHash !== tokenHash) this.observed = { tokenHash, rejected: false };
+  }
+
+  // Only a result for this token can change its warning. A successful API
+  // retry or a late rejection after a new login says nothing about that login.
+  recordAuth(accessToken: string, accepted: boolean) {
+    if (this.observed?.tokenHash === sha256Hex(accessToken)) this.observed.rejected = !accepted;
   }
 
   saveLogin(value: CodexCredential, signal?: AbortSignal) {
-    return this.serial(() => write(this.managed, value, signal));
+    return this.serial(async () => {
+      await write(this.managed, value, signal);
+      this.observed = undefined;
+    });
   }
 
   async oauth(signal: AbortSignal, previous?: Extract<Login, { type: "chatgptAuthTokens" }>) {
@@ -162,14 +180,19 @@ export class CodexCredentials {
       });
       let { tokens } = current.value;
       if (previous && tokens.account_id !== previous.chatgptAccountId) throw new Error("Codex account changed.");
+      this.observe(tokens.access_token);
       if (expiring(tokens.access_token) || previous?.accessToken === tokens.access_token) {
         // Once refresh starts it may rotate the refresh token. Finish and save
         // it even if the turn was cancelled during the request.
         const timeout = AbortSignal.timeout(30_000);
         const refreshed = await accountServer(timeout, async rpc => {
           await rpc.request("account/read", { refreshToken: true }, timeout);
-        }, current.value);
+        }, current.value).catch(error => {
+          if (error instanceof RpcError && error.method === "account/read") this.recordAuth(tokens.access_token, false);
+          throw error;
+        });
         if (refreshed.tokens.account_id !== tokens.account_id || refreshed.tokens.access_token === tokens.access_token) {
+          this.recordAuth(tokens.access_token, false);
           throw new Error("Codex refresh failed.");
         }
         const latest = await this.current();
@@ -178,6 +201,7 @@ export class CodexCredentials {
         }
         await write(current.file, refreshed);
         tokens = refreshed.tokens;
+        this.observe(tokens.access_token);
       }
       return { type: "chatgptAuthTokens" as const, accessToken: tokens.access_token, chatgptAccountId: tokens.account_id };
     }), signal);

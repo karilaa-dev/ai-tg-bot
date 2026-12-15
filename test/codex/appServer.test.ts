@@ -153,10 +153,28 @@ it("keeps the ChatGPT turn when another session has already refreshed a rejected
     "Bearer " + credential.tokens.access_token, "Bearer " + rotated.tokens.access_token,
   ]);
   expect(h.methods).not.toContain("thread/revert");
+  expect(await h.manager.credentials.status()).toBe("available");
 }, 20_000);
 
+it("ignores results for a replaced login when reporting the admin sign-in warning", async () => {
+  const { manager: { credentials } } = await fixture(() => "Unused");
+  const signal = AbortSignal.timeout(5_000);
+  await credentials.saveLogin(credential);
+  const first = await credentials.oauth(signal);
+  credentials.recordAuth(first.accessToken, false);
+  expect(await credentials.status()).toBe("invalid");
+  await credentials.saveLogin({ ...credential, tokens: { ...credential.tokens, access_token: first.accessToken + "-new" } });
+  const second = await credentials.oauth(signal);
+  credentials.recordAuth(first.accessToken, false);
+  expect(await credentials.status()).toBe("available");
+  credentials.recordAuth(second.accessToken, false);
+  credentials.recordAuth(first.accessToken, true);
+  expect(await credentials.status()).toBe("invalid");
+});
+
 it.each([401, 429, 503])("switches an untouched OAuth turn to the official API after HTTP %i", async status => {
-  const h = await fixture((_request, _index, _url, key) => key !== "Bearer test-openai" ? { status } : "Recovered");
+  let recovered = false;
+  const h = await fixture((_request, _index, _url, key) => !recovered && key !== "Bearer test-openai" ? { status } : "Recovered");
   await h.manager.credentials.saveLogin(credential);
   h.config.CODEX_TURN_TIMEOUT_MS = 90_000;
   const oauth = h.manager.credentials.oauth.bind(h.manager.credentials);
@@ -166,6 +184,12 @@ it.each([401, 429, 503])("switches an untouched OAuth turn to the official API a
   expect(h.methods).toContain("thread/revert");
   expect(h.requests.at(-1)?.url).toBe("/v1/responses");
   expect(JSON.stringify(h.requests.at(-1)?.payload.input).split("SINGLE_INPUT")).toHaveLength(2);
+  expect(await h.manager.credentials.status()).toBe(status === 401 ? "invalid" : "available");
+  if (status === 401) {
+    recovered = true;
+    expect((await h.run("Retry after recovery")).provider).toBe("openai-codex");
+    expect(await h.manager.credentials.status()).toBe("available");
+  }
 }, 100_000);
 
 it("lets Codex compact its own rollout and sample a title without adding a chat turn", async () => {

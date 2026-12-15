@@ -17,7 +17,7 @@ import { RpcError, type CodexRpc, type Params } from "./rpc.js";
 import { ThreadBridge } from "./threadBridge.js";
 import { buildThreadTitlePrompt, THREAD_TITLE_SYSTEM_PROMPT, type ThreadTitlePromptInput } from "./threadTitle.js";
 import { dynamicTools } from "./tools.js";
-import { executeTurn, RetryableCodexFailure, unavailable, type Emit } from "./turn.js";
+import { executeTurn, RetryableCodexFailure, unauthorized, unavailable, type Emit } from "./turn.js";
 import { hasVideoIsolation, videoAccess } from "./video.js";
 
 type ThreadRuntime = {
@@ -38,6 +38,7 @@ export interface CodexRuntimeService {
 
 type Connection = {
   rpc: CodexRpc; provider: CodexProvider; imageGeneration: ImageGeneration; signal: AbortSignal; allowRetry: boolean;
+  recordAuth?: (accepted: boolean) => void;
 };
 type Dependencies = { config: AppConfig; db: AppDatabase; repos: Repos; logger: Logger; commandRuntime?: CommandRuntime };
 
@@ -145,17 +146,23 @@ export class CodexRuntimeManager implements CodexRuntimeService {
         return { accessToken: current.accessToken, chatgptAccountId: current.chatgptAccountId, chatgptPlanType: null };
       };
       const chatgpt = login.type === "chatgptAuthTokens";
+      const recordAuth = (accepted: boolean) => {
+        if (current.type === "chatgptAuthTokens") this.credentials.recordAuth(current.accessToken, accepted);
+      };
       try {
         const result = await rpc.request("account/login/start", login, signal);
         if (result.type !== login.type) throw new RetryableCodexFailure();
+        return await operation({
+          rpc, signal, recordAuth, provider: chatgpt ? "openai-codex" : "openai", allowRetry: chatgpt && !!apiKey,
+          imageGeneration: chatgpt ? "native" : apiOnly ? "api" : "off",
+        });
       } catch (error) {
-        if (chatgpt && error instanceof RpcError) throw new RetryableCodexFailure();
+        if (chatgpt && error instanceof RpcError) {
+          if (unauthorized(error.data?.codexErrorInfo)) recordAuth(false);
+          if (error.method === "account/login/start") throw new RetryableCodexFailure();
+        }
         throw error;
       }
-      return operation({
-        rpc, signal, provider: chatgpt ? "openai-codex" : "openai", allowRetry: chatgpt && !!apiKey,
-        imageGeneration: chatgpt ? "native" : apiOnly ? "api" : "off",
-      });
     });
     if (oauth) {
       try { return await run(oauth); }
@@ -258,7 +265,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     const thread = await repos.threads.get(input.threadId);
     const id = thread?.codex_thread_id;
     if (!thread || !id) throw new Error("No completed Codex conversation for a title.");
-    return this.connect(thread, timeout(undefined, config.THREAD_TITLE_TIMEOUT_MS), async ({ rpc, signal, imageGeneration }) => {
+    return this.connect(thread, timeout(undefined, config.THREAD_TITLE_TIMEOUT_MS), async ({ rpc, signal, imageGeneration, recordAuth }) => {
       await rpc.request("thread/resume", { ...this.settings(imageGeneration), threadId: id, excludeTurns: true }, signal);
       const page = await rpc.request("thread/turns/list", { threadId: id, limit: 1 }, signal);
       const last = Array.isArray(page.data) ? asRecord(page.data[0]) : undefined;
@@ -267,6 +274,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
         threadId: id, expectedTurnId: last.id, disableMcp: true, model: config.CODEX_HELPER_MODEL,
         prompt: THREAD_TITLE_SYSTEM_PROMPT + "\n" + buildThreadTitlePrompt(input),
       }, signal, 0);
+      recordAuth?.(true);
       return stringField(result, "text") ?? "";
     });
   }

@@ -23,17 +23,23 @@ export class RetryableCodexFailure extends Error {
   constructor(readonly turnId?: string) { super("Codex authentication or inference unavailable."); }
 }
 
+function httpError(info: unknown) {
+  const entry = asRecord(info);
+  return asRecord(entry?.httpConnectionFailed) ?? asRecord(entry?.responseStreamConnectionFailed)
+    ?? asRecord(entry?.responseTooManyFailedAttempts);
+}
+
+export function unauthorized(info: unknown) {
+  return info === "unauthorized" || httpError(info)?.httpStatusCode === 401;
+}
+
 export function unavailable(info: unknown) {
   if (typeof info === "string") return [
     "unauthorized", "usageLimitExceeded", "rateLimitExceeded", "serverOverloaded",
     "flexUnavailable", "modelNotFound", "internalServerError",
   ].includes(info);
-  const entry = asRecord(info);
-  return ["httpConnectionFailed", "responseStreamConnectionFailed", "responseTooManyFailedAttempts"].some(key => {
-    const error = asRecord(entry?.[key]);
-    const status = error?.httpStatusCode;
-    return !!error && (status === null || status === 401 || status === 429 || (typeof status === "number" && status >= 500));
-  });
+  const status = httpError(info)?.httpStatusCode;
+  return status === null || status === 401 || status === 429 || (typeof status === "number" && status >= 500);
 }
 
 const nativeTools: Record<string, string> = {
@@ -62,6 +68,7 @@ export async function executeTurn(options: {
   rpc: CodexRpc; threadId: string; signal: AbortSignal; model: string; provider: CodexProvider; fastMode: boolean;
   prompt?: Prompt; start?: Params; allowRetry: boolean; onStarted?: () => Promise<void>;
   imageGeneration: ImageGeneration; video?: ReturnType<typeof videoAccess>;
+  recordAuth?: (accepted: boolean) => void;
 }) {
   const { rpc, threadId, signal, prompt, model, provider, fastMode, imageGeneration } = options;
   const { emit, bridge } = prompt ?? {};
@@ -231,6 +238,7 @@ export async function executeTurn(options: {
     if (turn.status === "interrupted") throw new TurnCancelledError();
     if (turn.status !== "completed") {
       const code = asRecord(turn.error)?.codexErrorInfo;
+      if (refreshFailed || unauthorized(code)) options.recordAuth?.(false);
       if (options.allowRetry && !seenWork && (refreshFailed || unavailable(code))) {
         if (options.start) await rpc.request("thread/revert", { threadId, beforeTurnId: turnId }, signal);
         retry = true;
@@ -238,6 +246,7 @@ export async function executeTurn(options: {
       }
       throw new Error(`Codex turn failed (${typeof code === "string" ? code : "provider error"}).`);
     }
+    options.recordAuth?.(true);
     await Promise.all(effects);
     waiting.throwIfAborted();
     if (!options.start && !compacted) throw new Error("Codex did not confirm compaction.");
@@ -245,6 +254,7 @@ export async function executeTurn(options: {
     return { turnId, text: answer };
   } catch (error) {
     if (options.allowRetry && !seenWork && !activeTurnId && error instanceof RpcError && unavailable(error.data?.codexErrorInfo)) {
+      if (unauthorized(error.data?.codexErrorInfo)) options.recordAuth?.(false);
       retry = true;
       throw new RetryableCodexFailure();
     }
