@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { CodexRuntimeManager } from "../../src/codex/runtime.js";
+import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
 import { SANDBOX_TELEGRAM_FILES } from "../../src/sandbox/paths.js";
 import { BotChatService } from "../../src/web/chat-service.js";
 import { ConversationRepository } from "../../src/web/repository.js";
@@ -96,6 +97,8 @@ it("steers one live Codex turn with Telegram text and a web attachment in order"
   try {
     await h.send("Make a report");
     await started.promise;
+    const wake = vi.spyOn(DatabaseMemoryStore.prototype, "open");
+    cleanups.push(async () => { wake.mockRestore(); });
     await h.send("Keep it short");
     const update = { text: "Use this image", requestId: randomUUID(), files: [new File([new Uint8Array(TEST_PNG)], "sample.png", { type: "image/png" })] };
     const accepted = await h.web.send(h.user.id, h.thread.id, update);
@@ -103,6 +106,7 @@ it("steers one live Codex turn with Telegram text and a web attachment in order"
     expect(await h.web.send(h.user.id, h.thread.id, update)).toEqual(accepted);
     expect((await h.history()).thread.activity).toMatchObject({ state: "generating", queuedTurns: 0 });
     await vi.waitFor(() => expect(h.local.methods.filter(m => m === "turn/steer")).toHaveLength(2), { timeout: 4500 });
+    expect(wake).not.toHaveBeenCalled();
   } finally { release.resolve(); }
   await h.wait();
   expect(h.runner).toHaveBeenCalledOnce();

@@ -11,6 +11,8 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
+import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
+import { deleteUserMemory } from "../../src/memory/view.js";
 import { createLogger } from "../../src/logger.js";
 import { loadTestConfig } from "../../src/config.js";
 import { CodexRpc, RpcError, type Params } from "../../src/codex/rpc.js";
@@ -69,7 +71,7 @@ async function fixture(handler: Parameters<typeof localCodex>[0], workspaceBytes
         ids.push(file.id);
       }
     }
-    const runtime = await manager.runtime(current, user);
+    const runtime = await manager.runtime(current, user, overrides.origin);
     const input = { text, thread: current, user, config, repos, db, logger, chatId: user.tg_id,
       api: {}, userMessageId: message.id, t: (key: string) => key, ...overrides } as TurnInput;
     const events: TurnEvent[] = [];
@@ -89,8 +91,83 @@ async function fixture(handler: Parameters<typeof localCodex>[0], workspaceBytes
       await runtime.bridge.endTurn();
     }
   };
-  return { ...local, run, config, manager, user, thread, repos };
+  return { ...local, run, config, manager, user, thread, repos, db };
 }
+
+it.each(["OAuth", "API"])("loads one OptMem snapshot per native context and refreshes after compaction (%s)", async mode => {
+  const h = await fixture((_request, n) => n === 3
+    ? { item: { type: "compaction", id: "cmp_memory", encrypted_content: "compacted" } } : "OK");
+  if (mode === "OAuth") await h.manager.credentials.saveLogin(credential);
+  const store = new DatabaseMemoryStore(h.db.db, h.user.tg_id);
+  await store.initialize();
+  await store.append([["2026-10-07", "initial note"]]);
+  const latest = () => h.requests.at(-1)!.payload.input as Array<{ name?: string; output?: string }>;
+  const snapshots = () => latest().filter(item => item.name === "memory").map(item => item.output);
+  await h.run("First");
+  expect(snapshots()).toEqual([expect.stringContaining("initial note")]);
+  const prefix = latest();
+  await store.append([["2026-10-08", "another note"]]);
+  const read = vi.spyOn(DatabaseMemoryStore.prototype, "slice");
+  try {
+    await h.run("Resume");
+    expect(read).not.toHaveBeenCalled();
+    expect(latest().slice(0, prefix.length)).toEqual(prefix);
+    expect(snapshots()).toEqual([expect.stringContaining("initial note")]);
+    expect(JSON.stringify(latest())).not.toContain("another note");
+  } finally { read.mockRestore(); }
+  await h.manager.compact(h.thread, h.user);
+  await h.run("After compaction");
+  expect(snapshots()).toEqual([expect.stringContaining("another note")]);
+  expect(JSON.stringify(latest())).toContain("You are a personal assistant");
+  await deleteUserMemory(h.db.db, h.user.tg_id, 0);
+  await h.run("After deletion");
+  expect(snapshots().at(-1)).not.toContain("initial note");
+  expect(snapshots().at(-1)).toContain("another note");
+  const beforeDisable = snapshots();
+  await h.repos.users.setMemoryEnabled(h.user.tg_id, false);
+  await h.run("Disabled");
+  expect(snapshots()).toEqual(beforeDisable);
+  expect(JSON.stringify(latest())).toContain("Permanent memory is disabled");
+  await h.repos.users.setMemoryEnabled(h.user.tg_id, true);
+  await store.append([["2026-10-09", "newest note"]]);
+  await h.run("Enabled");
+  expect(snapshots().at(-1)).toContain("newest note");
+}, 30_000);
+
+it("delivers pending OptMem compression instructions even when wake exits nonzero", async () => {
+  const h = await fixture(() => "Done");
+  h.config.OPTMEM_WAKE_LINES = 1;
+  const store = new DatabaseMemoryStore(h.db.db, h.user.tg_id);
+  await store.initialize();
+  await store.append([["2026-10-07", "First"], ["2026-10-08", "Second"]]);
+  await h.run("Start");
+  const input = JSON.stringify(h.requests.at(-1)!.payload.input);
+  expect(input).toContain("then run memo wake again");
+  expect(input).toContain("memo nap 0-1");
+}, 20_000);
+
+it("updates delivery instructions, language and links across native resumes and forks", async () => {
+  const h = await fixture(() => "Done");
+  h.config.WEB_ENABLED = true;
+  h.config.WEB_PUBLIC_URL = "https://bot.example";
+  const latest = (tag: string) => (h.requests.at(-1)!.payload.input as Array<{ content?: { text?: string }[] }>)
+    .flatMap(item => item.content ?? []).findLast(c => c.text?.startsWith("<" + tag + ">"))?.text;
+  const first = await h.run("First", h.thread.id, { origin: "telegram" });
+  expect(latest("client")).toContain("Telegram cannot display it inline");
+  const assistant = await h.repos.messages.insert({ threadId: h.thread.id, role: "assistant", textPlain: first.text, content: {}, codexTurnId: first.turnId });
+  await h.repos.users.setLang(h.user.tg_id, "ru");
+  await h.run("Next", h.thread.id, { origin: "web" });
+  expect(latest("client")).toContain("Proactively compose useful OpenUI");
+  expect(latest("language")).toContain("Reply in Russian by default");
+  await h.run("Back", h.thread.id, { origin: "telegram" });
+  expect(latest("client")).toContain("Telegram cannot display it inline");
+  const child = await h.repos.threads.create({ userId: h.user.tg_id, title: "Branch", topicId: null,
+    parentThreadId: h.thread.id, forkPointMessageId: assistant.id });
+  await h.manager.fork(h.thread, child, h.user, first.turnId);
+  await h.run("Child", child.id);
+  expect(latest("client")).toContain("https://bot.example/?thread=" + child.id);
+  expect(latest("client")).not.toContain(h.thread.id);
+}, 25_000);
 
 it("uses real Codex to call a scoped tool, stream, resume a cold session and fork at a completed turn", async () => {
   const h = await fixture((_request, n) => n === 1 || n === 4 ? { name: "search_thread", arguments: { query: "PINE" } } : "Ответ " + n);
@@ -179,11 +256,15 @@ it.each([401, 429, 503])("switches an untouched OAuth turn to the official API a
   h.config.CODEX_TURN_TIMEOUT_MS = 90_000;
   const oauth = h.manager.credentials.oauth.bind(h.manager.credentials);
   h.manager.credentials.oauth = async (signal, previous) => { if (previous) throw new Error("expired"); return oauth(signal); };
+  const wake = vi.spyOn(DatabaseMemoryStore.prototype, "open");
+  cleanups.push(async () => { wake.mockRestore(); });
   const result = await h.run("SINGLE_INPUT");
+  expect(wake).toHaveBeenCalledOnce();
   expect(result).toMatchObject({ text: "Recovered", provider: "openai" });
   expect(h.methods).toContain("thread/revert");
   expect(h.requests.at(-1)?.url).toBe("/v1/responses");
   expect(JSON.stringify(h.requests.at(-1)?.payload.input).split("SINGLE_INPUT")).toHaveLength(2);
+  expect(JSON.stringify(h.requests.at(-1)?.payload.input).split("Private memo wake output")).toHaveLength(2);
   expect(await h.manager.credentials.status()).toBe(status === 401 ? "invalid" : "available");
   if (status === 401) {
     recovered = true;

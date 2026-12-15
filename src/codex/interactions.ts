@@ -190,7 +190,7 @@ export class Interactions {
       try {
         const result = await this.rpc.request("turn/steer", {
           threadId: this.threadId, expectedTurnId: this.turnId, ...update,
-          additionalContext: await additionalContext(bridge, this.signal, this.imageGeneration, this.nativeVideo, { messageId: message.id, origin: run.origin }),
+          additionalContext: await additionalContext(bridge, this.imageGeneration, this.nativeVideo, { messageId: message.id, origin: run.origin }),
         }, this.signal);
         if (result.turnId !== this.turnId) throw new Error("Codex steered a different turn.");
       } catch (error) {

@@ -116,7 +116,10 @@ describe("OptMem commands", () => {
     expect(await run("wake")).toMatchObject({ exit_code: 1, stdout: expect.stringContaining("Cannot wake:"), stderr: "" });
     expect((await run("wake")).stdout).toContain("then run memo wake again");
     expect(await settle(run)).toBe(1994);
-    setSettings({ PART_LINES: 24 });
+    const compact = await run("wake");
+    expect(compact.stdout.split("\n").filter(line => line.startsWith("#"))).toHaveLength(48);
+    // The original 96-line budget remains available with the same tree.
+    setSettings({ WAKE_LINES: 96, PART_LINES: 24 });
     const lines: string[] = [];
     const first = await run("wake", "1", "2000");
     for (let part = 1; part <= 4; part++) {

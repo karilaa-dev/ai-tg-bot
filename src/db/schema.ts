@@ -95,6 +95,7 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
     for (const [table, name, definition] of [
       // The legacy Pi columns remain untouched until a separate history migration.
       ["threads", "codex_thread_id", "codex_thread_id text"],
+      ["threads", "codex_memory_revision", "codex_memory_revision integer"],
       ["messages", "codex_turn_id", "codex_turn_id text"],
       ["turn_runs", "steering_open", "steering_open integer not null default 0"],
       ["turn_runs", "steer_into_id", `steer_into_id ${dialect === "postgres" ? "bigint" : "integer"} references turn_runs(id)`],

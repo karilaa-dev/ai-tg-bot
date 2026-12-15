@@ -12,7 +12,7 @@ import { SANDBOX_WORKSPACE } from "../sandbox/paths.js";
 import type { CommandRuntime } from "../sandbox/types.js";
 import { asRecord, stringField } from "../util/records.js";
 import { CodexCredentials, NoChatGPTLogin, type Login } from "./credentials.js";
-import { additionalContext, userInput } from "./inputs.js";
+import { additionalContext, startupMemory, userInput } from "./inputs.js";
 import { RpcError, type CodexRpc, type Params } from "./rpc.js";
 import { ThreadBridge } from "./threadBridge.js";
 import { buildThreadTitlePrompt, THREAD_TITLE_SYSTEM_PROMPT, type ThreadTitlePromptInput } from "./threadTitle.js";
@@ -76,9 +76,11 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     }
   }
 
-  private settings(imageGeneration: ImageGeneration, video?: ReturnType<typeof videoAccess>) {
+  private async settings(imageGeneration: ImageGeneration, video?: ReturnType<typeof videoAccess>) {
     const { config } = this.deps;
     return {
+      // Codex rebuilds the developer message from this configuration when compacting.
+      developerInstructions: await renderSystemPrompt(config),
       model: config.CODEX_MODEL, cwd: SANDBOX_WORKSPACE,
       permissions: "chat",
       approvalPolicy: video ? { granular: {
@@ -208,14 +210,14 @@ export class CodexRuntimeManager implements CodexRuntimeService {
       const signal = timeout(AbortSignal.any([controller.signal, ...(input.signal ? [input.signal] : [])]), config.CODEX_TURN_TIMEOUT_MS);
       try {
         const start = await userInput(bridge, message, signal);
-        const developerInstructions = await renderSystemPrompt(bridge);
         let saved = current.codex_thread_id;
+        let memory: Awaited<ReturnType<typeof startupMemory>> | undefined;
         return await this.connect(current, signal, async connection => {
           const { rpc, signal, provider, imageGeneration } = connection;
           const videos = bridge.currentTurnVideos();
           const video = provider === "openai-codex" && videos.length && await hasVideoIsolation(rpc, signal)
             ? videoAccess(videos) : undefined;
-          const settings = { ...this.settings(imageGeneration, video), developerInstructions };
+          const settings = await this.settings(imageGeneration, video);
           const response = saved
             ? await rpc.request("thread/resume", { ...settings, threadId: saved, excludeTurns: true }, signal)
             : await rpc.request("thread/start", {
@@ -224,9 +226,13 @@ export class CodexRuntimeManager implements CodexRuntimeService {
           const id = threadId(response);
           if (saved && id !== saved) throw new Error("Codex resumed a different thread.");
           const model = stringField(response, "model") ?? config.CODEX_MODEL;
-          const result = await executeTurn({
+          const additional = await additionalContext(bridge, imageGeneration, !!video);
+          memory = await startupMemory(bridge, signal, memory);
+          if (memory.output) additional.memory = { kind: "untrusted", value: "Private memo wake output\n" + memory.output };
+          const { turnId, text, compacted } = await executeTurn({
             ...connection, threadId: id, model, video, fastMode: config.CODEX_FAST_MODE, prompt: { input, bridge, emit },
-            start: { ...start, effort: config.CODEX_REASONING_EFFORT, additionalContext: await additionalContext(bridge, signal, imageGeneration, !!video) },
+            start: { ...start, effort: config.CODEX_REASONING_EFFORT, additionalContext: additional },
+            onCompacted: () => repos.threads.setCodexMemoryRevision(current.id, null),
             // A new thread has no resumable rollout until Codex accepts a turn.
             onStarted: async () => {
               if (saved) return;
@@ -234,8 +240,11 @@ export class CodexRuntimeManager implements CodexRuntimeService {
               saved = id;
             },
           });
-          await repos.messages.setCodexTurnId(message.id, result.turnId);
-          return { ...result, model, provider: connection.provider };
+          await repos.messages.setCodexTurnId(message.id, turnId);
+          if (!compacted && memory.revision !== current.codex_memory_revision) {
+            await repos.threads.setCodexMemoryRevision(current.id, memory.revision);
+          }
+          return { turnId, text, model, provider };
         });
       } finally {
         this.active.delete(thread.id);
@@ -249,8 +258,11 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     if (!id) throw new Error("No native context to compact.");
     const { config } = this.deps;
     return this.connect(current, timeout(signal, config.CODEX_TURN_TIMEOUT_MS), async connection => {
-      await connection.rpc.request("thread/resume", { ...this.settings(connection.imageGeneration), threadId: id, excludeTurns: true }, connection.signal);
-      await executeTurn({ ...connection, threadId: id, model: config.CODEX_MODEL, fastMode: config.CODEX_FAST_MODE });
+      await connection.rpc.request("thread/resume", { ...await this.settings(connection.imageGeneration), threadId: id, excludeTurns: true }, connection.signal);
+      await executeTurn({
+        ...connection, threadId: id, model: config.CODEX_MODEL, fastMode: config.CODEX_FAST_MODE,
+        onCompacted: () => this.deps.repos.threads.setCodexMemoryRevision(current.id, null),
+      });
       // The protocol confirms the checkpoint, but doesn't report a message count.
       return null;
     });
@@ -266,7 +278,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     }
     await this.connect(destination, timeout(signal, 0), async ({ rpc, signal, imageGeneration }) => {
       const response = await rpc.request("thread/fork", {
-        ...this.settings(imageGeneration), threadId: current.codex_thread_id, lastTurnId, excludeTurns: true,
+        ...await this.settings(imageGeneration), threadId: current.codex_thread_id, lastTurnId, excludeTurns: true,
       }, signal);
       await this.deps.repos.threads.setCodexThread(destination.id, threadId(response));
     });
@@ -278,7 +290,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     const id = thread?.codex_thread_id;
     if (!thread || !id) throw new Error("No completed Codex conversation for a title.");
     return this.connect(thread, timeout(undefined, config.THREAD_TITLE_TIMEOUT_MS), async ({ rpc, signal, imageGeneration, recordAuth }) => {
-      await rpc.request("thread/resume", { ...this.settings(imageGeneration), threadId: id, excludeTurns: true }, signal);
+      await rpc.request("thread/resume", { ...await this.settings(imageGeneration), threadId: id, excludeTurns: true }, signal);
       const page = await rpc.request("thread/turns/list", { threadId: id, limit: 1 }, signal);
       const last = Array.isArray(page.data) ? asRecord(page.data[0]) : undefined;
       if (!last?.id) throw new Error("No turn available for title generation.");

@@ -1,5 +1,4 @@
 import { officeFormat } from "../office/formats.js";
-import { englishLanguageNames } from "../locales.js";
 import fs from "node:fs/promises";
 import type { ThreadRow, UserRow } from "../db/types.js";
 import { describeUserTimeZone, userOffsetMinutes } from "../bot/timezone.js";
@@ -73,41 +72,47 @@ export async function loadThreadSessionContext(input: SessionInput) {
   };
 }
 
-export async function renderSystemPrompt(input: {
-  user: UserRow;
-  origin?: ThreadRow["origin"];
-  thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id">>;
-  config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
-    & Partial<Pick<AppConfig, "OPTMEM_ENTRY_CHARS" | "TAVILY_API_KEY" | "OPENROUTER_API_KEY" | "WEB_ENABLED" | "WEB_PUBLIC_URL">>;
-}): Promise<string> {
+// Codex keeps the thread's original instructions when resuming. Send the
+// current memory preference as application context so toggles apply immediately.
+export function renderMemoryPrompt(enabled: boolean, entryChars: number) {
+  if (!enabled) return "Permanent memory is disabled for this user. Ignore earlier memory snapshots. Do not call memo or save permanent memories.";
+  return [
+    memoryInstructions("memo", "this user's private database", entryChars, true),
+    'Use the memo tool with {"args":["note","fact"]} and similar commands, never bash. Users toggle memory with /memory on or /memory off.',
+  ].join("\n\n");
+}
+
+export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
+  & Partial<Pick<AppConfig, "TAVILY_API_KEY" | "OPENROUTER_API_KEY">>) {
   const base = renderPromptTemplate(await loadTemplate(), {
-    language: englishLanguageNames[input.user.lang],
-    web_guidance: input.config?.TAVILY_API_KEY
+    web_guidance: config?.TAVILY_API_KEY
       ? "Search the web with Codex. Use web_extract for readable pages or the shell for raw URLs and APIs."
       : "Use Codex web search for sources and the shell for known URLs and APIs.",
-    browser_guidance: browserGuidance(input.config),
+    browser_guidance: browserGuidance(config),
   });
-  const memory = input.user.memory_enabled === 0
-    ? "Permanent memory is disabled for this user. Do not call memo or save permanent memories."
-    : [
-      memoryInstructions("memo", "this user's private database", input.config?.OPTMEM_ENTRY_CHARS, true),
-      'Use the memo tool with {"args":["note","fact"]} and similar commands, never bash. Users toggle memory with /memory on or /memory off.',
-    ].join("\n\n");
-  const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
     base.trimEnd(),
     `The user's chats share a sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Answer general hardware questions from these limits without running commands. For measurements, distinguish current guest readings from limits. The model runs separately.`,
     "Use schedule_chat for requested reminders or future checks. Resolve ambiguous times in the user's zone and confirm only saved changes.",
-    memory,
-    input.config && !input.config.OPENROUTER_API_KEY
+    config && !config.OPENROUTER_API_KEY
       ? "Speech synthesis and new transcripts are unavailable. You can listen to recordings directly and read saved transcripts." : "",
+  ].filter(Boolean).join("\n\n");
+}
+
+export function renderDeliveryPrompt(input: {
+  origin?: ThreadRow["origin"];
+  thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id">>;
+  config?: Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL">;
+}): string {
+  const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
+  return [
     site
       ? `For this bot's website, give a clickable link to ${site} (New chat). Sign in with the same Telegram account.`
         + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only to reopen this chat.` : "")
       : "This bot has no configured website. Never invent a chat link or substitute a provider's site.",
-    "Use these delivery rules while the reply surface stays the same. A later client context can switch the reply surface.",
-    turnAllowsOpenUi(input) ? openUiInstructions()
-      : "For interactive requests explain that Telegram cannot display it inline."
+    turnAllowsOpenUi(input) ? "Current reply surface is the website.\n" + openUiInstructions()
+      : "Current reply surface is Telegram. Deliver text and attachments without OpenUI."
+        + " For interactive requests explain that Telegram cannot display it inline."
         + (site ? " Link to the chat on the website for supported views." : "")
         + " Offer a standalone HTML file only as an alternative. Send it only on request or acceptance.",
   ].filter(Boolean).join("\n\n");

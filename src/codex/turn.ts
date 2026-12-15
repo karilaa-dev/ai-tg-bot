@@ -67,6 +67,7 @@ async function attachImage(rpc: CodexRpc, bridge: ThreadBridge, item: Params, si
 export async function executeTurn(options: {
   rpc: CodexRpc; threadId: string; signal: AbortSignal; model: string; provider: CodexProvider; fastMode: boolean;
   prompt?: Prompt; start?: Params; allowRetry: boolean; onStarted?: () => Promise<void>;
+  onCompacted?: () => Promise<void>;
   imageGeneration: ImageGeneration; video?: ReturnType<typeof videoAccess>;
   recordAuth?: (accepted: boolean) => void;
   refreshFailed: () => boolean;
@@ -173,6 +174,7 @@ export async function executeTurn(options: {
       if (!starting) {
         compacted = true;
         seenWork = true;
+        if (options.onCompacted) track(options.onCompacted());
       }
     } else if (kind !== "userMessage" && kind !== "reasoning") seenWork = true;
     if (kind === "agentMessage") {
@@ -248,7 +250,7 @@ export async function executeTurn(options: {
     waiting.throwIfAborted();
     if (!options.start && !compacted) throw new Error("Codex did not confirm compaction.");
     if (bridge) for (const item of images.values()) await attachImage(rpc, bridge, item, waiting);
-    return { turnId, text: answer };
+    return { turnId, text: answer, compacted };
   } catch (error) {
     if (options.allowRetry && !seenWork && !activeTurnId && error instanceof RpcError && unavailable(error.data?.codexErrorInfo)) {
       if (unauthorized(error.data?.codexErrorInfo)) options.recordAuth?.(false);

@@ -40,6 +40,7 @@ interface ThreadsTable {
   title_attempts: number;
   topic_title_synced: number;
   codex_thread_id: string | null;
+  codex_memory_revision: number | null;
   pi_session_file: string | null;
   pi_session_id: string | null;
   archived: number;

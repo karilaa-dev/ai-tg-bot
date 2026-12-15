@@ -1,8 +1,8 @@
 import { fitsNativeAudio, nativeAudio } from "../audio/native.js";
 import type { FileRow, MessageRow, ThreadRow } from "../db/types.js";
 import { audioFormat } from "../audio/transcription.js";
-import { renderThreadSessionContext } from "../ai/prompt.js";
-import { openUiInstructions } from "../openui/library.js";
+import { renderDeliveryPrompt, renderMemoryPrompt, renderThreadSessionContext } from "../ai/prompt.js";
+import { englishLanguageNames } from "../locales.js";
 import { createMemoTool } from "../ai/tools/memo.js";
 import { userMemoryState } from "../memory/userMemory.js";
 import { resolveThreadFileDescriptors } from "../sandbox/threadFiles.js";
@@ -68,7 +68,7 @@ export async function userInput(bridge: ThreadBridge, message: MessageRow, signa
 // turn/steer replaces the entire context map. Refresh the file list through the
 // accepted message, keeping application instructions separate from user data.
 export async function additionalContext(
-  bridge: ThreadBridge, signal: AbortSignal, imageGeneration: ImageGeneration, nativeVideo: boolean,
+  bridge: ThreadBridge, imageGeneration: ImageGeneration, nativeVideo: boolean,
   steering?: { messageId: number; origin: ThreadRow["origin"] },
 ) {
   const context: Record<string, { kind: "untrusted" | "application"; value: string }> = {};
@@ -86,16 +86,30 @@ export async function additionalContext(
     context.video = { kind: "application", value: "Video analysis is unavailable. Do not extract frames or audio for analysis. Conversion and editing remain available." };
   }
   const origin = steering?.origin ?? bridge.origin;
-  context.client = { kind: "application", value: origin === "web"
-    ? "Current reply surface is the website." + (steering ? "\n" + openUiInstructions() : "")
-    : "Current reply surface is Telegram. Deliver text and attachments without OpenUI." };
+  const user = steering ? await bridge.repos.users.get(bridge.user.tg_id) ?? bridge.user : bridge.user;
+  context.client = { kind: "application", value: renderDeliveryPrompt({ origin, thread: bridge.thread, config: bridge.config }) };
+  context.language = { kind: "application", value: `Reply in ${englishLanguageNames[user.lang]} by default.` };
+  context.memoryPolicy = { kind: "application", value: renderMemoryPrompt(!!user.memory_enabled, bridge.config.OPTMEM_ENTRY_CHARS) };
   const metadata = steering ? await renderThreadSessionContext({
     repos: bridge.repos, thread: bridge.thread, user: bridge.user, maxMessageId: steering.messageId,
   }) : bridge.currentTurnSessionContext();
   if (metadata) context.chat = { kind: "untrusted", value: metadata };
-  if (bridge.user.memory_enabled && await userMemoryState(bridge.db.db, bridge.user.tg_id) !== "disabled") {
-    const wake = await createMemoTool(bridge.buildInput()).execute({ args: ["wake"] }, signal);
-    if (wake.exit_code === 0 && wake.stdout) context.memory = { kind: "untrusted", value: "Private memo wake output\n" + wake.stdout };
-  }
   return context;
+}
+
+// Codex persists untrusted context in history. A changed wake would append
+// another copy of the whole snapshot for every newly recorded note.
+type Wake = { revision: number | null; output?: string };
+
+export async function startupMemory(bridge: ThreadBridge, signal: AbortSignal, retry?: Wake): Promise<Wake> {
+  const { user, thread } = bridge;
+  if (!user.memory_enabled) return { revision: null };
+  const state = await userMemoryState(bridge.db.db, user.tg_id);
+  if (state === "disabled") return { revision: null };
+  if (thread.codex_memory_revision === state.revision) return { revision: state.revision };
+  if (retry?.revision === state.revision) return retry;
+  const wake = await createMemoTool(bridge.buildInput()).execute({ args: ["wake"] }, signal);
+  // Missing summaries produce actionable nap instructions on stdout even
+  // with a non-zero exit status. Do not forward private diagnostics.
+  return { revision: wake.stdout ? state.revision : null, output: wake.stdout };
 }

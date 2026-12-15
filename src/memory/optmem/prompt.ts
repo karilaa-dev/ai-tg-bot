@@ -1,6 +1,6 @@
 export function memoryInstructions(command: string, data: string, chars = 280, hostManaged = false): string {
   const startup = hostManaged
-    ? `The host runs \`${command} wake\` before other tools at startup and after compaction. Continue from its output.`
+    ? `The host runs \`${command} wake\` at chat startup and on the first turn after compaction. Use only the latest snapshot. If lost mid-turn, run \`${command} wake\`.`
     : `Run \`${command} wake\` before other tools at session start and after compaction.`;
   return [
     "## Memory",

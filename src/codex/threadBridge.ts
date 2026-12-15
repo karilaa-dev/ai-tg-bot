@@ -92,7 +92,7 @@ export class ThreadBridge {
   async beginTurn(input: TurnTransport): Promise<void> {
     if (this.turn) await this.endTurn();
     const currentUser = await this.repos.users.get(this.user.tg_id);
-    if (currentUser) this.user = { ...this.user, memory_enabled: currentUser.memory_enabled };
+    if (currentUser) this.user = { ...this.user, lang: currentUser.lang, memory_enabled: currentUser.memory_enabled };
     this.officeValidation.clear();
     const visibility = await threadVisibilityScope(this.repos, this.thread, input.userMessageId);
     visibility.fileIds = [...new Set([...visibility.fileIds, ...(input.currentFileIds ?? [])])];

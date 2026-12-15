@@ -138,6 +138,11 @@ export class ThreadsRepo {
     if (!result) throw new Error("Codex thread binding changed.");
   }
 
+  async setCodexMemoryRevision(threadId: string, revision: number | null): Promise<void> {
+    await this.db.execute(sql`update threads set codex_memory_revision = ${revision} where id = ${threadId}
+      ${revision === null ? sql`` : sql`and exists (select 1 from users where tg_id = threads.user_id and memory_enabled = 1)`}`);
+  }
+
   async archive(id: string): Promise<void> {
     await this.db.execute(sql`update threads set archived = 1 where id = ${id}`);
   }
