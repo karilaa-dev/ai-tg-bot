@@ -68,7 +68,12 @@ export async function handleUserText(
     return;
   }
   const accepted = outcome.value;
-  if (!accepted) return;
+  if (!accepted) {
+    await replyWithThreadFallback(ctx, ctx.t("question-closed"), threadExtra(ctx.thread)).catch((error: unknown) => {
+      ctx.services.logger.warn("question closure notice could not be sent", ctxLogMeta(ctx, { err: String(error) }));
+    });
+    return;
+  }
   if (accepted.created && accepted.queuedBehind) {
     await replyWithThreadFallback(ctx, ctx.t("busy"), threadExtra(ctx.thread)).catch((error: unknown) => {
       ctx.services.logger.warn("queued turn acknowledgement could not be sent", ctxLogMeta(ctx, {

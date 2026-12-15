@@ -50,6 +50,8 @@ it("preserves question identity and separate choices for a retry after reload", 
   const reply = { text: "Red, dark, Blue", questionId: 28, questionAnswers: ["Red, dark", "Blue"], requestId: "retry_my_question", files: [] };
   new DraftStore(1).beginSend(id, { ...reply, status: "sending" });
   expect(new DraftStore(1).pending(id)).toEqual([{ ...reply, status: "failed", error: null }]);
+  new DraftStore(1).write(id, reply);
+  expect(new DraftStore(1).read(id)).toEqual(reply);
 });
 
 it("recovers an interrupted text send for manual retry and forgets it on acknowledgement", () => {

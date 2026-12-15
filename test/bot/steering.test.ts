@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { raceWithAbort } from "../../src/files/cancel.js";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
@@ -27,11 +28,13 @@ async function setup(respond: Parameters<typeof localCodex>[0]) {
   });
   const { services, config, db, repos, bot, user, chat } = env;
   cleanups.push(() => env.dispose());
+  const stage = vi.fn(async () => {});
   const workspace = workspaceRuntime();
   workspace.put("/old.txt", Buffer.from("superseded file"));
   const codex = new CodexRuntimeManager({
     config, db, repos, logger: services.logger,
     commandRuntime: { ...workspace, ...local.runtime, async materializeFiles({ files }) {
+      await stage();
       const paths = await Promise.all(files.map(async file => {
         await Bun.write(join(local.root, file.name), file.mimeType === "audio/ogg" ? audioFixture() : TEST_PNG);
         return { fileId: file.fileId, originalName: file.name, mimeType: file.mimeType, path: SANDBOX_TELEGRAM_FILES + "/" + file.name, status: "available" as const };
@@ -52,7 +55,7 @@ async function setup(respond: Parameters<typeof localCodex>[0]) {
   const submit = (text: string, questionId?: number) => web.send(user.id, thread.id, { text, questionId, requestId: randomUUID(), files: [] });
   const wait = () => services.turnCoordinator.waitForIdle(thread.id);
   const history = () => web.history(user.id, thread.id);
-  return { ...env, local, codex, runner, send, submit, history, thread, sends, wait, web };
+  return { ...env, stage, local, codex, runner, send, submit, history, thread, sends, wait, web };
 }
 
 it("keeps both Telegram voice notes in native Codex audio and saves only the opening transcript on web", async () => {
@@ -125,6 +128,39 @@ it("steers one live Codex turn with Telegram text and a web attachment in order"
   expect(h.sends.join(" ")).toContain("Revised answer");
   expect((await h.repos.files.listForThreads([h.thread.id])).map(file => file.name)).toEqual(["sample.png"]);
   expect(await h.repos.turnActivity.pending(Date.now())).toEqual([]);
+}, 20_000);
+
+it("runs a correction from the durable queue when staging recovers on the next turn", async () => {
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const h = await setup(async (_, n) => {
+    if (n === 1) {
+      started.resolve();
+      await release.promise;
+      return "Original answer";
+    }
+    return "Updated answer";
+  });
+  try {
+    await h.send("Make a report");
+    await raceWithAbort(started.promise, AbortSignal.timeout(5000));
+    h.stage.mockRejectedValueOnce(new Error("Staging unavailable"));
+    const received = await h.web.send(h.user.id, h.thread.id, {
+      text: "Use this image", requestId: randomUUID(), files: [new File([new Uint8Array(TEST_PNG)], "sample.png", { type: "image/png" })],
+    });
+    expect(received.queued).toBe(false);
+    await vi.waitFor(() => expect(h.stage).toHaveBeenCalledOnce(), { timeout: 5000 });
+  } finally {
+    release.resolve();
+  }
+  await h.wait();
+  expect(h.runner).toHaveBeenCalledTimes(2);
+  expect(h.local.methods).not.toContain("turn/steer");
+  expect(h.stage).toHaveBeenCalledTimes(2);
+  const input = JSON.stringify(h.local.requests[1].payload.input);
+  expect(input).toContain("Use this image");
+  expect(input).toContain("data:image/");
+  expect((await h.history()).messages.filter(m => m.role === "assistant").map(m => m.text)).toEqual(["Original answer", "Updated answer"]);
 }, 20_000);
 
 async function setupQuestions(respond: Parameters<typeof localCodex>[0]) {
@@ -233,11 +269,12 @@ it("rejects a late Telegram tap after the web answer advances to the next blocki
     text: a.text_plain, chat: h.chat, from: h.bot.botInfo,
   });
   try {
-    await tapped.promise;
+    await raceWithAbort(tapped.promise, AbortSignal.timeout(5000));
     await h.submit("PDF", a.id);
     const b = await waitForPrompt("Copy format?");
     acknowledge.resolve();
     await click;
+    expect(h.sends.join(" ")).toContain("This question is closed.");
     expect((await h.history()).messages.at(-1)?.questionId).toBe(b.id);
     await h.submit("My other choice", b.id);
     await h.wait();
@@ -261,19 +298,22 @@ it("hands the native answer to Codex while the previous Telegram keyboard edit i
   });
   await h.send("Choose");
   await vi.waitFor(async () => expect((await h.history()).messages.at(-1)?.questionOptions).toBeTruthy(), { timeout: 5000 });
-  await h.submit("PDF");
   try {
-    await editing.promise;
+    await h.submit("PDF");
+    await raceWithAbort(editing.promise, AbortSignal.timeout(5000));
     await vi.waitFor(() => expect(h.local.requests).toHaveLength(2), { timeout: 3000 });
-    expect(JSON.stringify(h.local.requests[1].payload.input)).toContain("PDF");
+    const result = (h.local.requests[1].payload.input as { output?: string }[]).at(-1)?.output;
+    expect(JSON.parse(result!)).toEqual({ answers: { format: { answers: ["PDF"] } } });
   } finally {
     release.resolve();
     await h.wait();
   }
 }, 15_000);
 
-it("keeps a question answerable on web without dead Telegram buttons after topic deletion", async () => {
+it.each([true, false])("offers web recovery after topic deletion only if enabled (%s)", async enabled => {
   const h = await setupQuestions((_, n) => n === 1 ? question : "Thanks");
+  h.config.WEB_ENABLED = enabled;
+  h.config.WEB_PUBLIC_URL = "https://chat.example.com";
   const general: Record<string, unknown>[] = [];
   h.bot.api.config.use(async (previous, method, payload, signal) => {
     if (method === "sendMessage" && "text" in payload && String(payload.text).includes("Which format?")) {
@@ -286,13 +326,49 @@ it("keeps a question answerable on web without dead Telegram buttons after topic
   });
   await h.send("Choose");
   await vi.waitFor(() => expect(general).toHaveLength(1), { timeout: 5000 });
+  expect(general[0].reply_markup).toBeUndefined();
+  if (!enabled) {
+    expect(general[0].text).not.toContain("website");
+    expect(general[0].text).toContain("Start a new chat");
+    await h.wait();
+    const output = (h.local.requests[1].payload.input as { output?: string }[]).at(-1)?.output;
+    expect(JSON.parse(output!)).toEqual({ answers: {} });
+    return;
+  }
   const prompt = (await h.history()).messages.at(-1)!;
   expect(prompt.questionOptions).toEqual(["PDF", "DOCX"]);
-  expect(general[0].reply_markup).toBeUndefined();
   expect(general[0].text).toContain("website");
   await h.submit("PDF", prompt.id);
   await h.wait();
   expect((await h.history()).messages.at(-1)?.text).toBe("Thanks");
+}, 15_000);
+
+it.each([false, true])("deduplicates Telegram field updates, including split messages (%s)", async split => {
+  const h = await setupQuestions((_, n) => n === 1 ? { name: "request_user_input_async",
+    arguments: { questions: [{ title: "First city?" }, { title: "Second city?" }] } } : n === 2 ? "Sent 2 questions" : "Thanks");
+  await h.send("Choose cities");
+  await h.wait();
+  const parts = split ? ["Kyoto".repeat(620), "Tokyo"] : ["Kyoto"];
+  // The emulator's factory and sendMessage helper have independent counters.
+  const updates = parts.map((part, i) => ({
+    ...h.bot.server.updateFactory.createTextMessage(h.user, h.chat, part, { messageThreadId: h.thread.topicId! }), update_id: 100 + i,
+  }));
+  for (const update of updates) {
+    await h.bot.handleUpdate(update);
+    await h.bot.handleUpdate(update);
+  }
+  await vi.waitFor(async () => expect((await h.history()).messages.at(-1)?.questionProgress?.step).toBe(1), { timeout: 5000 });
+  for (const update of updates) {
+    expect(await h.repos.turnRuns.hasTelegramUpdate(update.update_id)).toBe(true);
+    await h.bot.handleUpdate(update);
+  }
+  expect((await h.history()).messages.at(-1)?.questionProgress?.step).toBe(1);
+  expect(h.runner).toHaveBeenCalledOnce();
+  await h.send(parts.at(-1)!);
+  await h.wait();
+  expect((await h.history()).messages.at(-2)?.text).toBe("First city? — " + parts.join("\n\n") + "\nSecond city? — " + parts.at(-1));
+  for (const update of updates) await h.bot.handleUpdate(update);
+  expect(h.runner).toHaveBeenCalledTimes(2);
 }, 15_000);
 
 it("closes existing cards on both clients when questions are disabled", async () => {
@@ -342,6 +418,23 @@ it("accepts an async choice once after the final answer, then rejects its old ke
   expect((await h.history()).messages.slice(-2).map(message => message.text)).toEqual(["PDF", "Using PDF"]);
   expect(h.runner).toHaveBeenCalledTimes(2);
 }, 20_000);
+
+it.each([false, true])("mirrors a web reply only when it cannot fit on the Telegram card (%s)", async long => {
+  const h = await setupQuestions((_, n) => n === 1 ? { name: "request_user_input_async",
+    arguments: { questions: [{ title: "What should I add?" }] } } : n === 2 ? "Sent a question" : "Thanks");
+  await h.send("Start");
+  await h.wait();
+  const prompt = (await h.history()).messages.find(message => message.questionAsync)!;
+  const answer = long ? "x".repeat(4100) + "end" : "Short answer";
+  h.sends.length = 0;
+  await h.submit(answer, prompt.id);
+  await h.wait();
+  const mirror = h.sends.flatMap(payload => {
+    const sent = JSON.parse(payload);
+    return sent.text?.startsWith("🌐 ") || sent.text?.startsWith("xxx") ? [sent.text] : [];
+  }).join("");
+  expect(mirror).toBe(long ? "🌐 " + answer : "");
+}, 15_000);
 
 it("withdraws unanswered choices on stop without executing another turn", async () => {
   const h = await setupQuestions(() => question);
@@ -456,6 +549,6 @@ it.each(["telegram", "web"])("keeps a %s quiz visible on both clients without a 
   await h.bot.clickButton(h.user, h.chat, callback, source);
   expect(h.runner).toHaveBeenCalledTimes(2);
   await expect(h.submit("Another answer", prompt.id)).rejects.toMatchObject({ status: 409 });
-  expect(h.sends.join(" ")).not.toContain("талант? — 8");
+  expect(h.sends.filter(payload => payload.includes("талант? — 8") && payload.includes("— Книга"))).toHaveLength(client === "telegram" ? 1 : 0);
   expect((await h.history()).messages.at(-2)?.text).toContain("талант? — 8\nКакой песней ты бы открыл концерт? — Книга");
 }, 20_000);

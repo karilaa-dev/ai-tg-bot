@@ -196,7 +196,10 @@ it("keeps the operation result across RPC cleanup failures but still requires th
   const mock = vi.spyOn(ModalWorkspace.prototype, "codex").mockResolvedValue({ initialize: async () => {}, close } as never);
   cleanup.push(async () => { mock.mockRestore(); });
   await expect(runtime.withCodex(request, async () => "Done")).resolves.toBe("Done");
+  const commits = () => run.mock.calls.filter(([argv]) => argv[0] === "sync" && argv[1] === "/workspace").length;
+  const beforeFailure = commits();
   await expect(runtime.withCodex(request, async () => { throw new Error("operation"); })).rejects.toThrow("operation");
+  expect(commits()).toBe(beforeFailure + 1);
   run.mockImplementation(async argv => argv[0] === "sync" ? { ...ok(), exitCode: 1, stderr: "commit failed" } : ok());
   await expect(runtime.withCodex(request, async () => "Done")).rejects.toThrow("commit failed");
   expect(close).toHaveBeenCalledTimes(3);

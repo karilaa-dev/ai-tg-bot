@@ -135,7 +135,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, placeho
     const prefix = /\S$/.test(before) && !/^[.,!?;:]/.test(text) ? " " : "";
     const suffix = /^[^\s.,!?;:]/.test(after) ? " " : "";
     node.setRangeText(prefix + text + suffix, node.selectionStart, node.selectionEnd, "end");
-    onDraftChange({ ...draft, text: node.value, requestId: null });
+    onDraftChange({ files: draft.files, text: node.value, requestId: null });
     node.focus({ preventScroll: true });
   });
   const { state } = voice;
@@ -154,7 +154,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, placeho
     if (!incoming.length) return;
     const result = acceptFiles(draft.files, incoming, maxFileBytes);
     setProblem(result.problem);
-    onDraftChange({ ...draft, files: result.files, requestId: null });
+    onDraftChange({ text: draft.text, files: result.files, requestId: null });
   };
   const dragging = useFileDrop(disabled, files => {
     addFiles(files);
@@ -189,7 +189,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, placeho
       {draft.files.map((file, index) => <li key={`${file.name}-${file.size}-${file.lastModified}-${index}`} className="chat-file-chip">
         <span className="chat-file-chip-icon" aria-hidden="true"><DraftIcon file={file} /></span>
         <span className="chat-file-chip-copy"><span className="chat-file-chip-name">{file.name}</span><span className="chat-muted">{fileSize(language, file.size, 0)}</span></span>
-        <Button variant="ghost" size="sm" shape="circle" className="chat-file-chip-remove" aria-label={t.removeFile(file.name)} disabled={disabled} onClick={() => { setProblem(null); onDraftChange({ ...draft, files: draft.files.filter((_, i) => i !== index), requestId: null }); }}><IconX size={14} aria-hidden="true" /></Button>
+        <Button variant="ghost" size="sm" shape="circle" className="chat-file-chip-remove" aria-label={t.removeFile(file.name)} disabled={disabled} onClick={() => { setProblem(null); onDraftChange({ text: draft.text, files: draft.files.filter((_, i) => i !== index), requestId: null }); }}><IconX size={14} aria-hidden="true" /></Button>
       </li>)}
     </ul>}
     {problem && <p className="chat-composer-problem" role="alert">{fileProblemText(problem, language)}</p>}
@@ -207,7 +207,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, placeho
         </div>}
         <textarea ref={input} className="chat-composer-input" rows={1} value={draft.text} placeholder={dictating ? "" : placeholder ?? t.messagePlaceholder} aria-label={t.messageLabel} aria-describedby={hintId}
           disabled={disabled} onKeyDown={keyDown} onPaste={paste} enterKeyHint={touch ? "enter" : "send"}
-          onChange={event => onDraftChange({ ...draft, text: event.target.value, requestId: null })} />
+          onChange={event => onDraftChange({ files: draft.files, text: event.target.value, requestId: null })} />
       </div>
       <span id={hintId} className="sr-only">{touch ? t.touchComposerHint : t.composerHint}</span>
       <span className="chat-composer-actions">

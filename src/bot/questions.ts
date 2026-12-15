@@ -26,9 +26,10 @@ function move(state: QuestionDraft, step: number) {
   state.details = false;
 }
 
-async function update(ctx: BotContext, prompt: MessageRow, question: Question, state: QuestionDraft) {
+async function update(ctx: BotContext, prompt: MessageRow, question: Question, state: QuestionDraft, sources?: TelegramTurnSource[]) {
   const messages = ctx.services.repos.messages;
-  const next = await messages.setQuestionDraft(prompt, state);
+  const ids = sources?.map(source => source.updateId) ?? [ctx.update.update_id];
+  const next = await messages.editTelegramQuestion(prompt, state, ids);
   if (!next) return false;
   const card = telegramQuestion(prompt.id, question, ctx.t, state);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -38,7 +39,7 @@ async function update(ctx: BotContext, prompt: MessageRow, question: Question, s
     } catch (error) {
       if (error instanceof GrammyError && /message is not modified/i.test(error.description)) return true;
       if (error instanceof GrammyError && error.error_code >= 400 && error.error_code < 500) {
-        if (!attempt) await messages.setQuestionDraft(next, JSON.parse(prompt.content_json).telegramDraft);
+        if (!attempt) await messages.editTelegramQuestion(next, JSON.parse(prompt.content_json).telegramDraft, ids, true);
         break;
       }
       // Retry an ambiguous edit once. The first edit may already be visible.
@@ -132,7 +133,7 @@ export async function writeQuestionAnswer(ctx: BotContext, text: string, sources
     return true;
   }
   move(state, Math.min(i + 1, question.items.length - 1));
-  if (!await update(ctx, prompt, question, state)) {
+  if (!await update(ctx, prompt, question, state, sources)) {
     await ctx.reply(ctx.t("question-failed"), { message_thread_id: ctx.message?.message_thread_id });
   }
   return true;

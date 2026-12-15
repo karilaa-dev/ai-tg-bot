@@ -333,6 +333,12 @@ async function initializeCommonTables(
       created_at ${intType} not null
     )
   `));
+  await db.execute(sql.raw(`
+    create table if not exists telegram_question_updates (
+      telegram_update_id ${intType} primary key,
+      message_id ${intType} not null references messages(id) on delete cascade
+    )
+  `));
   await db.execute(sql.raw(`create index if not exists messages_thread_id_idx on messages(thread_id, id)`));
   await db.execute(sql.raw(`
     create table if not exists thread_reads (

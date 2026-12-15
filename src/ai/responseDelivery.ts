@@ -1172,8 +1172,13 @@ function sendRichMessageWithThreadFallback(
   );
 }
 
+function canAnswerOnWeb(input: TurnInput) {
+  return input.config.WEB_ENABLED && !!input.config.WEB_PUBLIC_URL;
+}
+
 function fallbackTitle(input: TurnInput, question: boolean) {
-  return question ? input.thread.title + " · " + input.t("question-fallback") : input.thread.title;
+  if (!question) return input.thread.title;
+  return input.thread.title + " · " + input.t(canAnswerOnWeb(input) ? "question-fallback" : "question-undeliverable");
 }
 
 export function sendPlainWithThreadFallback(
@@ -1181,7 +1186,7 @@ export function sendPlainWithThreadFallback(
   text: string,
   other: Parameters<Api["sendMessage"]>[2] = {},
   question = !!other.reply_markup,
-): Promise<{ message_id: number }> {
+): Promise<{ message_id: number; questionUnavailable?: boolean }> {
   const send = async (fallback: boolean) => {
     const prefix = fallback ? prefixPlainForThreadFallback(fallbackTitle(input, question), "", other.parse_mode === "HTML") : "";
     let first: { message_id: number } | undefined;
@@ -1194,7 +1199,7 @@ export function sendPlainWithThreadFallback(
       }, telegramSignal(input));
       first ??= sent;
     }
-    return first!;
+    return fallback && question && !canAnswerOnWeb(input) ? { ...first!, questionUnavailable: true } : first!;
   };
   return withThreadFallback(
     input,

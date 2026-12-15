@@ -125,16 +125,31 @@ export class Interactions {
       const card = question ? telegramQuestion(message.id, question, input.t) : undefined;
       const delivery = sendPlainWithThreadFallback({ ...input, signal }, card?.text ?? text,
         card?.keyboard.inline_keyboard.length ? { reply_markup: card.keyboard } : {}, !!question);
-      const sent = await raceWithAbort(delivery, signal).catch(error => {
-        // Some transports can still return a message after cancellation.
-        if (signal.aborted && question) void delivery.then(sent => withdraw(sent.message_id)).catch(() => undefined);
-        throw error;
-      });
-      if (sent.message_id > 0) {
-        telegramId = sent.message_id;
-        await input.repos.messages.setDeliveryContent({
-          messageId: message.id, textPlain: text, content, tgMessageId: telegramId,
+      // Async questions stay open after /stop. Finish binding a successful
+      // Telegram delivery even if cancellation releases the turn first.
+      if (question && asynchronous) {
+        const bind = delivery.then(async sent => {
+          if (sent.questionUnavailable) return dismiss();
+          if (sent.message_id > 0 && !await input.repos.messages.bindAsyncQuestion(message, sent.message_id)) {
+            await withdraw(sent.message_id);
+          }
         });
+        await raceWithAbort(bind, signal);
+      } else {
+        const sent = await raceWithAbort(delivery, signal).catch(error => {
+          if (signal.aborted && question) void delivery.then(sent => withdraw(sent.message_id)).catch(() => undefined);
+          throw error;
+        });
+        if (sent.questionUnavailable) {
+          await dismiss();
+          return;
+        }
+        if (sent.message_id > 0) {
+          telegramId = sent.message_id;
+          await input.repos.messages.setDeliveryContent({
+            messageId: message.id, textPlain: text, content, tgMessageId: telegramId,
+          });
+        }
       }
     } catch (error) {
       if (signal.aborted || input.origin !== "web") {

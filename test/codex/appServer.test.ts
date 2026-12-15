@@ -469,14 +469,16 @@ it("withdraws stored question buttons when Telegram delivery is stopped", async 
 
 it("expires during publication and removes buttons from a late Telegram response", async () => {
   const h = await questionFixture((_, n) => n === 1 ? timeQuestion : "Continuing");
+  const expires = new AbortController();
   const request = Interactions.prototype.request;
   const timeout = vi.spyOn(Interactions.prototype, "request").mockImplementation(function (this: Interactions, params, signal) {
-    return request.call(this, { ...params, autoResolutionMs: 100 }, signal);
+    return request.call(this, params, AbortSignal.any([signal, expires.signal]));
   });
   cleanups.push(async () => { timeout.mockRestore(); });
   const delivery = deferred<{ message_id: number }>();
   const sendMessage = vi.fn((_id, _text, _options, signal: AbortSignal) => {
-    signal.addEventListener("abort", () => setTimeout(() => delivery.resolve({ message_id: 20 }), 20));
+    expect(signal.aborted).toBe(false);
+    expires.abort();
     return delivery.promise;
   });
   const editMessageReplyMarkup = vi.fn(async () => {});
@@ -487,7 +489,33 @@ it("expires during publication and removes buttons from a late Telegram response
   expect(result.text).toBe("Continuing");
   expect(sendMessage.mock.calls[0][3].aborted).toBe(true);
   expect(JSON.parse((await h.repos.messages.latest(h.thread.id))!.content_json)).not.toHaveProperty("question");
+  delivery.resolve({ message_id: 20 });
   await vi.waitFor(() => expect(editMessageReplyMarkup).toHaveBeenCalledWith(h.user.tg_id, 20, {}, expect.anything()));
+}, 10_000);
+
+it.each([false, true])("binds a late async Telegram card after stop unless superseded (%s)", async superseded => {
+  const h = await questionFixture((_, n) => n === 1 ? { name: "request_user_input_async",
+    arguments: { questions: [{ title: "Which size?", options: ["A3", "A4"] }] } } : "Done");
+  const stop = new AbortController();
+  const delivery = deferred<{ message_id: number }>();
+  const sendMessage = vi.fn(() => {
+    stop.abort(new Error("Stopped sending async question"));
+    return delivery.promise;
+  });
+  const editMessageReplyMarkup = vi.fn(async () => {});
+  await expect(h.run("Start", h.thread.id, {
+    signal: stop.signal, origin: "telegram", api: { sendMessage, editMessageReplyMarkup } as unknown as TurnInput["api"],
+  })).rejects.toThrow("Stopped sending async question");
+  const prompt = (await h.repos.messages.latestQuestion(h.thread.id))!;
+  if (superseded) await h.repos.messages.insert({ threadId: h.thread.id, role: "user", textPlain: "A4", content: {} });
+  delivery.resolve({ message_id: 31 });
+  if (superseded) {
+    await vi.waitFor(() => expect(editMessageReplyMarkup).toHaveBeenCalledWith(h.user.tg_id, 31, {}, expect.anything()));
+    expect((await h.repos.messages.get(prompt.id))?.tg_message_id).toBeNull();
+  } else {
+    await vi.waitFor(async () => expect((await h.repos.messages.get(prompt.id))?.tg_message_id).toBe(31));
+    expect(editMessageReplyMarkup).not.toHaveBeenCalled();
+  }
 }, 10_000);
 
 it("keeps late replies queued while Telegram withdraws a timed-out question", async () => {
@@ -580,7 +608,11 @@ it("recovers unstaged audio as native data URLs", async () => {
   const h = await fixture(() => "Heard");
   vi.spyOn(h.commandRuntime, "materializeFiles").mockRejectedValue(new Error("offline"));
   await h.run("Please listen", h.thread.id, {}, "more audio");
-  expect(JSON.stringify(h.requests[0].payload.input).match(/data:audio\//g)).toHaveLength(8);
+  const payload = JSON.stringify(h.requests[0].payload.input);
+  expect(payload.match(/data:audio\//g)).toHaveLength(8);
+  for (const [format, mime] of [["ogg", "ogg"], ["wav", "wav"], ["webm", "webm"], ["mp3", "mpeg"], ["m4a", "mp4"]] as const) {
+    expect(payload).toContain("data:audio/" + mime + ";base64," + audioFixture(format).toString("base64"));
+  }
 }, 10_000);
 
 it("passes a real Ogg voice and photo through localAudio and localImage on the same native turn", async () => {

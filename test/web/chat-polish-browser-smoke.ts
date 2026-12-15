@@ -4,6 +4,31 @@ import path from "node:path";
 import { chromium, type Route } from "playwright-core";
 import type { ChatHistory, ChatSettings } from "../../src/web/chat-types.js";
 import { deferred } from "../helpers/async.js";
+import { raceWithAbort } from "../../src/files/cancel.js";
+
+function interceptAnswer() {
+  const first = deferred<Route>();
+  let held: Route | undefined;
+  let closed = false;
+  return {
+    hold(route: Route) {
+      if (closed || held) return route.abort();
+      held = route;
+      first.resolve(route);
+    },
+    async during(click: () => Promise<void>, inspect: (route: Route) => Promise<void>) {
+      try {
+        await click();
+        await inspect(await raceWithAbort(first.promise, AbortSignal.timeout(10_000)));
+      } catch (error) {
+        await held?.abort().catch(() => {});
+        throw error;
+      } finally {
+        closed = true;
+      }
+    },
+  };
+}
 
 process.env.TZ = "UTC";
 const browser = await chromium.launch({ headless: true });
@@ -232,18 +257,21 @@ try {
   // A native question can be answered from either client. Hide old choices as soon as a reply is sent.
   const choices = page.locator(".chat-question-choices");
   const messagesPath = `**/api/chat/threads/${fixtureUuid(2)}/messages`;
-  const heldAnswer = deferred<Route>();
+  const heldAnswer = interceptAnswer();
+  let answerPosts = 0;
   await page.route(messagesPath, route => {
-    if (route.request().method() === "POST") { heldAnswer.resolve(route); return; }
-    return route.continue();
+    if (route.request().method() !== "POST") return route.continue();
+    answerPosts++;
+    return heldAnswer.hold(route);
   });
-  await choices.getByRole("button", { name: "No reminder", exact: true }).click();
-  const answer = await heldAnswer.promise;
-  assert.match(answer.request().postData() ?? "", /No reminder/);
-  await choices.waitFor({ state: "hidden" });
-  await answer.continue();
-  await page.unroute(messagesPath);
+  await heldAnswer.during(() => choices.getByRole("button", { name: "No reminder", exact: true }).click(), async answer => {
+    assert.match(answer.request().postData() ?? "", /No reminder/);
+    await choices.waitFor({ state: "hidden" });
+    await answer.continue();
+  });
   await page.locator('article[data-role="user"][data-message-id]').filter({ hasText: "No reminder" }).waitFor();
+  assert.equal(answerPosts, 1);
+  await page.unroute(messagesPath);
   assert.equal(await choices.count(), 0);
   console.log("PASS: native question choices send a single answer and disappear before acknowledgement");
   // This query matches message bodies in all 32 older chats, requiring remote pagination.
@@ -464,25 +492,24 @@ try {
   const quiz = await browser.newPage({ viewport: { width: 320, height: 740 }, hasTouch: true });
   quiz.setDefaultTimeout(10_000);
   const quizPath = `/api/chat/threads/${fixtureUuid(3)}/messages`;
-  const posts: string[] = [];
-  const failedSubmit = deferred<Route>();
-  let rejectAnswer = true;
+  const posts: { questionId: number; requestId: string; text: string }[] = [];
+  const failedSubmit = interceptAnswer();
+  let promptId: number | undefined;
+  let retrying = false;
   await quiz.route(`**${quizPath}*`, async route => {
     if (route.request().method() === "POST") {
-      if (rejectAnswer) {
-        rejectAnswer = false;
-        failedSubmit.resolve(route);
-        return;
-      }
-      posts.push(route.request().postData() ?? "");
+      posts.push(route.request().postDataJSON());
+      if (posts.length === 1) return failedSubmit.hold(route);
+      if (!retrying || posts.length > 2) return route.abort();
       return route.continue();
     }
-    if (posts.length) return route.continue();
+    if (retrying && posts.length === 2) return route.continue();
     const response = await route.fetch();
     if (response.status() !== 200) return route.fulfill({ response });
     const json: ChatHistory = await response.json();
     const last = json.messages.findLast(message => message.role !== "system");
     if (last?.role === "assistant") {
+      promptId ??= last.id;
       // Older transcripts have a separate acknowledgement after the form.
       json.messages.push({ ...last, id: last.id + 1, text: "Отправил ещё 4 вопроса 🎵 Жду ответы!" });
       Object.assign(last, { text: "Текст для истории", questionId: last.id, questionAsync: true, questionItems: [
@@ -517,22 +544,35 @@ try {
   assert.equal(await card.locator(".chat-question-scale button").count(), 10);
   assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth));
   assert.equal(posts.length, 0);
-  await button(/Отправить/).tap();
-  const failed = await failedSubmit.promise;
-  await card.waitFor({ state: "hidden" });
-  await failed.fulfill({ status: 503, json: { error: "Temporary failure" } });
+  await failedSubmit.during(() => button(/Отправить/).tap(), async failed => {
+    await card.waitFor({ state: "hidden" });
+    await failed.fulfill({ status: 503, json: { error: "Temporary failure" } });
+  });
   await card.waitFor({ state: "visible" });
   assert.equal(await button(/^9$/).getAttribute("aria-pressed"), "true");
   await button(/Назад/).tap();
   assert.equal(await card.getByRole("textbox").inputValue(), "Киото");
   await button(/Далее/).tap();
-  await button(/Отправить/).tap();
-  await quiz.locator('article[data-role="user"]').filter({ hasText: "Киото" }).waitFor();
   assert.equal(posts.length, 1);
-  assert.ok(JSON.parse(posts[0]).questionId);
-  assert.equal(JSON.parse(posts[0]).requestId, failed.request().postDataJSON().requestId);
-  assert.equal(await quiz.locator('article[data-pending="failed"]').count(), 0);
-  assert.match(posts[0], /Смотря какие[\s\S]*подарки, ✈️ Спонтанные путешествия[\s\S]*Киото[\s\S]* — 9/);
+  retrying = true;
+  const [accepted] = await Promise.all([
+    quiz.waitForResponse(response => response.url().endsWith(quizPath) && response.request().method() === "POST" && response.ok(), { timeout: 10_000 }),
+    button(/Отправить/).tap(),
+  ]);
+  const { messageId } = await accepted.json();
+  assert.ok(Number.isSafeInteger(messageId));
+  const savedAnswers = quiz.locator('article[data-role="user"][data-message-id]').filter({ hasText: "Киото" });
+  await savedAnswers.waitFor();
+  assert.equal(await savedAnswers.getAttribute("data-message-id"), String(messageId));
+  assert.equal(await savedAnswers.count(), 1);
+  assert.equal(posts.length, 2);
+  assert.ok(promptId);
+  assert.equal(posts[0].questionId, promptId);
+  assert.equal(posts[1].questionId, promptId);
+  assert.ok(posts[0].requestId);
+  assert.deepEqual(posts[1], posts[0]);
+  assert.equal(await quiz.locator('article[data-pending]').count(), 0);
+  assert.match(posts[0].text, /Смотря какие[\s\S]*подарки, ✈️ Спонтанные путешествия[\s\S]*Киото[\s\S]* — 9/);
   await quiz.unrouteAll({ behavior: "wait" });
   await quiz.close();
   console.log("PASS: touch answers stay grouped until submission, including multiple choices and custom text");

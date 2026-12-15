@@ -76,7 +76,10 @@ function withScales(question: Question) {
 const multiple = /(?:\b(?:choose|select|pick|check) (?:multiple|several|more than one|all that apply|one or more)\b|(?:выбрать|выбери(?:те)?|отметь(?:те)?|обрати|вибрати|обери|оберіть|вибери|виберіть|позначте) (?:несколько|один или несколько|все подходящие|декілька|кілька|усі відповідні))/iu;
 function allowsMultiple(text: string) {
   // An instruction like "Do not select multiple colors" is not opt-in.
-  return multiple.test(text) && !/(?:\b(?:not|never|only one|cannot|don['’]t|can['’]t)\b|(?:^|\s)(?:не|нельзя|неможна|тільки один|только один)\s)/iu.test(text);
+  const instruction = multiple.exec(text);
+  if (!instruction) return false;
+  const before = text.slice(0, instruction.index);
+  return !/(?:\b(?:not|never|cannot|don['’]t|can['’]t)|(?:^|\s)(?:не|нельзя|неможна|не можна))\s*$/iu.test(before);
 }
 const custom = /^(?:свой вариант|свой ответ|власний варіант|свій варіант|other|your own answer)[.…]*$/iu;
 

@@ -77,7 +77,9 @@ export class TurnRunsRepo {
 
   async hasTelegramUpdate(updateId: number): Promise<boolean> {
     return Boolean(await queryOne(this.db, sql`
-      select 1 from turn_run_sources where telegram_update_id = ${updateId} limit 1
+      select 1 from turn_run_sources where telegram_update_id = ${updateId}
+      union all select 1 from telegram_question_updates where telegram_update_id = ${updateId}
+      limit 1
     `));
   }
 

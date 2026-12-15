@@ -32,6 +32,7 @@ function rememberCancelledMediaGroup(ctx: BotContext, key: string): void {
 }
 
 export async function enqueueUserText(ctx: BotContext, text: string): Promise<void> {
+  if (ctx.services.config.CODEX_QUESTIONS_ENABLED && await ctx.services.repos.turnRuns.hasTelegramUpdate(ctx.update.update_id)) return;
   const key = textBurstKey(ctx);
   if (!key) {
     ctx.services.logger.debug("text burst unavailable; dispatching immediately", ctxLogMeta(ctx, { chars: text.length }));
@@ -42,6 +43,7 @@ export async function enqueueUserText(ctx: BotContext, text: string): Promise<vo
   const pendingTextBursts = ctx.services.routerState.pendingTextBursts;
   const existing = pendingTextBursts.get(key);
   if (existing) {
+    if (existing.sources.some(source => source.updateId === ctx.update.update_id)) return;
     clearTimeout(existing.timer);
     existing.ctx = ctx;
     existing.texts.push(text);

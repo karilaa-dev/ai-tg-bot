@@ -25,6 +25,11 @@ it("budgets space for every visible description", () => {
   expect(card.text.length).toBeLessThan(4096);
 });
 
+it.each(["Which foods do you not eat? Select all that apply", "Что ты не ешь? Выбери несколько", "Чого ти не їси? Оберіть кілька"])(
+  "allows multiple answers when the question contains a negation (%s)", title => {
+    expect(interactiveQuestion([{ title, choices: options(["A", "B"]) }], true)?.items[0].multiple).toBe(true);
+  });
+
 it("does not promote negated multi-select instructions", () => {
   expect(numberedQuestion("Color?\n1. Red\n2. Blue\nDo not select multiple colors.")).toBeUndefined();
   expect(interactiveQuestion([{ title: "Do not select multiple colors", choices: options(["Red", "Blue"]) }], true)?.items[0].multiple).toBeFalsy();

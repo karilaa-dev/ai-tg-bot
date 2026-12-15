@@ -39,14 +39,13 @@ export function telegramTurnFrontend(options: {
         const signal = AbortSignal.timeout(2000) as Parameters<Api["editMessageReplyMarkup"]>[3];
         if (questionId === prompt.id) {
           const title = question.items[0].title;
-          const receipt = question.items.length > 1
-            ? input.t("question-done", undefined, resolveOpenUiLanguage(title))
-            : title + "\n✓ " + message.text_plain;
-          const edited = await api.editMessageText(run.chat_id, prompt.tg_message_id,
-            receipt.slice(0, 3900), {}, signal).catch(() => false);
+          const answer = title + "\n✓ " + message.text_plain;
+          const fullAnswer = question.items.length === 1 && answer.length <= 3900;
+          const receipt = fullAnswer ? answer : input.t("question-done", undefined, resolveOpenUiLanguage(title));
+          const edited = await api.editMessageText(run.chat_id, prompt.tg_message_id, receipt, {}, signal).catch(() => false);
           if (edited) {
-            // The updated card is also the web answer's Telegram mirror.
-            answeredOnCard.add(message.id);
+            // Compact receipts still need a separate mirror of the web answer.
+            if (fullAnswer && message.kind === "text") answeredOnCard.add(message.id);
             return;
           }
         }

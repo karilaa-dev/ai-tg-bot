@@ -70,6 +70,45 @@ export class MessagesRepo {
     });
   }
 
+  /** A web answer or a newer prompt may already have closed the card during Telegram delivery. */
+  async bindAsyncQuestion(message: MessageRow, telegramId: number): Promise<boolean> {
+    return this.db.transaction(async tx => {
+      await lockThreadTransaction(tx, message.thread_id);
+      const current = await new MessagesRepo(tx).latestQuestion(message.thread_id);
+      if (current?.id !== message.id) return false;
+      return !!await queryOne(tx, sql`
+        update messages set tg_message_id = ${telegramId}
+        where id = ${message.id} and content_json = ${message.content_json} returning id
+      `);
+    });
+  }
+
+  /** Intermediate Telegram answers have no turn_run_sources row. Commit their
+   * update IDs with the draft, including when undoing a rejected card edit. */
+  async editTelegramQuestion(message: MessageRow, draft: unknown, updateIds: number[], undo = false) {
+    return this.db.transaction(async tx => {
+      await lockThreadTransaction(tx, message.thread_id);
+      const messages = new MessagesRepo(tx);
+      if ((await messages.latestQuestion(message.thread_id))?.id !== message.id) return;
+      const ids = valueList(updateIds);
+      if (!undo && await queryOne(tx, sql`
+        select 1 from telegram_question_updates where telegram_update_id in (${ids})
+        union all select 1 from turn_run_sources where telegram_update_id in (${ids})
+        limit 1
+      `)) return;
+      const next = await messages.setQuestionDraft(message, draft);
+      if (!next) return;
+      if (undo) {
+        await tx.execute(sql`delete from telegram_question_updates where message_id = ${message.id} and telegram_update_id in (${ids})`);
+      } else {
+        for (const id of updateIds) {
+          await tx.execute(sql`insert into telegram_question_updates(telegram_update_id, message_id) values (${id}, ${message.id})`);
+        }
+      }
+      return next;
+    });
+  }
+
   /** A competing stop or delivery update must never resurrect an old prompt. */
   setQuestionDraft(message: MessageRow, telegramDraft: unknown): Promise<MessageRow | undefined> {
     const content = { ...JSON.parse(message.content_json), telegramDraft };

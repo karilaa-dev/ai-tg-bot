@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { ChatSendSchema } from "../../chat-types.js";
+import { ChatSendSchema, type ChatSendInput } from "../../chat-types.js";
 
 /** `requestId` is kept while the content is unchanged so a retried send cannot post twice. */
-export interface Draft { text: string; files: File[]; requestId: string | null }
+export interface Draft extends Pick<ChatSendInput, "questionId" | "questionAnswers"> { text: string; files: File[]; requestId: string | null }
 export type DraftKey = string;
 export type PendingSend = { requestId: string; questionId?: number; questionAnswers?: string[]; text: string } & (
   | { status: "sending"; files: File[] }
@@ -58,7 +58,7 @@ export class DraftStore {
     try {
       text = sessionStorage.getItem(this.prefix + key) ?? "";
       const retry = TextSend.safeParse(JSON.parse(sessionStorage.getItem(this.prefix + "retry:" + key) ?? "null"));
-      if (retry.success && retry.data.text === text) return { ...emptyDraft, text, requestId: retry.data.requestId };
+      if (retry.success && retry.data.text === text) return { ...emptyDraft, ...retry.data };
     } catch { /* Storage can be disabled or contain invalid data. */ }
     return { ...emptyDraft, text };
   }
@@ -70,7 +70,7 @@ export class DraftStore {
       if (draft.text) sessionStorage.setItem(this.prefix + key, draft.text); else sessionStorage.removeItem(this.prefix + key);
       const retryKey = this.prefix + "retry:" + key;
       if (draft.text && draft.requestId && !draft.files.length) {
-        sessionStorage.setItem(retryKey, JSON.stringify({ text: draft.text, requestId: draft.requestId }));
+        sessionStorage.setItem(retryKey, JSON.stringify({ text: draft.text, requestId: draft.requestId, questionId: draft.questionId, questionAnswers: draft.questionAnswers }));
       } else sessionStorage.removeItem(retryKey);
     } catch { /* Keep the draft in memory only. */ }
   }
