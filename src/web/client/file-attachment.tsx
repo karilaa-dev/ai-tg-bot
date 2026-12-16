@@ -74,7 +74,7 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
   const placeholder = oversized ? t.exceedsLimit(fileSize(language, maxBytes)) : needsSandbox ? t.waitingSandbox
     : state?.status === "error" || mediaError ? t.previewUnavailable : pending ? t.loadingKind(kind) : t.mediaPreview(image ? "image" : "audio");
 
-  const alternative = file.description?.trim() || caption || t.attachedImage;
+  const alternative = file.description?.trim() || caption || file.name || t.attachedImage;
   const recovery = <>
     {needsSandbox && <div className="sandbox-prompt" role="status"><p>{t.sandboxPrompt}</p><Button variant="outline" size="sm" onClick={() => load("sandbox")}>{t.sandboxLoad}</Button></div>}
     {state?.status === "error" && state.error && <p role="status" className="file-error">{localizeServerError(state.error, language)}</p>}

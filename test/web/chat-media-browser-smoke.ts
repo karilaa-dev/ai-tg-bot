@@ -123,10 +123,15 @@ if (process.argv.includes("--preview")) {
     assert.equal(await tabs.getByRole("tab").nth(1).getAttribute("aria-selected"), "true");
     assert.equal(await page.getByRole("tabpanel").locator("img").getAttribute("alt"), `Restaurant ${fileIndices[1]}`);
     const viewer = page.getByRole("dialog", { name: "Image preview" });
-    await page.getByRole("tabpanel").getByRole("button", { name: "Open image" }).click();
+    await page.getByRole("tabpanel").getByRole("button", { name: "Open image — Restaurant 169", exact: true }).click({ timeout: 3000 });
     await viewer.waitFor({ timeout: 3000 });
     assert.equal(await viewer.locator("img").getAttribute("alt"), "Restaurant 169");
+    await viewer.locator("a[download]").focus();
     await page.keyboard.press("ArrowRight");
+    assert.equal(await viewer.locator("a[download]").getAttribute("download"), "restaurant-170.png");
+    await page.keyboard.press("End");
+    assert.equal(await viewer.locator("a[download]").getAttribute("download"), "restaurant-171.png");
+    await viewer.locator("a[download]").press("ArrowLeft");
     assert.equal(await viewer.locator("a[download]").getAttribute("download"), "restaurant-170.png");
     await viewer.getByRole("button", { name: "Previous photo" }).click();
     await page.keyboard.press("Escape");
@@ -181,7 +186,7 @@ if (process.argv.includes("--preview")) {
     await ordinary.getByRole("button", { name: "Next photo" }).click();
     assert.equal(await selectedFile.getAttribute("download"), "restaurant-171.png");
     await page.setViewportSize({ width: 340, height: 740 });
-    await ordinary.locator(".attachment-image").click();
+    await ordinary.getByRole("button", { name: "Open image — restaurant-171.png", exact: true }).click({ timeout: 3000 });
     await viewer.waitFor({ timeout: 3000 });
     await viewer.getByText("4 / 4").waitFor({ timeout: 3000 });
     assert.equal(await viewer.locator("img").getAttribute("src"), originalUrls[3]);
@@ -282,7 +287,7 @@ if (process.argv.includes("--preview")) {
     const manualPreview = albumPage.getByRole("dialog", { name: "Image preview" });
     await manualPreview.getByRole("button", { name: "Next photo" }).click();
     await manualPreview.getByRole("button", { name: "Load image" }).waitFor({ timeout: 3000 });
-    await manualPreview.getByRole("button", { name: "Previous photo" }).click();
+    await manualPreview.getByRole("button", { name: "Load image" }).press("Home");
     assert.equal(await manualPreview.locator("a[download]").getAttribute("download"), "restaurant-168.png");
     await albumPage.close();
 
