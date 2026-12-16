@@ -25,6 +25,34 @@ const openui = 'root = Stack([Text("Private response program")])';
 const inspect = { name: "inspect_media", arguments: { path: "/sample.ogg" } };
 
 describe("website tool activity through real Codex execution and response persistence", () => {
+  it("stops inference for a browser handoff and resumes the same thread on confirmation", async () => {
+    const tabId = crypto.randomUUID();
+    const message = "Sign in through the browser and reply when done.";
+    const h = await setup([{ name: "browser_request_user_action", arguments: { message, tab_id: tabId, purpose: "sign_in" } }], true, true);
+    const browser = h.codex.browserRuntime!;
+    const runtime = browser.forThread(h.user.tg_id, h.thread.id);
+    const handoff = vi.fn(async () => ({ tabId, url: "https://login.example/auth", thumbnail: "cHJpdmF0ZQ==" }));
+    vi.spyOn(browser, "forThread").mockReturnValue({ ...runtime, handoff });
+    const confirmed = vi.fn();
+    await runTurn({ ...h.input, origin: "web", onDeliveryConfirmed: confirmed });
+    expect(handoff).toHaveBeenCalledOnce();
+    expect(confirmed).toHaveBeenCalledOnce();
+    expect(h.local.methods).toContain("turn/interrupt");
+    expect(h.local.requests).toHaveLength(1);
+    const row = (await h.repos.messages.latest(h.thread.id))!;
+    expect(messageView(row, [])).toMatchObject({ text: message, browserOrigin: "https://login.example", browserSignIn: true, browserThumbnail: true });
+    expect(JSON.stringify(messageView(row, []))).not.toContain("cHJpdmF0ZQ==");
+    expect(h.telegramCalls.some(call => call.method === "sendPhoto")).toBe(false);
+    expect(JSON.stringify(h.telegramCalls)).toContain(`https://chat.example/?thread=${h.thread.id}&browser=${row.id}`);
+    await runTurn({ ...h.input, origin: "web", text: "Done", onDeliveryConfirmed: confirmed });
+    expect(confirmed).toHaveBeenCalledTimes(2);
+    expect(h.local.methods).toContain("thread/resume");
+    const context = JSON.stringify(h.local.requests.at(-1)?.payload.input);
+    expect(context).toContain("The last turn stopped to give the user control");
+    expect(context).not.toContain("cHJpdmF0ZQ==");
+    expect((await h.repos.messages.latest(h.thread.id))?.text_plain).toEqual("Done");
+  });
+
   it.each(["message to edit not found", "message_to_edit_not_found", "Bad Request: message to edit not found"])(
     "replaces a rejected placeholder edit with a final send: %s", async description => {
       const h = await setup([{ name: "prepare_response", arguments: { text: "Recovered answer" } }], true);
@@ -221,11 +249,12 @@ describe("website tool activity through real Codex execution and response persis
   });
 });
 
-async function setup(calls: Array<{ name: string; arguments: Record<string, unknown> }>, streaming: boolean) {
+async function setup(calls: Array<{ name: string; arguments: Record<string, unknown> }>, streaming: boolean, browserEnabled = false) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "codex-tool-activity-"));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const config = loadTestConfig({ CODEX_AUTH_DIR: directory, CODEX_AUTH_FILE: path.join(directory, "no-auth.json"),
-    BROWSER_USE_API_KEY: undefined, OPENROUTER_API_KEY: "unit-provider-credential", LOG_LEVEL: "error" });
+    BROWSER_USE_API_KEY: browserEnabled ? "fake-browser" : undefined, WEB_ENABLED: browserEnabled,
+    WEB_PUBLIC_URL: browserEnabled ? "https://chat.example" : undefined, OPENROUTER_API_KEY: "unit-provider-credential", LOG_LEVEL: "error" });
   const db = createDatabase(config);
   await db.initialize();
   cleanups.push(() => db.destroy());
@@ -238,6 +267,10 @@ async function setup(calls: Array<{ name: string; arguments: Record<string, unkn
   const logger = createLogger(config);
   const local = await localCodex((_, n) => {
     const call = calls[n - 1];
+    if (call?.name === "browser_request_user_action") return { item: {
+      type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_" + n, call_id: "call_" + n,
+      input: "text(await tools.browser_use__browser_request_user_action(" + JSON.stringify(call.arguments) + "))",
+    } };
     if (call?.name === "inspect_media") return { item: {
       type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_" + n, call_id: "call_" + n,
       input: "audio(await tools.audio__inspect_media(" + JSON.stringify(call.arguments) + "))",
@@ -268,5 +301,5 @@ async function setup(calls: Array<{ name: string; arguments: Record<string, unkn
     }
   };
   const input: TurnInput = { config, db, repos, logger, user, thread, api, codex, chatId: user.tg_id, text: "Generate a precise report", t };
-  return { input, codex, repos, user, thread, sent, drafts, telegramCalls, commandRuntime };
+  return { input, codex, repos, user, thread, sent, drafts, telegramCalls, commandRuntime, local };
 }

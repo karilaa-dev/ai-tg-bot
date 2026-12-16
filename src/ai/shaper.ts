@@ -168,6 +168,8 @@ function toolLabel(name: string): string {
       return "🔎 Searching web";
     case "web_extract":
       return "🌐 Reading page";
+    case "browser_request_user_action":
+      return "🌐 Handing over browser";
     case "browser_open":
     case "browser_navigate":
       return "🌐 Browsing web";

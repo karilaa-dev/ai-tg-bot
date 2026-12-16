@@ -4,6 +4,21 @@ import { localeFor, plural, useUiLanguage, type UiLanguage } from "../i18n.js";
 const capitalize = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1);
 
 const en = {
+  browserOpen: "Open browser",
+  browserSignIn: "Open browser and sign in",
+  browserTitle: "Cloud browser",
+  browserLoading: "Connecting to the browser…",
+  browserExpired: "This session ended. Reopen the browser to continue with your saved profile.",
+  browserFailed: "Couldn’t connect to the browser.",
+  browserReopen: "Reopen browser",
+  browserKeyboard: "Show keyboard",
+  browserNewTab: "New tab",
+  browserCloseTab: "Close tab",
+  browserForward: "Forward",
+  browserReload: "Reload",
+  browserAddress: "Website address",
+  browserHint: "Check the site address. Sign-ins can persist across your chats. Tap Done or reply in chat to continue.",
+  browserDone: "Done",
   appName: "AI KaRiLaA",
   // Sign-in
   signInDescription: "Continue your Telegram chats with the assistant on the web.",
@@ -307,6 +322,21 @@ const en = {
 export type ChatStrings = typeof en;
 
 const ru: ChatStrings = {
+  browserOpen: "Открыть браузер",
+  browserSignIn: "Открыть браузер и войти",
+  browserTitle: "Облачный браузер",
+  browserLoading: "Подключаемся к браузеру…",
+  browserExpired: "Сеанс завершён. Откройте браузер снова, чтобы продолжить с сохранённым профилем.",
+  browserFailed: "Не удалось подключиться к браузеру.",
+  browserReopen: "Открыть заново",
+  browserKeyboard: "Показать клавиатуру",
+  browserNewTab: "Новая вкладка",
+  browserCloseTab: "Закрыть вкладку",
+  browserForward: "Вперёд",
+  browserReload: "Обновить",
+  browserAddress: "Адрес сайта",
+  browserHint: "Проверьте адрес сайта. Вход может сохраниться для других ваших чатов. Нажмите «Готово» или ответьте в чате.",
+  browserDone: "Готово",
   appName: "AI KaRiLaA",
   signInDescription: "Продолжайте чаты с ассистентом из Telegram в браузере.",
   checkingSession: "Проверяем сеанс…",

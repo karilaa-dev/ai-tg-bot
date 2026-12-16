@@ -4,6 +4,12 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { TelegramAuthDependencies } from "../../src/web/chat-auth.js";
 import type { ChatService } from "../../src/web/chat-types.js";
 
+// DOM typings hide Bun's headers overload, which the test client uses for
+// the signed-in browser cookie and the Origin sent by a real WebSocket.
+export const ChatSocket = WebSocket as typeof WebSocket & {
+  new (url: string, options: Bun.WebSocketOptions): WebSocket;
+};
+
 /** Website settings that turn on Telegram login; WEB_PUBLIC_URL only shapes cookies and the redirect URI. */
 export const telegramLoginConfig = {
   WEB_TELEGRAM_CLIENT_ID: "123",

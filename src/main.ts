@@ -94,6 +94,7 @@ try {
   const repository = new ConversationRepository(db.db, repos, bot.botInfo.id);
   web = await startWebServer({
     db: db.db,
+    browserRuntime: codexRuntime.browserRuntime,
     development: process.argv.includes("--web-dev"), config, repository,
     fileResolver: services.fileResolver, logger, codexLogin, access,
     turnDraft: threadId => services.turnCoordinator.draft(threadId),

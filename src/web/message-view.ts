@@ -1,3 +1,4 @@
+import { savedBrowserHandoff } from "../browserUse/handoff.js";
 import { numberedQuestion, savedQuestion, savedQuestionDraft } from "../application/question.js";
 import type { MessageRow } from "../db/types.js";
 import { withoutChatFileMarkers } from "../files/contextMarker.js";
@@ -19,13 +20,15 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
   const files = attachments.map(({ inlineContent, ...file }) => file);
   const visualization = !pending && message.role === "assistant" && message.text_plain.trim() ? savedOpenUi(message.content_json, message.text_plain) : undefined;
   const toolActivity = message.role === "assistant" ? savedMessageToolActivity(message.content_json) : undefined;
-  const question = !questionsEnabled || message.role !== "assistant" ? undefined
+  const browser = savedBrowserHandoff(message);
+  const question = browser || !questionsEnabled || message.role !== "assistant" ? undefined
     : message.kind === "question" ? savedQuestion(message.content_json)
     : message.kind === "text" && !savedFlag(message.content_json, "notice") && !visualization && !files.length ? numberedQuestion(message.text_plain) : undefined;
   const progress = message.kind === "question" && question && savedQuestionDraft(question, message.content_json);
   const view = { id: message.id, threadId: message.thread_id, role: message.role, text: message.text_plain,
     thinking: toolActivity ? toolActivity.reasoning.join("\n\n") || null : message.thinking,
     createdAt: message.created_at, attachments: pending ? [] : files, ...visualization,
+    ...(browser ? { browserOrigin: new URL(browser.url).origin, browserSignIn: browser.signIn, browserThumbnail: !!browser.thumbnail } : {}),
     ...(toolActivity ? { toolActivity } : {}),
     ...(question ? { questionItems: question.items, questionAsync: question.async,
       ...(message.kind === "question" ? { questionId: message.id } : {}),

@@ -89,14 +89,15 @@ export async function sendFinalVisible(
   const visualContent = openui
     ? { openui, openuiLanguage: resolveOpenUiLanguage(initialPersistedText, inference?.openuiLanguage) }
     : undefined;
-  const question = input.config.CODEX_QUESTIONS_ENABLED && !visualContent && !outboundAttachments.length
+  const browserHandoff = inference?.browserHandoff;
+  const question = input.config.CODEX_QUESTIONS_ENABLED && !browserHandoff && !visualContent && !outboundAttachments.length
     ? numberedQuestion(initialPersistedText) : undefined;
   const assistantMessage = await input.repos.messages.insert({
     threadId: input.thread.id,
     role: "assistant",
     kind: question ? "question" : "text",
     content: {
-      text: initialPersistedText, question,
+      text: initialPersistedText, question, browserHandoff,
       ...visualContent,
       ...(outboundAttachments.length && input.turnRunId ? { attachmentDeliveryTurnId: input.turnRunId } : {}),
       ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}),
@@ -108,6 +109,10 @@ export async function sendFinalVisible(
   });
   onPersisted?.();
   const card = question && telegramQuestion(assistantMessage.id, question, input.t);
+  const browserButton = browserHandoff && input.config.WEB_PUBLIC_URL ? {
+    inline_keyboard: [[{ text: input.t(browserHandoff.signIn ? "browser-sign-in" : "browser-open"),
+      url: `${input.config.WEB_PUBLIC_URL}/?thread=${input.thread.id}&browser=${assistantMessage.id}` }]],
+  } : undefined;
   const answerMessages = renderFinalAnswer({
     answerMd: visualContent
       ? `${closeOpenStructures(visibleAnswer)}\n\n${webVisualizationMarker(input, visualContent.openuiLanguage)}`
@@ -141,8 +146,17 @@ export async function sendFinalVisible(
       const sent = await sendRichWithFallback(input, rich);
       thinkingIds.push(...sent.map((message) => message.message_id));
     }
-    for (const rich of answerMessages) {
-      const sent = await sendAnswerReplacingPlaceholder(input, rich, answerIds.length ? undefined : card?.keyboard);
+    // Telegram photos open its image viewer. The attached URL button opens
+    // the interactive view after sign-in. Keep web-only login images off the mirror.
+    const preview = input.origin !== "web" && input.replyOrigin !== "web"
+      && browserButton && browserHandoff?.thumbnail && visibleAnswer.length <= TG_CAPTION_LIMIT
+      ? await sendBrowserPreview(input, browserHandoff.thumbnail, visibleAnswer, browserButton) : undefined;
+    if (preview) {
+      answerIds.push(preview.message_id);
+      if (input.deliveryTiming) input.deliveryTiming.firstTextMs ??= Date.now() - input.deliveryTiming.startedAt;
+    }
+    for (const rich of preview ? [] : answerMessages) {
+      const sent = await sendAnswerReplacingPlaceholder(input, rich, answerIds.length ? undefined : browserButton ?? card?.keyboard);
       answerIds.push(...sent.map((message) => message.message_id));
       if (input.deliveryTiming) input.deliveryTiming.firstTextMs ??= Date.now() - input.deliveryTiming.startedAt;
     }
@@ -193,7 +207,7 @@ export async function sendFinalVisible(
     }
   }
   const persistedText = deliveredAnswer.trim() ? deliveredAnswer : attachmentPersistedText(retainedAttachments);
-  const persistedContent: Record<string, unknown> = { text: persistedText, question, ...visualContent, ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}) };
+  const persistedContent: Record<string, unknown> = { text: persistedText, question, browserHandoff, ...visualContent, ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}) };
   if (retainedAttachments.length) {
     persistedContent.files = retainedAttachments.map((file) => ({
       id: file.fileId,
@@ -260,6 +274,19 @@ export async function sendFinalVisible(
     assistantMessageId: assistantMessage.id,
     thinkingMessageIds: thinkingIds,
   };
+}
+
+async function sendBrowserPreview(input: TurnInput, thumbnail: string, caption: string, keyboard: InlineKeyboardMarkup) {
+  const send = (message_thread_id?: number) => input.api.sendPhoto(input.chatId,
+    new InputFile(Buffer.from(thumbnail, "base64"), "browser.jpg"),
+    { caption, message_thread_id, protect_content: true, reply_markup: keyboard }, telegramSignal(input));
+  try {
+    return await withThreadFallback(input, { message: "Telegram browser preview topic unavailable" },
+      () => send(input.messageThreadId), () => send());
+  } catch (error) {
+    if (!isDefinitiveTelegramRejection(error)) throw error;
+    // If Telegram rejected the thumbnail, keep the text and action.
+  }
 }
 
 function webVisualizationMarker(input: TurnInput, language: OpenUiLanguage): string {
@@ -1166,10 +1193,15 @@ function sendRichMessageWithThreadFallback(
     }, input.signal),
     () => sendRich(input.api, {
       chat_id: input.chatId,
-      // General resolves a different thread and cannot accept these callbacks.
-      rich_message: prefixRichForThreadFallback(fallbackTitle(input, !!keyboard), rich),
+      // URL buttons still target the original thread. Only callbacks depend on the topic.
+      reply_markup: urlKeyboard(keyboard) ? keyboard : undefined,
+      rich_message: prefixRichForThreadFallback(fallbackTitle(input, !!keyboard && !urlKeyboard(keyboard)), rich),
     }, input.signal),
   );
+}
+
+function urlKeyboard(keyboard?: InlineKeyboardMarkup) {
+  return !!keyboard?.inline_keyboard.length && keyboard.inline_keyboard.every(row => row.length > 0 && row.every(button => "url" in button));
 }
 
 function canAnswerOnWeb(input: TurnInput) {
@@ -1187,15 +1219,16 @@ export function sendPlainWithThreadFallback(
   other: Parameters<Api["sendMessage"]>[2] = {},
   question = !!other.reply_markup,
 ): Promise<{ message_id: number; questionUnavailable?: boolean }> {
+  const keepUrl = other.reply_markup && "inline_keyboard" in other.reply_markup && urlKeyboard(other.reply_markup);
   const send = async (fallback: boolean) => {
-    const prefix = fallback ? prefixPlainForThreadFallback(fallbackTitle(input, question), "", other.parse_mode === "HTML") : "";
+    const prefix = fallback ? prefixPlainForThreadFallback(fallbackTitle(input, question && !keepUrl), "", other.parse_mode === "HTML") : "";
     let first: { message_id: number } | undefined;
     for (const part of splitPlainText(text, TG_MESSAGE_LIMIT - prefix.length)) {
       input.signal?.throwIfAborted();
       const sent = await input.api.sendMessage(input.chatId, prefix + part, {
         ...other,
         message_thread_id: fallback ? undefined : input.messageThreadId,
-        reply_markup: fallback || first ? undefined : other.reply_markup,
+        reply_markup: first || (fallback && !keepUrl) ? undefined : other.reply_markup,
       }, telegramSignal(input));
       first ??= sent;
     }

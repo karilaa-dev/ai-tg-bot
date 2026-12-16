@@ -167,11 +167,19 @@ BROWSER_USE_API_TIMEOUT_MS=30000
 BROWSER_USE_NAVIGATION_TIMEOUT_MS=45000
 ```
 
-The bot stores one opaque Browser Use profile per Telegram user. Cookies and browser storage follow the user across threads. Tabs and element references remain private to the thread that created them.
+The bot stores one opaque Browser Use profile per Telegram user. Cookies and browser storage follow the user across threads. The assistant can access tabs and element references only in their owning thread. When you take control, you can see and switch between all tabs in your browser session, open and close tabs, enter website addresses and use Back, Forward and Reload.
 
 Browser creation passes no custom proxy, sets `proxyCountryCode` to `null`, and disables recordings. Unexpected provider-reported proxy use or cost is logged without disabling subsequent sessions. The runtime never uses Telegram IDs, usernames, or names as provider profile IDs.
 
-`browser_open` accepts 5 to 240 minutes for a new session. `browser_extend_session` replaces the active session with a longer one, using the same profile and restoring owned URLs, scroll positions, and tab IDs. Form values and other transient JavaScript state do not survive that replacement. `browser_close_session` stops billing and saves profile state.
+`browser_open` accepts 5 to 240 minutes for an AI task. `browser_extend_session` replaces the active session with a longer one, using the same profile and restoring owned URLs, scroll positions, and tab IDs. Form values and other transient JavaScript state do not survive that replacement. `browser_close_session` stops billing and saves profile state.
+
+After a handoff, the browser closes after five minutes of inactivity by default (`BROWSER_USE_IDLE_TIMEOUT_MS=300000`). Opening the preview, clicking, typing, scrolling, navigating and using tabs reset the timer. Watching the stream, resizing the preview and connection checks leave the timer unchanged.
+
+Browser Use fixes the lifetime when a session starts. With web chat enabled, the server requests the [four-hour provider limit](https://docs.browser-use.com/cloud/api-v3/browsers/create-browser-session) so taking control can preserve the current page. Browser Use charges upfront and refunds unused time on stop, rounded to the minute. AI KaRiLaA enforces the shorter AI task limit until handoff. If you are still active near the provider limit, the preview reconnects automatically with the same profile. Tabs reload without query strings or fragments. Unsaved forms and other page state can be lost.
+
+With `WEB_ENABLED=true` and `WEB_PUBLIC_URL` configured, the assistant can call `browser_request_user_action` to pause for sign-in or another personal action. For private account data such as favorites, the assistant checks the saved login first. If signed out, it offers **Open browser and sign in** before asking for a public link. Tap the preview in web chat or the button under the Telegram message. Check the site address and enter passwords and verification codes only on the site. Choose **Done** or reply in the chat to let the assistant continue. Closing the browser leaves the request pending. The assistant is instructed to leave CAPTCHA handling to Browser Use.
+
+Only the signed-in owner can open the pending request. AI KaRiLaA relays the active tab’s live Browser Use screencast and your input over one authenticated WebSocket at `/api/chat/browser/live`. Reverse proxies must allow WebSocket upgrades at this path. Browser Use connection credentials stay on the server. The chat stores a small preview from before the handoff when available and a restart address. Live frames and keystrokes are excluded from chat history. Reading history does not start a browser. Opening an expired preview starts a new session with the same profile and tab ID at the saved site path. Query strings, fragments and unfinished forms are discarded, so some sign-in flows may need to start again.
 
 Browser screenshots normally go to Telegram as photos. Browser downloads bypass the sandbox and honor the request's tab ownership and file-size limits. A download may be unavailable when more than one tab downloads a file with the same name.
 
@@ -341,6 +349,8 @@ Attachments up to 5 MiB load into the page automatically with at most three conc
 For a local preview with synthetic conversations and files, run `bun test/web/http-smoke.ts --preview --web-dev`, then open `http://127.0.0.1:3005/admin` and sign in with `preview-admin-token`. The preview simulates Codex login with `DEMO-CODE` and completes after 30 seconds; do not enter that code on OpenAI. To preview production assets, run `bun run build:web` and omit `--web-dev`. This uses an in-memory database and does not contact Telegram or the sandbox provider. `bun run test` includes real Bun route and HTTP lifecycle tests.
 
 To preview the user chat with synthetic data, run `bun run build:web`, then `bun test/web/chat-preview.ts`, and open `http://127.0.0.1:3006`. This fixture provides a signed-in demo account, OpenUI replies, uploads, and settings without real Telegram login or model calls.
+
+To test the live browser handoff, run `bun run build:web && bun run live:browser-handoff-check` with `BROWSER_USE_API_KEY` set. This uses billable, disposable Browser Use sessions for both the chat and the controlled website. It tests a simulated sign-in without using your personal profile.
 
 For browser interaction checks, install Chromium once with `bun node_modules/playwright-core/cli.js install --with-deps chromium`, then run `bun run build:web && bun run test:web:browser`. The admin checks cover rejected-token retry, mobile input sizing, chart label readability, and keyboard day selection. The chat checks use the real application bundle with controlled API responses to cover live drafts, sign-out races, account switching, and delayed send/create/fork callbacks. CI runs both after the production build. Run `bun test/web/chat-browser-smoke.ts` to check Bun's development bundle too.
 

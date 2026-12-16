@@ -43,7 +43,7 @@ export function unavailable(info: unknown) {
   return status === null || status === 401 || status === 429 || (typeof status === "number" && status >= 500);
 }
 
-const attachmentTools = new Set(["create_file", "prepare_response", "generate_image", "generate_speech", "browser_send_file", "browser_screenshot"]);
+const orderedTools = new Set(["create_file", "prepare_response", "generate_image", "generate_speech"]);
 
 const nativeTools: Record<string, string> = {
   commandExecution: "exec_command", fileChange: "apply_patch", webSearch: "web_search",
@@ -91,6 +91,8 @@ export async function executeTurn(options: {
   const images = new Map<string, Params>();
   let finish!: (turn: Params) => void;
   const completed = new Promise<Params>(resolve => { finish = resolve; });
+  let handOver!: () => void;
+  const handoff = new Promise<void>(resolve => { handOver = resolve; });
 
   const interactions = prompt && new Interactions(rpc, threadId, prompt.input, prompt.bridge, { model, imageGeneration, nativeVideo: !!options.video }, () => {
     seenWork = true;
@@ -125,9 +127,11 @@ export async function executeTurn(options: {
       const callSignal = AbortSignal.any([active, cancelled]);
       const run = async () => {
         callSignal.throwIfAborted();
-        return callTool(prompt.bridge.buildInput(imageGeneration), params, callSignal, prompt.emit);
+        const result = await callTool(prompt.bridge.buildInput(imageGeneration), params, callSignal, prompt.emit);
+        if (result.success && prompt.bridge.responseDraft.browserHandoff) handOver();
+        return result;
       };
-      const task = attachmentTools.has(String(params.tool)) ? interactions!.ordered(run) : run();
+      const task = orderedTools.has(String(params.tool)) || String(params.tool).startsWith("browser_") ? interactions!.ordered(run) : run();
       return track(task.catch(error => { if (!callSignal.aborted) throw error; }));
     }
     // No automatic grants for new or unrecognized permission requests.
@@ -248,7 +252,15 @@ export async function executeTurn(options: {
     } else {
       await rpc.request("thread/compact/start", { threadId }, waiting);
     }
-    const turn = await raceWithAbort(completed, waiting);
+    const turn = await raceWithAbort(Promise.race([completed, handoff]), waiting);
+    // The handoff itself is the complete answer. Interrupt the native turn in
+    // finally before publishing it, so no model work overlaps the user's login.
+    if (!turn && bridge && activeTurnId) {
+      waiting.throwIfAborted();
+      options.recordAuth?.(true);
+      return { turnId: activeTurnId, text: bridge.responseDraft.text, compacted, idleCompactionExpiresAt: undefined };
+    }
+    if (!turn) throw new Error("Missing browser handoff turn.");
     ended = true;
     const turnId = activeTurnId ?? stringField(turn, "id");
     if (!turnId) throw new Error("Codex returned no completion id.");

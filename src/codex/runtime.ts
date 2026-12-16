@@ -59,7 +59,7 @@ function timeout(signal: AbortSignal | undefined, ms: number) {
 
 export class CodexRuntimeManager implements CodexRuntimeService {
   readonly credentials: CodexCredentials;
-  private readonly browserRuntime?: BrowserUseRuntimeManager;
+  readonly browserRuntime?: BrowserUseRuntimeManager;
   private readonly active = new Map<string, AbortController>();
   private readonly shutdown = new AbortController();
 

@@ -134,6 +134,21 @@ async function fixture(options: {
 }
 
 describe("website visual answers mirrored to Telegram", () => {
+  it("sends a protected Telegram thumbnail with an authenticated link to this exact request", async () => {
+    const browserHandoff = { tabId: randomUUID(), url: "https://login.example/auth", signIn: true as const, thumbnail: TEST_PNG.toString("base64") };
+    const f = await fixture({ inference: { browserHandoff }, turnOrigin: "telegram", answer: "Please sign in." });
+    await f.deliver();
+    expect(f.deliveryError()).toBeUndefined();
+    const row = (await f.assistant())!;
+    expect(f.uploadBytes).toEqual([TEST_PNG]);
+    expect(f.calls.find(call => call.method === "sendPhoto")?.payload).toMatchObject({
+      caption: f.answer, protect_content: true,
+      reply_markup: { inline_keyboard: [[{ text: "Open browser and sign in", url: `https://chat.example.com/?thread=${f.thread.id}&browser=${row.id}` }]] },
+    });
+    expect(JSON.parse(row.content_json)).toEqual({ text: f.answer, browserHandoff });
+    expect(f.richCalls()).toHaveLength(0);
+  });
+
   it.each([
     { answer: "Here is the comparison.", language: "en", preference: "ru", marker: EN_MARKER },
     { answer: "Вот сравнение вариантов.", language: "ru", preference: "en", marker: RU_MARKER },

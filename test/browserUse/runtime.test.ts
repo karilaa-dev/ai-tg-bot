@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import type { BrowserState } from "../../src/browserUse/view.js";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { BrowserUseRuntimeManager } from "../../src/browserUse/runtime.js";
+import { savedBrowserHandoff } from "../../src/browserUse/handoff.js";
 import { BrowserUseRuntimeError } from "../../src/browserUse/pageOperations.js";
 import { BrowserUseHttpError } from "../../src/browserUse/client.js";
 import { loadTestConfig } from "../../src/config.js";
@@ -17,9 +20,88 @@ describe("BrowserUseRuntimeManager", () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     await Promise.all(managers.splice(0).map((manager) => manager.dispose()));
     await database?.destroy();
     database = undefined;
+  });
+
+  it("recovers old signed-out replies only from an unambiguous HTTPS visit with a matching sign-in control", () => {
+    const page = { tab_id: crypto.randomUUID(), url: "https://example.com/path?secret=123" };
+    const call = (name: string, data: object) => ({ id: name, name, status: "succeeded", args: null, durationMs: 20,
+      result: { text: JSON.stringify(data), format: "json", truncated: false } });
+    const recover = (calls: unknown[], text = "I’m not signed into your account. See https://other.example/") =>
+      savedBrowserHandoff({ role: "assistant", kind: "text", text_plain: text,
+        content_json: JSON.stringify({ toolActivity: { version: 1, calls } }) });
+    const opened = call("browser_open", page);
+    const view = { ...page, snapshot: '- link "Sign in"' };
+    const snapshot = call("browser_snapshot", view);
+    expect(recover([opened, snapshot])).toEqual({ url: "https://example.com/", tabId: page.tab_id, signIn: true });
+    expect(recover([opened, snapshot], "Here are the public listings.")).toBeUndefined();
+    expect(recover([opened, opened, snapshot])).toBeUndefined();
+    expect(recover([opened, call("browser_snapshot", { ...view, tab_id: crypto.randomUUID() })])).toBeUndefined();
+    expect(recover([opened, call("browser_snapshot", { ...view, url: "https://other.example/" })])).toBeUndefined();
+    expect(recover([opened, call("browser_snapshot", { ...view, snapshot: "Sign in" })])).toBeUndefined();
+    expect(recover([])).toBeUndefined();
+  });
+
+  it("restarts a timed-out tab only on an owner click and retires the handoff on reply", async () => {
+    vi.useFakeTimers();
+    const { manager, api, repos } = await runtimeFixture();
+    const thread = await repos.threads.create({ userId: 7, topicId: null, title: "Sign in" });
+    const browser = manager.forThread(7, thread.id);
+    const { tab_id } = await browser.open("https://example.com/login?state=secret");
+    await expect(manager.forThread(7, OTHER_THREAD_ID).handoff(String(tab_id))).rejects.toMatchObject({ code: "tab_not_found" });
+    const handoff = await browser.handoff(String(tab_id));
+    const message = await repos.messages.insert({ threadId: thread.id, role: "assistant",
+      textPlain: "Please sign in.", content: { browserHandoff: handoff } });
+    const open = { type: "open", userId: 7, threadId: thread.id, messageId: message.id, width: 1000, height: 700 } as const;
+    const stream = { state: vi.fn<(state: BrowserState) => void>(), frame: vi.fn(), close: vi.fn() };
+    const { signal } = new AbortController();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await expect(manager.openView({ ...open, userId: 8 }, stream, signal)).rejects.toMatchObject({ code: "closed" });
+    expect(api.createBrowser).toHaveBeenCalledTimes(1);
+    await repos.messages.insert({ threadId: thread.id, role: "system", textPlain: "Compaction", content: {} });
+    const control = await manager.openView(open, stream, signal);
+    const state = stream.state.mock.calls[0][0];
+    expect(state.url).toBe("https://example.com/login");
+    expect(api.createBrowser).toHaveBeenCalledTimes(2);
+    await expect(browser.listTabs()).resolves.toMatchObject({ tabs: [{ tab_id, url: "https://example.com/login" }] });
+    await expect(manager.forThread(7, OTHER_THREAD_ID).closeSession()).rejects.toMatchObject({ code: "session_busy" });
+    await repos.messages.insert({ threadId: thread.id, role: "user", textPlain: "Done", content: {} });
+    await expect(manager.openView(open, stream, signal)).rejects.toMatchObject({ code: "closed" });
+    await expect(control({ type: "input", target: state.target, actions: [{ type: "text", text: "late" }] }))
+      .rejects.toMatchObject({ code: "closed" });
+    expect(stream.close).toHaveBeenCalledOnce();
+  });
+
+  it("streams the owner's tabs across chats and drops old input on a tab switch", async () => {
+    const { manager, repos } = await runtimeFixture();
+    const thread = await repos.threads.create({ userId: 7, topicId: null, title: "Login" });
+    const browser = manager.forThread(7, thread.id);
+    const main = await browser.open("https://login.example/");
+    await manager.forThread(7, OTHER_THREAD_ID).open("https://other.example/");
+    const browserHandoff = await browser.handoff(String(main.tab_id));
+    const message = await repos.messages.insert({ threadId: thread.id, role: "assistant",
+      textPlain: "Sign in.", content: { browserHandoff } });
+    const open = { type: "open", userId: 7, threadId: thread.id, messageId: message.id, width: 800, height: 600 } as const;
+    const stream = { state: vi.fn<(state: BrowserState) => void>(), frame: vi.fn(), close: vi.fn() };
+    const controller = new AbortController();
+    const input = await manager.openView(open, stream, controller.signal);
+    const first = stream.state.mock.calls[0][0];
+    expect(first.tabs.map(tab => tab.label)).toEqual(["login.example", "other.example"]);
+    await input({ type: "input", target: first.target, actions: [{ type: "select", id: first.tabs[1].id }] });
+    expect(stream.state.mock.calls.at(-1)![0].url).toBe("https://other.example");
+    await input({ type: "input", target: first.target, actions: [{ type: "navigate", url: "https://stale.example" }] });
+    await expect(browser.listTabs()).resolves.toMatchObject({ tabs: [{ tab_id: main.tab_id }] });
+    await expect(manager.forThread(7, OTHER_THREAD_ID).listTabs()).resolves.toMatchObject({ tabs: [{ url: "https://other.example/" }] });
+    controller.abort();
+    expect(stream.close).toHaveBeenCalledOnce();
+    const reopened = await manager.openView(open, stream, new AbortController().signal);
+    expect(stream.state.mock.calls.at(-1)![0].url).toBe("https://other.example");
+    await manager.beginTurn(7, thread.id);
+    await expect(reopened()).rejects.toMatchObject({ code: "closed" });
+    expect(stream.close).toHaveBeenCalledTimes(2);
   });
 
   it("persists one profile across explicit close and a later session", async () => {
@@ -286,6 +368,181 @@ describe("BrowserUseRuntimeManager", () => {
     expect(fixture.api.stopBrowser).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(fixture.api.stopBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  async function interactiveBrowser(providerMinutes = 240) {
+    vi.useFakeTimers();
+    const fixture = await runtimeFixture({ WEB_ENABLED: true });
+    const { api, manager, repos } = fixture;
+    const thread = await repos.threads.create({ userId: 7, topicId: null, title: "Login" });
+    const browser = manager.forThread(7, thread.id);
+    api.createBrowser.mockResolvedValueOnce(activeBrowser(crypto.randomUUID(), providerMinutes));
+    await manager.beginTurn(7, thread.id);
+    const tabId = String((await browser.open("https://login.example/sign-in", 5)).tab_id);
+    const browserHandoff = await browser.handoff(tabId);
+    const message = await repos.messages.insert({ threadId: thread.id, role: "assistant",
+      textPlain: "Sign in.", content: { browserHandoff } });
+    await manager.endTurn(7, thread.id);
+    const stream = { state: vi.fn<(state: BrowserState) => void>(), frame: vi.fn(), reconnecting: vi.fn(), close: vi.fn() };
+    const input = await manager.openView({ type: "open", userId: 7, threadId: thread.id, messageId: message.id,
+      width: 800, height: 600 }, stream, new AbortController().signal);
+    const target = stream.state.mock.calls[0][0].target;
+    return { ...fixture, stream, input, target, browser, tabId, thread };
+  }
+
+  it("keeps the same active login past the AI timeout and stops five minutes after the last interaction", async () => {
+    const { api, input, target, stream } = await interactiveBrowser();
+    expect(api.createBrowser.mock.calls[0][0].timeout).toBe(240);
+    for (let count = 0; count < 3; count++) {
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      await input({ type: "input", target, actions: [{ type: "click", x: 0.5, y: 0.5 }] });
+    }
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(api.createBrowser).toHaveBeenCalledOnce();
+    expect(api.stopBrowser).not.toHaveBeenCalled();
+    expect(stream.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect(api.stopBrowser).toHaveBeenCalledOnce();
+  });
+
+  it("returns to the AI task duration when the owner resumes the chat", async () => {
+    const { manager, api, thread, stream, browser } = await interactiveBrowser();
+    await vi.advanceTimersByTimeAsync(200_000);
+    await manager.beginTurn(7, thread.id);
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect((await browser.listTabs()).session_remaining_seconds).toBe(300);
+    await vi.advanceTimersByTimeAsync(285_000);
+    expect(api.stopBrowser).toHaveBeenCalledOnce();
+  });
+
+  it("does not treat passive viewing, resizing or stale input as interaction", async () => {
+    const { api, input, target, stream } = await interactiveBrowser();
+    await vi.advanceTimersByTimeAsync(290_000);
+    await input();
+    await input({ type: "input", target, actions: [{ type: "resize", width: 900, height: 700 }] });
+    await input({ type: "input", target: crypto.randomUUID(), actions: [{ type: "click", x: 0, y: 0 }] });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(stream.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect(api.stopBrowser).toHaveBeenCalledOnce();
+  });
+
+  it("ignores an idle timer queued while a user action is in progress", async () => {
+    const { input, target, browsers, stream } = await interactiveBrowser();
+    const gate = { started: deferred<void>(), release: deferred<void>() };
+    browsers[0].context.pageList[0].nextGotoGate = gate;
+    await vi.advanceTimersByTimeAsync(299_000);
+    const request = input({ type: "input", target, actions: [{ type: "navigate", url: "https://login.example/next" }] });
+    await gate.started.promise;
+    await vi.advanceTimersByTimeAsync(2_000);
+    gate.release.resolve();
+    await request;
+    await input();
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(stream.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stream.close).toHaveBeenCalledOnce();
+  });
+
+  it("renews a provider-limited browser on the same stream without renewing its idle clock or replaying input", async () => {
+    const { api, input, target, stream, browser, tabId } = await interactiveBrowser(7);
+    await vi.advanceTimersByTimeAsync(240_000);
+    await input({ type: "input", target, actions: [{ type: "navigate", url: "https://login.example/next?token=unused#secret" }] });
+    await vi.advanceTimersByTimeAsync(165_000);
+    await input();
+    expect(stream.reconnecting).toHaveBeenCalledOnce();
+    expect(stream.close).not.toHaveBeenCalled();
+    expect(api.createBrowser).toHaveBeenCalledTimes(2);
+    expect(api.createBrowser.mock.calls[1][0]).toMatchObject({ profileId: PROFILE_ID, timeout: 240 });
+    const renewed = stream.state.mock.calls.at(-1)![0];
+    expect(renewed.target).not.toBe(target);
+    expect(renewed.url).toBe("https://login.example/next");
+    await input({ type: "input", target, actions: [{ type: "navigate", url: "https://stale.example/" }] });
+    await expect(browser.listTabs()).resolves.toMatchObject({ tabs: [{ tab_id: tabId, url: "https://login.example/next" }] });
+    await vi.advanceTimersByTimeAsync(134_999);
+    expect(stream.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect(api.stopBrowser).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses lightweight pending-handoff checks on input and skips networkidle and double-resize on reopen", async () => {
+    vi.useFakeTimers();
+    const { manager, repos, browsers } = await runtimeFixture({ WEB_ENABLED: true });
+    const thread = await repos.threads.create({ userId: 7, topicId: null, title: "Fast reopen" });
+    const browser = manager.forThread(7, thread.id);
+    const { tab_id } = await browser.open("https://example.com/login");
+    const handoff = await browser.handoff(String(tab_id));
+    const message = await repos.messages.insert({
+      threadId: thread.id,
+      role: "assistant",
+      textPlain: "Please sign in.",
+      content: { browserHandoff: handoff },
+    });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    const latestFullSpy = vi.spyOn(repos.messages, "latestChatMessage");
+    const latestIdSpy = vi.spyOn(repos.messages, "isLatestChatMessage");
+    const stream = { state: vi.fn<(state: BrowserState) => void>(), frame: vi.fn(), close: vi.fn() };
+    const control = await manager.openView(
+      { type: "open", userId: 7, threadId: thread.id, messageId: message.id, width: 900, height: 650 },
+      stream,
+      new AbortController().signal,
+    );
+    const reopenedPage = browsers.at(-1)!.context.pageList[0]!;
+    expect(reopenedPage.viewportCalls).toEqual([{ width: 900, height: 650 }]);
+    expect(reopenedPage.waitForLoadStateCalls).toBe(0);
+    expect(latestFullSpy).toHaveBeenCalledTimes(1);
+
+    const target = stream.state.mock.calls[0]![0].target;
+    for (let i = 0; i < 5; i++) {
+      await control({ type: "input", target, actions: [{ type: "click", x: 0.5, y: 0.5 }] });
+    }
+    await control();
+    // Only opening the stream fetches the saved handoff and thumbnail.
+    expect(latestFullSpy).toHaveBeenCalledTimes(1);
+    expect(latestIdSpy).toHaveBeenCalledTimes(6);
+
+    // Archiving the thread still revokes the live view immediately on the next check.
+    await repos.threads.archive(thread.id);
+    await expect(control()).rejects.toMatchObject({ code: "closed" });
+    expect(stream.close).toHaveBeenCalledOnce();
+  });
+
+  it("reopens multiple tabs in parallel during rollover and combines scroll into one evaluate", async () => {
+    const fixture = await runtimeFixture();
+    await fixture.manager.beginTurn(7, THREAD_ID);
+    const browser = fixture.manager.forThread(7, THREAD_ID);
+    const tabA = await browser.open("https://example.com/a");
+    await browser.open("https://example.com/b");
+    await browser.open("https://example.com/c");
+
+    const pageA = fixture.browsers[0]!.context.pageList[0]!;
+    pageA.evaluateCount = 0;
+    await browser.scroll(String(tabA.tab_id), "down", 200);
+    expect(pageA.evaluateCount).toBe(1);
+
+    // Track concurrent goto invocations during rollover across 3 tabs.
+    let activeGotos = 0;
+    let maxConcurrentGotos = 0;
+    expect(fixture.browsers).toHaveLength(1);
+    const origGoto = FakePage.prototype.goto;
+    vi.spyOn(FakePage.prototype, "goto").mockImplementation(async function (this: FakePage, url: string) {
+      activeGotos += 1;
+      maxConcurrentGotos = Math.max(maxConcurrentGotos, activeGotos);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      try {
+        return await origGoto.call(this, url);
+      } finally {
+        activeGotos -= 1;
+      }
+    });
+
+    const result = await browser.extendSession(20);
+    expect(result).toMatchObject({ extended: true, reopened_tabs: 3 });
+    expect(maxConcurrentGotos).toBe(3);
   });
 
   it("returns the semantic snapshot when its optional PNG is too large", async () => {
@@ -606,7 +863,11 @@ class FakeBrowser {
   }
 }
 
-class FakeContext {
+class FakeContext extends EventEmitter {
+  async newCDPSession() {
+    return Object.assign(new EventEmitter(), { send: async () => ({ data: "dGVzdA==" }), detach: async () => {} });
+  }
+
   readonly pageList = [new FakePage()];
   closed = false;
   storageStateUnavailable = false;
@@ -639,6 +900,7 @@ class FakeContext {
 }
 
 class FakePage {
+  readonly mouse = { click: vi.fn(async () => {}) };
   currentUrl = "about:blank";
   closed = false;
   scroll = { x: 0, y: 0 };
@@ -656,7 +918,18 @@ class FakePage {
     release: ReturnType<typeof deferred<void>>;
   };
 
-  async setViewportSize(): Promise<void> {}
+  viewportCalls: Array<{ width: number; height: number }> = [];
+  currentViewport: { width: number; height: number } | null = null;
+  waitForLoadStateCalls = 0;
+  evaluateCount = 0;
+
+  async setViewportSize(size: { width: number; height: number }): Promise<void> {
+    this.viewportCalls.push({ ...size });
+    this.currentViewport = { ...size };
+  }
+  async bringToFront(): Promise<void> {}
+  viewportSize() { return this.currentViewport; }
+  off() { return this; }
 
   url(): string {
     return this.currentUrl;
@@ -670,7 +943,9 @@ class FakePage {
     this.currentUrl = url;
   }
 
-  async waitForLoadState(): Promise<void> {}
+  async waitForLoadState(): Promise<void> {
+    this.waitForLoadStateCalls += 1;
+  }
 
   async setContent(): Promise<void> {}
 
@@ -679,6 +954,8 @@ class FakePage {
   async screenshot(): Promise<Buffer> {
     return this.screenshotBytes;
   }
+
+  frames() { return [this]; }
 
   locator(selector: string) {
     this.lastLocatorSelector = selector;
@@ -726,6 +1003,7 @@ class FakePage {
   }
 
   async evaluate<T, Arg = unknown>(expression: string | ((arg: Arg) => T), arg?: Arg): Promise<T> {
+    this.evaluateCount += 1;
     if (typeof expression === "function") {
       const gate = this.nextEvaluateGate;
       this.nextEvaluateGate = undefined;

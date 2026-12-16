@@ -269,7 +269,7 @@ export class Interactions {
   private async steer(child: TurnRunMessage, update: Awaited<ReturnType<typeof userInput>>, prompt?: Pending) {
     const { bridge } = this;
     const { message, run } = child;
-    if (!this.active || this.signal.aborted || prompt !== this.pending) return false;
+    if (!this.active || this.signal.aborted || prompt !== this.pending || bridge.responseDraft.browserHandoff) return false;
     try {
       const result = await this.rpc.request("turn/steer", {
         threadId: this.threadId, expectedTurnId: this.turnId, ...update,

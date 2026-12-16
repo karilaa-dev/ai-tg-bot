@@ -126,7 +126,7 @@ export const runTurn: TurnRunner = async (input) => {
     // Reuse the already delivered question for accounting and forks. Avoid
     // creating a second assistant message while the user fills in the card.
     const questionId = input.asyncQuestionId ?? (!answer.trim() ? input.asyncNoticeId : undefined);
-    if (questionId && !failureCode && !createdFiles.length && !assistantResult.openui && isQuestionReceipt(answer)) {
+    if (questionId && !assistantResult.browserHandoff && !failureCode && !createdFiles.length && !assistantResult.openui && isQuestionReceipt(answer)) {
       if (input.onDeliveryStarting && !input.onDeliveryStarting()) throw new TurnCancelledError();
       deliveryStarted = true;
       await streamer?.stop();
@@ -178,7 +178,8 @@ export const runTurn: TurnRunner = async (input) => {
         provider: inferenceBackend?.inferenceProvider,
         model: inferenceBackend?.inferenceModel,
         usage: inferenceUsage,
-        openui: !failureCode && turnAllowsOpenUi(input) ? assistantResult.openui : undefined,
+        browserHandoff: assistantResult.browserHandoff,
+        openui: !assistantResult.browserHandoff && !failureCode && turnAllowsOpenUi(input) ? assistantResult.openui : undefined,
         openuiLanguage: turnAllowsOpenUi(input) ? assistantResult.openuiLanguage : undefined,
         toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries),
       },

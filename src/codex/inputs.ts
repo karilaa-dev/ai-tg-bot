@@ -1,3 +1,4 @@
+import { savedBrowserHandoff } from "../browserUse/handoff.js";
 import { fitsNativeAudio, nativeAudio } from "../audio/native.js";
 import type { FileRow, MessageRow, ThreadRow } from "../db/types.js";
 import { audioFormat } from "../audio/transcription.js";
@@ -100,6 +101,17 @@ export async function additionalContext(
       "Use only native Video Understanding to analyze uploads. If the tools are missing, explain the limitation. Otherwise restore the selected upload with materialize_chat_files, use its read-only path for metadata and the returned reference for playback. Focus on relevant segments to limit context use. Forward frames and sound in order with image() and audio()." };
   } else if (bridge.currentTurnVideos().length) {
     context.video = { kind: "application", value: "Video analysis is unavailable. Do not extract frames or audio for analysis. Conversion and editing remain available." };
+  }
+  if (!steering && bridge.config.BROWSER_USE_API_KEY && bridge.config.WEB_ENABLED && bridge.activeMessageId) {
+    const previous = await bridge.repos.messages.latestChatMessage(bridge.thread.id, bridge.activeMessageId);
+    const handoff = previous && savedBrowserHandoff(previous);
+    if (previous && handoff) {
+      context.browser = { kind: "application", value:
+        "The last turn stopped to give the user control of the browser. The current message is their reply. On confirmation, check browser_list_tabs and take a fresh snapshot before continuing the original task." };
+      context.browserRequest = { kind: "untrusted", value: JSON.stringify({
+        request: previous.text_plain, tab_id: handoff.tabId, site: new URL(handoff.url).origin,
+      }) };
+    }
   }
   const origin = steering?.origin ?? bridge.origin;
   const user = steering ? await bridge.repos.users.get(bridge.user.tg_id) ?? bridge.user : bridge.user;

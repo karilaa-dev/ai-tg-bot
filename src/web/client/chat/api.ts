@@ -33,6 +33,9 @@ export function invalidateChatRequests() {
     previous.attachments.cache?.dispose();
   }
 }
+export function chatUserId() {
+  return requestSession.kind === "bound" ? requestSession.userId : undefined;
+}
 export function getChatAttachmentSource(): AttachmentSource {
   if (requestSession.kind !== "bound") throw new Error("File access requires a verified chat session.");
   return requestSession.attachments;

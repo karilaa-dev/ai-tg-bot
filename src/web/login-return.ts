@@ -9,7 +9,11 @@ export function loginReturnPath(requested: string): string {
   if (requested === "/" || requested === "/chat/" || requested === "/admin") return requested;
   const base = requested.startsWith("/chat/?") ? "/chat/" : "/";
   if (!requested.startsWith(base + "?")) return "/";
-  const threads = new URLSearchParams(requested.slice(base.length + 1)).getAll("thread");
+  const query = new URLSearchParams(requested.slice(base.length + 1));
+  const threads = query.getAll("thread");
   const thread = threads[0];
-  return threads.length === 1 && isUuid(thread) ? `${base}?thread=${thread}` : base;
+  if (threads.length !== 1 || !isUuid(thread)) return base;
+  const browser = query.getAll("browser");
+  const action = browser.length === 1 && /^[1-9]\d{0,15}$/.test(browser[0]) ? `&browser=${browser[0]}` : "";
+  return `${base}?thread=${thread}${action}`;
 }

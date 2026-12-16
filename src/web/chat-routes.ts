@@ -210,6 +210,12 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           return Response.json(await chat.createThread(userId, input.title), { status: 201 });
         }),
       },
+      "/api/chat/threads/:threadId/browser/:messageId": read<"/api/chat/threads/:threadId/browser/:messageId">(async (request, userId, chat) => {
+        const thread = await owned(request, userId, chat);
+        const image = await options.browserRuntime?.thumbnail(userId, thread, integer(request.params.messageId));
+        if (!image) throw new WebNotFound();
+        return new Response(Buffer.from(image, "base64"), { headers: { "Content-Type": "image/jpeg" } });
+      }),
       "/api/chat/threads/:threadId/messages": {
         ...read<"/api/chat/threads/:threadId/messages">(async (request, userId, chat) => {
           const threadId = await owned(request, userId, chat);

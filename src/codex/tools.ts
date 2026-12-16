@@ -67,6 +67,7 @@ export async function callTool(input: ToolBuildInput, request: Params, signal: A
   const toolCallId = String(request.callId);
   const tool = (request.namespace ?? undefined) === namespace(name) && buildTool(input, name);
   const failure = (message: string) => ({ success: false, contentItems: [{ type: "inputText", text: message }] });
+  if (input.responseDraft?.browserHandoff) return failure("Waiting for the user to act in the browser. End this turn.");
   if (!tool) return failure("This tool is unavailable in the current chat.");
   const parsed = tool.inputSchema.safeParse(request.arguments);
   if (!parsed.success) return failure(z.prettifyError(parsed.error));

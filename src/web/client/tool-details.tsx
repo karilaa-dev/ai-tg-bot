@@ -70,6 +70,7 @@ const toolNames: Record<string, Record<Language, string>> = {
   video_view: { en: "View video", ru: "Просмотр видео", uk: "Перегляд відео" },
   generate_speech: { en: "Generate speech", ru: "Озвучка текста", uk: "Озвучення тексту" },
   generate_image: { en: "Generate an image", ru: "Создание изображения", uk: "Створення зображення" },
+  browser_request_user_action: { en: "Hand over the browser", ru: "Передача управления браузером", uk: "Передавання керування браузером" },
   browser_open: { en: "Open a browser tab", ru: "Открытие вкладки браузера", uk: "Відкриття вкладки браузера" },
   browser_list_tabs: { en: "List browser tabs", ru: "Список вкладок браузера", uk: "Список вкладок браузера" },
   browser_navigate: { en: "Go to a page", ru: "Переход на страницу", uk: "Перехід на сторінку" },

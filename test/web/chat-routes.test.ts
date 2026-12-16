@@ -18,6 +18,7 @@ import { maxChatBodyBytes } from "../../src/web/chat-upload.js";
 import { ChatRateLimit } from "../../src/web/chat-auth.js";
 import { WebHttpError } from "../../src/web/auth.js";
 import { WebSessionStore } from "../../src/web/session-store.js";
+import { ChatSocket } from "../helpers/telegram-login.js";
 import { audioFixture } from "../helpers/audio.js";
 import { detectAudioType } from "../../src/audio/transcription.js";
 
@@ -111,6 +112,95 @@ it("refuses every private route before identity and keeps admin routes from ordi
   expect(session.headers.get("Set-Cookie")).toContain(`${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000; Secure`);
   for (const path of ["/api/users", "/api/usage", "/api/admin/codex", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`]) expect((await request(path, { headers: { Cookie: cookie } })).status).toBe(403);
   expect((await request("/api/auth/login", { method: "POST", headers: { "X-Admin-Request": "1", "Content-Type": "application/json" }, body: '{"token":"anything"}' })).status).toBe(405);
+});
+
+it("binds the browser stream to the owner and rejects untrusted origins and arbitrary commands", async () => {
+  const path = `/api/chat/threads/${fixtureUuid(1)}/browser/42`;
+  const control = vi.fn(async () => {});
+  const openView = vi.fn<NonNullable<WebServerOptions["browserRuntime"]>["openView"]>(async (_, stream) => {
+    stream.frame(Buffer.from("frame"));
+    return control;
+  });
+  const thumbnail = vi.fn(async () => Buffer.from("preview").toString("base64"));
+  options.browserRuntime = { openView, thumbnail };
+  const cookie = await login();
+  expect((await request(path)).status).toBe(401);
+  const preview = await request(path, { headers: { ...mutation, Cookie: cookie } });
+  expect(await preview.text()).toBe("preview");
+  expect(openView).not.toHaveBeenCalled();
+
+  const live = serve({ hostname: "127.0.0.1", port: 0, websocket: api.browser.websocket, fetch: api.browser.upgrade });
+  const open = { type: "open", userId: 42, threadId: fixtureUuid(1), messageId: 42, width: 800, height: 600 };
+  const target = crypto.randomUUID();
+  const connect = (commands: unknown[], Origin = publicOrigin, Cookie = cookie) => new Promise<string[]>(resolve => {
+    const socket = new ChatSocket(live.url.href.replace("http:", "ws:"), { headers: { Origin, Cookie } });
+    socket.binaryType = "arraybuffer";
+    const messages: string[] = [];
+    socket.onopen = () => { for (const command of commands) socket.send(JSON.stringify(command)); };
+    socket.onmessage = ({ data }) => messages.push(typeof data === "string" ? data : Buffer.from(data).toString());
+    socket.onerror = () => resolve(["rejected"]);
+    socket.onclose = () => resolve(messages);
+  });
+  try {
+    expect(await connect([open], "https://other.example")).toEqual(["rejected"]);
+    expect(await connect([open], publicOrigin, "")).toEqual(["rejected"]);
+    expect(await connect([{ ...open, userId: 84 }])).toEqual([]);
+    expect(await connect([{ ...open, userId: 84 }], publicOrigin, await login(84))).toEqual([]);
+    expect(await connect([{ ...open, url: "https://other.example" }])).toEqual([]);
+    expect(openView).not.toHaveBeenCalled();
+    const input = { type: "input", target, actions: [{ type: "back" }] };
+    expect(await connect([open, input, { ...input, actions: [{ type: "evaluate", text: "script" }] }])).toEqual(["frame", "ok"]);
+    expect(control).toHaveBeenCalledExactlyOnceWith(input);
+    expect(await connect([open, { ...input, actions: [{ type: "navigate", url: "file:///etc" }] }])).toEqual(["frame"]);
+    control.mockRejectedValueOnce(new Error("secret user input"));
+    expect(await connect([open, input])).toEqual(["frame"]);
+  } finally { await live.stop(true); }
+});
+
+it("enforces browser socket revocation for ordinary and admin users without duplicate access queries", async () => {
+  const control = vi.fn(async () => {});
+  const openView = vi.fn<NonNullable<WebServerOptions["browserRuntime"]>["openView"]>(async (_, stream) => {
+    stream.frame(Buffer.from("frame"));
+    return control;
+  });
+  options.browserRuntime = { openView, thumbnail: vi.fn(async () => undefined) };
+  options.config.WEB_ADMIN_USER_IDS = [84];
+  const userCookie = await login(42);
+  const adminCookie = await login(84);
+  const allowedSpy = vi.spyOn(access, "isAllowed");
+  const live = serve({ hostname: "127.0.0.1", port: 0, websocket: api.browser.websocket, fetch: api.browser.upgrade });
+  const target = crypto.randomUUID();
+  const input = { type: "input", target, actions: [{ type: "back" }] };
+  const openFor = (userId: number, threadId: string) => ({ type: "open", userId, threadId, messageId: 42, width: 800, height: 600 });
+
+  const exchange = (commands: unknown[], Cookie: string, stopAfter?: number) => new Promise<string[]>(resolve => {
+    const socket = new ChatSocket(live.url.href.replace("http:", "ws:"), { headers: { Origin: publicOrigin, Cookie } });
+    socket.binaryType = "arraybuffer";
+    const messages: string[] = [];
+    socket.onopen = () => { for (const command of commands) socket.send(JSON.stringify(command)); };
+    socket.onmessage = ({ data }) => {
+      messages.push(typeof data === "string" ? data : Buffer.from(data).toString());
+      if (stopAfter !== undefined && messages.length >= stopAfter) socket.close();
+    };
+    socket.onerror = () => resolve(["rejected"]);
+    socket.onclose = () => resolve(messages);
+  });
+
+  try {
+    // Ordinary user: 1 upgrade + 1 open + 3 inputs = 5 messages -> exactly 5 access.isAllowed checks (not 10).
+    allowedSpy.mockClear();
+    expect(await exchange([openFor(42, fixtureUuid(1)), input, input, input], userCookie, 4))
+      .toEqual(["frame", "ok", "ok", "ok"]);
+    expect(allowedSpy).toHaveBeenCalledTimes(5);
+
+    // Revoking an ordinary user blocks subsequent browser connections.
+    await access.revoke(42);
+    expect(await exchange([openFor(42, fixtureUuid(1))], userCookie)).toEqual(["rejected"]);
+
+    // Revoking an admin user still blocks browser connections despite admin status.
+    await access.revoke(84);
+    expect(await exchange([openFor(84, fixtureUuid(2))], adminCookie)).toEqual(["rejected"]);
+  } finally { await live.stop(true); }
 });
 
 it("serves the frontend at both / and /admin when started with OAuth alone", async () => {

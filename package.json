@@ -16,6 +16,7 @@
     "live:codex-tools-check": "bun scripts/modal-check/check.ts --live --codex",
     "modal:check": "bun scripts/modal-check/check.ts",
     "modal:build": "bun modal-template/build.ts",
+    "live:browser-handoff-check": "bun test/web/browser-handoff-smoke.ts",
     "live:browser-use-check": "bun scripts/live-browser-use-check.ts",
     "build:web": "bun scripts/build-web.ts",
     "memo": "bun src/memory/optmem/cli.ts"

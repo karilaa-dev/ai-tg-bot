@@ -87,7 +87,7 @@ export function renderMemoryPrompt(enabled: boolean, entryChars: number) {
 }
 
 export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
-  & Partial<Pick<AppConfig, "TAVILY_API_KEY" | "OPENROUTER_API_KEY">>) {
+  & Partial<Pick<AppConfig, "TAVILY_API_KEY" | "OPENROUTER_API_KEY" | "WEB_ENABLED" | "WEB_PUBLIC_URL">>) {
   const base = renderPromptTemplate(await loadTemplate(), {
     web_guidance: config?.TAVILY_API_KEY
       ? "Search the web with Codex. Use web_extract for readable pages or the shell for raw URLs and APIs."
@@ -106,7 +106,7 @@ export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_A
 export function renderDeliveryPrompt(input: {
   origin?: ThreadRow["origin"];
   thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id">>;
-  config?: Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL"> & Partial<Pick<AppConfig, "CODEX_QUESTIONS_ENABLED">>;
+  config?: Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL"> & Partial<Pick<AppConfig, "CODEX_QUESTIONS_ENABLED" | "BROWSER_USE_API_KEY">>;
 }): string {
   const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
@@ -115,6 +115,12 @@ export function renderDeliveryPrompt(input: {
       ? `When asked where to chat online, give a clickable link to ${site} (New chat). Signing in with the same Telegram account shows the shared history. Never substitute a provider's website.`
         + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only when asked to reopen this chat.` : "")
       : "This bot has no configured website. Never invent a chat link or substitute a provider's site.",
+    site && input.config?.BROWSER_USE_API_KEY
+      ? "The user can sign in directly in their persistent cloud browser. For their own favorites, saved items, orders or other account data, check the site with browser_open and browser_snapshot. Reuse an existing login. If signed out, offer cloud browser sign-in FIRST. Open the site's sign-in form when possible, then immediately call browser_use__browser_request_user_action with tab_id, purpose=sign_in and a short message asking them to sign in there and tap Done or reply. This call displays the real interactive preview. A text suggestion, question or OpenUI button alone cannot open it."
+        + " Ask for a public profile, shared link, screenshot or export only if the user declines sign-in, it is unavailable or they requested that method. Respect any opt-out. Use the same handoff for two-factor authentication and other personal steps. Never ask for credentials or codes in chat, or ask users to solve CAPTCHAs. Let the browser handle CAPTCHAs automatically. If blocked, report it."
+        + " If this older thread lacks browser_request_user_action, call prepare_response with text starting with [[browser:TAB_ID]] followed by the request, replacing TAB_ID with the actual tab ID."
+        + " On success end the turn immediately, leave the browser open and wait for a reply. After confirmation use browser_list_tabs and a fresh snapshot to verify before continuing. If the tab expired, reopen the site with the saved profile."
+      : "",
     // The native thread can outlive a change to the worker's question setting.
     input.config?.CODEX_QUESTIONS_ENABLED
       ? "Use request_user_input when an answer is needed before continuing. Use request_user_input_async for a quiz or a set of independent questions on either client."
@@ -214,12 +220,16 @@ function singleLine(value: string): string {
 }
 
 function browserGuidance(
-  config: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES"> | undefined,
+  config: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
+    & Partial<Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL">> | undefined,
 ): string {
   if (!config || !isBrowserUseConfigured(config)) return "";
   return [
     "",
     "Use browser_* for interactive remote websites, screenshots, login and downloads. This cloud browser cannot reach local previews. Refresh snapshots after navigation, verify results and close finished sessions. Leave session_busy to idle cleanup.",
+    ...(config.WEB_ENABLED && config.WEB_PUBLIC_URL ? [
+      "The user can take control of the cloud browser to sign in. For account requests, being signed out is a handoff step. Use browser_request_user_action before suggesting public links or closing the tab. Leave the session open while waiting for the user.",
+    ] : []),
     `New sessions default to ${config.BROWSER_USE_DEFAULT_TIMEOUT_MINUTES} minutes. Extend only for long tasks because extension loses transient form state.\n`,
   ].join("\n");
 }
