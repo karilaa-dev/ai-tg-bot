@@ -2,6 +2,7 @@
 // 30-minute window. https://developers.openai.com/api/docs/guides/prompt-caching
 export const CODEX_CACHE_MS = 30 * 60_000;
 export const MIN_CACHE_TOKENS = 1_024;
+export const IDLE_COMPACTION_LEAD_MS = 2 * 60_000;
 
 export function codexCacheModel(model: string) {
   const match = /^(?:openai-codex\/|openai\/)?gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(model);

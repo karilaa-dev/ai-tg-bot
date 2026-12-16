@@ -57,6 +57,13 @@ describe("website access configuration", () => {
 });
 
 describe("Codex app server configuration", () => {
+  it("uses the default prompt cache window and supports disabling idle compaction", () => {
+    expect(loadConfig(required)).toMatchObject({ CODEX_IDLE_COMPACTION_MIN_TOKENS: 200_000, CODEX_PROMPT_CACHE_TTL_MS: 1_800_000 });
+    expect(loadConfig({ ...required, CODEX_IDLE_COMPACTION_MIN_TOKENS: "0" }).CODEX_IDLE_COMPACTION_MIN_TOKENS).toBe(0);
+    expect(() => loadConfig({ ...required, CODEX_PROMPT_CACHE_TTL_MS: "120000" })).toThrow("CODEX_PROMPT_CACHE_TTL_MS");
+    expect(() => loadConfig({ ...required, CODEX_IDLE_COMPACTION_MIN_TOKENS: "-1" })).toThrow("CODEX_IDLE_COMPACTION_MIN_TOKENS");
+  });
+
   it("enables interactive questions only on explicit opt-in", () => {
     expect(loadConfig(required).CODEX_QUESTIONS_ENABLED).toBe(false);
     expect(loadConfig({ ...required, CODEX_QUESTIONS_ENABLED: "false" }).CODEX_QUESTIONS_ENABLED).toBe(false);

@@ -13,6 +13,8 @@ export function createApplication(input: Omit<ApplicationServices, "turnCoordina
 }) {
   const services: ApplicationServices = { ...input, turnCoordinator: new ThreadTurnCoordinator({
     ...input, canUse: userId => input.access.isAllowed(userId),
+    scanIdleCompactions: () => conversations.scanIdleCompactions(),
   }) };
-  return { ...services, conversations: new ConversationService(services) };
+  const conversations = new ConversationService(services);
+  return { ...services, conversations };
 }

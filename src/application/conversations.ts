@@ -8,8 +8,12 @@ import { canonicalTimeZone, userOffsetMinutes, zoneOffsetMinutes } from "../bot/
 import type { ApplicationServices } from "./services.js";
 import { ConversationError, MissingCodexContext } from "./errors.js";
 import { compactionDescription, type CompactionAction } from "./compactionAction.js";
+import { IDLE_COMPACTION_LEAD_MS } from "../codex/cache-policy.js";
+import { InferenceUsageCollector } from "../codex/usage.js";
+import type { IdleCompactionWindow } from "../codex/runtime.js";
 
 export interface CompactionRun { messageId: number; completion: Promise<number | null> }
+type IdleRequest = IdleCompactionWindow & { signal: AbortSignal };
 
 const settingsSchema = z.object({
   language: z.enum(locales).optional(),
@@ -140,12 +144,34 @@ export class ConversationService {
     const thread = await this.thread(userId, threadId);
     const user = await this.user(userId);
     if (thread.archived) throw new ConversationError(409, "Fork this archived conversation to continue it.");
-    const existing = this.compactions.get(threadId);
-    if (existing) return existing;
-    const starting = this.startCompaction(thread, user);
-    this.compactions.set(threadId, starting);
+    return this.compactions.get(threadId) ?? this.trackCompaction(thread, user);
+  }
+
+  /** The coordinator tracks the leases. Its recovery poll remains free to pick up new turns. */
+  async scanIdleCompactions(): Promise<void> {
+    const { config, turnCoordinator, repos, access, logger } = this.services;
+    if (!config.CODEX_IDLE_COMPACTION_MIN_TOKENS) return;
+    const now = Date.now();
+    for (const due of await repos.turnRuns.dueIdleCompactions(now, now + IDLE_COMPACTION_LEAD_MS, config.CODEX_MODEL)) {
+      const { thread_id: threadId, user_id: userId, idle_compaction_expires_at: expiresAt } = due;
+      if (this.compactions.has(threadId)) continue;
+      void turnCoordinator.tryIdleCompaction(due, async signal => {
+        const thread = await repos.threads.get(threadId);
+        if (!thread?.codex_thread_id || thread.archived || thread.user_id !== userId || !await access.isAllowed(userId)) return;
+        const user = await repos.users.get(userId);
+        if (!user || await repos.turnRuns.hasUnfinished(threadId) || this.compactions.has(threadId) || Date.now() >= expiresAt) return;
+        signal.throwIfAborted();
+        const run = await this.trackCompaction(thread, user, { signal, expiresAt, provider: due.provider });
+        await run.completion;
+      }).catch(error => logger.warn("idle compaction did not complete", { threadId, error: String(error) }));
+    }
+  }
+
+  private async trackCompaction(thread: ThreadRow, user: UserRow, idle?: IdleRequest): Promise<CompactionRun> {
+    const starting = this.startCompaction(thread, user, idle);
+    this.compactions.set(thread.id, starting);
     try { return await starting; }
-    catch (error) { this.compactions.delete(threadId); throw error; }
+    catch (error) { this.compactions.delete(thread.id); throw error; }
   }
 
   /** Finish final status writes after coordinator shutdown has cancelled compaction. */
@@ -153,25 +179,29 @@ export class ConversationService {
     await Promise.allSettled([...this.compactions.values()].map(async starting => (await starting).completion));
   }
 
-  private async startCompaction(thread: ThreadRow, user: UserRow): Promise<CompactionRun> {
+  private async startCompaction(thread: ThreadRow, user: UserRow, idle?: IdleRequest): Promise<CompactionRun> {
     const now = Date.now();
-    const action: CompactionAction = { kind: "compaction", status: "queued", requestedAt: now, updatedAt: now };
-    const message = await this.services.repos.messages.insert({ threadId: thread.id, role: "system", kind: "system",
+    const action: CompactionAction = { kind: "compaction", status: "queued", requestedAt: now, updatedAt: now,
+      ...(idle && { automatic: true }) };
+    const message = await this.services.repos.messages.insert({ threadId: thread.id, role: "system", kind: idle ? "idle_compaction" : "system",
       content: { action }, textPlain: compactionDescription(action, user.lang).title });
-    const completion = this.performCompaction(thread, user, message.id, action).finally(() => this.compactions.delete(thread.id));
-    void completion.catch(error => this.services.logger.warn("context compaction did not complete", { threadId: thread.id, error: String(error) }));
+    const completion = this.performCompaction(thread, user, message.id, action, idle).finally(() => this.compactions.delete(thread.id));
+    if (!idle) void completion.catch(error => this.services.logger.warn("context compaction did not complete", { threadId: thread.id, error: String(error) }));
     return { messageId: message.id, completion };
   }
 
-  private async performCompaction(thread: ThreadRow, user: UserRow, messageId: number, initial: CompactionAction): Promise<number | null> {
+  private async performCompaction(thread: ThreadRow, user: UserRow, messageId: number, initial: CompactionAction, idle?: IdleRequest): Promise<number | null> {
     let action = initial;
     let writes = Promise.resolve();
     let operationSignal: AbortSignal | undefined;
+    const collector = idle ? new InferenceUsageCollector() : undefined;
     const save = (next: CompactionAction) => {
+      if (idle) next = { ...next, automatic: true };
       action = next;
       const description = compactionDescription(next, user.lang);
+      const usage = next.status === "succeeded" || next.status === "failed" ? collector?.usage() : undefined;
       writes = writes.catch(() => undefined).then(() => this.services.repos.messages.setDeliveryContent({ messageId,
-        content: { action: next }, textPlain: [description.title, description.detail].filter(Boolean).join(". "), tgMessageId: null }));
+        content: { action: next, usage }, textPlain: [description.title, description.detail].filter(Boolean).join(". "), tgMessageId: null }));
       return writes;
     };
     const heartbeat = setInterval(() => {
@@ -180,18 +210,22 @@ export class ConversationService {
     }, 10_000);
     heartbeat.unref();
     try {
-      return await this.services.turnCoordinator.withThreadBarrier(thread.id, "compact", async (_snapshot, signal) => {
+      const run = async (signal: AbortSignal) => {
         operationSignal = signal;
         await this.user(user.tg_id);
         const startedAt = Date.now();
         await save({ kind: "compaction", status: "running", requestedAt: initial.requestedAt, startedAt, updatedAt: startedAt });
-        const count = await this.services.codex.compact(thread, user, signal);
+        const count = idle && collector
+          ? await collector.run(() => this.services.codex.compact(thread, user, signal, idle))
+          : await this.services.codex.compact(thread, user, signal);
         signal.throwIfAborted();
         const finishedAt = Date.now();
         await save({ kind: "compaction", status: "succeeded", requestedAt: initial.requestedAt,
           startedAt, finishedAt, updatedAt: finishedAt, messagesCompacted: count });
         return count;
-      });
+      };
+      if (idle) return await run(idle.signal);
+      return await this.services.turnCoordinator.withThreadBarrier(thread.id, "compact", (_, signal) => run(signal));
     } catch (error) {
       const finishedAt = Date.now();
       await save({ kind: "compaction", status: "failed", requestedAt: initial.requestedAt,

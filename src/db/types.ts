@@ -9,7 +9,7 @@ export type { Locale };
 
 export type MessageRole = "user" | "assistant" | "system";
 
-export type MessageKind = "text" | "image" | "file" | "system" | "question";
+export type MessageKind = "text" | "image" | "file" | "system" | "question" | "idle_compaction";
 
 export type TurnDeliveryStatus = "pending" | "delivered" | "unknown" | "failed";
 
@@ -79,6 +79,7 @@ interface TurnRunsTable {
   provider: string | null;
   model: string | null;
   usage_json: string | null;
+  idle_compaction_expires_at: number | null;
   failure_code: string | null;
   owner_id: string | null;
   lease_expires_at: number | null;

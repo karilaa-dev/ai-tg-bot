@@ -53,7 +53,7 @@ export const runTurn: TurnRunner = async (input) => {
   const shaper = new StreamShaper(text => toolActivity.sanitizeText(text));
   const { streamer, status, stop } = createTurnPresenter(input, startedAt);
   let inferenceUsage: InferenceUsageDelta | undefined;
-  let inferenceBackend: { inferenceProvider: string; inferenceModel: string } | undefined;
+  let inferenceBackend: { inferenceProvider: string; inferenceModel: string; idleCompactionExpiresAt?: number } | undefined;
   let completionTurnId: string | undefined;
   let deliveryStarted = false;
   let cancelledToolsSaved = false;
@@ -99,7 +99,7 @@ export const runTurn: TurnRunner = async (input) => {
     try {
       const result = await usage.run(() => runtime.run(input, userMessage, emit));
       completionTurnId = result.turnId;
-      inferenceBackend = { inferenceProvider: result.provider, inferenceModel: result.model };
+      inferenceBackend = { inferenceProvider: result.provider, inferenceModel: result.model, idleCompactionExpiresAt: result.idleCompactionExpiresAt };
       answer = withoutChatFileMarkers(result.text) || withoutChatFileMarkers(runtime.bridge.responseDraft.text);
     } finally {
       inferenceUsage = usage.usage();
@@ -107,6 +107,7 @@ export const runTurn: TurnRunner = async (input) => {
       await input.onInferenceUsage?.({
         provider: inferenceBackend?.inferenceProvider ?? last?.provider,
         model: inferenceBackend?.inferenceModel ?? last?.model,
+        idleCompactionExpiresAt: inferenceBackend?.idleCompactionExpiresAt,
         usage: inferenceUsage,
       }).catch(error => input.logger.warn("failed to persist inference usage", {
         turnRunId: input.turnRunId, error: String(error),

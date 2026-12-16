@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { AppConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import type { Repos } from "../db/repos/index.js";
-import { turnMessageContent, type AcceptedTurnRun, type DurableTurnAttachment, type TelegramTurnSource } from "../db/repos/turnRuns.js";
+import { turnMessageContent, type AcceptedTurnRun, type DurableTurnAttachment, type IdleCompaction, type TelegramTurnSource } from "../db/repos/turnRuns.js";
 import type { Locale, MessageKind, TurnRunRow } from "../db/types.js";
 import type { FileResolver } from "../files/resolver.js";
 import type { Logger } from "../logger.js";
@@ -57,6 +57,7 @@ export class ThreadTurnCoordinator {
     fileResolver: FileResolver;
     t(locale: Locale, key: string, params?: Record<string, string | number>): string;
     canUse?(userId: number): Promise<boolean>;
+    scanIdleCompactions?(): Promise<void>;
     scheduleThreadTitle?(input: { threadId: string; chatId: number }): void;
     awaitProcessingOnAccept?: boolean;
   }) {
@@ -191,7 +192,17 @@ export class ThreadTurnCoordinator {
     operation: "fork" | "compact",
     callback: (snapshotMessageId: number | null, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    const task = this.startThreadBarrier(threadId, operation, callback);
+    return this.trackBarrier(this.startThreadBarrier(threadId, operation, callback));
+  }
+
+  /** Background work must never reserve a place ahead of incoming messages. */
+  async tryIdleCompaction(idle: IdleCompaction, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    const threadId = idle.thread_id;
+    if (!this.accepting || this.reservations.has(threadId) || this.active.has(threadId)) return;
+    await this.trackBarrier(this.tryThreadBarrier(threadId, "compact", (_, signal) => run(signal), { idle }));
+  }
+
+  private trackBarrier<T>(task: Promise<T>): Promise<T> {
     this.barriers.add(task);
     void task.then(() => this.barriers.delete(task), () => this.barriers.delete(task));
     return task;
@@ -208,7 +219,14 @@ export class ThreadTurnCoordinator {
     const maxQueuedId = operation === "compact" ? await this.input.repos.turnRuns.latestId(threadId) : undefined;
     const release = maxQueuedId === undefined ? () => undefined : this.reserve(threadId, maxQueuedId);
     try {
-      return await this.runThreadBarrier(threadId, operation, callback, release, maxQueuedId);
+      while (this.accepting) {
+        await this.waitForIdle(threadId, false, maxQueuedId);
+        this.lifecycle.signal.throwIfAborted();
+        const acquired = await this.tryThreadBarrier(threadId, operation, callback, { releaseReservation: release, maxQueuedId });
+        if (acquired) return acquired.result;
+        await delay(ThreadTurnCoordinator.CLAIM_RETRY_MS, this.lifecycle.signal);
+      }
+      throw new Error("Turn coordinator is shutting down.");
     } finally {
       release();
     }
@@ -233,114 +251,106 @@ export class ThreadTurnCoordinator {
     return Boolean(cutoffs?.length && run.id > Math.min(...cutoffs));
   }
 
-  private async runThreadBarrier<T>(
+  private async tryThreadBarrier<T>(
     threadId: string,
     operation: "fork" | "compact",
     callback: (snapshotMessageId: number | null, signal: AbortSignal) => Promise<T>,
-    releaseReservation: () => void,
-    maxQueuedId: number | undefined,
-  ): Promise<T> {
+    options: { releaseReservation?: () => void; maxQueuedId?: number; idle?: IdleCompaction },
+  ): Promise<{ result: T } | undefined> {
     const barrierOwnerId = `${this.ownerId}:${randomUUID()}`;
-    while (this.accepting) {
-      await this.waitForIdle(threadId, false, maxQueuedId);
-      if (!this.accepting) break;
-      const barrierLeaseExpiresAt = Date.now() + ThreadTurnCoordinator.BARRIER_LEASE_MS;
-      const barrier = await this.input.repos.turnRuns.tryAcquireThreadBarrier({
+    const barrierLeaseExpiresAt = Date.now() + ThreadTurnCoordinator.BARRIER_LEASE_MS;
+    const barrier = await this.input.repos.turnRuns.tryAcquireThreadBarrier({
+      threadId,
+      ownerId: barrierOwnerId,
+      operation,
+      leaseExpiresAt: barrierLeaseExpiresAt,
+      maxQueuedId: options.maxQueuedId,
+      idle: options.idle,
+    });
+    if (!barrier) return undefined;
+    this.input.logger.info("thread operation barrier acquired", {
+      threadId,
+      operation,
+      snapshotMessageId: barrier.snapshotMessageId,
+    });
+    let renewingBarrier: Promise<void> | undefined;
+    let barrierMonitoring = true;
+    const operationController = new AbortController();
+    const onShutdown = () => operationController.abort(new Error("Turn coordinator is shutting down."));
+    this.lifecycle.signal.addEventListener("abort", onShutdown, { once: true });
+    if (this.lifecycle.signal.aborted) onShutdown();
+    const abortBarrierOperation = (message: string) => {
+      if (operationController.signal.aborted || !barrierMonitoring) return;
+      this.input.logger.error(message, { threadId, operation });
+      operationController.abort(new Error("Thread operation barrier lease was lost."));
+    };
+    const barrierDeadline = new LeaseDeadline(barrierLeaseExpiresAt, () => {
+      abortBarrierOperation("thread operation barrier lease expired locally");
+    });
+    const renewalTimer = setInterval(() => {
+      if (renewingBarrier) return;
+      const renewedLeaseExpiresAt = Date.now() + ThreadTurnCoordinator.BARRIER_LEASE_MS;
+      renewingBarrier = this.input.repos.turnRuns.renewThreadBarrier(
         threadId,
-        ownerId: barrierOwnerId,
-        operation,
-        leaseExpiresAt: barrierLeaseExpiresAt,
-        maxQueuedId,
-      });
-      if (!barrier) {
-        await delay(ThreadTurnCoordinator.CLAIM_RETRY_MS, this.lifecycle.signal);
-        continue;
-      }
-      this.input.logger.info("thread operation barrier acquired", {
-        threadId,
-        operation,
-        snapshotMessageId: barrier.snapshotMessageId,
-      });
-      let renewingBarrier: Promise<void> | undefined;
-      let barrierMonitoring = true;
-      const operationController = new AbortController();
-      const onShutdown = () => operationController.abort(new Error("Turn coordinator is shutting down."));
-      this.lifecycle.signal.addEventListener("abort", onShutdown, { once: true });
-      if (this.lifecycle.signal.aborted) onShutdown();
-      const abortBarrierOperation = (message: string) => {
-        if (operationController.signal.aborted || !barrierMonitoring) return;
-        this.input.logger.error(message, { threadId, operation });
-        operationController.abort(new Error("Thread operation barrier lease was lost."));
-      };
-      const barrierDeadline = new LeaseDeadline(barrierLeaseExpiresAt, () => {
-        abortBarrierOperation("thread operation barrier lease expired locally");
-      });
-      const renewalTimer = setInterval(() => {
-        if (renewingBarrier) return;
-        const renewedLeaseExpiresAt = Date.now() + ThreadTurnCoordinator.BARRIER_LEASE_MS;
-        renewingBarrier = this.input.repos.turnRuns.renewThreadBarrier(
+        barrierOwnerId,
+        renewedLeaseExpiresAt,
+      ).then((renewed) => {
+        if (!barrierMonitoring) return;
+        if (renewed) {
+          barrierDeadline.confirm(renewedLeaseExpiresAt);
+          return;
+        }
+        abortBarrierOperation("thread operation barrier lease was lost");
+      }).catch((error) => {
+        if (!barrierMonitoring) return;
+        this.input.logger.warn("thread operation barrier renewal failed", {
           threadId,
-          barrierOwnerId,
-          renewedLeaseExpiresAt,
-        ).then((renewed) => {
-          if (!barrierMonitoring) return;
-          if (renewed) {
-            barrierDeadline.confirm(renewedLeaseExpiresAt);
-            return;
-          }
-          abortBarrierOperation("thread operation barrier lease was lost");
-        }).catch((error) => {
-          if (!barrierMonitoring) return;
-          this.input.logger.warn("thread operation barrier renewal failed", {
-            threadId,
-            operation,
-            error: String(error),
-          });
-        }).finally(() => {
-          renewingBarrier = undefined;
+          operation,
+          error: String(error),
         });
-      }, ThreadTurnCoordinator.BARRIER_RENEW_MS);
-      renewalTimer.unref();
-      let result!: T;
-      let operationError: unknown;
-      let operationFailed = false;
-      try {
-        operationController.signal.throwIfAborted();
-        result = await callback(barrier.snapshotMessageId, operationController.signal);
-        operationController.signal.throwIfAborted();
-      } catch (error) {
-        operationFailed = true;
-        operationError = error;
-      } finally {
-        barrierMonitoring = false;
-        clearInterval(renewalTimer);
-        barrierDeadline.stop();
-        this.lifecycle.signal.removeEventListener("abort", onShutdown);
-        const released = await this.releaseThreadBarrierWithRetry(threadId, barrierOwnerId, operation);
-        if (released === false) {
-          this.input.logger.error("thread operation barrier ownership was lost", {
-            threadId,
-            operation,
-          });
-        } else if (released) {
-          this.input.logger.info("thread operation barrier released", { threadId, operation });
-        }
-        releaseReservation();
-        try {
-          if (this.accepting && await this.input.repos.turnRuns.nextQueued(threadId)) this.schedule(threadId);
-        } catch (error) {
-          this.input.logger.warn("queued turn lookup after thread operation failed", {
-            threadId,
-            operation,
-            error: String(error),
-          });
-        }
-      }
-      if (operationFailed) throw operationError;
+      }).finally(() => {
+        renewingBarrier = undefined;
+      });
+    }, ThreadTurnCoordinator.BARRIER_RENEW_MS);
+    renewalTimer.unref();
+    let result!: T;
+    let operationError: unknown;
+    let operationFailed = false;
+    try {
       operationController.signal.throwIfAborted();
-      return result;
+      result = await callback(barrier.snapshotMessageId, operationController.signal);
+      operationController.signal.throwIfAborted();
+    } catch (error) {
+      operationFailed = true;
+      operationError = error;
+    } finally {
+      barrierMonitoring = false;
+      clearInterval(renewalTimer);
+      barrierDeadline.stop();
+      this.lifecycle.signal.removeEventListener("abort", onShutdown);
+      const released = await this.releaseThreadBarrierWithRetry(threadId, barrierOwnerId, operation);
+      if (released === false) {
+        this.input.logger.error("thread operation barrier ownership was lost", {
+          threadId,
+          operation,
+        });
+      } else if (released) {
+        this.input.logger.info("thread operation barrier released", { threadId, operation });
+      }
+      options.releaseReservation?.();
+      try {
+        if (this.accepting && await this.input.repos.turnRuns.nextQueued(threadId)) this.schedule(threadId);
+      } catch (error) {
+        this.input.logger.warn("queued turn lookup after thread operation failed", {
+          threadId,
+          operation,
+          error: String(error),
+        });
+      }
     }
-    throw new Error("Turn coordinator is shutting down.");
+    if (operationFailed) throw operationError;
+    operationController.signal.throwIfAborted();
+    return { result };
   }
 
   async shutdown(timeoutMs = 5_000): Promise<void> {
@@ -348,6 +358,7 @@ export class ThreadTurnCoordinator {
     if (this.recoveryPollTimer) clearTimeout(this.recoveryPollTimer);
     this.recoveryPollTimer = undefined;
     await this.recovery.catch(() => undefined);
+    await this.recoveryScan;
     await Promise.all([...this.active.keys()].map((threadId) => this.cancelActive(threadId)));
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
@@ -423,6 +434,7 @@ export class ThreadTurnCoordinator {
       const threadIds = await this.recover();
       if (!this.accepting) return;
       for (const threadId of threadIds) this.schedule(threadId);
+      await this.input.scanIdleCompactions?.();
     } catch (error) {
       this.input.logger.warn("turn coordinator periodic recovery failed", {
         error: String(error),

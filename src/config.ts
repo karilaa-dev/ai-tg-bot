@@ -2,6 +2,7 @@ import { z } from "zod";
 import { MAX_FILE_BYTES } from "./files/limits.js";
 import { isIP } from "node:net";
 import { MemoryEnvironmentSchema } from "./memory/optmem/settings.js";
+import { CODEX_CACHE_MS, IDLE_COMPACTION_LEAD_MS } from "./codex/cache-policy.js";
 
 const OptionalStringSchema = z.preprocess(normalizeOptionalString, z.string().min(1).optional());
 const UserIdListSchema = z.preprocess(value => typeof value === "string" ? value.trim() === "" ? [] : value.split(",").map(id => id.trim()) : value,
@@ -41,6 +42,8 @@ const ConfigSchema = z.object({
   CODEX_FAST_MODE: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   CODEX_QUESTIONS_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   CODEX_TURN_TIMEOUT_MS: z.coerce.number().int().min(0).default(0),
+  CODEX_IDLE_COMPACTION_MIN_TOKENS: z.coerce.number().int().nonnegative().default(200_000),
+  CODEX_PROMPT_CACHE_TTL_MS: z.coerce.number().int().gt(IDLE_COMPACTION_LEAD_MS).default(CODEX_CACHE_MS),
   LEGACY_TURN_RECOVERY_GRACE_MS: z.coerce.number().int().positive().default(960_000),
   THREAD_TITLE_TIMEOUT_MS: z.coerce.number().int().min(0).default(30_000),
   OPENAI_API_KEY: OptionalStringSchema,

@@ -1,7 +1,7 @@
 import { type Locale } from "../locales.js";
 import { z } from "zod";
 
-const base = z.object({ kind: z.literal("compaction"), requestedAt: z.number(), updatedAt: z.number() });
+const base = z.object({ kind: z.literal("compaction"), requestedAt: z.number(), updatedAt: z.number(), automatic: z.boolean().optional() });
 export const CompactionActionSchema = z.discriminatedUnion("status", [
   base.extend({ status: z.literal("queued") }),
   base.extend({ status: z.literal("running"), startedAt: z.number() }),
@@ -31,6 +31,9 @@ const compactionLabels = {
     startsAfter: "Starts when the current reply finishes.",
     running: "Compacting context…",
     succeeded: "Context compacted",
+    automaticRunning: "Compacting context before the cache expires…",
+    automaticSucceeded: "Context compacted automatically",
+    automaticFailed: "Automatic compaction skipped",
     unchangedHistory: "Your message history is unchanged.",
     no_context: "Finish one chat turn with Codex before compacting this conversation.",
     too_small: "The available context is still too small. Keep chatting first.",
@@ -46,6 +49,9 @@ const compactionLabels = {
     startsAfter: "Начнётся после текущего ответа.",
     running: "Сжатие контекста…",
     succeeded: "Контекст сжат",
+    automaticRunning: "Сжимаем контекст до истечения срока действия кеша…",
+    automaticSucceeded: "Контекст сжат автоматически",
+    automaticFailed: "Автоматическое сжатие пропущено",
     unchangedHistory: "История сообщений сохранена.",
     no_context: "Сначала дождитесь первого ответа Codex в этом чате.",
     too_small: "Доступный контекст ещё слишком мал. Продолжайте общение.",
@@ -61,6 +67,9 @@ const compactionLabels = {
     startsAfter: "Почнеться після поточної відповіді.",
     running: "Стискаємо контекст…",
     succeeded: "Контекст стиснуто",
+    automaticRunning: "Стискаємо контекст до завершення терміну дії кешу…",
+    automaticSucceeded: "Контекст стиснуто автоматично",
+    automaticFailed: "Автоматичне стиснення пропущено",
     unchangedHistory: "Історію повідомлень збережено.",
     no_context: "Спочатку дочекайтеся першої відповіді Codex у цьому чаті.",
     too_small: "Контекст ще замалий. Продовжуйте розмову.",
@@ -75,6 +84,10 @@ const compactionLabels = {
 
 export function compactionDescription(action: CompactionAction, language: Locale) {
   const t = compactionLabels[language];
+  if (action.automatic) {
+    if (action.status === "queued" || action.status === "running") return { title: t.automaticRunning, detail: "" };
+    return { title: action.status === "succeeded" ? t.automaticSucceeded : t.automaticFailed, detail: t.unchangedHistory };
+  }
   if (action.status === "queued") return { title: t.queued, detail: t.startsAfter };
   if (action.status === "running") return { title: t.running, detail: "" };
   if (action.status === "succeeded") return { title: t.succeeded, detail: t.unchangedHistory };
