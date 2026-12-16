@@ -1,4 +1,4 @@
-import { codexCacheModel, MIN_CACHE_TOKENS } from "./cache-policy.js";
+import { codexCacheModel, MIN_CACHE_TOKENS } from "../codex/cache-policy.js";
 import type { InferenceUsageCall } from "../codex/usage.js";
 
 function prompt(call: InferenceUsageCall) {

@@ -197,8 +197,10 @@ it("updates delivery instructions, language and links across native resumes and 
 
 it("uses real Codex to call a scoped tool, stream, resume a cold session and fork at a completed turn", async () => {
   const h = await fixture((_request, n) => n === 1 || n === 4 ? { name: "search_thread", arguments: { query: "PINE" } } : "Ответ " + n);
+  h.config.CODEX_IDLE_COMPACTION_MIN_TOKENS = 515;
   const first = await h.run("PINE");
   expect(first).toMatchObject({ text: "Ответ 2", provider: "openai", usage: { inputTokens: 800, cacheReadTokens: 200, outputTokens: 28 } });
+  expect(first.idleCompactionExpiresAt).toBeUndefined(); // Each of the two calls used only 514 tokens.
   expect(first.events).toContainEqual({ type: "answer", delta: "Ответ 2" });
   expect(first.events).toContainEqual(expect.objectContaining({ type: "tool_execution_end", toolName: "search_thread", isError: false }));
   expect(h.requests[0].key).toBe("Bearer test-openai");
@@ -338,7 +340,7 @@ it.each([401, 429, 400])("handles HTTP %i when sampling a title without replayin
   expect(h.methods).not.toContain("thread/revert");
 }, 40_000);
 
-it("retries a rejected native compaction once via the official API", async () => {
+it.each(["manual", "idle"])("retries a rejected compaction via the API only for explicit requests (%s)", async mode => {
   const h = await fixture((_request, n, _url, key) => n === 1 ? "Initial"
     : key !== "Bearer test-openai" ? { status: 401 }
     : { item: { type: "compaction", id: "cmp_1", encrypted_content: "compacted" } });
@@ -346,10 +348,18 @@ it("retries a rejected native compaction once via the official API", async () =>
   const oauth = h.manager.credentials.oauth.bind(h.manager.credentials);
   h.manager.credentials.oauth = async (signal, previous) => { if (previous) throw new Error("expired"); return oauth(signal); };
   await h.run("Start");
-  await h.manager.compact(h.thread, h.user, AbortSignal.timeout(10_000));
-  expect(h.methods.filter(m => m === "thread/compact/start")).toHaveLength(2);
+  const idle = mode === "idle" ? { provider: "openai-codex", expiresAt: Date.now() + 120_000 } : undefined;
+  const compact = h.manager.compact(h.thread, h.user, AbortSignal.timeout(10_000), idle);
+  if (idle) {
+    await expect(compact).rejects.toThrow("Codex turn failed");
+    expect(h.methods.filter(m => m === "thread/compact/start")).toHaveLength(1);
+    expect(h.requests.some(r => r.key === "Bearer test-openai")).toBe(false);
+  } else {
+    await compact;
+    expect(h.methods.filter(m => m === "thread/compact/start")).toHaveLength(2);
+    expect(h.requests.at(-1)?.url).toMatch(/^\/v1\/responses/);
+  }
   expect(h.methods).not.toContain("thread/revert");
-  expect(h.requests.at(-1)?.url).toMatch(/^\/v1\/responses/);
 }, 20_000);
 
 async function questionFixture(respond: Parameters<typeof localCodex>[0]) {

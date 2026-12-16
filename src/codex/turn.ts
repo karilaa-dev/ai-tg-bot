@@ -11,6 +11,7 @@ import { RpcError, type CodexRpc, type Params } from "./rpc.js";
 import type { ThreadBridge } from "./threadBridge.js";
 import { callTool } from "./tools.js";
 import { recordInferenceUsage } from "./usage.js";
+import { codexCacheModel } from "./cache-policy.js";
 import { videoActivity, type videoAccess } from "./video.js";
 
 export type TurnEvent = ToolEvent | { type: "reset" } | { type: "answer" | "commentary"; delta: string };
@@ -81,6 +82,8 @@ export async function executeTurn(options: {
   const effects = new Set<Promise<unknown>>();
   let activeTurnId: string | undefined;
   let totalUsage: number | undefined;
+  let responseStartedAt: number | undefined;
+  let idleCompactionExpiresAt: number | undefined;
   let answer = "";
   let seenWork = false;
   let compacted = false;
@@ -151,9 +154,17 @@ export async function executeTurn(options: {
       totalUsage = total;
       const tokens = (name: string) => Math.max(0, numberField(last, name) ?? 0);
       const cacheReadTokens = tokens("cachedInputTokens"), cacheWriteTokens = tokens("cacheWriteInputTokens");
+      // Codex reports usage per model call, without a cache deadline. Use the
+      // first output event so streaming a long reply doesn't extend the estimate.
+      const config = prompt?.input.config;
+      idleCompactionExpiresAt = config && config.CODEX_IDLE_COMPACTION_MIN_TOKENS > 0 && codexCacheModel(model)
+        && tokens("totalTokens") >= config.CODEX_IDLE_COMPACTION_MIN_TOKENS && (cacheReadTokens || cacheWriteTokens)
+        ? (responseStartedAt ?? Date.now()) + config.CODEX_PROMPT_CACHE_TTL_MS : undefined;
+      responseStartedAt = undefined;
       if (bridge) bridge.modelCycle++;
       recordInferenceUsage({
         provider, model, fastMode, ...(fastMode ? { requestedServiceTier: "priority" } : {}),
+        ...(!prompt && { source: "compaction" }),
         inputTokens: Math.max(0, tokens("inputTokens") - cacheReadTokens - cacheWriteTokens),
         outputTokens: tokens("outputTokens"), cacheReadTokens, cacheWriteTokens,
         cacheReadReported: true, cacheWriteReported: true, reasoningTokens: tokens("reasoningOutputTokens"),
@@ -173,6 +184,7 @@ export async function executeTurn(options: {
     if (!item) return;
     const id = String(item.id), kind = String(item.type);
     const starting = method === "item/started";
+    if (starting && (kind === "reasoning" || kind === "agentMessage")) responseStartedAt ??= Date.now();
     if (kind === "mcpToolCall" && !starting) options.video?.completed(item);
     // Codex announces compaction before the provider checks authentication.
     // Only a completed compaction changes the checkpoint.
@@ -256,7 +268,7 @@ export async function executeTurn(options: {
     waiting.throwIfAborted();
     if (!options.start && !compacted) throw new Error("Codex did not confirm compaction.");
     if (bridge) for (const item of images.values()) await attachImage(rpc, bridge, item, waiting);
-    return { turnId, text: answer, compacted };
+    return { turnId, text: answer, compacted, idleCompactionExpiresAt: compacted ? undefined : idleCompactionExpiresAt };
   } catch (error) {
     if (options.allowRetry && !seenWork && !activeTurnId && error instanceof RpcError && unavailable(error.data?.codexErrorInfo)) {
       if (unauthorized(error.data?.codexErrorInfo)) options.recordAuth?.(false);

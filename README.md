@@ -207,7 +207,13 @@ Imports take UTF-8 lines in `YYYY-MM-DD text` format. Back up the database, host
 
 The database maps a chat to `codex_thread_id` and records `codex_turn_id` for native turn boundaries. A new chat starts with `thread/start` using paginated history. A later turn uses `thread/resume`. The application never reconstructs a prompt by concatenating the visible transcript. The model receives scoped file and session metadata and the user's enabled memory through untrusted additional context.
 
-Codex manages compaction and caching. `/compact` calls `thread/compact/start` and waits for the native checkpoint. A fork uses `thread/fork` at the selected completed assistant turn. Each branch gets an independent workspace. Ancestor rollouts must stay available to paginated forks.
+Codex manages context limits and prompt caching. `/compact` calls `thread/compact/start` and waits for the native checkpoint. A fork uses `thread/fork` at the selected completed assistant turn. Each branch gets an independent workspace. Ancestor rollouts must stay available to paginated forks.
+
+The worker also requests native compaction for large idle chats. By default, the final model call of a successful reply must use at least 200,000 tokens and report a cache read or write. Codex reports token counts without an expiry timestamp. For GPT-5.6 and later, the worker estimates [OpenAI’s default 30-minute cache lifetime](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime) from the last call and tries to compact during the final two minutes. Actual cache reuse can vary. This can start a Modal VM and use inference credits.
+
+The deadline survives worker restarts. New turns supersede older deadlines. The worker skips expired deadlines, active or queued chats, unanswered questions, and chats already compacted during or since the last turn. Background work has a two-minute timeout unless you set a positive `CODEX_TURN_TIMEOUT_MS`. The website shows the automatic compaction in chat history without moving the chat up the list or sending a Telegram notification. Messages and files remain available.
+
+Set `CODEX_IDLE_COMPACTION_MIN_TOKENS=0` to disable idle compaction or choose a different positive threshold. `CODEX_PROMPT_CACHE_TTL_MS` adjusts the worker’s estimate (default `1800000`, must exceed `120000`). It does not change the provider’s retention policy. Manual and native context-limit compaction work independently.
 
 **Upgrade requires a new [Modal image](modal-template/README.md).** Drain turns, back up the database, local files and existing Pi state, then switch the worker and image together. Preserve the deployment ID and volume mappings. Sign in again if the only existing credentials are in Pi's storage format. Remove obsolete `PI_*`, `MODEL_CONTEXT_TOKENS`, `CODEX_SERVER_COMPACTION` and OpenRouter chat/image model settings.
 

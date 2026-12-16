@@ -4,7 +4,7 @@ import { fileTypeFromBuffer } from "file-type";
 import { ChatSendSchema, type ChatSendInput } from "./chat-types.js";
 import type { SqlExecutor } from "../db/sql.js";
 import type { ApplicationServices } from "../application/services.js";
-import { ConversationService } from "../application/conversations.js";
+import type { ConversationService } from "../application/conversations.js";
 import { telegramConversationLink } from "../telegram/conversationLink.js";
 import type { FileRow, ThreadRow, UserRow } from "../db/types.js";
 import { QuestionClosedError, type AcceptedTurnRun } from "../db/repos/turnRuns.js";
@@ -28,8 +28,8 @@ export class BotChatService implements ChatService {
   private readonly submitting = new Map<string, Promise<ChatSendResult>>();
   private readonly avatars = new Map<number, { expires: number; value: Promise<Avatar | null> }>();
   private readonly conversations: ConversationService;
-  constructor(private readonly input: { services: ApplicationServices; repository: ConversationRepository; api: Api; downloadFile?: TelegramFileDownloader; uploadRecovery?: UploadRecovery }) {
-    this.conversations = new ConversationService(input.services);
+  constructor(private readonly input: { services: ApplicationServices & { conversations: ConversationService }; repository: ConversationRepository; api: Api; downloadFile?: TelegramFileDownloader; uploadRecovery?: UploadRecovery }) {
+    this.conversations = input.services.conversations;
   }
 
   private get repos() { return this.input.services.repos; }

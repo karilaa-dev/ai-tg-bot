@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { valueList, type SqlExecutor } from "../db/sql.js";
-import { CODEX_CACHE_MS } from "./cache-policy.js";
+import { CODEX_CACHE_MS } from "../codex/cache-policy.js";
 import type { InferenceUsageCall } from "../codex/usage.js";
 import { estimateCodexCache } from "./usage-cache.js";
 import { estimateCallCost, usagePricing, type PricingCatalog, type UsagePricing } from "./usage-pricing.js";
@@ -56,6 +56,8 @@ function parseCall(raw: unknown): InferenceUsageCall | null {
 function parseUsage(row: Pick<UsageRow, "usage" | "provider" | "model">) {
   let value: Record<string, unknown> | undefined;
   try { value = record(JSON.parse(row.usage ?? "null")); } catch { return null; }
+  // Idle compaction is a system action with its own usage, outside any chat turn.
+  if (value?.action) value = record(value.usage);
   if (!value || !tokenKeys.every(key => validCount(value[key]))) return null;
   const rawVm = record(value.vm);
   const vm = rawVm && validCount(rawVm.starts) && validCount(rawVm.operations) && validCount(rawVm.activeMs)
@@ -63,7 +65,7 @@ function parseUsage(row: Pick<UsageRow, "usage" | "provider" | "model">) {
     ? { starts: rawVm.starts, operations: rawVm.operations, activeMs: rawVm.activeMs } : undefined;
   const totals = value as unknown as InferenceUsageCall;
   const rawCalls = value.calls;
-  if (Array.isArray(rawCalls) && rawCalls.length) {
+  if (Array.isArray(rawCalls)) {
     const calls = rawCalls.map(parseCall);
     if (calls.every((call): call is InferenceUsageCall => call !== null)
       && tokenKeys.every(key => calls.reduce((sum, call) => sum + call[key], 0) === totals[key])) return { calls, perCall: true, vm };
@@ -105,6 +107,7 @@ export function summarizeUsage(row: UsageInput, catalog: PricingCatalog): WebMes
   if (!parsed) { totals.missingUsageTurns = 1; return totals; }
   if (parsed.vm) totals.vm = parsed.vm;
   if (parsed.perCall) totals.calls = [];
+  if (!parsed.calls.length) totals.estimatedCostUsd = 0;
   const models = new Map<string, WebModelUsage>();
   const duration = (row.timestamp ?? 0) - (row.startedAt ?? row.timestamp ?? 0);
   const neighbor = (usage: string | null | undefined, index: number) =>
@@ -223,9 +226,10 @@ export class UsageRepository {
           where r.id > ${cursor} and r.status <> 'queued' and r.steer_into_id is null
         ` : sql`
           select m.id as "rowId", t.id, t.user_id as "userId", t.title, t.archived,
-            m.id as "messageId", null as provider, null as model, null as usage, m.created_at as timestamp
+            m.id as "messageId", null as provider, null as model,
+            case when m.kind = 'idle_compaction' then m.content_json end as usage, m.created_at as timestamp
           from messages m join threads t on m.thread_id = t.id
-          where m.id > ${cursor} and m.role = 'assistant'
+          where m.id > ${cursor} and (m.role = 'assistant' or (m.role = 'system' and m.kind = 'idle_compaction'))
             and not exists (select 1 from turn_runs r where r.result_message_id = m.id)
         `;
         const rows = await db.query<UsageRow>(sql`

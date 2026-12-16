@@ -13,6 +13,7 @@ import { SANDBOX_WORKSPACE } from "../sandbox/paths.js";
 import type { CommandRuntime } from "../sandbox/types.js";
 import { asRecord, stringField } from "../util/records.js";
 import { CodexCredentials, NoChatGPTLogin, type Login } from "./credentials.js";
+import { IDLE_COMPACTION_LEAD_MS } from "./cache-policy.js";
 import { additionalContext, startupMemory, userInput } from "./inputs.js";
 import { RpcError, type CodexRpc, type Params } from "./rpc.js";
 import { ThreadBridge } from "./threadBridge.js";
@@ -24,13 +25,15 @@ import { hasVideoIsolation, videoAccess } from "./video.js";
 type ThreadRuntime = {
   bridge: ThreadBridge;
   run(input: TurnInput, message: MessageRow, emit: Emit): Promise<{
-    text: string; turnId: string; provider: string; model: string;
+    text: string; turnId: string; provider: string; model: string; idleCompactionExpiresAt?: number;
   }>;
 };
 
+export type IdleCompactionWindow = { expiresAt: number; provider: string };
+
 export interface CodexRuntimeService {
   runtime(thread: ThreadRow, user: UserRow, origin?: ThreadRow["origin"]): Promise<ThreadRuntime>;
-  compact(thread: ThreadRow, user: UserRow, signal?: AbortSignal): Promise<number | null>;
+  compact(thread: ThreadRow, user: UserRow, signal?: AbortSignal, idle?: IdleCompactionWindow): Promise<number | null>;
   fork(source: ThreadRow, target: ThreadRow, user: UserRow, lastTurnId?: string | null, signal?: AbortSignal): Promise<void>;
   generateThreadTitle(input: ThreadTitlePromptInput & { threadId: string }): Promise<string>;
   abort(threadId: string): Promise<boolean>;
@@ -233,7 +236,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
           const additional = await additionalContext(bridge, { model, imageGeneration, nativeVideo: !!video });
           memory = await startupMemory(bridge, signal, memory);
           if (memory.output) additional.memory = { kind: "untrusted", value: "Private memo wake output\n" + memory.output };
-          const { turnId, text, compacted } = await executeTurn({
+          const { turnId, text, compacted, idleCompactionExpiresAt } = await executeTurn({
             ...connection, threadId: id, model, video, fastMode: config.CODEX_FAST_MODE, prompt: { input, bridge, emit },
             start: { ...start, effort: config.CODEX_REASONING_EFFORT, additionalContext: additional },
             onCompacted: () => repos.threads.setCodexMemoryRevision(current.id, null),
@@ -249,7 +252,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
           if (!compacted && memory.revision !== current.codex_memory_revision) {
             await repos.threads.setCodexMemoryRevision(current.id, memory.revision);
           }
-          return { turnId, text, model, provider };
+          return { turnId, text, model, provider, idleCompactionExpiresAt };
         });
       } finally {
         this.active.delete(thread.id);
@@ -257,15 +260,24 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     } };
   }
 
-  async compact(thread: ThreadRow, user: UserRow, signal?: AbortSignal) {
+  async compact(thread: ThreadRow, user: UserRow, signal?: AbortSignal, idle?: IdleCompactionWindow) {
     const current = await this.owned(thread, user);
     const id = current.codex_thread_id;
     if (!id) throw new MissingCodexContext("No native context to compact.");
+    if (idle && Date.now() >= idle.expiresAt) throw new Error("The estimated prompt cache has expired.");
     const { config } = this.deps;
-    return this.connect(current, timeout(signal, config.CODEX_TURN_TIMEOUT_MS), async connection => {
-      await connection.rpc.request("thread/resume", { ...await this.settings(connection.imageGeneration), threadId: id, excludeTurns: true }, connection.signal);
+    // An unattended request must not hold the chat indefinitely if the provider stalls.
+    const timeoutMs = config.CODEX_TURN_TIMEOUT_MS || (idle ? IDLE_COMPACTION_LEAD_MS : 0);
+    return this.connect(current, timeout(signal, timeoutMs), async connection => {
+      if (idle && connection.provider !== idle.provider) throw new Error("The cached provider changed.");
+      const resumed = await connection.rpc.request("thread/resume", { ...await this.settings(connection.imageGeneration), threadId: id, excludeTurns: true }, connection.signal);
+      // Provisioning a fresh VM can outlast the remaining cache window.
+      if (idle && (Date.now() >= idle.expiresAt || resumed.model !== config.CODEX_MODEL)) {
+        throw new Error("The estimated prompt cache is no longer available.");
+      }
       await executeTurn({
         ...connection, threadId: id, model: config.CODEX_MODEL, fastMode: config.CODEX_FAST_MODE,
+        allowRetry: !idle && connection.allowRetry,
         onCompacted: () => this.deps.repos.threads.setCodexMemoryRevision(current.id, null),
       });
       // The protocol confirms the checkpoint, but doesn't report a message count.

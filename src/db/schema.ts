@@ -99,6 +99,7 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
       ["messages", "codex_turn_id", "codex_turn_id text"],
       ["turn_runs", "steering_open", "steering_open integer not null default 0"],
       ["turn_runs", "steer_into_id", `steer_into_id ${dialect === "postgres" ? "bigint" : "integer"} references turn_runs(id)`],
+      ["turn_runs", "idle_compaction_expires_at", `idle_compaction_expires_at ${dialect === "postgres" ? "bigint" : "integer"}`],
       ["files", "requires_message", "requires_message integer not null default 0 check(requires_message in (0, 1))"],
       ["optmem_notes", "deleted", "deleted integer not null default 0 check(deleted in (0, 1))"],
       ["optmem_stores", "revision", "revision integer not null default 0"],
@@ -112,6 +113,8 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
       }
     }
     await tx.execute(sql`create index if not exists turn_runs_steer_into_idx on turn_runs(steer_into_id) where steer_into_id is not null`);
+    await tx.execute(sql`create index if not exists turn_runs_idle_compaction_idx on turn_runs(idle_compaction_expires_at)
+      where idle_compaction_expires_at is not null`);
     await tx.execute(sql`create index if not exists turn_runs_usage_idx on turn_runs(thread_id, id)
       where status <> 'queued' and steer_into_id is null`);
     await tx.execute(sql`create index if not exists files_web_upload_user_idx on files(user_id) where requires_message = 1`);

@@ -77,7 +77,7 @@ export class ConversationRepository {
         or ${username} like ${pattern} escape ${"\\"}
         or cast(u.tg_id as text) like ${pattern} escape ${"\\"}`;
     }
-    const messageActivity = sql`max((select max(m.created_at) from messages m where m.thread_id = t.id))`;
+    const messageActivity = sql`max((select max(m.created_at) from messages m where m.thread_id = t.id and m.kind <> 'idle_compaction'))`;
     const rows = await this.db.query<WebUser>(sql`
       select u.tg_id as id, u.first_name as name, u.username,
         case when ${messageActivity} > max(t.created_at) then ${messageActivity}
@@ -109,7 +109,8 @@ export class ConversationRepository {
         (select count(*) from messages m join threads t on t.id = m.thread_id where t.user_id = ${userId} and m.role in ('user', 'assistant')) as messages,
         (select count(*) from files where user_id = ${userId}) as files,
         (select count(*) from optmem_notes where user_id = ${userId} and deleted = 0) as memories,
-        (select max(m.created_at) from messages m join threads t on t.id = m.thread_id where t.user_id = ${userId}) as "lastMessage",
+        (select max(m.created_at) from messages m join threads t on t.id = m.thread_id
+          where t.user_id = ${userId} and m.kind <> 'idle_compaction') as "lastMessage",
         (select max(created_at) from threads where user_id = ${userId}) as "lastThread"
     `);
     const total = counts[0]!;
@@ -159,7 +160,7 @@ export class ConversationRepository {
       select t.*, ${matchId} as "searchMessageId",
         (select substr(m.text_plain, 1, 160) from messages m where m.thread_id = t.id
           and m.role in ('user', 'assistant') order by m.id desc limit 1) as preview,
-        coalesce((select max(m.created_at) from messages m where m.thread_id = t.id), t.created_at) as "lastActivity"
+        coalesce((select max(m.created_at) from messages m where m.thread_id = t.id and m.kind <> 'idle_compaction'), t.created_at) as "lastActivity"
       from threads t where t.user_id = ${userId} ${matches}
       order by "lastActivity" desc, t.id desc limit ${limit + 1} offset ${offset}
     `);

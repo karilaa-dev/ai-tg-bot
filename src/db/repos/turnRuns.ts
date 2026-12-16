@@ -38,6 +38,15 @@ export interface TurnRunMessage {
   message: MessageRow;
 }
 
+export interface IdleCompaction {
+  id: number;
+  thread_id: string;
+  user_id: number;
+  result_message_id: number;
+  provider: string;
+  idle_compaction_expires_at: number;
+}
+
 export function turnMessageContent(message: MessageRow): unknown {
   try { return JSON.parse(message.content_json); }
   catch { return { text: message.text_plain }; }
@@ -510,6 +519,20 @@ export class TurnRunsRepo {
     `));
   }
 
+  dueIdleCompactions(now: number, through: number, model: string): Promise<IdleCompaction[]> {
+    return this.db.query<IdleCompaction>(sql`
+      select r.id, r.thread_id, r.user_id, r.result_message_id, r.provider, r.idle_compaction_expires_at
+      from turn_runs r join threads t on t.id = r.thread_id and t.user_id = r.user_id
+      where r.idle_compaction_expires_at > ${now} and r.idle_compaction_expires_at <= ${through}
+        and r.status = 'succeeded' and r.model = ${model} and r.provider in ('openai', 'openai-codex')
+        and t.archived = 0 and t.codex_thread_id is not null
+        and r.result_message_id = (select max(id) from messages where thread_id = r.thread_id)
+        and not exists (select 1 from turn_runs newer where newer.thread_id = r.thread_id
+          and newer.id > r.id and newer.status <> 'steered')
+      order by r.idle_compaction_expires_at
+    `);
+  }
+
   async tryAcquireThreadBarrier(input: {
     threadId: string;
     ownerId: string;
@@ -517,6 +540,7 @@ export class TurnRunsRepo {
     leaseExpiresAt: number;
     /** Queued turns after this one may wait behind the barrier instead of blocking it. */
     maxQueuedId?: number;
+    idle?: IdleCompaction;
   }): Promise<{ snapshotMessageId: number | null } | undefined> {
     return this.db.transaction(async (tx) => {
       await lockThreadTransaction(tx, input.threadId);
@@ -534,6 +558,9 @@ export class TurnRunsRepo {
       const threads = new ThreadsRepo(tx);
       const thread = await threads.get(input.threadId);
       if (!thread) throw new Error(`Thread #${input.threadId} no longer exists.`);
+      const idle = input.idle;
+      if (idle && (thread.archived || !thread.codex_thread_id || thread.user_id !== idle.user_id
+        || idle.idle_compaction_expires_at <= now || await new MessagesRepo(tx).latestQuestion(thread.id))) return undefined;
       const scopes = messageSearchScopesForChain(await threads.chain(thread));
       // An empty branch can still inherit messages. Freeze all visible history;
       // zero represents an empty snapshot and cannot include future messages.
@@ -541,6 +568,12 @@ export class TurnRunsRepo {
         select max(id) as id from messages
         where ${messageScopePredicate(sql`thread_id`, sql`id`, scopes.map(scope => scope.threadId), scopes)}
       `);
+      // Another worker may have run a turn or compacted since the scan.
+      if (idle && (snapshot?.id !== idle.result_message_id || !await queryOne(tx, sql`
+        select 1 from turn_runs where id = ${idle.id} and thread_id = ${thread.id} and status = 'succeeded'
+          and idle_compaction_expires_at = ${idle.idle_compaction_expires_at}
+          and not exists (select 1 from turn_runs where thread_id = ${thread.id} and id > ${idle.id} and status <> 'steered')
+      `))) return undefined;
       const inserted = await queryOne<{ snapshot_message_id: number | null }>(tx, sql`
         insert into thread_operation_barriers(
           thread_id, owner_id, operation, snapshot_message_id,
@@ -551,6 +584,12 @@ export class TurnRunsRepo {
         )
         on conflict(thread_id) do nothing
         returning snapshot_message_id
+      `);
+      // Consume the deadline with the lease, including for a manual /compact
+      // requested while the preceding reply was still being generated.
+      if (inserted && input.operation === "compact") await tx.execute(sql`
+        update turn_runs set idle_compaction_expires_at = null
+        where thread_id = ${thread.id} and idle_compaction_expires_at is not null
       `);
       return inserted ? { snapshotMessageId: inserted.snapshot_message_id } : undefined;
     });
@@ -589,9 +628,10 @@ export class TurnRunsRepo {
     await this.search.indexMessage(message.id, message.thread_id, message.text_plain);
   }
 
-  async recordUsage(id: number, ownerId: string, input: { provider?: string; model?: string; usage: unknown }): Promise<void> {
+  async recordUsage(id: number, ownerId: string, input: { provider?: string; model?: string; usage: unknown; idleCompactionExpiresAt?: number }): Promise<void> {
     await this.db.execute(sql`
       update turn_runs set usage_json = ${JSON.stringify(input.usage)},
+        idle_compaction_expires_at = ${input.idleCompactionExpiresAt ?? null},
         provider = coalesce(${input.provider ?? null}, provider), model = coalesce(${input.model ?? null}, model)
       where id = ${id} and owner_id = ${ownerId} and status = 'running' and lease_expires_at > ${Date.now()}
     `);

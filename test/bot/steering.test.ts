@@ -58,6 +58,39 @@ async function setup(respond: Parameters<typeof localCodex>[0]) {
   return { ...env, stage, local, codex, runner, send, submit, history, thread, sends, wait, web };
 }
 
+it("compacts an idle web chat through Codex and resumes from the checkpoint on Telegram", async () => {
+  const h = await setup((_, n) => n === 2
+    ? { item: { type: "compaction", id: "cmp_idle", encrypted_content: "idle_checkpoint" } } : "Done");
+  h.config.CODEX_IDLE_COMPACTION_MIN_TOKENS = 514; // One simulated response, including cached input.
+  const compact = vi.spyOn(h.services.codex, "compact").mockImplementation(h.codex.compact.bind(h.codex));
+  await h.submit("Keep this context");
+  await h.wait();
+  const [run] = await h.repos.turnRuns.listForThread(h.thread.id);
+  const expiry = run.idle_compaction_expires_at!;
+  expect(expiry).toBeGreaterThan(Date.now() + 29 * 60_000);
+  const sends = h.sends.length;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(expiry - 120_001);
+    await h.services.conversations.scanIdleCompactions();
+    expect(compact).not.toHaveBeenCalled();
+    vi.setSystemTime(expiry - 120_000);
+    await h.services.conversations.scanIdleCompactions();
+    await vi.waitFor(() => expect(compact).toHaveBeenCalledOnce());
+    await h.services.conversations.waitForCompactions();
+    expect(h.local.methods.filter(m => m === "thread/compact/start")).toHaveLength(1);
+    expect(h.sends).toHaveLength(sends);
+    const { messages } = await h.history();
+    expect(messages.map(m => m.role)).toEqual(["user", "assistant", "system"]);
+    expect(messages.at(-1)?.action).toMatchObject({ automatic: true, status: "succeeded" });
+    expect((await h.repos.threads.get(h.thread.id))?.codex_memory_revision).toBeNull();
+  } finally { vi.useRealTimers(); }
+  await h.send("Continue");
+  await h.wait();
+  expect(JSON.stringify(h.local.requests.at(-1)?.payload.input)).toContain("idle_checkpoint");
+  expect(await h.repos.turnRuns.listForThread(h.thread.id)).toHaveLength(2);
+}, 30_000);
+
 it("keeps both Telegram voice notes in native Codex audio and saves only the opening transcript on web", async () => {
   const h = await setup(() => "Heard");
   const speech = vi.fn(async () => Response.json({ text: "Opening words" }));

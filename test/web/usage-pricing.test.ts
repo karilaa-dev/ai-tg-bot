@@ -162,6 +162,18 @@ describe("ccusage token pricing", () => {
     expect(estimateCallCost({ ...requested, serviceTier: "scale" }, {})).toBeNull();
   });
 
+  it("preserves VM usage without inventing a model call when idle compaction stops before inference", () => {
+    const vm = { starts: 1, operations: 1, activeMs: 1200 };
+    const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, calls: [], vm };
+    const action = { kind: "compaction", automatic: true, status: "failed" };
+    const summary = summarizeUsage({ provider: null, model: null, usage: JSON.stringify({ action, usage }) }, catalog);
+    expect(summary).toMatchObject({ vm, calls: [], models: [], modelCalls: 0, totalTokens: 0, estimatedCostUsd: 0,
+      aggregateUsageEntries: 0, unknownFastModeCalls: 0, cacheReadUnreportedCalls: 0, cacheWriteUnreportedCalls: 0 });
+    const inconsistent = summarizeUsage({ provider: call.provider, model: call.model,
+      usage: JSON.stringify({ ...usage, inputTokens: 25 }) }, catalog);
+    expect(inconsistent).toMatchObject({ totalTokens: 25, aggregateUsageEntries: 1, modelCalls: null });
+  });
+
   it("keeps fast-mode and cache-reporting coverage separate from token quantities", () => {
     const fast = { ...call, cacheWriteTokens: 0, fastMode: true, requestedServiceTier: "priority", serviceTier: "default", cacheReadReported: true, cacheWriteReported: false, source: "model" };
     const standard = { ...call, cacheReadTokens: 0, cacheWriteTokens: 0, fastMode: false, cacheReadReported: true, cacheWriteReported: true };
