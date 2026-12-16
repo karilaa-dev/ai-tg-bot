@@ -12,7 +12,7 @@ import { FileResolver } from "../../src/files/resolver.js";
 import type { ChatFileSourceAdapter } from "../../src/files/source.js";
 import { TELEGRAM_CONNECTION_KEY } from "../../src/files/telegramSource.js";
 import { createLogger } from "../../src/logger.js";
-import type { PiRuntimeService } from "../../src/pi/runtime.js";
+import type { CodexRuntimeService } from "../../src/codex/runtime.js";
 import { telegramRetry } from "../../src/telegram/retry.js";
 
 it("edits one file status when stop and cancellation arrive during its first send", async () => {
@@ -90,7 +90,7 @@ describe("bot router file adapters", () => {
     };
     resolver.registry.register(custom);
     const bot = new Bot<BotContext>(config.BOT_TOKEN);
-    const pi: PiRuntimeService = {
+    const codex: CodexRuntimeService = {
       runtime: async () => { throw new Error("not used"); },
       compact: async () => 0,
       fork: async () => undefined,
@@ -105,7 +105,7 @@ describe("bot router file adapters", () => {
       access,
       logger,
       repos,
-      pi,
+      codex,
       fileResolver: resolver,
       downloadFile: async () => { throw new Error("default adapter should not be installed"); },
     });

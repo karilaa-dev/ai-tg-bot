@@ -7,10 +7,11 @@ import { sha256Hex } from "../../src/files/hash.js";
 import { SandboxConsentRequired } from "../../src/files/source.js";
 import { createLogger } from "../../src/logger.js";
 import { MAX_LIFETIME_MS, type Machine, type RemoteResult, RUNNER } from "../../src/modal/client.js";
+import { ModalWorkspace } from "../../src/modal/workspace.js";
 import { ModalRuntime } from "../../src/modal/runtime.js";
-import { ThreadBridge } from "../../src/pi/threadBridge.js";
-import { InferenceUsageCollector } from "../../src/pi/usage.js";
-import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { ThreadBridge } from "../../src/codex/threadBridge.js";
+import { InferenceUsageCollector } from "../../src/codex/usage.js";
+import { testTools } from "../helpers/codexTools.js";
 import { createCommandRuntime } from "../../src/sandbox/runtime.js";
 import { SANDBOX_FILE_SOURCES, SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
 import { deferred } from "../helpers/async.js";
@@ -90,18 +91,16 @@ it("opens previously transferred workspaces only when the original binding is ve
   await expect(ready()).rejects.toThrow("Incomplete Modal workspace transfer");
 });
 
-it("opens a Pi turn and sends text without a VM, volume, attachment sync or lease", async () => {
+it("prepares host-side delivery without starting a second sandbox operation", async () => {
   const { runtime, connect, config, db, repos, user, thread, request } = await setup();
   const hold = vi.spyOn(runtime, "acquireActivityLease");
   const bridge = new ThreadBridge({
     config, db, repos, user, thread, logger: createLogger(config), commandRuntime: runtime,
-    modelRegistry: {} as never, providerRouter: { codexConfigured: () => false } as never,
   });
   await bridge.beginTurn({ api: {} as never, chatId: 1, resolveFile: async () => { throw new Error("unexpected"); } });
-  expect(bridge.currentTurnSystemPrompt()).toContain("Skip sandbox setup");
-  const tools = createPiToolAdapters(bridge);
-  const final = tools.find(t => t.name === "finish_response")!;
-  expect(await final.execute("text", { text: "Привет" }, undefined, undefined, {} as never)).toMatchObject({ details: { completed: true } });
+  const tools = testTools(bridge);
+  const final = tools.find(t => t.name === "prepare_response")!;
+  expect(await final.execute("text", { text: "Привет" }, undefined)).toMatchObject({ details: { completed: true } });
   await bridge.endTurn();
   expect(hold).not.toHaveBeenCalled();
   await runtime.materializeFiles({ ...request, files: [] });
@@ -126,6 +125,21 @@ it("tracks only active VM work per turn and attributes a shared start once", asy
   await secondTurn.run(() => runtime.execute({ ...request, threadId: second.id }));
   expect(firstTurn.usage().vm).toEqual({ starts: 1, operations: 2, activeMs: 2400 });
   expect(secondTurn.usage().vm).toEqual({ starts: 0, operations: 1, activeMs: 1200 });
+});
+
+it("counts file work nested inside the App Server once in the turn's active time", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const usage = new InferenceUsageCollector();
+  await usage.run(async () => {
+    const server = usage.beginVmOperation(true)!;
+    vi.advanceTimersByTime(700);
+    const preview = usage.beginVmOperation(false)!;
+    vi.advanceTimersByTime(300);
+    preview();
+    vi.advanceTimersByTime(200);
+    server();
+  });
+  expect(usage.usage().vm).toEqual({ starts: 1, operations: 2, activeMs: 1200 });
 });
 
 it("shares one VM across simultaneous chats but serializes work in a single chat", async () => {
@@ -174,6 +188,40 @@ it("keeps separate user volumes and refuses the wrong owner before VM creation",
   const deploymentId = config.SANDBOX_DEPLOYMENT_ID;
   expect((await repos.modalWorkspaces.getVolume(deploymentId, other.tg_id))!.volume_name)
     .not.toBe((await repos.modalWorkspaces.getVolume(deploymentId, request.userId))!.volume_name);
+});
+
+it("keeps the operation result across RPC cleanup failures but still requires the volume commit", async () => {
+  const { runtime, request, run } = await setup();
+  const close = vi.fn(async () => { throw new Error("teardown"); });
+  const mock = vi.spyOn(ModalWorkspace.prototype, "codex").mockResolvedValue({ initialize: async () => {}, close } as never);
+  cleanup.push(async () => { mock.mockRestore(); });
+  await expect(runtime.withCodex(request, async () => "Done")).resolves.toBe("Done");
+  const commits = () => run.mock.calls.filter(([argv]) => argv[0] === "sync" && argv[1] === "/workspace").length;
+  const beforeFailure = commits();
+  await expect(runtime.withCodex(request, async () => { throw new Error("operation"); })).rejects.toThrow("operation");
+  expect(commits()).toBe(beforeFailure + 1);
+  run.mockImplementation(async argv => argv[0] === "sync" ? { ...ok(), exitCode: 1, stderr: "commit failed" } : ok());
+  await expect(runtime.withCodex(request, async () => "Done")).rejects.toThrow("commit failed");
+  expect(close).toHaveBeenCalledTimes(3);
+});
+
+it("accounts for overlapping VM work still open when the collector closes", async () => {
+  const collector = new InferenceUsageCollector();
+  const now = vi.spyOn(performance, "now").mockReturnValue(100);
+  try {
+    const release = await collector.run(async () => {
+      const first = collector.beginVmOperation(true)!;
+      const second = collector.beginVmOperation(false)!;
+      now.mockReturnValue(124);
+      first();
+      return second;
+    });
+    now.mockReturnValue(500);
+    release();
+    expect(collector.usage().vm).toEqual({ starts: 1, operations: 2, activeMs: 24 });
+  } finally {
+    now.mockRestore();
+  }
 });
 
 it("never replays a command on a failed volume commit", async () => {

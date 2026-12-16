@@ -1,7 +1,7 @@
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import { asRecord } from "../util/records.js";
-import { toolResultFailed } from "../pi/toolOutcome.js";
+import { toolResultFailed } from "../codex/toolOutcome.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 
 export const TOOL_ACTIVITY_LIMITS = { calls: 64, payloadChars: 24_000, totalChars: 192_000, reasoning: 24 };
 const REDACTED = "[redacted]";
@@ -32,7 +32,11 @@ export interface ToolActivity {
 }
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
-type ToolEvent = Extract<AgentSessionEvent, { type: "tool_execution_start" | "tool_execution_update" | "tool_execution_end" }>;
+export type ToolEvent = { toolName: string; toolCallId: string } & (
+  | { type: "tool_execution_start"; args: unknown }
+  | { type: "tool_execution_update"; args: unknown; partialResult: unknown }
+  | { type: "tool_execution_end"; result: unknown; isError: boolean }
+);
 
 function normalizedKey(key: string): string { return key.toLowerCase().replace(/[^a-z0-9]/g, ""); }
 function secretKey(key: string): boolean {
@@ -176,7 +180,7 @@ function safePayload(input: unknown, secrets: ActivitySecrets, limit = TOOL_ACTI
     if (typeof value === "number") return Number.isFinite(value) ? value : null;
     if (typeof value === "string") {
       if (value.length > MAX_SANITIZE_CHARS) truncated = true;
-      const safe = secrets.sanitize(value);
+      const safe = withoutChatFileMarkers(secrets.sanitize(value));
       const available = Math.max(0, remaining);
       const text = safe.slice(0, available);
       remaining -= text.length;
@@ -206,6 +210,7 @@ function safePayload(input: unknown, secrets: ActivitySecrets, limit = TOOL_ACTI
       if (count++ >= 64 || remaining <= 0) { truncated = true; break; }
       if (key.length > 120) { truncated = true; continue; }
       if (internalKey(key)) continue;
+      if (key === "marker" && typeof record?.marker === "string" && record.marker.startsWith("[[chat-file:")) continue;
       const safeKey = secrets.sanitize(key).slice(0, 120);
       remaining -= safeKey.length;
       result[safeKey] = secretKey(key) ? REDACTED : clean(Reflect.get(object, key), depth + 1);
@@ -252,7 +257,7 @@ function usefulResult(name: string, input: unknown): unknown {
     const nested = asRecord(details)?.calls;
     const calls = Array.isArray(nested) ? nested.slice(0, 64).flatMap(item => {
       const call = asRecord(item);
-      if (!call || typeof call.name !== "string" || call.name === "finish_response") return [];
+      if (!call || typeof call.name !== "string" || ["prepare_response", "finish_response"].includes(call.name)) return [];
       return [{ name: call.name, args: call.args, status: call.status, durationMs: call.durationMs, error: call.error }];
     }) : [];
     return calls.length ? { output, calls } : output;
@@ -426,8 +431,8 @@ export class ToolActivityCollector {
 
   /** `reasoningCount` is how many reasoning summaries preceded the event; it is kept from the call's first event. */
   onEvent(event: ToolEvent, aborted = false, reasoningCount?: number): void {
-    if (event.toolName === "finish_response" || !/^[a-zA-Z0-9_.:-]{1,120}$/.test(event.toolName)) return;
-    const args = event.type === "tool_execution_end" ? undefined : privateToolArgs(event.toolName, event.args, this.secrets);
+    if (event.toolName === "prepare_response" || event.toolName === "finish_response" || !/^[a-zA-Z0-9_.:-]{1,120}$/.test(event.toolName)) return;
+    const args = event.type === "tool_execution_end" || event.toolName === "memo" ? undefined : privateToolArgs(event.toolName, event.args, this.secrets);
     let entry = this.calls.get(event.toolCallId);
     if (!entry && this.calls.size >= TOOL_ACTIVITY_LIMITS.calls) {
       if (event.type === "tool_execution_start") this.omittedCalls++;
@@ -443,7 +448,7 @@ export class ToolActivityCollector {
     }
     if (event.type === "tool_execution_start") return;
     const output = usefulResult(event.toolName, event.type === "tool_execution_update" ? event.partialResult : event.result);
-    entry.call.result = safePayload(output, this.secrets);
+    entry.call.result = event.toolName === "memo" ? null : safePayload(output, this.secrets);
     if (event.type === "tool_execution_end") {
       const failed = event.isError || toolResultFailed(output);
       entry.call.status = (aborted && failed) || cancelledResult(output, failed) ? "cancelled" : failed ? "error" : "succeeded";
@@ -488,8 +493,9 @@ export function savedToolActivity(input: unknown): ToolActivity | undefined {
   if (record.calls.length > TOOL_ACTIVITY_LIMITS.calls) secrets.withhold = true;
   const validated = record.calls.slice(0, TOOL_ACTIVITY_LIMITS.calls).flatMap(candidate => {
     const parsed = callSchema.safeParse(candidate);
-    if (!parsed.success || parsed.data.name === "finish_response") return [];
+    if (!parsed.success || ["prepare_response", "finish_response"].includes(parsed.data.name)) return [];
     const call = parsed.data;
+    if (call.name === "memo") call.args = call.result = null;
     if ((call.name === "browser_type" || call.name === "codemode") && call.args) {
       let args: unknown = call.args.text;
       try { args = JSON.parse(call.args.text); } catch { /* Withhold malformed private input. */ }

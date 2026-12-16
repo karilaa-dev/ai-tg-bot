@@ -9,7 +9,7 @@ import type { CommandRuntime } from "../sandbox/types.js";
 import { SANDBOX_WORKSPACE, sandboxWorkspaceFile } from "../sandbox/paths.js";
 import { sandboxFileSource } from "../sandbox/fileSource.js";
 import { cardForFile, classifyFile, ingestFileBytes } from "./ingest.js";
-import { chatFileMarker } from "./contextMarker.js";
+import { chatFileMarker, withoutChatFileMarkers } from "./contextMarker.js";
 import { sha256Hex } from "./hash.js";
 import { MAX_CREATED_FILES_PER_ANSWER, MAX_FILE_BYTES, TG_PHOTO_MAX_BYTES } from "./limits.js";
 import { OutgoingBuffers, prepareWithTwoWorkers } from "./outgoingBuffers.js";
@@ -31,13 +31,13 @@ type Input = {
   officeValidation?: OfficeValidation;
   fileResolver?: FileResolver;
   logger?: Logger;
-  selectContextFiles?(ids: FileRow["id"][]): void;
 };
 
 /** Owns the attachment queue and every export reservation for one turn. */
 export class OutgoingFiles {
   readonly buffers = new OutgoingBuffers();
   readonly fileResolver: FileResolver;
+  private pendingBytes = 0;
   private readonly slots = new Map<string, { phase: "reserved" | "ready" } | { phase: "failed"; error: string }>();
   private readonly officeHashes = new Map<CreatedFileAttachment, { input: string; delivery: string }>();
 
@@ -114,11 +114,15 @@ export class OutgoingFiles {
 
   async bytes(load: () => Promise<DirectFile>, signal?: AbortSignal): Promise<CreatedFileAttachment> {
     this.assertCapacity(1);
-    const attachment = await this.prepare(async () => ({ file: await load() }), signal);
-    this.items.push(attachment);
-    this.slots.set(fileKey(attachment), { phase: "ready" });
-    this.input.selectContextFiles?.([attachment.fileId]);
-    return attachment;
+    this.pendingBytes++;
+    try {
+      const attachment = await this.prepare(async () => ({ file: await load() }), signal);
+      this.items.push(attachment);
+      this.slots.set(fileKey(attachment), { phase: "ready" });
+      return attachment;
+    } finally {
+      this.pendingBytes--;
+    }
   }
 
   async retainDrafts(paths: string[]): Promise<void> {
@@ -179,7 +183,7 @@ export class OutgoingFiles {
   }
 
   private assertCapacity(additional: number): void {
-    if (this.slots.size + additional > MAX_CREATED_FILES_PER_ANSWER) {
+    if (this.slots.size + this.pendingBytes + additional > MAX_CREATED_FILES_PER_ANSWER) {
       throw new Error(`File limit reached: at most ${MAX_CREATED_FILES_PER_ANSWER} files per answer.`);
     }
   }
@@ -271,7 +275,7 @@ export class OutgoingFiles {
     });
     return {
       fileId: stored.id, type: stored.type, name: stored.name, mimeType: stored.mime_type, size: stored.size,
-      caption: file.caption?.trim() || null, inline: Boolean(stored.is_inline),
+      caption: withoutChatFileMarkers(file.caption ?? "").trim() || null, inline: Boolean(stored.is_inline),
       card: file.origin === "generated_image" ? `${chatFileMarker(stored.id)} [Generated image #${stored.id}: ${file.summary}]`
         : card ?? cardForFile(stored),
       delivery: preference === "voice" ? "voice" : preference === "document" || stored.type !== "image" ? "document" : "photo",

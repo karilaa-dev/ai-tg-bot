@@ -335,7 +335,7 @@ export function cardForFile(
   const marker = chatFileMarker(file.id);
   // A cached image can carry a previous uploader's description or generation prompt.
   if (file.type === "image") return `${marker} [image #${file.id}: ${displayName}]`;
-  if (file.type === "audio") return `${marker} Audio file #${file.id}: ${displayName}. Use transcribe_audio with file_id: "${file.id}".`;
+  if (file.type === "audio") return `${marker} Audio file #${file.id}: ${displayName}.`;
   if (file.type === "other") {
     return `${marker} File #${file.id}: ${displayName} (${file.size} bytes, original file). Use materialize_chat_files to access the original bytes in the sandbox.`;
   }
@@ -401,8 +401,8 @@ export function sourceFileSummary(type: AcceptedFileType, reason: SourceOnlyReas
   if (type === "csv" && reason === "malformed") return "CSV could not be parsed (for example, an unclosed quote); the original is kept unchanged for inspection or repair in the sandbox.";
   if (type === "txt" || type === "csv") return "File exceeds automatic indexing limits; inspect the original in the sandbox.";
   if (type === "other") return "Original file available through materialize_chat_files in the sandbox.";
-  if (type === "image") return "Use materialize_chat_files, then resize the original in the workspace for vision or reference_paths.";
-  if (type === "audio") return "Use transcribe_audio for speech or inspect_media for sound.";
+  if (type === "image") return "Use materialize_chat_files, then resize the original in the workspace and inspect it with view_image.";
+  if (type === "audio") return "Listen directly. Use transcribe_audio only for an explicit transcript or unsupported format.";
   return type === "pdf"
     ? "Original PDF available for PDF Inspector or model vision in the sandbox."
     : "Original DOCX available for docx-cli in the sandbox.";

@@ -1,3 +1,4 @@
+import { clearMemoryRevisions } from "../db/repos/users.js";
 import { locales } from "../locales.js";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -5,11 +6,10 @@ import type { DurableTurnAttachment, TelegramTurnSource } from "../db/repos/turn
 import type { MessageKind, ThreadRow, UserRow } from "../db/types.js";
 import { canonicalTimeZone, userOffsetMinutes, zoneOffsetMinutes } from "../bot/timezone.js";
 import type { ApplicationServices } from "./services.js";
-import { ConversationError } from "./errors.js";
+import { ConversationError, MissingCodexContext } from "./errors.js";
 import { compactionDescription, type CompactionAction } from "./compactionAction.js";
-import { CompactionGuardError } from "../pi/compactionPolicy.js";
 
-export interface CompactionRun { messageId: number; completion: Promise<number> }
+export interface CompactionRun { messageId: number; completion: Promise<number | null> }
 
 const settingsSchema = z.object({
   language: z.enum(locales).optional(),
@@ -116,7 +116,7 @@ export class ConversationService {
       const visible = point === null || point === 0 ? undefined
         : (await this.services.repos.messages.listForThreadChain(chain, point)).find(message => message.id === point);
       if (point !== null && point !== 0 && !visible) throw new ConversationError(404, "Message not found.");
-      if (input.messageId !== undefined && !visible?.pi_entry_id) {
+      if (input.messageId !== undefined && (visible?.role !== "assistant" || !visible.codex_turn_id)) {
         throw new ConversationError(409, "This message has no saved model checkpoint. Fork the whole chat or choose an earlier completed reply.");
       }
       signal.throwIfAborted();
@@ -124,7 +124,7 @@ export class ConversationService {
         origin: input.origin, link: input.link, parent: { threadId: thread.id, messageId: point }, signal });
       try {
         signal.throwIfAborted();
-        await this.services.pi.fork(thread, created, user, visible?.pi_entry_id, signal);
+        await this.services.codex.fork(thread, created, user, visible?.role === "assistant" ? visible.codex_turn_id : null, signal);
         signal.throwIfAborted();
         if (point !== null && point > 0) await this.services.repos.threadReads.markRead(user.tg_id, created.id, point);
         return created;
@@ -163,7 +163,7 @@ export class ConversationService {
     return { messageId: message.id, completion };
   }
 
-  private async performCompaction(thread: ThreadRow, user: UserRow, messageId: number, initial: CompactionAction): Promise<number> {
+  private async performCompaction(thread: ThreadRow, user: UserRow, messageId: number, initial: CompactionAction): Promise<number | null> {
     let action = initial;
     let writes = Promise.resolve();
     let operationSignal: AbortSignal | undefined;
@@ -185,7 +185,7 @@ export class ConversationService {
         await this.user(user.tg_id);
         const startedAt = Date.now();
         await save({ kind: "compaction", status: "running", requestedAt: initial.requestedAt, startedAt, updatedAt: startedAt });
-        const count = await this.services.pi.compact(thread, user, signal);
+        const count = await this.services.codex.compact(thread, user, signal);
         signal.throwIfAborted();
         const finishedAt = Date.now();
         await save({ kind: "compaction", status: "succeeded", requestedAt: initial.requestedAt,
@@ -196,8 +196,8 @@ export class ConversationService {
       const finishedAt = Date.now();
       await save({ kind: "compaction", status: "failed", requestedAt: initial.requestedAt,
         startedAt: action.status === "queued" ? null : action.startedAt, finishedAt, updatedAt: finishedAt,
-        reason: error instanceof CompactionGuardError ? error.reason : operationSignal?.aborted ? "interrupted" : "failed",
-        retryAt: error instanceof CompactionGuardError ? error.retryAt : null });
+        reason: operationSignal?.aborted ? "interrupted" : error instanceof MissingCodexContext ? "no_context" : "failed",
+        retryAt: null });
       throw error;
     } finally { clearInterval(heartbeat); }
   }
@@ -215,14 +215,17 @@ export class ConversationService {
     const value = parsed.data;
     const zone = value.timeZone ? canonicalTimeZone(value.timeZone) : null;
     if (value.timeZone && !zone) throw new ConversationError(400, "Unknown time zone.");
-    await this.services.db.db.execute(sql`
-      update users set lang = coalesce(${value.language ?? null}, lang),
-        tz_name = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone} else tz_name end,
-        tz_offset_min = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone ? zoneOffsetMinutes(zone) : null} else tz_offset_min end,
-        stream_mode = coalesce(${value.streaming === undefined ? null : Number(value.streaming)}, stream_mode),
-        memory_enabled = coalesce(${value.memoryEnabled === undefined ? null : Number(value.memoryEnabled)}, memory_enabled)
-      where tg_id = ${userId}
-    `);
+    await this.services.db.db.transaction(async tx => {
+      await tx.execute(sql`
+        update users set lang = coalesce(${value.language ?? null}, lang),
+          tz_name = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone} else tz_name end,
+          tz_offset_min = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone ? zoneOffsetMinutes(zone) : null} else tz_offset_min end,
+          stream_mode = coalesce(${value.streaming === undefined ? null : Number(value.streaming)}, stream_mode),
+          memory_enabled = coalesce(${value.memoryEnabled === undefined ? null : Number(value.memoryEnabled)}, memory_enabled)
+        where tg_id = ${userId}
+      `);
+      if (value.memoryEnabled === false) await clearMemoryRevisions(tx, userId);
+    });
     return this.settings(userId);
   }
 }

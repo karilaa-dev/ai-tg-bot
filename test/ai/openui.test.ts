@@ -1,9 +1,8 @@
 import { fixtureUuid } from "./uuid.js";
 import { describe, expect, it } from "vitest";
-import { finishResponseOpenUi } from "../../src/ai/openui.js";
+import { validateReplyOpenUi } from "../../src/ai/openui.js";
 import { openUiExample } from "../../src/openui/library.js";
 import { inspectOpenUi, safeOpenUi, validateOpenUi } from "../../src/openui/validate.js";
-import { currentTurnAssistantResult } from "../../src/ai/currentTurnResult.js";
 import { messageView } from "../../src/web/message-view.js";
 import type { MessageRow } from "../../src/db/types.js";
 import { savedRestaurantOpenUi } from "../web/openui-saved-fixture.js";
@@ -104,37 +103,16 @@ describe("OpenUI admission", () => {
   });
 
   it("enforces the current client and requires accessible fallback text", () => {
-    expect(() => finishResponseOpenUi({ origin: "telegram" }, source, "Summary")).toThrow(/messages sent from the website/u);
-    expect(() => finishResponseOpenUi({ origin: "web" }, source, " ")).toThrow(/accompanying answer/u);
-    expect(finishResponseOpenUi({ origin: "web" }, source, "Summary")).toBe(validateOpenUi(source));
-    expect(finishResponseOpenUi({ origin: "telegram" }, undefined, "Summary")).toBeUndefined();
-  });
-
-  it("extracts only completed tool payloads, keeping DSL out of final text", () => {
-    const result = currentTurnAssistantResult([{
-      role: "toolResult", toolCallId: "finish", toolName: "finish_response", isError: false, timestamp: 1,
-      content: [{ type: "text", text: "completed" }], details: { completed: true, text: "Summary", openui: source },
-    }]);
-    expect(result).toEqual({ completed: true, stopReason: "stop", text: "Summary", openui: validateOpenUi(source), openuiLanguage: "en" });
-  });
-
-  it.each([
-    { isError: false, details: { completed: false, text: "Draft", openui: source } },
-    { isError: true, details: { completed: true, text: "Failed", openui: source } },
-    { isError: false, details: { completed: true, text: "", openui: source } },
-    { isError: false, details: { completed: true, text: "Summary", openui: 'root = Stack([Image("https://example.com/image.png", "Alt", "")])' } },
-  ])("keeps uncompleted, failed, fallback-free and invalid visuals out of delivery", payload => {
-    const result = currentTurnAssistantResult([{
-      role: "toolResult", toolCallId: "finish", toolName: "finish_response", timestamp: 1,
-      content: [{ type: "text", text: "result" }], ...payload,
-    }]);
-    expect(result.openui).toBeUndefined();
+    expect(() => validateReplyOpenUi({ origin: "telegram" }, source, "Summary")).toThrow(/messages sent from the website/u);
+    expect(() => validateReplyOpenUi({ origin: "web" }, source, " ")).toThrow(/accompanying answer/u);
+    expect(validateReplyOpenUi({ origin: "web" }, source, "Summary")).toBe(validateOpenUi(source));
+    expect(validateReplyOpenUi({ origin: "telegram" }, undefined, "Summary")).toBeUndefined();
   });
 
   it("serves saved assistant UI while preserving fallback text and ignoring user payloads", () => {
     const message: MessageRow = {
       id: 1, thread_id: fixtureUuid(2), role: "assistant", kind: "text", text_plain: "Summary", thinking: null,
-      content_json: JSON.stringify({ text: "Summary", openui: source }), tg_message_id: null, pi_entry_id: null, created_at: 1,
+      content_json: JSON.stringify({ text: "Summary", openui: source }), tg_message_id: null, codex_turn_id: null, pi_entry_id: null, created_at: 1,
     };
     expect(messageView(message, [])).toMatchObject({ text: "Summary", openui: validateOpenUi(source) });
     expect(messageView({ ...message, role: "user" }, []).openui).toBeUndefined();

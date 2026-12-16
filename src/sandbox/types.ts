@@ -110,6 +110,10 @@ export interface SandboxActivityLease {
 }
 
 export interface CommandRuntime {
+  withCodex?<T>(
+    scope: { userId: number; threadId: string; signal?: AbortSignal },
+    operation: (rpc: import("../codex/rpc.js").CodexRpc) => Promise<T>,
+  ): Promise<T>;
   acquireActivityLease?(userId: number, threadId: string): SandboxActivityLease;
   materializeFiles(request: SandboxFileMaterializeRequest): Promise<SandboxThreadFileSyncResult>;
   execute(request: SandboxCommandRequest): Promise<SandboxCommandResult>;

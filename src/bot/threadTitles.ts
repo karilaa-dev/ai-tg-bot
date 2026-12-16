@@ -2,8 +2,8 @@ import { GrammyError, type Api } from "grammy";
 import type { Repos } from "../db/repos/index.js";
 import type { ThreadRow } from "../db/types.js";
 import type { Logger } from "../logger.js";
-import type { PiRuntimeService } from "../pi/runtime.js";
-import { sanitizeThreadTitle } from "../pi/threadTitle.js";
+import type { CodexRuntimeService } from "../codex/runtime.js";
+import { sanitizeThreadTitle } from "../codex/threadTitle.js";
 
 const MAX_TITLE_ATTEMPTS = 3;
 const MAX_REMEMBERED_TOPIC_TITLES = 1_000;
@@ -22,7 +22,7 @@ export class ThreadTitleCoordinator {
 
   constructor(private readonly input: {
     repos: Repos;
-    pi: Pick<PiRuntimeService, "generateThreadTitle">;
+    codex: Pick<CodexRuntimeService, "generateThreadTitle">;
     logger: Logger;
   }) {}
 
@@ -98,7 +98,8 @@ export class ThreadTitleCoordinator {
 
     let rawTitle: string;
     try {
-      rawTitle = await this.input.pi.generateThreadTitle({
+      rawTitle = await this.input.codex.generateThreadTitle({
+        threadId: thread.id,
         userText: userMessage.text_plain,
         assistantText: assistantMessage.text_plain,
       });

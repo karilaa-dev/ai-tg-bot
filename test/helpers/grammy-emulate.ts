@@ -14,7 +14,7 @@ import type { BotContext, BotServices } from "../../src/bot/context.js";
 import { sendFinal } from "../../src/ai/responseDelivery.js";
 import { type TurnRunner } from "../../src/ai/types.js";
 import type { TelegramFileDownloader } from "../../src/files/telegram.js";
-import type { PiRuntimeService } from "../../src/pi/runtime.js";
+import type { CodexRuntimeService } from "../../src/codex/runtime.js";
 
 export interface GrammyEmulator {
   bot: TestBot<BotContext>;
@@ -31,7 +31,7 @@ export async function createGrammyEmulator(options: {
   config?: Partial<AppConfig>;
   turnRunner?: TurnRunner;
   privateTopics?: boolean;
-  pi?: PiRuntimeService;
+  codex?: CodexRuntimeService;
   downloadFile?: TelegramFileDownloader;
   /** False lets acceptance return before the turn runs, as in production. */
   awaitTurnProcessingOnAccept?: boolean;
@@ -80,8 +80,8 @@ export async function createGrammyEmulator(options: {
       await input.onUserMessagePersisted?.(message);
       await sendFinal(input, "", `Echo: ${input.text}`);
     });
-  const pi: PiRuntimeService = options.pi ?? {
-    runtime: async () => { throw new Error("Pi runtime is not used by the echo test runner"); },
+  const codex: CodexRuntimeService = options.codex ?? {
+    runtime: async () => { throw new Error("Codex runtime is not used by the echo test runner"); },
     compact: async () => 0,
     fork: async () => undefined,
     generateThreadTitle: async () => "Generated Thread Title",
@@ -95,7 +95,7 @@ export async function createGrammyEmulator(options: {
     logger,
     repos,
     turnRunner,
-    pi,
+    codex,
     awaitTurnProcessingOnAccept: options.awaitTurnProcessingOnAccept ?? true,
     downloadFile: options.downloadFile ?? (async ({ fileId }) => {
       const content = bot.server.fileState.getFileContent(fileId);

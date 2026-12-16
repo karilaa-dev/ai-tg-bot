@@ -2,8 +2,8 @@ import type { MessageKind } from "../db/types.js";
 import type { BotContext } from "./context.js";
 import { ctxLogMeta } from "./logging.js";
 import { replyWithThreadFallback, threadExtra } from "./replies.js";
-import type { TelegramTurnSource } from "../db/repos/turnRuns.js";
-import type { DurableTurnAttachment } from "../db/repos/turnRuns.js";
+import { QuestionClosedError, type DurableTurnAttachment } from "../db/repos/turnRuns.js";
+import { QuestionUpdateReplay, type TelegramTurnSource } from "../db/telegramSources.js";
 import { throwIfAborted } from "../files/cancel.js";
 
 /**
@@ -21,7 +21,7 @@ export async function handleUserText(
     sources?: TelegramTurnSource[];
     signal?: AbortSignal;
   } = {},
-): Promise<void> {
+): Promise<void | QuestionUpdateReplay> {
   if (!ctx.user || !ctx.thread || !ctx.chat) return;
   const startedAt = Date.now();
   const kind = options.userMessageKind ?? "text";
@@ -45,6 +45,8 @@ export async function handleUserText(
     ctx.thread.id,
     `telegram updates ${updateIds.join(",")}`,
     (signal) => ctx.services.conversations.accept({ ...input, signal }).catch((error: unknown) => {
+      if (error instanceof QuestionUpdateReplay) return error;
+      if (error instanceof QuestionClosedError) return null;
       ctx.services.logger.warn("turn durable acceptance attempt failed", ctxLogMeta(ctx, { updateIds, err: String(error) }));
       throw error;
     }),
@@ -66,6 +68,13 @@ export async function handleUserText(
     return;
   }
   const accepted = outcome.value;
+  if (accepted instanceof QuestionUpdateReplay) return accepted;
+  if (accepted === null) {
+    await replyWithThreadFallback(ctx, ctx.t("question-closed"), threadExtra(ctx.thread)).catch((error: unknown) => {
+      ctx.services.logger.warn("question closure notice could not be sent", ctxLogMeta(ctx, { err: String(error) }));
+    });
+    return;
+  }
   if (accepted.created && accepted.queuedBehind) {
     await replyWithThreadFallback(ctx, ctx.t("busy"), threadExtra(ctx.thread)).catch((error: unknown) => {
       ctx.services.logger.warn("queued turn acknowledgement could not be sent", ctxLogMeta(ctx, {

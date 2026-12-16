@@ -107,6 +107,16 @@ describe("conversation browser", () => {
     expect((await repository.threads(1, 0, 50, "Title only")).items[0]?.searchMatch).toBeNull();
   });
 
+  it("keeps saved file references out of assistant search snippets even at the cutoff", async () => {
+    const own = await thread(1);
+    const marker = `[[chat-file:${fixtureUuid(1)}]]`;
+    const text = `Download ${marker} here ${".".repeat(260)} ${marker}`;
+    await repos.messages.insert({ threadId: own.id, role: "assistant", content: { text }, textPlain: text });
+    const match = (await repository.threads(1, 0, 50, "Download")).items[0]?.searchMatch;
+    expect(match?.text).toContain("Download here");
+    expect(match?.text).not.toContain("[[chat-file:");
+  });
+
   it("serves private, paginated memories without enabling or changing them", async () => {
     await thread(1);
     await thread(2);

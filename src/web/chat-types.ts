@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { type Locale } from "../locales.js";
 import type { WebHistory, WebMemories, WebPage, WebThread, WebUsageReport } from "./types.js";
 import type { TurnDraft } from "../ai/types.js";
@@ -47,6 +48,14 @@ export interface ChatSendResult {
   queued: boolean;
 }
 
+export const ChatSendSchema = z.object({
+  text: z.string().max(32_000),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
+  questionId: z.number().int().positive().optional(),
+  questionAnswers: z.array(z.string().min(1).max(32_000)).min(1).max(512).optional(),
+}).refine(input => !input.questionAnswers || (input.questionId && input.questionAnswers.join(", ") === input.text.trim()));
+
+export type ChatSendInput = z.infer<typeof ChatSendSchema> & { files?: ChatUploadFile[] };
 export type ChatUploadFile = Pick<File, "name" | "size" | "type" | "arrayBuffer">;
 
 /** User ids here always come from the verified session, never a request body. */
@@ -63,7 +72,7 @@ export interface ChatService {
   requireThread(userId: number, threadId: string): Promise<void>;
   markRead(userId: number, threadId: string, messageId: number): Promise<{ readMessageId: number | null; unread: boolean }>;
   createThread(userId: number, title?: string): Promise<ChatThread>;
-  send(userId: number, threadId: string, input: { text: string; requestId: string; files?: ChatUploadFile[] }): Promise<ChatSendResult>;
+  send(userId: number, threadId: string, input: ChatSendInput): Promise<ChatSendResult>;
   stop(userId: number, threadId: string): Promise<void>;
   fork(userId: number, threadId: string, messageId?: number): Promise<ChatThread>;
   compact(userId: number, threadId: string): Promise<{ messageId: number }>;

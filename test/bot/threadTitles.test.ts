@@ -21,7 +21,7 @@ describe("thread activity titles", () => {
     await db.initialize();
     repos = createRepos(db.db, db.search);
     await repos.users.ensure({ tgId: 1001, firstName: "Alice", lang: "en" });
-    titles = new ThreadTitleCoordinator({ repos, pi: { generateThreadTitle }, logger: createLogger(config) });
+    titles = new ThreadTitleCoordinator({ repos, codex: { generateThreadTitle }, logger: createLogger(config) });
     generateThreadTitle.mockClear();
     editForumTopic.mockClear();
   });
@@ -39,7 +39,7 @@ describe("thread activity titles", () => {
     titles.schedule(input);
     await titles.waitForIdle();
     expect(await repos.threads.get(thread.id)).toMatchObject({ title: "A useful web conversation", title_source: "generated", title_attempts: 1 });
-    expect(generateThreadTitle).toHaveBeenCalledWith({ userText: "Help plan my trip", assistantText: "Here is a trip plan" });
+    expect(generateThreadTitle).toHaveBeenCalledWith({ threadId: thread.id, userText: "Help plan my trip", assistantText: "Here is a trip plan" });
     expect(editForumTopic).not.toHaveBeenCalled();
     titles.schedule(input);
     await titles.waitForIdle();
@@ -51,7 +51,7 @@ describe("thread activity titles", () => {
     const input = { api, chatId: 1001, threadId: thread.id };
     await titles.syncActivity(input);
     expect(editForumTopic).toHaveBeenLastCalledWith({ chat_id: 1001, message_thread_id: 42, name: "⏳" }, expect.any(AbortSignal));
-    const restarted = new ThreadTitleCoordinator({ repos, pi: {} as never, logger: createLogger(loadTestConfig()) });
+    const restarted = new ThreadTitleCoordinator({ repos, codex: {} as never, logger: createLogger(loadTestConfig()) });
     await restarted.syncActivity(input);
     await titles.syncActivity(input);
     expect(editForumTopic).toHaveBeenCalledTimes(1);

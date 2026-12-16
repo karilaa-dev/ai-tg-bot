@@ -22,6 +22,40 @@ describe("SQLite schema initialization", () => {
     expect(await database.db.query<{ tg_id: number }>(sql`select tg_id from users`)).toEqual([{ tg_id: 42 }]);
   });
 
+  it("adds independent Codex checkpoints to a pre-Codex chat without importing its history", async () => {
+    database = createDatabase(loadTestConfig({ DB_URL: "sqlite::memory:" }));
+    await database.initialize();
+    const { db, search } = database;
+    const repos = createRepos(db, search);
+    await repos.users.ensure({ tgId: 42, firstName: "Existing", lang: "en" });
+    const { id } = await repos.threads.activeForUserTopic(42, null);
+    await db.execute(sql`alter table threads drop column codex_thread_id`);
+    await db.execute(sql`alter table threads drop column codex_memory_revision`);
+    await db.execute(sql`alter table messages drop column codex_turn_id`);
+    await db.execute(sql`update threads set pi_session_file = 'old.jsonl', pi_session_id = 'old-session' where id = ${id}`);
+    await db.execute(sql`insert into messages(thread_id, role, kind, content_json, text_plain, pi_entry_id, created_at)
+      values (${id}, 'assistant', 'text', '{}', 'Previous answer', 'old-entry', 1)`);
+
+    await database.initialize();
+    expect((await repos.threads.get(id))?.codex_thread_id).toBeNull();
+    expect((await repos.threads.get(id))?.codex_memory_revision).toBeNull();
+    await repos.threads.setCodexThread(id, "new-thread");
+    await repos.threads.setCodexMemoryRevision(id, 0);
+    await repos.messages.insert({
+      threadId: id, role: "assistant", content: {}, textPlain: "Next answer", codexTurnId: "new-turn",
+    });
+    await database.initialize();
+    expect(await repos.threads.get(id)).toMatchObject({
+      pi_session_file: "old.jsonl", pi_session_id: "old-session", codex_thread_id: "new-thread",
+      codex_memory_revision: 0,
+    });
+    expect(await db.query(sql`select text_plain, pi_entry_id, codex_turn_id from messages where thread_id = ${id} order by id`))
+      .toEqual([
+        { text_plain: "Previous answer", pi_entry_id: "old-entry", codex_turn_id: null },
+        { text_plain: "Next answer", pi_entry_id: null, codex_turn_id: "new-turn" },
+      ]);
+  });
+
   it("creates upload recovery storage once and keeps its rows when initialization is repeated", async () => {
     database = createDatabase(loadTestConfig({ DB_URL: "sqlite::memory:" }));
     await database.initialize();

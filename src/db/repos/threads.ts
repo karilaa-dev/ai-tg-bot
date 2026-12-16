@@ -62,13 +62,11 @@ export class ThreadsRepo {
       sql`
         insert into threads(
           id, user_id, topic_id, parent_thread_id, fork_point_message_id, title, origin,
-          title_source, title_attempts, topic_title_synced,
-          pi_session_file, pi_session_id, archived, created_at
+          title_source, title_attempts, topic_title_synced, archived, created_at
         )
         values (
           ${randomUUID()}, ${input.userId}, ${input.topicId}, ${input.parentThreadId ?? null}, ${input.forkPointMessageId ?? null}, ${input.title}, ${input.origin ?? "telegram"},
-          ${input.titleSource ?? "explicit"}, 0, 1,
-          null, null, 0, ${Date.now()}
+          ${input.titleSource ?? "explicit"}, 0, 1, 0, ${Date.now()}
         )
         returning *
       `,
@@ -131,12 +129,26 @@ export class ThreadsRepo {
     `);
   }
 
-  async setPiSession(threadId: string, sessionFile: string, sessionId: string): Promise<void> {
-    await this.db.execute(sql`
-      update threads
-      set pi_session_file = ${sessionFile}, pi_session_id = ${sessionId}
-      where id = ${threadId}
+  async setCodexThread(threadId: string, codexId: string): Promise<void> {
+    const result = await queryOne<{ id: string }>(this.db, sql`
+      update threads set codex_thread_id = ${codexId}
+      where id = ${threadId} and (codex_thread_id is null or codex_thread_id = ${codexId})
+      returning id
     `);
+    if (!result) throw new Error("Codex thread binding changed.");
+  }
+
+  async setCodexMemoryRevision(threadId: string, revision: number | null): Promise<void> {
+    await this.db.transaction(async tx => {
+      if (revision !== null) {
+        // Lock in the same order as disabling memory (user, then thread).
+        const user = await queryOne<{ memory_enabled: number }>(tx, sql`select memory_enabled from users
+          where tg_id = (select user_id from threads where id = ${threadId})
+          ${tx.dialect === "postgres" ? sql`for update` : sql``}`);
+        if (!user?.memory_enabled) return;
+      }
+      await tx.execute(sql`update threads set codex_memory_revision = ${revision} where id = ${threadId}`);
+    });
   }
 
   async archive(id: string): Promise<void> {

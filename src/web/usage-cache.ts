@@ -1,5 +1,5 @@
-import { codexCacheModel, MIN_CACHE_TOKENS } from "../pi/codexCache.js";
-import type { InferenceUsageCall } from "../pi/usage.js";
+import { codexCacheModel, MIN_CACHE_TOKENS } from "./cache-policy.js";
+import type { InferenceUsageCall } from "../codex/usage.js";
 
 function prompt(call: InferenceUsageCall) {
   return call.inputTokens + call.cacheReadTokens + call.cacheWriteTokens;

@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { chromium, type Route } from "playwright-core";
 import type { ChatHistory, ChatSettings, ChatThread } from "../../src/web/chat-types.js";
 import { MAX_FILE_BYTES } from "../../src/files/limits.js";
+import { raceWithAbort } from "../../src/files/cancel.js";
 import { deferred } from "../helpers/async.js";
 import { detectAudioType } from "../../src/audio/transcription.js";
 import { savedRestaurantOpenUi } from "./openui-saved-fixture.js";
@@ -36,6 +37,7 @@ try {
   let userId: number | null = null;
   let sessionReads = 0;
   let posts = 0;
+  let maxFileBytes = MAX_FILE_BYTES;
   let historyNotModified = 0;
   let savedText = "A saved message";
   const historyTime = Date.now();
@@ -116,7 +118,7 @@ try {
           { id: 1, threadId: fixtureUuid(1), role: "user", text: savedText, thinking: null, attachments: [], createdAt: historyTime, telegramSyncFailed: true },
           { id: 284, threadId: fixtureUuid(1), role: "assistant", text: "Restaurant comparison fallback", thinking: null, attachments: [], createdAt: historyTime, openui: savedRestaurantOpenUi },
         ],
-        olderCursor: null, newerCursor: null, autoLoadMaxBytes: 0, maxFileBytes: MAX_FILE_BYTES,
+        olderCursor: null, newerCursor: null, autoLoadMaxBytes: 0, maxFileBytes,
         draft: { text: "**Live answer** <script>window.leaked = true</script>", thinking: "Thinking about the answer", toolActivity: { version: 1, omittedCalls: 0, reasoning: [],
           calls: [{ id: "tool-1", name: "web_search", status: "running", durationMs: null, args: { format: "json", text: JSON.stringify({ query: "<img src=x onerror=leaked=1>" }), truncated: false }, result: null }] } },
       };
@@ -403,6 +405,26 @@ try {
   await page.getByRole("alert").filter({ hasText: "Не вдалося розпізнати мовлення" }).waitFor();
   assert.equal(await page.getByRole("textbox", { name: "Повідомлення", exact: true }).inputValue(), "");
   assert.equal(posts, 4);
+
+  // Edit an interrupted multi-select response, then try to attach an oversized file.
+  settings.delete(1002);
+  maxFileBytes = 8;
+  const reply = { text: "Red, dark, Blue", questionId: 284, questionAnswers: ["Red, dark", "Blue"], requestId: "retry_my_question" };
+  const threadId = fixtureUuid(1);
+  await page.evaluate(({ reply, threadId }) => {
+    sessionStorage.setItem(`chat-draft:1002:pending:${threadId}`, JSON.stringify([reply]));
+  }, { reply, threadId });
+  await page.goto(`${root}?thread=${threadId}`);
+  await page.locator('[data-pending="failed"]').getByRole("button", { name: "Edit", exact: true }).click({ timeout: 5000 });
+  assert.equal(await composer.inputValue(), reply.text);
+  await page.locator('input[type="file"]').setInputFiles({ name: "large.txt", mimeType: "text/plain", buffer: Buffer.alloc(9) });
+  await page.locator(".chat-composer-problem").waitFor({ timeout: 3000 });
+  assert.equal(await page.locator(".chat-file-chip").count(), 0);
+  holdSend = deferred<Route>();
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  const answer = await raceWithAbort(holdSend.promise, AbortSignal.timeout(5000));
+  assert.deepEqual(answer.request().postDataJSON(), reply);
+  await json(answer, { turnId: 15, messageId: 285, queued: false }, 201);
 
   assert.deepEqual(errors, []);
   assert.deepEqual(remoteRequests, []);

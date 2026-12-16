@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sql } from "drizzle-orm";
-import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { createReadFileSectionTool } from "../../src/ai/tools/readFileSection.js";
 import { loadTestConfig } from "../../src/config.js";
@@ -11,7 +10,7 @@ import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { legacyUuid } from "../../src/db/uuidMigration.js";
 import { isUuid } from "../../src/utils/uuid.js";
-import { projectTurnContext, TURN_CONTEXT_TYPE } from "../../src/pi/turnContext.js";
+const TURN_CONTEXT_TYPE = "telegram-turn-context";
 import { asRecord } from "../../src/util/records.js";
 import { initializeLegacySchema } from "./fixtures/legacySchema.js";
 
@@ -124,7 +123,7 @@ describe("UUID upgrade", () => {
   it("migrates saved context snapshots and deltas into usable resumed model file IDs", async () => {
     await legacyDatabase();
     const session = path.join(directory, "context.jsonl");
-    const manager = SessionManager.inMemory(directory);
+    const manager = legacyLog(directory);
     const opaque = { id: 7, upsert: [7], remove: [99], file_id: "provider-7" };
     const removed = { id: 99, name: "removed.txt" };
     const kept = { id: randomUUID(), name: "already migrated.txt" };
@@ -144,19 +143,17 @@ describe("UUID upgrade", () => {
     const repos = createRepos(database.db, database.search);
     const thread = (await repos.threads.get(legacyUuid("thread", "1")))!;
     const migratedPath = thread.pi_session_file!;
-    const resumed = SessionManager.open(migratedPath, directory);
+    const resumed = (await fs.readFile(migratedPath, "utf8")).trim().split("\n").slice(1).map(line => JSON.parse(line));
     const fileId = legacyUuid("file", "7");
     const removedId = legacyUuid("file", "99");
     const migratedFile = { ...file, id: fileId };
-    expect(resumed.getEntry(firstId)).toMatchObject({ content: contextBlock({ kind: "snapshot", ...snapshot,
+    expect(resumed.find(entry => entry.id === firstId)).toMatchObject({ content: contextBlock({ kind: "snapshot", ...snapshot,
       files: [{ ...removed, id: removedId }, kept] }) });
-    expect(resumed.getEntry(updateId)).toMatchObject({ parentId: firstId,
+    expect(resumed.find(entry => entry.id === updateId)).toMatchObject({ parentId: firstId,
       content: contextBlock({ kind: "update", set: { current_time: "12:01" }, unset: ["thread_title"],
         files: { upsert: [migratedFile], remove: [removedId] }, opaque }),
       details: { version: 1, snapshot: { ...next, files: [migratedFile, kept] }, epoch: null } });
-    const messages = projectTurnContext(resumed.buildSessionProjection().messages, resumed.getBranch());
-    const modelText = convertToLlm(messages).flatMap(message => typeof message.content === "string" ? [message.content]
-      : message.content.flatMap(block => block.type === "text" ? [block.text] : []));
+    const modelText = resumed.map(entry => String(entry.content));
     expect(modelText).toHaveLength(2);
     const update = asRecord(JSON.parse(modelText[1]!.split("\n").slice(1, -1).join("\n")));
     const upsert = asRecord(update?.files)?.upsert;
@@ -171,17 +168,12 @@ describe("UUID upgrade", () => {
     const migrated = await fs.readFile(migratedPath, "utf8");
     await database.initialize();
     expect(await fs.readFile(migratedPath, "utf8")).toBe(migrated);
-
-    resumed.appendCompaction("Saved facts", updateId, 100);
-    const compacted = projectTurnContext(resumed.buildSessionProjection().messages, resumed.getBranch());
-    expect(compacted).toContainEqual(expect.objectContaining({ role: "custom",
-      content: contextBlock({ kind: "snapshot", ...next, files: [migratedFile, kept] }) }));
   });
 
   it("preserves opaque context payloads and user-authored lookalike blocks", async () => {
     await legacyDatabase();
     const session = path.join(directory, "opaque-context.jsonl");
-    const manager = SessionManager.inMemory(directory);
+    const manager = legacyLog(directory);
     const snapshot = { files: [{ id: 7 }] };
     const userText = contextBlock({ kind: "snapshot", ...snapshot });
     manager.appendMessage({ role: "user", content: userText, timestamp: 1 });
@@ -197,8 +189,8 @@ describe("UUID upgrade", () => {
     await database.initialize();
     const repos = createRepos(database.db, database.search);
     const migratedPath = (await repos.threads.get(legacyUuid("thread", "1")))!.pi_session_file!;
-    const resumed = SessionManager.open(migratedPath, directory);
-    const contents = resumed.getBranch().map(entry => entry.type === "custom_message" ? entry.content
+    const resumed = (await fs.readFile(migratedPath, "utf8")).trim().split("\n").slice(1).map(line => JSON.parse(line));
+    const contents = resumed.map(entry => entry.type === "custom_message" ? entry.content
       : entry.type === "message" && "content" in entry.message ? entry.message.content : undefined);
     expect(contents).toEqual([userText, unknownKind, malformed, userText, userText]);
   });
@@ -261,4 +253,22 @@ async function seed(database: AppDatabase): Promise<void> {
   await db.execute(sql`insert into sandbox_file_restore_status(deployment_id, thread_id, sandbox_id, file_id, telegram_file_ref_id, sandbox_name, status, attempted_at) values ('local', 1, 'sandbox', 7, 9, '7.txt', 'available', 1)`);
   await db.execute(sql`insert into messages_fts(text, message_id, thread_id) values (${text}, 11, 1)`);
   await db.execute(sql`insert into chunks_fts(text, chunk_id, file_id) values ('chunkneedle', 13, 7)`);
+}
+
+
+// A fixed legacy wire format keeps the migration fixture independent of the retired runtime.
+function legacyLog(cwd: string) {
+  const entries: Record<string, unknown>[] = [];
+  function append(value: object) {
+    const id = randomUUID();
+    entries.push({ ...value, id, parentId: entries.at(-1)?.id ?? null, timestamp: new Date().toISOString() });
+    return id;
+  }
+  return {
+    getHeader: () => ({ type: "session", id: randomUUID(), version: 3, cwd, timestamp: new Date().toISOString() }),
+    getEntries: () => entries,
+    appendMessage: (message: object) => append({ type: "message", message }),
+    appendCustomMessageEntry: (customType: string, content: string, display: boolean, details: object) =>
+      append({ type: "custom_message", customType, content, display, details }),
+  };
 }

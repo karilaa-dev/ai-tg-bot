@@ -3,9 +3,9 @@ import { createMaterializeChatFilesTool } from "../../src/ai/tools/materializeCh
 import { createRenderPdfPagesTool } from "../../src/ai/tools/renderPdfPages.js";
 import { createSearchInFileTool } from "../../src/ai/tools/searchInFile.js";
 import { createReadFileSectionTool } from "../../src/ai/tools/readFileSection.js";
-import { toolResultFailed } from "../../src/pi/toolOutcome.js";
+import { toolResultFailed } from "../../src/codex/toolOutcome.js";
 import { fixtureUuid } from "./uuid.js";
-import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { testTools } from "../helpers/codexTools.js";
 import { loadTestConfig } from "../../src/config.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos, type Repos } from "../../src/db/repos/index.js";
@@ -13,7 +13,7 @@ import type { FileRow, ThreadRow, UserRow } from "../../src/db/types.js";
 import { createLogger } from "../../src/logger.js";
 import type { CommandRuntime, SandboxCommandResult } from "../../src/sandbox/types.js";
 import { telegramFileSource } from "../../src/files/telegramSource.js";
-import { buildToolRegistry } from "../../src/ai/tools/index.js";
+import { buildToolRegistry, type ToolBuildInput } from "../../src/ai/tools/index.js";
 
 describe("sandbox document tools", () => {
   let db: AppDatabase;
@@ -106,15 +106,15 @@ describe("sandbox document tools", () => {
     const input = buildInput(runtime);
     const loaded = await buildToolRegistry(input).load_message!.execute({ message_id: pdf.message_id! });
     expect(loaded.files).toContainEqual(expect.objectContaining({ file_id: deck.id, recommended_tool: "inspect_office_file" }));
-    const tool = createPiToolAdapters({ buildInput: () => input }).find(t => t.name === "inspect_office_file")!;
-    expect(tool.executionMode).toBe("sequential");
-    const hidden = await tool.execute("missing", { file_id: fixtureUuid(987) }, undefined, undefined, {} as never);
+    const tool = testTools({ buildInput: () => input }).find(t => t.name === "inspect_office_file")!;
+    expect(tool.namespace).toBe("office");
+    const hidden = await tool.execute("missing", { file_id: fixtureUuid(987) }, undefined);
     expect(hidden.isError).toBe(true);
     expect(runtime.materializeFiles).not.toHaveBeenCalled();
     expect(runtime.execute).not.toHaveBeenCalled();
     const query = "--sales ' Q1";
     const output = await tool.execute("inspect", { file_id: deck.id, slide: 2, query, offset: 4, limit: 1 },
-      undefined, undefined, {} as never);
+      undefined);
     expect(runtime.execute).toHaveBeenCalledWith(expect.objectContaining({
       command: "office-files", args: ["inspect", path, "--offset", "4", "--limit", "1", "--slide", "2", `--query=${query}`],
     }));
@@ -137,6 +137,46 @@ describe("sandbox document tools", () => {
       command: "office-files", args: ["inspect", "/home/user/workspace/book.xlsx", "--offset", "0", "--limit", "40", "--sheet=Totals"],
     }));
     expect(runtime.materializeFiles).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["audio", "recording.ogg", "inspect_media", 120],
+    ["audio", "long.wav", "materialize_chat_files", 51 * 1024 * 1024],
+    ["other", "clip.mp4", "materialize_chat_files", 512],
+    ["other", "long.webm", "materialize_chat_files", 51 * 1024 * 1024],
+  ] as const)("recommends the same scoped media tools across attachment lookups for %s %s", async (type, name, tool, size) => {
+    const file = await repos.files.insertFile({
+      userId: user.tg_id, threadId: thread.id, messageId: pdf.message_id!, type,
+      extractionStatus: "source_only", name, size, isInline: false,
+    });
+    await repos.files.rememberTelegramObservation(file.id, telegramFileSource({ fileId: name }), {
+      direction: "inbound", mediaKind: type === "audio" ? "audio" : "document", telegramMessageId: 6,
+      refs: [{ fileId: name, size, primary: true }],
+    });
+    const tools = buildToolRegistry(buildInput(fakeRuntime(file.id)));
+    const { files } = await tools.load_message!.execute({ message_id: pdf.message_id! });
+    const large = size > 50 * 1024 * 1024;
+    expect(files).toContainEqual(expect.objectContaining({
+      file_id: file.id, recommended_tool: tool,
+    }));
+    const args = { file_id: file.id };
+    const materialized = await tools.materialize_chat_files!.execute({ file_ids: [file.id] });
+    expect(materialized.files[0].status).toBe("available");
+    const hints = materialized.files[0].recommended_tools;
+    if (type === "audio") {
+      expect(hints[0]).toContain("inspect_media");
+      expect(hints[0]).toContain(large ? "FFmpeg" : file.id);
+    } else {
+      expect(hints).toEqual([]);
+    }
+    for (const result of [
+      await tools.read_file_section!.execute({ ...args, chunk_index: 0 }),
+      await tools.search_in_file!.execute({ ...args, query: "word" }),
+    ]) {
+      expect(result).toMatchObject({ error: "media_not_indexed", message: expect.stringContaining(tool) });
+      expect(result.message).not.toMatch(/video_view|get_metadata|transcribe_audio/);
+      if (type !== "audio") expect(result.message).not.toContain("FFmpeg");
+    }
   });
 
   it.each([["old.DOC", ".docx"], ["template.POTX", ".pptx"], ["legacy.ods", ".xlsx"]])(
@@ -168,14 +208,14 @@ describe("sandbox document tools", () => {
     const allChunks = vi.spyOn(repos.files, "chunks");
     const metadata = vi.spyOn(repos.files, "chunkMetadata");
     const range = vi.spyOn(repos.files, "chunkRange");
-    const tools = createPiToolAdapters({ buildInput: () => buildInput(fakeRuntime(pdf.id)) });
+    const tools = testTools({ buildInput: () => buildInput(fakeRuntime(pdf.id)) });
     const search = tools.find(tool => tool.name === "search_thread")!;
-    const matched = await search.execute("search", { query: "Obsidian" }, undefined, undefined, {} as never);
-    const result = matched.structuredContent as { results: Array<{ file_id: string; chunk_index: number }> };
+    const matched = await search.execute("search", { query: "Obsidian" }, undefined);
+    const result = matched.details as { results: Array<{ file_id: string; chunk_index: number }> };
     expect(result.results).toEqual([expect.objectContaining({ kind: "chunk", file_id: file.id, chunk_id: chunk.id, chunk_index: 3 })]);
     const read = tools.find(tool => tool.name === "read_file_section")!;
-    const section = await read.execute("read", result.results[0]!, undefined, undefined, {} as never);
-    expect(section.structuredContent).toMatchObject({ content: expect.stringContaining("ZULU-817") });
+    const section = await read.execute("read", result.results[0]!, undefined);
+    expect(section.details).toMatchObject({ content: expect.stringContaining("ZULU-817") });
     expect(metadata).toHaveBeenCalledWith([chunk.id], expect.arrayContaining([file.id]));
     expect(range).toHaveBeenCalledWith(file.id, 3, 1);
     expect(allChunks).not.toHaveBeenCalled();
@@ -262,7 +302,7 @@ describe("sandbox document tools", () => {
     expect(result).toMatchObject({ error: "sandbox_required", file_id: pdf.id });
   });
 
-  function buildInput(commandRuntime: CommandRuntime) {
+  function buildInput(commandRuntime: CommandRuntime): ToolBuildInput {
     return {
       config: loadTestConfig(),
       db,
@@ -271,7 +311,7 @@ describe("sandbox document tools", () => {
       thread,
       logger: createLogger(loadTestConfig()),
       commandRuntime,
-    } as never;
+    };
   }
 });
 

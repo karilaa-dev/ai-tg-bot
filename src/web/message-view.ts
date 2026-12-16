@@ -1,4 +1,6 @@
+import { numberedQuestion, savedQuestion, savedQuestionDraft } from "../application/question.js";
 import type { MessageRow } from "../db/types.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import type { WebAttachment, WebMessage } from "./types.js";
 import { attachmentKind } from "./media.js";
 import { safeOpenUi } from "../openui/validate.js";
@@ -11,17 +13,27 @@ export interface SavedTranscript { id: string; messageId: number; fileId: string
 export interface SavedAttachment extends WebAttachment { inlineContent?: string | null }
 
 /** Separate the bot's saved media cards from the words a person actually sent. */
-export function messageView(message: MessageRow, attachments: SavedAttachment[], transcripts: SavedTranscript[] = [], attachmentDeliveryPending = false): WebMessage {
+export function messageView(message: MessageRow, attachments: SavedAttachment[], transcripts: SavedTranscript[] = [], attachmentDeliveryPending = false, questionsEnabled = false): WebMessage {
   const action = message.role === "system" ? savedCompactionAction(message.content_json) : undefined;
   const pending = message.role === "assistant" && attachmentDeliveryPending;
   const files = attachments.map(({ inlineContent, ...file }) => file);
   const visualization = !pending && message.role === "assistant" && message.text_plain.trim() ? savedOpenUi(message.content_json, message.text_plain) : undefined;
   const toolActivity = message.role === "assistant" ? savedMessageToolActivity(message.content_json) : undefined;
+  const question = !questionsEnabled || message.role !== "assistant" ? undefined
+    : message.kind === "question" ? savedQuestion(message.content_json)
+    : message.kind === "text" && !savedFlag(message.content_json, "notice") && !visualization && !files.length ? numberedQuestion(message.text_plain) : undefined;
+  const progress = message.kind === "question" && question && savedQuestionDraft(question, message.content_json);
   const view = { id: message.id, threadId: message.thread_id, role: message.role, text: message.text_plain,
     thinking: toolActivity ? toolActivity.reasoning.join("\n\n") || null : message.thinking,
     createdAt: message.created_at, attachments: pending ? [] : files, ...visualization,
     ...(toolActivity ? { toolActivity } : {}),
-    ...(savedTelegramSyncFailure(message.content_json) ? { telegramSyncFailed: true } : {}), ...(action ? { action } : {}) };
+    ...(question ? { questionItems: question.items, questionAsync: question.async,
+      ...(message.kind === "question" ? { questionId: message.id } : {}),
+      ...(progress ? { questionProgress: { step: progress.step, selected: progress.selected, custom: progress.custom } } : {}),
+      ...(question.items.length === 1 && !question.items[0].multiple && question.items[0].choices.length
+        ? { questionOptions: question.items[0].choices.map(choice => choice.label) } : {}) } : {}),
+    ...(message.role === "assistant" && message.codex_turn_id ? { canFork: true } : {}),
+    ...(savedFlag(message.content_json, "telegramSyncFailed") ? { telegramSyncFailed: true } : {}), ...(action ? { action } : {}) };
   if (message.kind === "text" && message.role !== "assistant") return view;
   const captions = savedCaptions(message.content_json, files);
   const visible: string[] = [];
@@ -55,6 +67,7 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
     } else if (attachmentKind(file) === "audio") {
       const sourceCard = [JSON.stringify(file.id), file.id]
         .map(id => `Audio file #${file.id}: ${file.name}. Use transcribe_audio with file_id: ${id}.`)
+        .concat(`Audio file #${file.id}: ${file.name}.`, "[Voice message from the user. Listen and respond to the spoken request.]")
         .find(card => tail.startsWith(card));
       if (sourceCard) {
         visible.push(prefix);
@@ -87,6 +100,8 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
   }
   visible.push(message.text_plain.slice(cursor));
   view.text = visible.map(part => part.trim()).filter(Boolean).join("\n\n");
+  // Older assistant messages sometimes echoed a bare marker after the prose.
+  if (message.role === "assistant") view.text = withoutChatFileMarkers(view.text);
   return view;
 }
 
@@ -138,8 +153,8 @@ function savedMessageToolActivity(content: string) {
   try { return savedToolActivity(asRecord(JSON.parse(content))?.toolActivity); } catch { return undefined; }
 }
 
-function savedTelegramSyncFailure(content: string): boolean {
-  try { return asRecord(JSON.parse(content))?.telegramSyncFailed === true; } catch { return false; }
+function savedFlag(content: string, key: "notice" | "telegramSyncFailed"): boolean {
+  try { return asRecord(JSON.parse(content))?.[key] === true; } catch { return false; }
 }
 
 function bracketEnd(text: string): number | null {

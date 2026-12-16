@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import type { ModalClient } from "modal";
@@ -7,6 +8,11 @@ import {
 import { quoteShellToken } from "../src/util/shell.js";
 
 export const MODAL_BASE = "node:24-bookworm-slim";
+// Use the identical CLI (and app-server protocol) on the host and Modal.
+const require = createRequire(import.meta.url);
+const codexVersion: string = require("@openai/codex/package.json").version;
+const bunVersion: string = require("../package.json").packageManager.split("@")[1];
+export const CODEX_SKILLS = ["docx-cli", "fframes-video", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
 const assets = new URL("./assets/", import.meta.url);
 const share = "/usr/local/share/ai-tg-bot";
 
@@ -72,10 +78,27 @@ export async function modalImageLayers(): Promise<string[][]> {
       }),
       `RUN /usr/bin/python3 -m venv /opt/toolbox && /opt/toolbox/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: -r ${share}/python/requirements.txt && /opt/toolbox/bin/pip check`,
       "ENV PATH=/opt/toolbox/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
+      // Debian's /etc/profile resets PATH in the login shells used by Codex.
+      `RUN printf '%s\\n' 'export PATH="/opt/toolbox/bin:$PATH"' > /etc/profile.d/toolbox.sh`,
       "RUN cd /home/user/workspace && runuser -u user -- /usr/local/bin/tool-contract.sh",
     ],
     [
-      ...await installAssets({ "/usr/local/libexec/workspace.py": new URL("workspace.py", import.meta.url) }),
+      `RUN npm install --global --no-audit --no-fund @openai/codex@${codexVersion} && codex --version && npm cache clean --force`,
+    ],
+    [
+      `RUN npm install --global --no-audit --no-fund bun@${bunVersion} && bun --version && npm cache clean --force`,
+      "RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium-headless-shell fonts-noto-color-emoji && rm -rf /var/lib/apt/lists/*",
+    ],
+    [
+      ...await installAssets({
+        "/usr/local/libexec/workspace.py": new URL("workspace.py", import.meta.url),
+        [`${share}/codex.toml`]: new URL("codex.toml", import.meta.url),
+        "/etc/codex/requirements.toml": new URL("requirements.toml", import.meta.url),
+        ...Object.fromEntries(CODEX_SKILLS.map(name => [
+          `/etc/codex/skills/${name}/SKILL.md`, new URL(`../skills/${name}/SKILL.md`, import.meta.url),
+        ])),
+        "/etc/codex/skills/docx-cli/LICENSE": new URL("../skills/docx-cli/LICENSE", import.meta.url),
+      }),
       "RUN /usr/bin/python3 -I -m py_compile /usr/local/libexec/workspace.py && bwrap --version",
     ],
   ];

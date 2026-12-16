@@ -3,6 +3,36 @@ import { StreamShaper } from "../../src/ai/shaper.js";
 import { fixtureUuid } from "./uuid.js";
 
 describe("StreamShaper", () => {
+  it("keeps a literal trailing bracket once a reasoning block is complete", () => {
+    const shaper = new StreamShaper();
+    shaper.onReasoningDelta("Checking [");
+    expect(shaper.streamingThinkingMd().trim()).toBe("Checking");
+    expect(shaper.runSummary(true).reasoningSummaries.join("").trim()).toBe("Checking");
+    expect(shaper.runSummary().reasoningSummaries).toEqual(["Checking ["]);
+  });
+
+  it("never previews partial attachment markers in either stream", () => {
+    const shaper = new StreamShaper();
+    shaper.onTextDelta("Done");
+    shaper.onReasoningDelta("Checking");
+    for (const char of `[[chat-file:${fixtureUuid(1)}]]`) {
+      shaper.onTextDelta(char);
+      shaper.onReasoningDelta(char);
+      expect(shaper.finalAnswer()).toBe("Done");
+      expect(shaper.streamingThinkingMd()).toBe("Checking");
+    }
+    shaper.onTextDelta(" in [Japan](https://example.com)");
+    expect(shaper.finalAnswer()).toBe("Done in [Japan](https://example.com)");
+    expect(shaper.runSummary().reasoningSummaries).toEqual(["Checking"]);
+  });
+
+  it("counts chat and workspace image references without exposing their identifiers", () => {
+    const s = new StreamShaper();
+    s.onToolCall("generate_image", { prompt: "Blend", references: [{ file_id: fixtureUuid(2) }, { path: "/private.png" }] });
+    expect(s.toolStatusMd()).toContain("Blend +2 refs");
+    expect(s.toolStatusMd()).not.toContain("private.png");
+  });
+
   it("shows UUID file subjects while keeping message IDs numeric", () => {
     const s = new StreamShaper();
     s.onToolCall("search_in_file", { file_id: fixtureUuid(1) });

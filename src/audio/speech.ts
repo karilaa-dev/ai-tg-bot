@@ -6,6 +6,7 @@ export async function synthesizeSpeech(
   config: Pick<AppConfig, "OPENROUTER_API_KEY" | "OPENROUTER_SPEECH_MODEL" | "SPEECH_TIMEOUT_MS">,
   input: { text: string; voice?: string; signal?: AbortSignal },
 ): Promise<Buffer> {
+  if (!config.OPENROUTER_API_KEY) throw new Error("Audio service is not configured.");
   const signal = AbortSignal.any([AbortSignal.timeout(config.SPEECH_TIMEOUT_MS), ...(input.signal ? [input.signal] : [])]);
   signal.throwIfAborted();
   const response = await fetch("https://openrouter.ai/api/v1/audio/speech", {

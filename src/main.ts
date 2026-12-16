@@ -15,7 +15,7 @@ import { createBrowserUseClient } from "./browserUse/client.js";
 import { createDatabase } from "./db/index.js";
 import { createRepos } from "./db/repos/index.js";
 import { createLogger, type Logger } from "./logger.js";
-import { PiRuntimeManager } from "./pi/runtime.js";
+import { CodexRuntimeManager } from "./codex/runtime.js";
 import { createCommandRuntime } from "./sandbox/runtime.js";
 import type { CommandRuntime } from "./sandbox/types.js";
 import type { ThreadTurnCoordinator } from "./ai/threadTurnCoordinator.js";
@@ -29,7 +29,7 @@ const config = loadConfig();
 const logger = createLogger(config);
 const db = createDatabase(config, logger);
 let web: Awaited<ReturnType<typeof startWebServer>>;
-let pi: PiRuntimeManager | undefined;
+let codex: CodexRuntimeManager | undefined;
 let codexLogin: CodexLoginManager | undefined;
 let sandboxRuntime: CommandRuntime | undefined;
 let scheduler: ChatScheduler | undefined;
@@ -39,10 +39,10 @@ let botServices: BotServices | undefined;
 logger.info("bot process starting", {
   logLevel: logger.level,
   db: db.dialect,
-  inferenceProvider: "pi",
+  inferenceProvider: "codex",
   sandboxProvider: "modal",
   model: config.CODEX_MODEL,
-  fallbackModel: config.OPENROUTER_MAIN_MODEL,
+  apiFallback: Boolean(config.OPENAI_API_KEY),
 });
 if (process.env.WEB_ADMIN_TOKEN && config.WEB_ENABLED) {
   logger.warn("WEB_ADMIN_TOKEN is no longer used; admins sign in with Telegram. List their IDs in WEB_ADMIN_USER_IDS.", {
@@ -68,12 +68,12 @@ try {
   });
   await recovery.drain().catch((err) => logger.warn("upload recovery at startup failed", { err: String(err) }));
   recovery.start();
-  pi = new PiRuntimeManager({ config, db, repos, logger, commandRuntime: sandboxRuntime });
-  await pi.initialize();
-  const piRuntime = pi;
+  codex = new CodexRuntimeManager({ config, db, repos, logger, commandRuntime: sandboxRuntime });
+  await codex.initialize();
+  const codexRuntime = codex;
   codexLogin = new CodexLoginManager({
-    credentialStatus: () => piRuntime.codexCredentialStatus(),
-    saveCredential: (credential, signal) => piRuntime.saveCodexCredentials(credential, signal),
+    credentialStatus: () => codexRuntime.credentials.status(),
+    saveCredential: (credential, signal) => codexRuntime.credentials.saveLogin(credential, signal),
   });
   const bot = createBot({
     config,
@@ -83,7 +83,7 @@ try {
     access,
     fileResolver,
     commandRuntime: sandboxRuntime,
-    pi,
+    codex,
   });
   const services = (bot as typeof bot & { services: BotServices }).services;
   turnCoordinator = services.turnCoordinator;
@@ -130,7 +130,7 @@ try {
   await turnCoordinator?.shutdown().catch((err) => logger.warn("turn coordinator shutdown failed", { err: String(err) }));
   await botServices?.routerState.intake.waitForIdle();
   await botServices?.conversations.waitForCompactions();
-  await pi?.dispose().catch((err) => logger.warn("Pi runtime disposal failed", { err: String(err) }));
+  await codex?.dispose().catch((err) => logger.warn("Codex runtime disposal failed", { err: String(err) }));
   await sandboxRuntime?.dispose().catch((err) => {
     process.exitCode = 1;
     logger.warn("Sandbox runtime disposal failed", { err: String(err) });

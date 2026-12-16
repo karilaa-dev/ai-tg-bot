@@ -14,7 +14,6 @@ const Inspection = z.object({
 
 export function createInspectOfficeFileTool(input: ToolBuildInput) {
   return defineBotTool({
-    holdsCommandActivity: true,
     description:
       "Read or search a DOCX, PPTX or XLSX without rendering. Use a chat file_id or a workspace path. Returns paragraphs, styles, tables, comments, slide shapes and notes, chart series or cells and formulas. Filter by literal query, one-based slide or sheet name. Continue with next_offset. Use part and paragraph with office-files replace. This does not grant visual approval.",
     inputSchema: z.object({

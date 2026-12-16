@@ -3,8 +3,6 @@ import { MAX_FILE_BYTES } from "./files/limits.js";
 import { isIP } from "node:net";
 import { MemoryEnvironmentSchema } from "./memory/optmem/settings.js";
 
-const PiThinkingLevelSchema = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-
 const OptionalStringSchema = z.preprocess(normalizeOptionalString, z.string().min(1).optional());
 const UserIdListSchema = z.preprocess(value => typeof value === "string" ? value.trim() === "" ? [] : value.split(",").map(id => id.trim()) : value,
   z.array(z.union([z.number(), z.string().regex(/^[1-9]\d*$/).transform(Number)]).pipe(z.number().int().positive().max(Number.MAX_SAFE_INTEGER))).default([]));
@@ -35,32 +33,23 @@ const ConfigSchema = z.object({
   BOT_TOKEN: z.string().min(1),
   DB_URL: z.string().default("sqlite:./data/bot.db"),
   FILE_STORAGE_PATH: z.string().trim().min(1).default("./data/files"),
-  PI_CODING_AGENT_DIR: z.string().min(1).default("./data/pi"),
   CODEX_AUTH_FILE: OptionalStringSchema,
+  CODEX_AUTH_DIR: z.string().trim().min(1).default("./data/codex"),
+  CODEX_MODEL: z.string().trim().min(1).default("gpt-6.3-astra"),
+  CODEX_HELPER_MODEL: z.string().trim().min(1).default("gpt-6-luna"),
+  CODEX_REASONING_EFFORT: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "ultra"]).default("low"),
   CODEX_FAST_MODE: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
-  CODEX_SERVER_COMPACTION: z.enum(["true", "false"]).default("true").transform(value => value === "true"),
-  // Pi starts automatic compaction above the window minus its 16,384-token reserve.
-  MODEL_CONTEXT_TOKENS: z.coerce.number().int().positive().default(120_000 + 16_384),
-  PI_THINKING_LEVEL: PiThinkingLevelSchema.default("low"),
-  PI_TURN_TIMEOUT_MS: z.coerce.number().int().min(0).default(0),
-  PI_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(900_000),
+  CODEX_QUESTIONS_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  CODEX_TURN_TIMEOUT_MS: z.coerce.number().int().min(0).default(0),
   LEGACY_TURN_RECOVERY_GRACE_MS: z.coerce.number().int().positive().default(960_000),
-  PI_MAX_MODEL_CYCLES: z.coerce.number().int().min(0).default(0),
-  PI_MAX_TOOL_CALLS: z.coerce.number().int().min(0).default(0),
-  PI_MAX_CONSECUTIVE_TOOL_FAILURES: z.coerce.number().int().min(0).default(0),
-  PI_MAX_IDENTICAL_TOOL_FAILURES: z.coerce.number().int().min(0).default(0),
   THREAD_TITLE_TIMEOUT_MS: z.coerce.number().int().min(0).default(30_000),
-  CODEX_MODEL: z.string().default("gpt-6.3-astra"),
-  CODEX_HELPER_MODEL: z.string().default("gpt-6-luna"),
-  OPENROUTER_MAIN_MODEL: z.string().default("openai/gpt-6.3-astra"),
-  OPENROUTER_HELPER_MODEL: z.string().default("openai/gpt-6-luna"),
-  OPENROUTER_IMAGE_MODEL: z.string().default("openai/gpt-5.4-image-2"),
+  OPENAI_API_KEY: OptionalStringSchema,
+  OPENAI_IMAGE_MODEL: z.string().trim().min(1).default("gpt-image-2.5-sunburst"),
   OPENROUTER_TRANSCRIPTION_MODEL: z.string().trim().min(1).default("microsoft/mai-transcribe-2"),
   TRANSCRIPTION_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
   OPENROUTER_SPEECH_MODEL: z.string().trim().min(1).default("fish-audio/s3-pro:free"),
   SPEECH_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
-  IMAGE_TIMEOUT_MS: z.coerce.number().int().min(0).default(300_000),
-  OPENROUTER_API_KEY: z.string().min(1),
+  OPENROUTER_API_KEY: OptionalStringSchema,
   TAVILY_API_KEY: OptionalStringSchema,
   BROWSER_USE_API_KEY: OptionalStringSchema,
   BROWSER_USE_DEPLOYMENT_ID: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/).default("ai-tg-bot"),
@@ -116,6 +105,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 export function loadTestConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   const base = ConfigSchema.parse({
     BOT_TOKEN: "TEST:TOKEN",
+    OPENAI_API_KEY: "test-openai",
+    CODEX_AUTH_FILE: "/nonexistent/ai-tg-bot-test/auth.json",
+    CODEX_AUTH_DIR: "/nonexistent/ai-tg-bot-test",
     OPENROUTER_API_KEY: "test-openrouter",
     TAVILY_API_KEY: "test-tavily",
     MODAL_TOKEN_ID: "ak-test",

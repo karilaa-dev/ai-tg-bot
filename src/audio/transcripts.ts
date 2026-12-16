@@ -1,7 +1,6 @@
-import type { AppConfig } from "../config.js";
 import type { AudioTranscriptSource, AudioTranscriptsRepo } from "../db/repos/audioTranscripts.js";
 
-type TranscriptConfig = Pick<AppConfig, "MODEL_CONTEXT_TOKENS">;
+const TRANSCRIPT_PAGE_BYTES = 8000;
 
 export interface TranscriptPage {
   text: string;
@@ -13,14 +12,7 @@ export interface TranscriptPage {
   truncated: boolean;
 }
 
-function pageBytes(config: TranscriptConfig): number {
-  // UTF-8 bytes are a conservative proxy, not an exact token count. Reserve room
-  // for history, instructions and up to ten audio attachments in a Telegram album.
-  return Math.max(4, Math.min(8000, Math.floor(config.MODEL_CONTEXT_TOKENS / 16)));
-}
-
 export function transcriptPage(
-  config: TranscriptConfig,
   transcript: { text: string; model: string },
   id: string,
   offset = 0,
@@ -30,7 +22,7 @@ export function transcriptPage(
     || (offset > 0 && /[\uD800-\uDBFF]/.test(text[offset - 1]!) && /[\uDC00-\uDFFF]/.test(text[offset] ?? ""))) {
     throw new Error("Invalid transcript offset. Use the returned next_offset.");
   }
-  const budget = pageBytes(config);
+  const budget = TRANSCRIPT_PAGE_BYTES;
   let end = offset;
   let bytes = 0;
   while (end < text.length) {
@@ -48,12 +40,11 @@ export function transcriptPage(
 }
 
 export async function boundTranscript<T extends { text: string; model: string }>(
-  config: TranscriptConfig,
   repo: AudioTranscriptsRepo,
   source: AudioTranscriptSource,
   transcript: T,
 ): Promise<T | (T & TranscriptPage)> {
-  if (Buffer.byteLength(transcript.text) <= pageBytes(config)) return transcript;
+  if (Buffer.byteLength(transcript.text) <= TRANSCRIPT_PAGE_BYTES) return transcript;
   const id = await repo.insert(source, transcript);
-  return { ...transcript, ...transcriptPage(config, transcript, id) };
+  return { ...transcript, ...transcriptPage(transcript, id) };
 }

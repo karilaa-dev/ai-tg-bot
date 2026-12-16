@@ -1,49 +1,52 @@
 # ai-tg-bot
 
-`ai-tg-bot` is a private Telegram assistant built on persistent Pi sessions. Each user shares one on-demand Modal VM across their chats. Each chat has its own persistent working directory.
+`ai-tg-bot` connects Telegram and the web chat to [Codex App Server](https://learn.chatgpt.com/docs/app-server). Each conversation has a persistent Codex thread. A user's chats share an on-demand Modal VM and have separate workspaces.
 
 ## Runtime model
 
 | Part | Behavior |
 | --- | --- |
 | Telegram | Receives messages and files, streams a live preview, and sends generated files. |
-| Pi | Keeps one conversation session per Telegram thread. |
+| Codex App Server | Runs inside Modal and owns the turn loop, commands, edits, native tools, questions, compaction and forks. |
 | Database | Uses SQLite by default. Set `DB_URL` for PostgreSQL. |
-| Modal | Runs tools on demand and persists chat files on a separate volume for each user. |
+| Modal | Starts the server for a turn and stores workspaces, attachments and Codex rollouts on a per-user Volume. |
 | Browser Use Cloud | Adds optional interactive browsing, screenshots, and downloads. |
-| Web search | Tavily search, image discovery and page extraction with `TAVILY_API_KEY`. |
+| Web search | Native Codex search. Tavily provides optional URL extraction. |
 
-Main conversations use [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) with low reasoning by default. Pi uses Codex OAuth when available. If Codex is unconfigured or a retryable request fails before producing output, the bot uses [the same model on OpenRouter](https://openrouter.ai/openai/gpt-6.3-astra). OpenRouter is still required for fallback inference, image generation, audio transcription and speech synthesis.
+The worker runs the same pinned `@openai/codex` version as the Modal image. The default chat model is [GPT-6.3 Astra](https://learn.chatgpt.com/docs/whats-new/gpt-63-astra) with low reasoning. Titles use `thread/sample` with `CODEX_HELPER_MODEL`. Native Codex manages context, automatic compaction, the tool loop, shell processes, patches, skill discovery and web search. Each conversation has one active Codex turn. Subagents, goals and the planning tool are disabled. User-initiated forks are available. Interactive questions are disabled by default.
 
-The defaults are `CODEX_MODEL=gpt-6.3-astra`, `OPENROUTER_MAIN_MODEL=openai/gpt-6.3-astra`, and `PI_THINKING_LEVEL=low`. Explicit environment settings take precedence. Remove older overrides or update them before restarting. Thread titles use the separate GPT-6 Luna helper by default.
+The bot sends user input and renders App Server notifications. A normal final message completes the reply. `prepare_response` stages attachments and optional OpenUI for the website. It is unnecessary for ordinary text. The bot releases pending attachments on failure or cancellation.
 
-For ordinary text the assistant can answer directly, including after using tools. It uses `finish_response` for attachments, retained drafts and OpenUI. After the model starts sending text, reasoning or tool arguments, a provider failure ends that attempt. The bot marks a partial answer as incomplete and withholds pending attachments on interruption, truncation or a turn limit. Only a successful `finish_response` can deliver files without text. A failed replacement blocks the older copy until the new export succeeds. Other ready files can still accompany a clean text reply.
+During generation, corrections usually join the same turn through `turn/steer`. A new video waits for a fresh turn so Codex can check connector access for that upload. Later messages stay in order behind it. Corrections that arrive after the turn closes or during compaction also wait for another turn. `/stop` interrupts an active Codex turn and cancels its pending corrections.
 
-Send another message in the same Telegram topic or web chat while the assistant is generating to steer the reply. The assistant reads updates in order after the current model call and any tools finish, then sends one revised answer. Messages sent after generation closes or behind a queued turn or manual compaction wait for a separate reply.
+Set `CODEX_QUESTIONS_ENABLED=true` on the worker and restart it to enable interactive questions in new and existing chats. With the setting off or unset, Codex has neither question tool. Clarifications and numbered lists stay in plain chat text. Old question cards remain readable and their actions are closed. Progress notifications still work.
+
+When enabled, Codex can ask a question and wait for an answer, or it can ask asynchronously and continue. Both clients support plain answers, single choices, multiple choices and numeric scales. A group of async questions appears as one card in both clients. Telegram shows up to three rows of choices at a time and keeps descriptions under Details. Tap a choice to advance, type a rating or answer an open question directly. A final typed answer submits the group. The website can pick up progress from Telegram until you start editing locally. Submitting the card closes it in both clients. A short delivery acknowledgement is folded into the card. A blocking answer goes back on the original server request. An asynchronous answer follows normal steering and queue rules. An async question stays actionable after the final reply until the next user input or another question. Secret requests are declined because chat replies are persistent. The bot also declines unrecognized permission and approval requests.
 
 With `/stream` enabled, Telegram shows a temporary message with a **Stop** button while the assistant thinks or uses tools. You can keep typing and sending corrections. The bot edits progress at most once every two seconds across topics in the same chat, skips unchanged content and respects Telegram’s `retry_after` delay.
 
 Answer text then streams as an animated Telegram draft. Telegram can temporarily replace Send with Stop during this phase. If another tool or correction supersedes an answer, the bot returns to editable progress. The final answer appears below your follow-ups. **Stop** cancels that reply and its pending corrections. `/stop` also works with streaming disabled.
 
-`DRAFT_UPDATE_MS` controls the minimum interval between answer draft updates (default 250 ms). Idle drafts expire naturally. Answers supplied by `finish_response` appear once the tool has succeeded and the response has passed validation.
+`DRAFT_UPDATE_MS` controls the minimum interval between answer draft updates (default 250 ms). Idle drafts expire naturally.
 
-Accepted messages receive a 👀 reaction until their response finishes, fails, or is cancelled. Topic titles show ⏳ while that topic has queued or running work. Skill reads show the skill name in the tool status, for example `Loading skill pptxgenjs`. Indicator calls run in the background. Pending synchronization is stored in the database and retried after failures or restarts; unavailable or deleted Telegram messages are skipped. Indicator updates use the [Telegram Bot API](https://core.telegram.org/bots/api#setmessagereaction) and are best effort when Telegram rejects them.
+Accepted messages receive a 👀 reaction until their response finishes, fails, or is cancelled. Topic titles show ⏳ while that topic has queued or running work. Indicator calls run in the background. Pending synchronization is stored in the database and retried after failures or restarts; unavailable or deleted Telegram messages are skipped. Indicator updates use the [Telegram Bot API](https://core.telegram.org/bots/api#setmessagereaction) and are best effort when Telegram rejects them.
 
 ## Audio, video and voice replies
 
-Both clients send the user’s text, file references and selected images to the main model. Uploading a photo does not start an image description request. Uploaded audio and video are available on demand. Only voice input starts transcription automatically. Telegram voice messages supply a transcript or a bounded preview alongside the caption. Captioned voice messages without speech remain available for listening. An empty uncaptioned voice prompt or a failed transcription reports an error. Use `/stop` to cancel processing.
+Telegram and web uploads resolve to scoped files in the chat. The worker supplies supported images and recordings to Codex as `localImage` and `localAudio` alongside the user's text. A Telegram voice message can be the entire prompt. OGA and Opus use the native audio data URL input to preserve the recording when the CLI cannot recognize the extension. The worker converts FLAC, AAC and recordings too large to inline to Ogg Opus locally, with a 20-minute limit for conversion. Listening does not require an OpenRouter key.
 
-- `transcribe_audio` reads spoken words, including audio attached as a document (WAV, MP3, FLAC, M4A, OGG/Opus, WebM or AAC). Set `OPENROUTER_TRANSCRIPTION_MODEL` or `TRANSCRIPTION_TIMEOUT_MS` to override the defaults.
-- `inspect_media` uses [native audio input](https://developers.openai.com/api/docs/guides/audio-understanding) with GPT-6.3 Astra through Codex OAuth only. It answers a focused question about one chat `file_id` or workspace `path`. Only the text findings enter chat history. If Codex is unavailable, the tool returns an error without trying another provider. Inline WAV, MP3, M4A, OGG/Opus and WebM audio must fit a 50 MiB data URL (under 37.5 MiB before encoding) and the 20-minute provider limit.
-- `video_view` inspects one Telegram video, round video note or workspace file (MP4, MOV or WebM up to 4K, 20 MiB for Telegram downloads or 50 MiB for local files). Use `modalities: []` for local metadata only. By default FFmpeg samples about ten frames without sound. Select a time range with `start` and `end` in seconds, raise `fps` for detail, or request `["frames", "audio"]` or `["audio"]` when sound matters. Frame times are approximate. Each page contains at most 12 frames and 120 seconds of requested audio. Pass `next_cursor` as `cursor` to continue.
-
-  Video analysis sends only the selected images and sound to Astra in a separate Codex OAuth request. Chat history receives the metadata and text findings. If Codex fails, the tool stops without sending media to another provider. The temporary local copy is deleted after sampling.
-
+- When the first user message in a new Telegram conversation is a voice note, the bot also requests a transcript for the title and history. It retains the original recording if recognition fails or credentials are missing. Later voice notes go straight to Codex. Website dictation uses the same OpenRouter model (`microsoft/mai-transcribe-2` by default) before sending. `inspect_media` plays earlier recordings and `transcribe_audio` requests a transcript on demand.
+- With ChatGPT sign-in, OpenAI’s Video Understanding connector can analyze recent video uploads. Only `video_understanding.get_metadata` and `video_understanding.video_view` are allowed. Codex uploads the selected read-only chat file on use. The worker checks its path and allows only references issued in the current turn.
+- When the connector is unavailable, including on API-key turns, the bot offers no video analysis tool. Uploads, playback, creation and conversion still work. There is no FFmpeg analysis fallback or extra video skill.
+- The assistant assembles collages and collections locally from supplied images or public originals by default. It checks for distinct works and lists credits and sources in layout order. Image synthesis and generative edits require an explicit request.
+- Finished images normally go to Telegram as photos, even alongside a credits file. The bot uploads the original bytes without resizing. Telegram controls compression and its [Bot API](https://core.telegram.org/bots/api#sendphoto) has no HD setting. Ask for a document to preserve the exact file. Oversized images and photos rejected by Telegram can also arrive as documents.
+- ChatGPT sign-in uses native Codex imagegen for generation and edits. If imagegen fails, generation stops. If chat retries with the API key, that retry has **no image generation tool**. Local edits and assembly still work.
+- Only an API-only installation with no ChatGPT login registers the [OpenAI Images API](https://developers.openai.com/api/docs/guides/image-generation) tool. A malformed login or a token refresh failure keeps this tool disabled. It accepts workspace images and visible chat file IDs. Both generation methods queue completed images for delivery.
 - `generate_speech` uses [Fish Audio S3 Pro on OpenRouter](https://openrouter.ai/fish-audio/s3-pro:free) for requested speech. It accepts up to 4,000 characters per call, inline directions such as `[whispering]`, and an optional Fish voice ID. By default the MP3 is queued for a Telegram voice reply and plays in the web chat. Use `delivery: "document"` to queue a file or `delivery: "workspace"` for an intermediate asset. Set `OPENROUTER_SPEECH_MODEL` to override the Fish model and `SPEECH_TIMEOUT_MS` to change the two-minute timeout.
 
 ### Creating animations and videos
 
-Ask for a result such as “Make a looping GIF of three bouncing dots” or “Animate these sales figures as a six-second MP4.” The bot reads the [fframes-video skill](skills/fframes-video/SKILL.md) and uses [FFrames](https://github.com/dmtrKovalenko/fframes) by default for motion graphics, animated charts, explainers, title sequences, caption effects and audio visualizers. It previews sampled frames before delivering the requested file. Simple trims and conversions use FFmpeg. Recording analysis still uses `video_view`.
+Videos default to MP4 with H.264 video, yuv420p pixel format and AAC for any audio. You can request another format, such as a looping GIF. The bot reads the [fframes-video skill](skills/fframes-video/SKILL.md) and uses [FFrames](https://github.com/dmtrKovalenko/fframes) by default for motion graphics, animated charts, explainers, title sequences, caption effects and audio visualizers. It checks the rendered file before delivery. Simple trims and conversions use FFmpeg.
 
 The Modal image precompiles FFrames 1.4.4 for CPU rendering. `fframes-run` compiles a Rust scene against the installed libraries and runs its CLI without downloading dependencies. The [example](modal-template/assets/fframes/example.rs) supports `inspect`, `strip` and `render`. No Rust installation or extra API key is needed on the bot host.
 
@@ -53,9 +56,10 @@ For an existing deployment, [upgrade the Modal image](modal-template/README.md) 
 
 - Bun 1.4.4
 - A Telegram BotFather token
-- An OpenRouter API key and a Modal token. Web search and page extraction require a Tavily key.
-- Optional Codex CLI OAuth credentials for primary inference
-- `ffmpeg` and `ffprobe` on the bot host for `video_view`. Web dictation with the default MAI model also uses FFmpeg with `libmp3lame` to convert WebM, Ogg and MP4 recordings to mono MP3 in memory. The Railpack deployment installs the `ffmpeg` package via `railpack.json`.
+- Modal service credentials and a toolbox image built from this checkout
+- A ChatGPT sign-in for Codex, an OpenAI API key, or both
+- Optional OpenRouter credentials for audio services and a Tavily key for URL extraction
+- `ffmpeg` with `libopus` on the bot host for native audio conversion. With the default MAI model, Telegram voice transcription, web dictation and `transcribe_audio` use FFmpeg with `libmp3lame` to convert WebM, Ogg and MP4 recordings to mono MP3 in memory. The Railpack deployment installs the `ffmpeg` package via `railpack.json`.
 - Optional Browser Use Cloud API key
 
 ## Local setup
@@ -68,7 +72,7 @@ For local development, create a [Modal environment](https://modal.com/docs/guide
 
 ```bash
 cp .env.example .env
-# Set BOT_TOKEN, MODAL_TOKEN_ID, MODAL_TOKEN_SECRET and OPENROUTER_API_KEY.
+# Set BOT_TOKEN, MODAL_TOKEN_ID and MODAL_TOKEN_SECRET. Configure OpenAI access below.
 bun install --frozen-lockfile
 bun run modal:build
 # Copy the printed MODAL_IMAGE_ID into .env.
@@ -76,15 +80,15 @@ bun run modal:check --live
 bun run dev
 ```
 
-To use Codex as the primary provider, enable the [admin website](#conversation-website), sign in with a Telegram account listed in `WEB_ADMIN_USER_IDS`, and open **Codex connection**. Choose **Connect Codex**, open the OpenAI link, and enter the one-time code. Enable device code login in your ChatGPT security settings first. This uses [OpenAI's headless device-code flow](https://developers.openai.com/codex/auth#login-on-headless-devices) and needs no terminal login. You can use the same page to sign in again when credentials expire or to switch accounts.
-
-Existing credentials from `codex login` still work.
+Sign in with `codex login` on the host, use **Codex connection** in the [admin website](#conversation-website), or supply `OPENAI_API_KEY` to the worker. The website uses the official device-code flow. CLI and website credentials use Codex's own file format.
 
 The bot can read existing CLI credentials from `~/.codex/auth.json`. Set `CODEX_AUTH_FILE` to use another location. The containing directory must be writable because OAuth refresh replaces `auth.json` atomically. A single-file bind mount will break refreshes.
 
-Website login saves credentials in `PI_CODING_AGENT_DIR/auth.json` and updates the running bot without restarting it. Pi credentials take precedence over `CODEX_AUTH_FILE`, including after a restart. Signing in through the website leaves the separate Codex CLI login file untouched.
+Signing in leaves the owner's personal Codex settings unchanged. The bot disables plugin bundles, the remote plugin catalog, install suggestions and automatic MCP setup from skills. All ChatGPT apps are off by default. Video Understanding is the only exception. The worker checks the image's [managed policy](modal-template/requirements.toml) before enabling it. If the check fails or the image predates that policy, the connector stays off. See [App Server isolation](modal-template/README.md#codex-app-server).
 
-Set `CODEX_FAST_MODE=true` to request the priority service tier for Codex main, helper, and image-generation requests. It defaults to `false`. OpenRouter requests never inherit this setting, including fallback after a Codex failure. Usage records retain the setting for each call, the requested tier, and the delivered tier when the provider reports it. Changing the environment later does not change those records.
+Website sign-in writes `CODEX_AUTH_DIR/auth.json` (default `./data/codex/auth.json`). This takes precedence over the CLI cache. The worker serializes refreshes through a temporary local App Server. The Modal process receives the current access token and account ID or the API key through private stdio using `account/login/start`. The refresh token stays on the worker. The image uses an ephemeral credential store. Model tools receive no provider credentials in their environment.
+
+Configure `CODEX_MODEL`, `CODEX_HELPER_MODEL` and `CODEX_REASONING_EFFORT` on the worker. `CODEX_FAST_MODE=true` requests priority service. `CODEX_TURN_TIMEOUT_MS=0` leaves the application deadline disabled. A positive value includes time spent waiting for a question. Modal resource limits still apply.
 
 ## Database
 
@@ -98,9 +102,9 @@ External bookmarks using old numeric thread or file IDs need to be refreshed.
 
 Dokploy can deploy this repository with Railpack auto-detection. The `packageManager` field pins Bun 1.4.4, and `bun.lock` fixes dependency versions. Railpack runs `bun run build` and starts the bot with `bun run start`.
 
-Mount persistent storage at `/app/data`. SQLite remains the default; leave `DB_URL` unset or set it to `sqlite:/app/data/bot.db`, and set `PI_CODING_AGENT_DIR=/app/data/pi` and `FILE_STORAGE_PATH=/app/data/files`. To use PostgreSQL, set `DB_URL` to an explicit `postgres://` or `postgresql://` URL.
+Mount persistent storage at `/app/data`. SQLite remains the default; leave `DB_URL` unset or set it to `sqlite:/app/data/bot.db`, and set `CODEX_AUTH_DIR=/app/data/codex` and `FILE_STORAGE_PATH=/app/data/files`. To use PostgreSQL, set `DB_URL` to an explicit `postgres://` or `postgresql://` URL.
 
-Set the Telegram, Modal and OpenRouter credentials and the prebuilt `MODAL_IMAGE_ID` in Dokploy. Use one bot worker and the same sandbox configuration for maintenance commands. Tavily and Browser Use remain optional. For Codex inference and compaction, keep the credential directory on persistent storage and make it writable so token refresh can replace `auth.json`.
+Set the Telegram and Modal credentials and the prebuilt `MODAL_IMAGE_ID` in Dokploy. Configure ChatGPT sign-in or `OPENAI_API_KEY`. Keep the credential directory writable and persistent. Use one bot worker and the same deployment ID for maintenance. Browser Use, Tavily and OpenRouter are optional.
 
 ## Scheduled chats
 
@@ -116,19 +120,19 @@ The bot uses Modal for all sandbox work. Set `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECR
 
 For an existing installation, keep the deployment ID that owns the current volumes. Startup checks the database before accessing Modal. If a previous workspace transfer is incomplete, finish it with the version that started it before upgrading.
 
-- Pi sessions, messages, search, memory and the attachment store stay on the bot host. Text responses, indexed reads and web search can complete without contacting Modal. The agent is prompted to skip unnecessary shell work and use tools whenever they improve the answer.
-- The first workspace operation acquires a named VM for this user and deployment. Chats can run concurrently. Operations within a single chat run in order. Only active workspace work renews the three-minute idle timeout. Processes and temporary files end with their command.
+- Every model turn needs Modal, including text-only requests and title sampling. The worker keeps the database, search index, memory, local file storage and provider credentials. The VM runs Codex and the workspace toolbox.
+- Different chats can run concurrently. The server holds a VM activity lease while nested operations can use the same workspace. A heartbeat keeps a blocked question alive. An idle VM expires after three minutes.
 - Each user's VM can use up to 4 physical CPU cores and 8 GiB of RAM. The [minimum requests](https://modal.com/docs/guide/sandbox-resources) are 0.125 core and 128 MiB. Linux can report less memory at startup and more as a program uses it. Public outbound networking is enabled. The bot requests no public ports and has no site-publishing tool.
-- A user owns one Modal Volume v2 mounted at `/workspace`. The trusted runner exposes only the active chat under `/workspace/chats/<thread UUID>/` through its own mount and PID namespaces. The user's simultaneous commands share CPU, memory and networking, including loopback.
+- A user owns one Modal Volume v2 mounted at `/workspace`. The runner builds a separate mount tree and PID namespace for each operation. Only the current chat's workspace, read-only restored files and its generated images are exposed. Codex sees its fork family's rollouts in a separate mount denied to model commands. The VM's CPU, memory and networking, including loopback, are shared by the same user's chats.
 - The writable `/home/user/workspace` persists independently of the image. For a toolbox upgrade, build the image once, update `MODAL_IMAGE_ID` and restart the worker after draining turns. On the next authorized use, the bot syncs and replaces a VM with an outdated image or resource settings and remounts the same volume. Changing CPU or memory settings alone requires no image rebuild or workspace migration.
-- `/home/user/telegram-files` contains only the attachments restored for sandbox tools, including `materialize_chat_files` and `inspect_office_file`. The bot keeps previous restorations additive and makes the directory read-only to agent commands. Copy a file into the workspace before editing it.
-- `generate_image` synthesizes or generatively edits one workspace asset when the user clearly requests it. Finding or arranging existing images uses retrieval and installed editing tools. A request for a document or presentation alone does not request generated artwork. The tool returns a model-only image preview, path, dimensions, and provider metadata. It neither queues delivery nor ends inference. Use chat-file IDs or workspace paths as references, five total. Explicitly requested artwork can be embedded in an Office file or sent through normal file delivery. Both Codex OAuth and OpenRouter image requests use `moderation: "low"` globally for generation and edits; provider safety restrictions still apply.
+- `/home/user/telegram-files` holds read-only materialized attachments, including native media inputs. Copy a file into the workspace before editing it.
+- Native Codex discovers the reviewed [skills](skills/README.md) installed in `/etc/codex/skills`. FFrames executes locally. The web-preview skill uses Bun and headless Chromium to capture an accessible project demo inside the workspace. Speech synthesis and other operations requiring service credentials use scoped dynamic tools on the worker.
 - `inspect_office_file` reads DOCX, PPTX and XLSX by chat file ID or workspace path. It supports literal search, pagination and a slide or worksheet filter. Results locate Word paragraphs, revisions and comments, presentation shapes, speaker notes, native chart series, and worksheet formulas. Inspection does not grant approval.
 - `validate_office_file` checks the package, metadata, format, rendering and spreadsheet formulas. It also reports visual review coverage and advisory slide-layout warnings. `render_office_preview` converts actual saved DOCX/PPTX/XLSX files through LibreOffice and Poppler, returning up to four model-only page images without Browser Use. Record per-page `visual_reviews` with the returned `source_sha256` after every 24 pages and at the end. A response can submit findings for earlier previews and request the next pages together. The model must receive each new image before reviewing it.
-- Within a turn, previews return `previously_passed_pages` for pages already reviewed successfully on the exact same file. Set `reinspect: true` to see their images again. A new turn or changed file requires fresh review.
+- Within a turn, previews return `previously_passed_pages` for pages already reviewed successfully on the exact same file. Slide previews use 1280 pixels on the long edge. Set `reinspect: true` to inspect fine details at 2000 pixels or revisit passed pages. Document and spreadsheet previews always use 2000 pixels. These sizes apply only to review images. A new turn or changed file requires fresh review.
 - Validation removes generator properties and known library defaults on a separate delivery copy before rendering. This includes embedded Office workbooks. It preserves the workspace draft, document text, comments, media and genuine author credits. The model submits the same workspace path. The host verifies both the draft and reviewed bytes and stores only the approved export as the attachment.
 - Office delivery requires every applicable check and every page review to pass for the exact exported bytes. Edits invalidate approval. Unvalidated browser downloads are staged in the workspace for review. Failed or incomplete checks withhold the file; successful delivery preserves the requested caption and keeps validation metadata internal. These checks do not certify Microsoft Office rendering, animations, or external workbook connections.
-- Set `TAVILY_API_KEY` to enable both `web_search` and `web_extract`. The main model gets titles, URLs and snippets directly from Tavily and can request image candidates with `include_images: true`. Search never calls a separate model. Without this key, neither tool is offered, including with a Codex login.
+- Codex supplies web search. Set `TAVILY_API_KEY` to add `web_extract` for specified URLs.
 
 ### Toolbox
 
@@ -138,7 +142,7 @@ The [Office toolbox](modal-template/README.md#office-toolbox) includes Word auth
 
 Default `python` and `python3` scripts can use Pillow, Requests, NumPy, pandas, Matplotlib, Beautiful Soup, and PyYAML without setup. Their versions and dependencies are pinned in the image and exercised by the live toolbox contract.
 
-`MODAL_REQUEST_TIMEOUT_MS` covers short control requests. `TELEGRAM_FILE_RESTORE_TIMEOUT_MS` covers Telegram restoration and large file transfers. `BASH_TIMEOUT_MS` defaults to two minutes for sandbox commands.
+`MODAL_REQUEST_TIMEOUT_MS` covers short control requests. `TELEGRAM_FILE_RESTORE_TIMEOUT_MS` covers Telegram restoration and large file transfers. `BASH_TIMEOUT_MS` defaults to two minutes for the bot’s PDF and Office helpers. Codex manages native command execution.
 
 ## Files and retrieval
 
@@ -175,15 +179,19 @@ Keep the Browser Use key in `.env`. Client errors redact it.
 
 ## Provider controls
 
-Run `bun run live:codex-tools-check` with Codex credentials to verify encrypted-checkpoint recall after reopening a temporary session, metadata updates, and a second compaction followed by forked recall. This check sends no Telegram messages and starts no sandbox.
+The worker prefers ChatGPT OAuth. Without usable credentials, or after a recognized auth, quota or upstream failure before visible work, it can retry using the official OpenAI API. Set `OPENAI_API_KEY` to enable this. The retry starts a fresh App Server with the API key and resumes the same thread. Image generation and video analysis stay disabled on this retry. An empty failed turn is reverted before retry. A failed request after a tool, visible output, question or correction is never replayed. A transport disconnect with unknown state fails closed.
+
+OpenRouter is limited to transcription and voice generation. Removing its key leaves chat, image handling and native listening available.
 
 ## Permanent memory
 
 The bot includes a native TypeScript port of [OptMem](https://github.com/VictorTaelin/OptMem/tree/1fb164cf39028047781f72ac3bb1e5a691c1dcb0). Each Telegram user has one permanent memory shared across their threads, forks, model changes, and conversation compactions. Other users have separate stores. The main agent records facts with `memo note`, supplies summaries through `memo nap`, and reads its memory with `wake`, `recall`, and `zoom`. Helpers do not receive the memory tool. Existing thread-history search remains available.
 
-Notes and summaries are stored in the application database selected by `DB_URL`, with support for SQLite and PostgreSQL. One global set of `OPTMEM_*` environment settings applies to everyone, using the original OptMem defaults when unset. Users can enable or disable their own memory with `/memory on` or `/memory off`, and browse saved notes with `/memory view`. The admin website also offers **Memories for this person** after selecting a user. Both views show dated notes, oldest first, with pagination and remain available when memory is disabled. Disabling keeps saved notes. Memory runs on the bot host, independently of sandbox execution, with no Python process or background summarizer.
+Notes and summaries are stored in the application database selected by `DB_URL`, with support for SQLite and PostgreSQL. One global set of `OPTMEM_*` environment settings applies to everyone. The bot uses a 48-line wake budget to reduce input tokens. Set `OPTMEM_WAKE_LINES=96` for the [upstream budget](https://github.com/VictorTaelin/OptMem#files). This changes the mix of summaries and recent notes. All notes remain searchable. Users can enable or disable their own memory with `/memory on` or `/memory off`, and browse saved notes with `/memory view`. The admin website also offers **Memories for this person** after selecting a user. Both views show dated notes, oldest first, with pagination and remain available when memory is disabled. Disabling keeps saved notes. Memory runs on the bot host, independently of sandbox execution, with no Python process or background summarizer.
 
-With memory enabled, the host runs the same `memo wake` command before the first model request at startup and after compaction. The model gets the command output, including page cursors and pending `nap` work. OptMem's configured limits govern pagination. The startup output is temporary and excluded from checkpoints. Deletion invalidates the cached output. Disabling memory removes the tool and the temporary output. Earlier messages and explicit tool results remain in the conversation history.
+The host runs `memo wake` before the first model request in a chat or fork and on the first turn after native compaction. It supplies the output as untrusted Codex context, including page cursors and pending `nap` work. Normal resumes and steering reuse the chat history. Recording a note does not append another full snapshot. Notes added in other chats are available through `recall` or the next wake. A deletion, summary reset or re-enabling memory triggers a fresh wake on the next turn.
+
+Codex saves context and explicit tool results in the user's private chat history. Earlier snapshots can remain in checkpoints, forks and the context used to generate chat titles. Disabling memory blocks new memo calls and tells Codex to ignore older snapshots. Disabling memory or deleting a saved note does not erase existing chat history.
 
 `forget` drops the summaries for rebuilding and retains the original notes. To inspect or import notes for an existing Telegram user, run the operator CLI with the bot's `DB_URL`.
 
@@ -193,40 +201,26 @@ bun run memo --user 123456 import ./dated-memories.txt
 bun run memo --user 123456 config
 ```
 
-Imports take UTF-8 lines in `YYYY-MM-DD text` format. Back up the application database for notes and preferences, and back up the Pi session directory for conversation state.
+Imports take UTF-8 lines in `YYYY-MM-DD text` format. Back up the database, host file storage and user Volumes. Store OAuth credentials separately and restrict access to backups.
 
-## Conversation state and caching
+## Conversation state and upgrades
 
-The bot keeps one Pi session ID per conversation across process restarts and provider switches. A fork starts a separate session. Changes to the time, title and file inventory are appended as context updates. On compatible Codex models, newly discovered tools are declared where they become available. GPT-6.2 and newer receive standing instructions at the start of the input. Changed permissions, removed or revised tools, attachment selection and compaction can still change the prefix.
+The database maps a chat to `codex_thread_id` and records `codex_turn_id` for native turn boundaries. A new chat starts with `thread/start` using paginated history. A later turn uses `thread/resume`. The application never reconstructs a prompt by concatenating the visible transcript. The model receives scoped file and session metadata and the user's enabled memory through untrusted additional context.
 
-Before the next request, Pi limits ordinary tool text to 32,000 UTF-8 bytes per result and shares a 96,000-byte target across parallel results. Small items keep their text. Long extractions retain excerpts from each page where space permits. The limit leaves image blocks, pinned skill instructions, memory operations, validation and delivery receipts intact. Scripts can still process the full structured results.
+Codex manages compaction and caching. `/compact` calls `thread/compact/start` and waits for the native checkpoint. A fork uses `thread/fork` at the selected completed assistant turn. Each branch gets an independent workspace. Ancestor rollouts must stay available to paginated forks.
 
-The bot shortens reviewed Office previews and other large tool results in batches to preserve the prompt between tool calls. The model keeps page references, validation status, pending pages and all failures. The original results and usage remain in the session history. When results are shortened, the worker logs counts and estimated token changes by tool, without arguments or contents. If reviews fall behind or context runs low, older images can be omitted and requested again.
+**Upgrade requires a new [Modal image](modal-template/README.md).** Drain turns, back up the database, local files and existing Pi state, then switch the worker and image together. Preserve the deployment ID and volume mappings. Sign in again if the only existing credentials are in Pi's storage format. Remove obsolete `PI_*`, `MODEL_CONTEXT_TOKENS`, `CODEX_SERVER_COMPACTION` and OpenRouter chat/image model settings.
 
-By default Pi starts automatic compaction above 120,000 context tokens. `MODEL_CONTEXT_TOKENS` sets the total window, including the compaction reserve. The default window is 136,384 with Pi's standard 16,384-token reserve. An explicit window or reserve override changes the threshold.
-
-Automatic recovery and `/compact` try a single native Codex checkpoint first, even during an inference cooldown. It does not clear an existing cooldown. A server rejection, timeout or invalid checkpoint falls back to Pi's text summarizer through the provider router. Cancelling stops both paths. Without Codex credentials or with `CODEX_SERVER_COMPACTION=false`, Pi handles compaction directly.
-
-Only the matching Codex model can use the encrypted checkpoint. For OpenRouter and model changes, the bot retains Pi's recent message window and up to 16,000 UTF-8 bytes of earlier conversation excerpts, bounded to 4,000 bytes per message. These excerpts are incomplete. Earlier messages remain available through `search_thread` and `load_message`. Successful native compaction requires no separate summary request.
-
-On a reused Codex WebSocket, Pi can send just the new input when the prefix matches. If the continuation has expired, Pi can resend the full context. A session ID or a short WebSocket request alone does not establish a billable cache hit. The dashboard includes cache reads and writes in the token total.
-
-An idle runtime checks the saved session pointer and file revision before reuse. For large transcripts the bot verifies local appends against the entire file in chunks. A changed transcript from another worker is reloaded. If an established session is missing, unreadable, has the wrong ID or has lost its last recorded message, the bot keeps the original pointer and fails the turn. Restore the matching session file before retrying. Attachment bytes loaded for model context are cached only for the current turn.
-
-The router can retry a request through OpenRouter only before model output begins. Codex authentication and quota failures pause ordinary inference and media requests. Temporary failures have separate cooldowns for main inference, helpers, images, audio and video, with one recovery probe per cooldown.
-
-Agent turns have no tool-call, model-cycle, repeated-failure, or total-duration limit by default. Set `PI_MAX_TOOL_CALLS`, `PI_MAX_MODEL_CYCLES`, `PI_MAX_CONSECUTIVE_TOOL_FAILURES`, `PI_MAX_IDENTICAL_TOOL_FAILURES`, or `PI_TURN_TIMEOUT_MS` to a positive integer to enable that limit; `0` disables it. Counts include nested codemode calls. `/stop` cancels an active turn even when these limits are disabled. Each provider request, including its streamed response, has a separate 15-minute deadline controlled by the positive integer `PI_REQUEST_TIMEOUT_MS` in milliseconds. Individual tool and network request timeouts remain separately configurable.
-
-Run `bun run live:pi-tools-check` to verify parallel research, specialist discovery, and final completion with the configured provider. Set `PI_SMOKE_FORCE_OPENROUTER=1` to check fallback. The command uses a disposable session and database, sends nothing to Telegram, and reports the initial tool declaration size against declaring every bot tool.
+This change leaves previous chat histories in place. Existing messages and attachments remain available in both clients and through scoped retrieval. The first new turn in an old conversation starts a fresh Codex thread. Old messages do not have native checkpoints. See the [history migration design](docs/codex-history-migration.md) for a future offline import.
 
 ## Telegram commands
 
 - `/lang`: change language
 - `/timezone`: set the timezone
 - `/stream`: toggle live previews
-- `/stop`: cancel the active Pi turn
-- `/fork`: branch the current Pi session into a Telegram topic
-- `/compact` requests a Codex checkpoint with Pi as fallback
+- `/stop` cancels the active Codex turn or file processing
+- `/fork` creates a conversation branch in a Telegram topic
+- `/compact` requests native Codex compaction
 - `/help`: show command help
 
 ## Verification
@@ -241,34 +235,19 @@ bun run build
 
 Use `bun run test` to run the Vitest suite under Bun. `bun test` invokes Bun's separate test runner. The toolbox contract tests also need Node.js 24 to exercise the scripts that run inside the sandbox.
 
-Provider checks require live credentials:
+The integration tests launch the pinned App Server with fresh local homes and a simulated Responses endpoint. They exercise login, fallback, native tools, media, user input, streaming, interruption, cold resume, compaction and forks without paid inference. Use `bun run test:web:browser` after building the web client. For transport, skills and isolation in the actual image, follow the [offline Docker check](modal-template/README.md#local-check).
 
-```bash
-bun run live:pi-check
-bun run live:pi-fallback
-```
+The [local Docker checks](modal-template/README.md#local-check) also exercise the image, scoped photo and voice inputs, native command execution, VM replacement, compaction and forks without external services.
 
-`bun run live:pi-image-intent-check` checks the model's first action for retrieval, synthesis and animation requests using the current prompts and tool schemas. Animation requests must read the entire FFrames skill before Bash, including any continuation pages. Other requests must skip that skill. The check allows memory startup, skill reads and tool discovery, then intercepts the first action, including research calls inside codemode. It makes live model calls without generating images, creating sandboxes or sending Telegram messages. It does not check later tool choices or finished deliverables.
-
-`bun scripts/live-pi-presentation-check.ts` exercises a plain Russian request for a Tokyo presentation, without adding instructions about imagery or tools. It saves the PPTX, PDF, rendered slides, and trace to a temporary directory (or `PRESENTATION_OUTPUT_DIR`), checks substantial imagery on at least two slides, and verifies delivery approval without a technical caption. This live check uses the configured model, search, and sandbox accounts and sends no Telegram messages. Review its rendered slides separately; image counts do not measure design quality.
-
-Modal and Browser Use each have an opt-in live check. They consume provider resources.
+These optional checks consume live service resources.
 
 ```bash
 bun run modal:check --live
+bun run live:codex-tools-check
 bun run live:browser-use-check
 ```
 
-## Harness benchmark
-
-The CAD benchmark uses real inference and Modal VMs with mocked Telegram delivery.
-
-```bash
-bun scripts/benchmark-harness.ts --provider codex --runs 3 --out data/benchmark-codex.jsonl
-bun scripts/benchmark-harness.ts --provider openrouter --runs 3 --out data/benchmark-openrouter.jsonl
-```
-
-Use `--repo /path/to/checkout` to measure another Modal-compatible checkout with its dependencies installed. The benchmark uses the configured `MODAL_IMAGE_ID` and a temporary SQLite database and Pi directory. Each cold run starts with a new VM and volume. The warm run keeps that VM, clears the workspace and starts with a fresh session, chat history and memory. The driver rejects a pair if the VM, provider, model or reasoning level changes or if a turn fails to deliver the required files. It records reported cache reads and writes separately. It cannot reset provider caches. The benchmark removes its own VMs, volumes and temporary sessions afterward. These live API calls use the configured accounts.
+The live Codex check uses a temporary Modal Volume and VMs, an in-memory database and real inference. It verifies a native command, a scoped search, compaction, recall after replacing a VM and recall in a fork. It sends no Telegram messages.
 
 ## Conversation website
 
@@ -297,13 +276,13 @@ The chat shows all of the signed-in user's conversations already stored by the b
 
 Website messages are echoed by the bot in the linked Telegram topic as plain text after a globe icon. Telegram link previews are disabled for these copies. Bot responses reply to that echoed message, including file replies. Every message the bot sends to Telegram is silent, so neither echoes nor replies make a notification sound. Website turns use one static Telegram “Thinking…” message, edited into the final answer, while the website shows each reply's reasoning and tool calls as one chronological, collapsible chain with friendly English, Russian or Ukrainian names. While a reply generates, the collapsed chain shows the current step and elapsed time; finished replies show how long they took (for example, “Worked for 32s”). The website uses the same chain during generation and after completion. Both frontends show the same saved replies. A deleted Telegram topic uses the existing titled-message fallback, and a rejected echo is marked in the web transcript without preventing the assistant from answering there.
 
-To dictate in a new or open chat, select the microphone, allow access, then select the checkmark to transcribe or **×** to discard. A spinner in the message field shows when transcription is in progress. Each transcript goes into the draft at the cursor, replacing any selected text. You can edit it before sending. The recording goes to the same OpenRouter transcription service used for Telegram voice messages. Speech recognition uses automatic language detection independently of the interface language. The website keeps it in memory only and never attaches it to the message or shares it with the chat model. Dictation requires a browser with microphone recording support and accepts up to 20 MiB or the configured website file limit, whichever is smaller.
+To dictate in a new or open chat, select the microphone, allow access, then select the checkmark to transcribe or **×** to discard. A spinner in the message field shows when transcription is in progress. Each transcript goes into the draft at the cursor, replacing any selected text. You can edit it before sending. The recording goes to the OpenRouter transcription service when configured. Speech recognition uses automatic language detection independently of the interface language. The website keeps it in memory only and never attaches it to the message or shares it with the chat model. Dictation requires a browser with microphone recording support and accepts up to 20 MiB or the configured website file limit, whichever is smaller.
 
 Drop files anywhere in a new or open chat to add them to the draft. Attachments accept every file format, including archives, videos, legacy Office documents, executables, and files without extensions. Unknown or binary formats are stored unchanged and made available to the sandbox; supported text and media keep their richer handling. Uploads allow at most 10 files per message. `WEB_FILE_MAX_BYTES` sets the per-file website upload and download limit in bytes (50 MiB by default). For 200 MiB per file, set `WEB_FILE_MAX_BYTES=209715200` and restart the application. A full batch then allows 2,000 MiB plus multipart overhead. Files over 50 MiB stay available on the website and in the sandbox and are skipped when mirroring to Telegram. The assistant can resize oversized images in the sandbox for inspection or editing. Each user can have one upload being accepted at a time, and at most three users can upload at once; text-only messages never wait for these upload slots. Multipart uploads stream into private temporary files and are ingested one at a time; temporary files are removed on completion, rejection or cancellation. A reverse proxy may impose a lower total request limit. Telegram videos, round video notes and animations are accepted too. A durable local copy remains available when Telegram mirroring fails, and uploads only become visible to the bot after their message is accepted.
 
 Blue dots indicate unread assistant replies. Read status is shared across website sessions and advances when the latest response is visible in a focused tab or the user interacts with the thread in Telegram. The [Telegram Bot API](https://core.telegram.org/bots/api) does not expose passive read receipts for ordinary bot chats or let bots clear the user's native unread badge.
 
-[OpenUI](https://www.openui.com/) is available when the latest request comes from the website, including in conversations created in Telegram. A correction sent during generation updates the available interface while the existing delivery continues. Switching clients preserves the same conversation history. The assistant uses a trusted Kumo component library through `finish_response.openui`: connected causal flows with emphasized failure points, key-value panels, thumbnail recommendation rows with verified source links, photo galleries, charts and comparison tables. Guidance favors visuals that explain relationships or help a choice, and avoids merely repeating prose as a numbered list. Verified map links are supported; embedded maps are not. Its instructions use the OpenUI SDK prompt generator with the same validated component schemas. Pictures reference authenticated chat files; generated UI cannot fetch arbitrary image URLs. Source links accept HTTPS pages only and open without referrer information. Images actually rendered in a gallery or recommendation row replace their separate attachment rows; the visual keeps its own named download control. Unrepresented files and failed visual renders keep their ordinary attachments. Images load when first visible, share a three-request queue, and retry temporary busy responses automatically. Loaded images are cached in memory for the verified browser session (32 MiB of idle blobs, with displayed blobs retained until released); logout revokes the cache. Buttons submit ordinary chat messages. Website tool details separately show expandable arguments, results, status, and code; Telegram keeps its existing concise tool summaries. Generated UI labels follow the answer language, independently of website settings; new responses save that language and older responses infer it from their prose. For web requests, text supplies the narrative while visuals carry structured detail without a duplicate prose list. Telegram keeps the text and important files with a localized placeholder linking to the website visualization. The UI is rendered after completion, and invalid payloads are suppressed while the accompanying text remains readable. Telegram requests receive text and attachment replies. When someone asks for an interactive message there, the assistant suggests continuing the conversation on the website. It asks before substituting a standalone HTML file.
+[OpenUI](https://www.openui.com/) is available when the latest request comes from the website, including in conversations created in Telegram. A correction sent during generation updates the available interface while the existing delivery continues. Switching clients preserves the same conversation history. The assistant uses a trusted Kumo component library through `prepare_response.openui`: connected causal flows with emphasized failure points, key-value panels, thumbnail recommendation rows with verified source links, photo galleries, charts and comparison tables. Guidance favors visuals that explain relationships or help a choice, and avoids merely repeating prose as a numbered list. Verified map links are supported; embedded maps are not. Its instructions use the OpenUI SDK prompt generator with the same validated component schemas. Pictures reference authenticated chat files; generated UI cannot fetch arbitrary image URLs. Source links accept HTTPS pages only and open without referrer information. Images actually rendered in a gallery or recommendation row replace their separate attachment rows; the visual keeps its own named download control. Unrepresented files and failed visual renders keep their ordinary attachments. Images load when first visible, share a three-request queue, and retry temporary busy responses automatically. Loaded images are cached in memory for the verified browser session (32 MiB of idle blobs, with displayed blobs retained until released); logout revokes the cache. Buttons submit ordinary chat messages. Website tool details separately show expandable arguments, results, status, and code; Telegram keeps its existing concise tool summaries. Generated UI labels follow the answer language, independently of website settings; new responses save that language and older responses infer it from their prose. For web requests, text supplies the narrative while visuals carry structured detail without a duplicate prose list. Telegram keeps the text and important files with a localized placeholder linking to the website visualization. The UI is rendered after completion, and invalid payloads are suppressed while the accompanying text remains readable. Telegram requests receive text and attachment replies. When someone asks for an interactive message there, the assistant suggests continuing the conversation on the website. It asks before substituting a standalone HTML file.
 
 `BOT_TOKEN` remains the bot's API credential; it is not an OAuth client secret and no secret is derived from it. All three OAuth settings are required together. `WEB_PUBLIC_URL` must be the canonical HTTPS origin, without a path or query (explicit loopback HTTP is supported for local setup). The user must already have started this bot in Telegram. Membership comes from the database allowlist managed on the admin page. Login uses authorization code with S256 PKCE, a browser-bound single-use state, nonce, and verified Telegram signatures, issuer, audience, expiry, and numeric `id` claim. Username and OIDC `sub` never authorize access.
 
@@ -331,7 +310,7 @@ Persist the existing bot data volume as before; there is no separate website dat
 
 While the admin dashboard is visible, it checks the local Codex status every 15 seconds. A banner links to sign-in when credentials are missing, malformed, or rejected. The bot detects remote revocation when a request or token refresh fails. A successful Codex request or a new login clears the rejection.
 
-Open **Codex connection** to check saved credentials and start or cancel a headless login. The page shows a one-time code and an OpenAI verification link, then confirms when the bot has connected. Existing credentials remain in use until a new login succeeds. Persist the credential directory and keep it writable so login and refresh survive restarts. For Dokploy, set `PI_CODING_AGENT_DIR=/app/data/pi` so website logins are saved on the data volume. No Codex CLI installation is needed for website login.
+Open **Codex connection** to check saved credentials and start or cancel a headless login. The page shows a one-time code and an OpenAI verification link, then confirms when the bot has connected. Existing credentials remain in use until a new login succeeds. Persist the credential directory and keep it writable so login and refresh survive restarts. For Dokploy, set `CODEX_AUTH_DIR=/app/data/codex` so website logins are saved on the data volume. The pinned CLI ships as an application dependency.
 
 Users appear by most recent activity. The browser uses saved usernames and names, with Telegram IDs as a fallback. Search accepts names, usernames, and IDs. The bot itself is excluded, including old records accidentally saved for it. Threads include archived conversations and inherited messages up to each fork point. The latest 50 messages open first; use **Load older** for earlier history. Visible lists and messages refresh every 10 seconds while the tab is active.
 
@@ -339,21 +318,19 @@ Open **Usage** for model and conversation totals over 7, 30, 90 days, or all tim
 
 The conversation header shows all-time totals. Expand **Details** to see the models used. Each reply includes the tools that helped produce it. Inherited messages keep their usage in the original conversation. The thread list and conversation header show when a response is queued, generating, sending, or stopping. Active conversations refresh every three seconds and inactive conversations every ten seconds.
 
-New replies indicate whether the bot started a Modal VM, reused one, or worked without one. Conversations, profiles and usage reports sum starts and active time. Active time measures sandbox operations during inference, including workspace setup and file sync. It excludes provisioning, queueing, idle time and browser downloads. Chats can use the same VM concurrently, so the sum measures work across chats and can differ from billed uptime. Older replies have no VM data.
+New replies indicate whether the bot started a Modal VM, reused one, or worked without one. Conversations, profiles and usage reports sum starts and active time. Active time measures sandbox operations during inference, including workspace setup and file sync. Overlapping operations within one reply count once. It excludes provisioning, queueing, idle time and browser downloads. Chats can use the same VM concurrently, so the sum measures work across chats and can differ from billed uptime. Older replies have no VM data.
 
 **Refresh usage** reloads the selected report. **Refresh prices** downloads the latest LiteLLM rates for all chats, including archived ones. Saved usage and provider-reported costs stay unchanged.
 
 When Codex reports a cost, the bot uses it directly. Otherwise, estimates follow [ccusage's token calculation method](https://ccusage.com/guide/cost-modes), multiplying each token category by its current [LiteLLM rate](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json). The server downloads the public catalog on demand, caches it for 24 hours, keeps the last successful catalog during outages, and retries failures after five minutes. No conversation data is sent to the pricing source. Each call uses its own model, context size, cache lifetime and delivered service tier. If the provider omits the tier, the bot uses the requested tier. Reasoning tokens count once as output. Saved nonzero model costs provide a fallback when a rate is unavailable, including for unattributed calls. Older saved turn totals use their recorded model and standard rates. Totals include only available data.
 
-Codex sometimes reports zero cache writes even when later requests reuse the prompt. For GPT-5.6 and newer, the bot estimates missing or zero writes using [OpenAI's implicit caching rules](https://developers.openai.com/api/docs/guides/prompt-caching/). It saves a digest of the eligible prefix in the Pi session and compares the next request in the same session before WebSocket shortening. The estimate requires at least 1,024 eligible tokens and uses a 30-minute window that refreshes on reuse. The bot excludes trailing tool declarations after the last eligible result and, starting with GPT-6.2, top-level instructions. It estimates the size of this uncached text at four characters per token.
-
-**Usage** counts the matching prefix as reads and newly cacheable tokens as writes. For older calls without a digest, it uses nearby calls on the same model in the same thread. A later read can indicate a write, and reads on both sides of a gap can suggest missed reuse. The estimate preserves the recorded counters and total token count. A match cannot prove a cache hit. Inferred reads can lower the estimate, while writes can raise it. OpenRouter keeps its reported counts.
+The worker records the usage reported by Codex, including cached input. The dashboard retains historical cost estimates for older sessions. Cache writes and costs inferred from nearby calls are estimates. The worker does not maintain a second model cache or calculate digests of new prompts.
 
 The estimates show API-equivalent costs and may differ from subscription charges. They include recorded model tokens for compaction, branch summaries and tools. They exclude separate fees for image generation, transcription, speech synthesis, sandboxes, search and other tools. Historical estimates can change with current rates. Usage is saved after inference even when cancellation or delivery failure follows. Abrupt process loss can still leave a turn untracked.
 
-Use the sun/moon button to switch between light and dark themes. The initial theme follows your system setting; an explicit choice is saved in your browser. Image attachments reserve preview space while loading. Expand **Image details** to see the saved description, filename, size, format, and loaded dimensions.
+Use the sun/moon button to switch between light and dark themes. The initial theme follows your system setting and your browser saves any explicit choice. Images reserve preview space while loading and include a download control. Saved descriptions supply alternative text.
 
-Attachments up to 5 MiB load into the page automatically with at most three concurrent downloads. In both chat and the admin viewer, multiple images attached to one message share a gallery with thumbnails, arrow keys, and a download for the selected image. Plain text has a preview. Audio and video play inline without autoplay. Saved speech appears under **Transcription**. For larger or unknown-size media, choose **Download** to save the original directly or open the preview separately. The player uses the original aspect ratio. If the browser cannot play the format or decode the video track, only **Download** is available. It always saves the original file. `WEB_AUTOLOAD_MAX_BYTES=0` disables automatic loading. Downloads respect `WEB_FILE_MAX_BYTES`. Telegram cloud sources have a separate 20 MiB download cap. Files whose Telegram or sandbox sources are unavailable show a retry action. The browser tries Telegram and other non-sandbox copies before the workspace. If a workspace file needs a connection, the page asks before starting a VM. A sandbox opened solely for retrieval closes after success, failure or cancellation. An existing VM serving other work stays available. Browsing never starts an AI turn. HTML and SVG attachments are downloads, and external Markdown images are not fetched.
+Attachments up to 5 MiB load into the page automatically with at most three concurrent downloads. In both chat and the admin viewer, multiple images attached to one message share a gallery with thumbnails, arrow keys, and a download for the selected image. Open a photo for a full-screen preview. Use the arrows, keyboard or a horizontal swipe to change photos. Closing the preview keeps the last photo selected. Plain text has a preview. Audio and video play inline without autoplay. Saved speech appears under **Transcription**. For larger or unknown-size media, choose **Download** to save the original directly or open the preview separately. The player uses the original aspect ratio. If the browser cannot play the format or decode the video track, only **Download** is available. It always saves the original file. `WEB_AUTOLOAD_MAX_BYTES=0` disables automatic loading. Downloads respect `WEB_FILE_MAX_BYTES`. Telegram cloud sources have a separate 20 MiB download cap. Files whose Telegram or sandbox sources are unavailable show a retry action. The browser tries Telegram and other non-sandbox copies before the workspace. If a workspace file needs a connection, the page asks before starting a VM. A sandbox opened solely for retrieval closes after success, failure or cancellation. An existing VM serving other work stays available. Browsing never starts an AI turn. HTML and SVG attachments are downloads, and external Markdown images are not fetched.
 
 For a local preview with synthetic conversations and files, run `bun test/web/http-smoke.ts --preview --web-dev`, then open `http://127.0.0.1:3005/admin` and sign in with `preview-admin-token`. The preview simulates Codex login with `DEMO-CODE` and completes after 30 seconds; do not enter that code on OpenAI. To preview production assets, run `bun run build:web` and omit `--web-dev`. This uses an in-memory database and does not contact Telegram or the sandbox provider. `bun run test` includes real Bun route and HTTP lifecycle tests.
 

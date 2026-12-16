@@ -48,7 +48,7 @@ describe("arbitrary Telegram documents", () => {
     const messages = (await env.repos.messages.listThread(thread.id)).filter(message => message.role === "user" && message.kind === "file");
     expect(messages).toHaveLength(2);
     for (const message of messages) {
-      expect(message.text_plain).toContain(file.type === "audio" ? "transcribe_audio" : "materialize_chat_files");
+      expect(message.text_plain).toContain(file.type === "audio" ? "Audio file #" : "materialize_chat_files");
       expect(await env.repos.files.listForMessage(message.id)).toMatchObject([{ id: file.id }]);
     }
     const resolver = new FileResolver(env.repos.files, undefined, new LocalFileStore(directory));

@@ -5,7 +5,7 @@ export interface UploadItem extends FileIngestResult {
   caption?: string;
 }
 
-/** A single user message for Pi, independent of how the uploads arrived. */
+/** A single user message for Codex, independent of how the uploads arrived. */
 export function uploadMessage(items: UploadItem[], inputText?: string) {
   const captions = [...new Set([inputText, ...items.map(item => item.caption)]
     .map(text => text?.trim()).filter((text): text is string => Boolean(text)))];

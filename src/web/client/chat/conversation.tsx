@@ -9,7 +9,7 @@ import { Tooltip } from "@cloudflare/kumo/components/tooltip";
 import { IconAlertCircle, IconArchive, IconArrowDown, IconCalendarClock, IconCornerDownRight, IconDots, IconFile, IconFold, IconGitFork, IconMessage, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useUiLanguage } from "../i18n.js";
 import { activityLabel } from "../thread-activity.js";
-import { chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
+import { ChatApiError, chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
 import { Composer } from "./composer.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore, type PendingSend } from "./drafts.js";
 import { MobileNavButton } from "./shell-parts.js";
@@ -182,13 +182,19 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     return () => { cancelAnimationFrame(ackFrame.current); window.removeEventListener("focus", scheduleAck); document.removeEventListener("visibilitychange", scheduleAck); };
   }, [scheduleAck]);
   const send = useCallback(async (input: Draft) => {
+    const { questionId, questionAnswers } = input;
     if (!drafts.active) return;
-    const requestId = input.requestId ?? newRequestId();
-    const item: PendingSend = { requestId, text: input.text.trim(), files: input.files, status: "sending" };
+    const text = input.text.trim();
+    // Retrying from the card is the same operation as using the Retry button.
+    const retry = questionId && drafts.pending(threadId).find(item => item.status === "failed"
+      && item.questionId === questionId && item.text === text
+      && JSON.stringify(item.questionAnswers) === JSON.stringify(questionAnswers));
+    const requestId = input.requestId ?? (retry ? retry.requestId : newRequestId());
+    const item: PendingSend = { requestId, questionId, questionAnswers, text, files: input.files, status: "sending" };
     if (!drafts.beginSend(threadId, item)) return;
     following.current = true;
     try {
-      const result = await chatApi.send(threadId, { text: item.text, requestId, files: item.files });
+      const result = await chatApi.send(threadId, { text: item.text, requestId, questionId, questionAnswers, files: item.files });
       if (!drafts.active) return;
       drafts.confirmSend(threadId, requestId, result.messageId);
       const messages = historyRef.current?.messages;
@@ -203,6 +209,10 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     } catch (error) {
       if (!drafts.active) return;
       drafts.failSend(threadId, requestId, error ?? new Error());
+      if (questionId && error instanceof ChatApiError && error.status === 409) {
+        drafts.removeFailedSend(threadId, requestId);
+        if (mounted.current) void load();
+      }
     }
   }, [threadId, drafts, load, onThreadChange]);
 
@@ -214,7 +224,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   const submit = (value: Draft) => { void send(value); setDraft(emptyDraft); };
   const editFailed = (item: Extract<PendingSend, { status: "failed" }>) => {
     if (!drafts.removeFailedSend(threadId, item.requestId)) return;
-    setDraft({ text: item.text, files: item.files, requestId: item.requestId });
+    setDraft({ text: item.text, files: item.files, requestId: item.requestId, questionId: item.questionId, questionAnswers: item.questionAnswers });
   };
 
   const run = async (kind: ActionKind, task: () => Promise<void>) => {
@@ -245,7 +255,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     void load(); onThreadChange();
   });
   const forkFrom = useCallback((message: ChatMessage) => setDialog({ kind: "fork", message }), []);
-  const followUp = useCallback((text: string) => void send({ text, files: [], requestId: null }), [send]);
+  const followUp = useCallback((text: string, questionId?: number, questionAnswers?: string[]) => void send({ text, files: [], requestId: null, questionId, questionAnswers }), [send]);
   const thread = history?.thread;
   const count = history?.messages.length ?? 0;
   const last = history?.messages.at(-1)?.createdAt;
@@ -305,7 +315,8 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
             <h2>{t.startConversation}</h2>
             <p className="chat-muted">{t.emptyChat}</p>
           </div>}
-          <TranscriptContent history={history} threadId={threadId} source={chatFiles} onFork={forkFrom} onAction={followUp} live={live} onRendered={scheduleAck}>
+          <TranscriptContent history={history} threadId={threadId} source={chatFiles} onFork={forkFrom} onAction={followUp}
+            sending={pending.some(item => item.status !== "failed")} live={live} onRendered={scheduleAck}>
             {pending.map(item => {
               const fileNames = item.status === "sent" ? item.fileNames : item.files.map(file => file.name);
               return <article key={item.requestId} className="chat-message" data-role="user" data-pending={item.status}>
@@ -314,7 +325,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
                 </div>
                 {item.status === "failed" ? <div className="chat-send-failed" role="alert">
                   <IconAlertCircle size={16} aria-hidden="true" /><span>{item.error === null ? t.interruptedSend : describeError(item.error, t.sendFailed, language)}</span>
-                  <Button size="sm" variant="secondary" onClick={() => void send({ text: item.text, files: item.files, requestId: item.requestId })}>{t.retry}</Button>
+                  <Button size="sm" variant="secondary" onClick={() => void send(item)}>{t.retry}</Button>
                   <Button size="sm" variant="ghost" icon={<IconPencil size={14} aria-hidden="true" />} onClick={() => editFailed(item)}>{t.edit}</Button>
                   <Button size="sm" variant="ghost" shape="square" aria-label={t.discardMessage} onClick={() => drafts.removeFailedSend(threadId, item.requestId)}><IconTrash size={14} aria-hidden="true" /></Button>
                 </div> : <p className="chat-message-meta" role="status">{item.status === "sending" ? <><Loader size={12} /> {t.sending}</> : t.sent}</p>}

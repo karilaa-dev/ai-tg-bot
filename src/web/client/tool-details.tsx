@@ -1,6 +1,6 @@
 import { Loader } from "@cloudflare/kumo/components/loader";
 import {
-  IconArrowsVertical, IconBrain, IconBrowser, IconCamera, IconChevronRight, IconClick, IconCode, IconDownload, IconFileCheck,
+  IconPlug, IconArrowsVertical, IconBrain, IconBrowser, IconCamera, IconChevronRight, IconClick, IconCode, IconDownload, IconFileCheck,
   IconFileDescription, IconFilePlus, IconFileSearch, IconFileText, IconKeyboard, IconMessageSearch, IconMicrophone, IconPaperclip,
   IconPencil, IconPhoto, IconTerminal2, IconTool, IconWorldSearch, IconWorldWww, type Icon,
 } from "@tabler/icons-react";
@@ -42,6 +42,12 @@ const toolNames: Record<string, Record<Language, string>> = {
   web_search: { en: "Search the web", ru: "Поиск в интернете", uk: "Пошук в інтернеті" },
   web_extract: { en: "Read a web page", ru: "Чтение веб-страницы", uk: "Читання вебсторінки" },
   bash: { en: "Run a command", ru: "Выполнение команды", uk: "Виконання команди" },
+  exec_command: { en: "Run a command", ru: "Выполнение команды", uk: "Виконання команди" },
+  apply_patch: { en: "Edit files", ru: "Изменение файлов", uk: "Редагування файлів" },
+  view_image: { en: "View an image", ru: "Просмотр изображения", uk: "Перегляд зображення" },
+  get_metadata: { en: "Read video metadata", ru: "Чтение метаданных видео", uk: "Читання метаданих відео" },
+  compact: { en: "Compact context", ru: "Сжатие контекста", uk: "Стиснення контексту" },
+  mcp: { en: "Use an MCP tool", ru: "Вызов инструмента MCP", uk: "Виклик інструмента MCP" },
   codemode: { en: "Run a script", ru: "Выполнение скрипта", uk: "Виконання скрипту" },
   read: { en: "Read a file", ru: "Чтение файла", uk: "Читання файлу" },
   write: { en: "Write a file", ru: "Запись файла", uk: "Запис файлу" },
@@ -89,6 +95,8 @@ export function toolLabel(name: string, language: Language): string {
 }
 
 const toolIcons: Record<string, Icon> = {
+  exec_command: IconTerminal2, apply_patch: IconPencil, view_image: IconPhoto, get_metadata: IconCamera,
+  mcp: IconPlug, compact: IconArrowsVertical,
   web_search: IconWorldSearch, web_extract: IconWorldWww, bash: IconTerminal2, codemode: IconCode, read: IconFileText, read_file_section: IconFileText,
   write: IconFilePlus, create_file: IconFilePlus, edit: IconPencil, memo: IconBrain, search_thread: IconMessageSearch, load_message: IconMessageSearch,
   search_in_file: IconFileSearch, materialize_chat_files: IconPaperclip, render_pdf_pages: IconFileDescription, render_office_preview: IconFileDescription,
@@ -267,7 +275,7 @@ export function ToolPayloadView({ payload, name, section, language }: { payload:
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     const rest: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      if (typeof item === "string" && section === "args" && name === "bash" && (key === "script" || key === "command")) {
+      if (typeof item === "string" && section === "args" && (name === "bash" || name === "exec_command") && (key === "script" || key === "command")) {
         blocks.push({ label: t.command, language: "bash", code: item });
       } else if (typeof item === "string" && section === "args" && name === "codemode" && key === "code") {
         blocks.push({ label: t.command, language: "javascript", code: item });

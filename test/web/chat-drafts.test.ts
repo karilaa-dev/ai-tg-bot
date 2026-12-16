@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bindChatRequests, chatFetch, invalidateChatRequests } from "../../src/web/client/chat/api.js";
-import { DraftStore, emptyDraft, type Draft, type PendingSend } from "../../src/web/client/chat/drafts.js";
+import { DraftStore, editDraft, emptyDraft, type Draft, type PendingSend } from "../../src/web/client/chat/drafts.js";
 import { LiveDraft } from "../../src/web/client/chat/live-draft.js";
 import { acceptFiles, fileProblemText } from "../../src/web/client/chat/composer.js";
 import { CoalescedRead } from "../../src/web/client/request-state.js";
@@ -43,6 +43,29 @@ it("scopes persisted drafts by verified user and removes legacy and other-user d
 it("retains text across reloads only for the same account", () => {
   new DraftStore(1).write(fixtureUuid(2), message);
   expect(new DraftStore(1).read(fixtureUuid(2))).toEqual({ ...emptyDraft, text: message.text });
+});
+
+it("keeps retry identity for unchanged sends and separate choices until the answer changes", () => {
+  const reply = { text: "Red, dark, Blue", questionId: 28, questionAnswers: ["Red, dark", "Blue"], requestId: "retry_my_question", files: [] };
+  const rejected = acceptFiles([], message.files, 1);
+  expect(editDraft(reply, { files: rejected.files })).toBe(reply);
+  const text = " " + reply.text + "\n";
+  expect(editDraft(reply, { text })).toEqual({ ...reply, text });
+  const attached = editDraft(reply, { files: message.files });
+  expect(attached).toEqual({ ...reply, files: message.files, requestId: null });
+  expect(editDraft(attached, { files: [] })).toEqual({ ...reply, requestId: null });
+  const edited = editDraft(reply, { text: "Blue" });
+  expect(edited).toEqual({ text: "Blue", files: [], requestId: null, questionId: 28 });
+  expect(editDraft(edited, { text: "" }).questionId).toBeUndefined();
+});
+
+it("preserves question identity and separate choices for a retry after reload", () => {
+  const id = fixtureUuid(22);
+  const reply = { text: "Red, dark, Blue", questionId: 28, questionAnswers: ["Red, dark", "Blue"], requestId: "retry_my_question", files: [] };
+  new DraftStore(1).beginSend(id, { ...reply, status: "sending" });
+  expect(new DraftStore(1).pending(id)).toEqual([{ ...reply, status: "failed", error: null }]);
+  new DraftStore(1).write(id, reply);
+  expect(new DraftStore(1).read(id)).toEqual(reply);
 });
 
 it("recovers an interrupted text send for manual retry and forgets it on acknowledgement", () => {

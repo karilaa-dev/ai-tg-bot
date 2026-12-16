@@ -161,7 +161,7 @@ if (process.argv.includes("--preview")) {
       await retry.click();
       await failing.waitForFunction(selector => [...document.querySelectorAll(selector)].some(image => image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0),
         `[data-message-id="${item.message}"] .chat-openui img`);
-      assert.equal(await save.locator("img").count(), 1, `file ${item.index}: the recovered image is its own save link`);
+      assert.equal(await view.locator(`[data-file-image="${fixtureUuid(item.index)}"] .image-preview-trigger img`).getAttribute("src"), await save.getAttribute("href"), `file ${item.index}: preview and save use the recovered bytes`);
       assert.equal(await view.locator(`a[download="photo-${item.index}.png"]`).count(), 1);
       assert.equal(await view.getByRole("button", { name: item.retry, exact: true }).count(), 0);
       assert.equal(fileRequests.filter(id => id === fixtureUuid(item.index)).length, 2);

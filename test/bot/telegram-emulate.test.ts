@@ -5,12 +5,11 @@ import { sql } from "drizzle-orm";
 import { deferred } from "../helpers/async.js";
 import { createGrammyEmulator, type GrammyEmulator } from "../helpers/grammy-emulate.js";
 import type { ThreadRow } from "../../src/db/types.js";
-import type { PiRuntimeService } from "../../src/pi/runtime.js";
+import type { CodexRuntimeService } from "../../src/codex/runtime.js";
 import { renderThreadSessionContext } from "../../src/ai/prompt.js";
 import { resolveThreadFileDescriptors } from "../../src/sandbox/threadFiles.js";
 import { FileProcessingStatus } from "../../src/bot/files.js";
 import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
-import { CompactionGuardError } from "../../src/pi/compactionPolicy.js";
 import { savedCompactionAction } from "../../src/application/compactionAction.js";
 
 describe("Telegram bot with grammy-emulate", () => {
@@ -326,12 +325,12 @@ describe("Telegram bot with grammy-emulate", () => {
     });
   });
 
-  it("archives the child and removes the topic when Pi fork creation fails", async () => {
+  it("archives the child and removes the topic when Codex fork creation fails", async () => {
     await env.dispose();
     env = await createGrammyEmulator({
       privateTopics: true,
-      pi: {
-        ...piWithTitleGenerator(async () => "Unused"),
+      codex: {
+        ...codexWithTitleGenerator(async () => "Unused"),
         fork: async () => { throw new Error("forced fork failure"); },
       },
     });
@@ -348,11 +347,11 @@ describe("Telegram bot with grammy-emulate", () => {
     expect(env.bot.server.chatState.get(env.chat.id)?.forumTopics.has(2)).toBe(false);
   });
 
-  it("waits for the thread to become idle before compacting Pi history", async () => {
+  it("waits for the thread to become idle before compacting Codex history", async () => {
     await startBot();
     const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
     const waitForIdle = vi.spyOn(env.services.turnCoordinator, "waitForIdle").mockResolvedValue();
-    const compact = vi.spyOn(env.services.pi, "compact").mockResolvedValue(2);
+    const compact = vi.spyOn(env.services.codex, "compact").mockResolvedValue(2);
 
     await env.bot.sendCommand(env.user, env.chat, "/compact");
 
@@ -364,17 +363,17 @@ describe("Telegram bot with grammy-emulate", () => {
     expect(savedCompactionAction(action!.content_json)).toMatchObject({ status: "succeeded", messagesCompacted: 2 });
   });
 
-  it("explains why a short Telegram chat cannot be compacted", async () => {
+  it("reports a native compaction with an unknown message count", async () => {
     await startBot();
-    vi.spyOn(env.services.pi, "compact").mockRejectedValueOnce(new CompactionGuardError("too_small"));
+    vi.spyOn(env.services.codex, "compact").mockResolvedValueOnce(null);
     await env.bot.sendCommand(env.user, env.chat, "/compact");
-    const edit = await waitForApiText("The available context is still too small");
+    const edit = await waitForApiText(/Context compacted · \d+:\d{2}/);
     expect(edit.method).toBe("editMessageText");
   });
 
   it("releases each completed compaction report's shutdown listener", async () => {
     await startBot();
-    vi.spyOn(env.services.pi, "compact").mockResolvedValue(2);
+    vi.spyOn(env.services.codex, "compact").mockResolvedValue(2);
     const intake = env.services.routerState.intake;
     const listeners = getEventListeners(intake.stopping, "abort").length;
     for (let i = 0; i < 3; i++) {
@@ -484,7 +483,7 @@ describe("Telegram bot with grammy-emulate", () => {
     let titleInput: { userText: string; assistantText?: string } | undefined;
     env = await createGrammyEmulator({
       privateTopics: true,
-      pi: piWithTitleGenerator(async (input) => {
+      codex: codexWithTitleGenerator(async (input) => {
         titleInput = input;
         return "**Telegram Thread Naming Logic.**";
       }),
@@ -503,6 +502,7 @@ describe("Telegram bot with grammy-emulate", () => {
       topic_title_synced: 1,
     });
     expect(titleInput).toEqual({
+      threadId: thread.id,
       userText: "research useful thread titles",
       assistantText: "Echo: research useful thread titles",
     });
@@ -515,7 +515,7 @@ describe("Telegram bot with grammy-emulate", () => {
     let calls = 0;
     env = await createGrammyEmulator({
       privateTopics: true,
-      pi: piWithTitleGenerator(async () => {
+      codex: codexWithTitleGenerator(async () => {
         calls += 1;
         if (calls < 3) throw new Error("helper unavailable");
         return "Recovered Topic Title";
@@ -544,7 +544,7 @@ describe("Telegram bot with grammy-emulate", () => {
     let rejectGeneratedTitle = true;
     env = await createGrammyEmulator({
       privateTopics: true,
-      pi: piWithTitleGenerator(async () => {
+      codex: codexWithTitleGenerator(async () => {
         helperCalls += 1;
         return "Durable Generated Topic";
       }),
@@ -587,7 +587,7 @@ describe("Telegram bot with grammy-emulate", () => {
     const generated = new Promise<string>((resolve) => { releaseGeneration = resolve; });
     env = await createGrammyEmulator({
       privateTopics: true,
-      pi: piWithTitleGenerator(async () => {
+      codex: codexWithTitleGenerator(async () => {
         startGeneration();
         return generated;
       }),
@@ -628,7 +628,7 @@ describe("Telegram bot with grammy-emulate", () => {
     const generated = new Promise<string>((resolve) => { releaseGeneration = resolve; });
     env = await createGrammyEmulator({
       privateTopics: true,
-      pi: piWithTitleGenerator(async () => {
+      codex: codexWithTitleGenerator(async () => {
         calls += 1;
         startGeneration();
         return generated;
@@ -1309,7 +1309,7 @@ describe("Telegram bot with grammy-emulate", () => {
 
     it("accepts later text while /compact waits and compacts before running it", async () => {
       const { started, release, order } = await runningTurnEnv();
-      const compact = vi.spyOn(env.services.pi, "compact").mockImplementation(async () => { order.push("compact"); return 2; });
+      const compact = vi.spyOn(env.services.codex, "compact").mockImplementation(async () => { order.push("compact"); return 2; });
       await env.bot.sendMessage(env.user, env.chat, "long running");
       await started.promise;
 
@@ -1327,7 +1327,7 @@ describe("Telegram bot with grammy-emulate", () => {
 
     it("lets /stop reach the active turn while /compact waits", async () => {
       const { started, release } = await runningTurnEnv();
-      vi.spyOn(env.services.pi, "compact").mockResolvedValue(1);
+      vi.spyOn(env.services.codex, "compact").mockResolvedValue(1);
       await env.bot.sendMessage(env.user, env.chat, "long running");
       await started.promise;
       await env.bot.sendCommand(env.user, env.chat, "/compact");
@@ -1343,7 +1343,7 @@ describe("Telegram bot with grammy-emulate", () => {
       const { started, release, order } = await runningTurnEnv(true);
       const forkStarted = deferred<void>();
       const releaseFork = deferred<void>();
-      vi.spyOn(env.services.pi, "fork").mockImplementation(async () => {
+      vi.spyOn(env.services.codex, "fork").mockImplementation(async () => {
         forkStarted.resolve();
         await releaseFork.promise;
       });
@@ -1415,7 +1415,7 @@ describe("Telegram bot with grammy-emulate", () => {
     it("stops reporting compaction progress when shutdown stops waiting", async () => {
       await startBot();
       const compacting = deferred<number>();
-      vi.spyOn(env.services.pi, "compact").mockImplementation(() => compacting.promise);
+      vi.spyOn(env.services.codex, "compact").mockImplementation(() => compacting.promise);
       await env.bot.sendCommand(env.user, env.chat, "/compact");
       const { drainTelegramIntake } = await import("../../src/bot/batching.js");
       await expect(drainTelegramIntake(env.services, 50)).resolves.toEqual(["compaction progress"]);
@@ -1595,9 +1595,9 @@ describe("Telegram bot with grammy-emulate", () => {
   }
 });
 
-function piWithTitleGenerator(generateThreadTitle: PiRuntimeService["generateThreadTitle"]): PiRuntimeService {
+function codexWithTitleGenerator(generateThreadTitle: CodexRuntimeService["generateThreadTitle"]): CodexRuntimeService {
   return {
-    runtime: async () => { throw new Error("persistent Pi runtime is not used by this test"); },
+    runtime: async () => { throw new Error("persistent Codex runtime is not used by this test"); },
     compact: async () => 0,
     fork: async () => undefined,
     generateThreadTitle,

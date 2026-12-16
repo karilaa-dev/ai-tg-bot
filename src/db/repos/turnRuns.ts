@@ -1,10 +1,13 @@
 import { unfinishedTurnStatuses, activeTurnStatuses, finishTurnFrom } from "../turnLifecycle.js";
 import { isUuid } from "../../utils/uuid.js";
+import { isVideoFile } from "../../files/mediaType.js";
 import { sql } from "drizzle-orm";
 import { messageScopePredicate, type TextSearch } from "../search.js";
 import { insertReturning, queryOne, valueList, type SqlExecutor } from "../sql.js";
-import { messageSearchScopesForChain } from "./messages.js";
+import { asRecord } from "../../util/records.js";
+import { MessagesRepo, messageSearchScopesForChain } from "./messages.js";
 import { ThreadsRepo } from "./threads.js";
+import { existingSourceMappings, QuestionUpdateReplay, type ExistingSourceMapping, type TelegramTurnSource } from "../telegramSources.js";
 import { lockThreadTransaction } from "../threadLock.js";
 import type {
   Locale,
@@ -14,15 +17,7 @@ import type {
   TurnRunRow,
 } from "../types.js";
 
-export interface TelegramTurnSource {
-  updateId: number;
-  messageId: number | null;
-  payload?: {
-    kind: MessageKind;
-    content: unknown;
-    textPlain: string;
-  };
-}
+export type { TelegramTurnSource } from "../telegramSources.js";
 
 export interface DurableTurnAttachment {
   fileId: string;
@@ -48,6 +43,8 @@ export function turnMessageContent(message: MessageRow): unknown {
   catch { return { text: message.text_plain }; }
 }
 
+export class QuestionClosedError extends Error {}
+
 interface TurnAcceptanceInput {
   userId: number;
   threadId: string;
@@ -72,9 +69,7 @@ export class TurnRunsRepo {
   ) {}
 
   async hasTelegramUpdate(updateId: number): Promise<boolean> {
-    return Boolean(await queryOne(this.db, sql`
-      select 1 from turn_run_sources where telegram_update_id = ${updateId} limit 1
-    `));
+    return (await existingSourceMappings(this.db, [updateId])).length > 0;
   }
 
   async telegramMessageIds(id: number): Promise<number[]> {
@@ -142,8 +137,20 @@ export class TurnRunsRepo {
         // the whole album. Only rebuild a subset after discarding updates.
         const acceptedPayload = acceptedSources.length === input.sources.length
           ? input : turnPayloadForSources(input, acceptedSources);
+        // Validate both clients' card submissions under the thread lock, after
+        // request deduplication. A stale button must never start another turn.
+        const questionId = asRecord(acceptedPayload.content)?.questionId;
+        if (typeof questionId === "number") {
+          const messages = new MessagesRepo(tx);
+          const prompt = await messages.latestQuestion(input.threadId);
+          const question = prompt && asRecord(asRecord(turnMessageContent(prompt))?.question);
+          if (!prompt || prompt.id !== questionId || !question ||
+              (question.async !== true && (await messages.latest(input.threadId))?.id !== prompt.id)) {
+            throw new QuestionClosedError("This question is closed.");
+          }
+        }
         const now = Date.now();
-        // Acceptance and the last Pi boundary take the same thread lock.
+        // Acceptance and the final steering check take the same thread lock.
         // Give any separate queued turn priority so later updates cannot pass it.
         const earlier = await queryOne<{ target: number | null }>(tx, sql`
           select case when status = 'running' and steering_open = 1
@@ -153,15 +160,18 @@ export class TurnRunsRepo {
             and status in (${unfinishedTurnStatuses})
           order by case when status = 'queued' and steer_into_id is null then 0 else 1 end, id asc limit 1
         `);
-        const target = input.scheduled || input.waitForCompaction ? null : earlier?.target ?? null;
         const userMessage = await insertReturning<MessageRow>(tx, sql`
-          insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, pi_entry_id, created_at)
+          insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, codex_turn_id, created_at)
           values (
             ${input.threadId}, 'user', ${acceptedPayload.kind}, ${JSON.stringify(acceptedPayload.content)},
             ${acceptedPayload.textPlain}, null, null, null, ${now}
           )
           returning *
         `);
+        // Native video permissions cover only the uploads visible when Codex
+        // starts or resumes. Open a new turn for videos and preserve FIFO.
+        const hasVideo = await attachFilesToAcceptedMessage(tx, userMessage.id, attachmentsForSources(attachments, acceptedSources));
+        const target = input.scheduled || input.waitForCompaction || hasVideo ? null : earlier?.target ?? null;
         const turnRun = await insertReturning<TurnRunRow>(tx, sql`
           insert into turn_runs(
             user_id, thread_id, user_message_id, chat_id, message_thread_id, locale,
@@ -172,11 +182,6 @@ export class TurnRunsRepo {
           ) returning *
         `);
         await tx.execute(sql`insert into turn_activity_sync(turn_run_id) values (${turnRun.id})`);
-        await attachFilesToAcceptedMessage(
-          tx,
-          userMessage.id,
-          attachmentsForSources(attachments, acceptedSources),
-        );
         for (const source of acceptedSources) {
           await tx.execute(sql`
             insert into turn_run_sources(turn_run_id, telegram_update_id, telegram_message_id, created_at)
@@ -188,6 +193,7 @@ export class TurnRunsRepo {
       });
     } catch (error) {
       input.signal?.throwIfAborted();
+      if (error instanceof QuestionUpdateReplay) throw error;
       // A concurrent PostgreSQL transaction can win the unique update-id race
       // after our initial read. Resolve that durable winner instead of surfacing
       // an error that would invite Telegram to retry the update.
@@ -321,51 +327,56 @@ export class TurnRunsRepo {
     });
   }
 
-  async openSteering(run: TurnRunRow, ownerId: string): Promise<void> {
-    await this.db.transaction(async tx => {
+  async openSteering(run: TurnRunRow, ownerId: string): Promise<boolean> {
+    return this.db.transaction(async tx => {
       await lockThreadTransaction(tx, run.thread_id);
       // Never jump over an existing backlog or a message waiting for compaction.
-      await tx.execute(sql`
+      const row = await queryOne<{ id: number }>(tx, sql`
         update turn_runs set steering_open = 1
         where id = ${run.id} and status = 'running' and owner_id = ${ownerId}
           and lease_expires_at > ${Date.now()} and cancel_requested_at is null
           and not exists (select 1 from turn_runs where thread_id = ${run.thread_id} and status = 'queued')
+        returning id
       `);
+      return !!row;
     });
   }
 
-  /** Close intake under the acceptance lock only if Pi would otherwise finish. */
-  pendingSteering(run: TurnRunRow, ownerId: string, final: boolean, maxId?: number): Promise<TurnRunMessage[]> {
+  /** Close intake under the same lock used for acceptance. */
+  pendingSteering(run: TurnRunRow, ownerId: string, final: boolean, maxId?: number) {
     return this.db.transaction(async tx => {
       await lockThreadTransaction(tx, run.thread_id);
       const rows = await tx.query<TurnRunRow>(sql`
         select * from turn_runs
-        where steer_into_id = ${run.id} and thread_id = ${run.thread_id} and user_id = ${run.user_id}
+        where (steer_into_id = ${run.id} or (steer_into_id is null and id > ${run.id}))
+          and thread_id = ${run.thread_id} and user_id = ${run.user_id}
           and status = 'queued' ${maxId === undefined ? sql`` : sql`and id <= ${maxId}`}
           and exists (select 1 from turn_runs parent where parent.id = ${run.id}
             and parent.status = 'running' and parent.steering_open = 1 and parent.owner_id = ${ownerId}
             and parent.lease_expires_at > ${Date.now()} and parent.cancel_requested_at is null)
         order by id
       `);
-      if (!rows.length && final) {
+      if (final) {
         await tx.execute(sql`
           update turn_runs set steering_open = 0 where id = ${run.id} and owner_id = ${ownerId}
         `);
       }
       const inputs: TurnRunMessage[] = [];
       for (const child of rows) {
+        // An independent turn blocks subsequent replies to a live question.
+        if (child.steer_into_id === null) return { inputs, blocked: true };
         const message = await queryOne<MessageRow>(tx, sql`
           select * from messages where id = ${child.user_message_id} and thread_id = ${run.thread_id} and role = 'user'
         `);
         if (!message) throw new Error("Steering input is missing its user message.");
         inputs.push({ run: child, message });
       }
-      return inputs;
+      return { inputs, blocked: false };
     });
   }
 
-  /** Keep the FIFO fallback until Pi has appended the user entry to the session. */
-  async markSteered(run: TurnRunRow, ownerId: string, id: number, entryId: string): Promise<void> {
+  /** Keep the FIFO fallback until Codex accepts the input. */
+  async markSteered(run: TurnRunRow, ownerId: string, id: number, turnId: string): Promise<void> {
     await this.db.transaction(async tx => {
       await lockThreadTransaction(tx, run.thread_id);
       const now = Date.now();
@@ -378,7 +389,7 @@ export class TurnRunsRepo {
         returning user_message_id
       `);
       if (!child) throw new Error("Steering input is no longer owned by this turn.");
-      await tx.execute(sql`update messages set pi_entry_id = ${entryId} where id = ${child.user_message_id}`);
+      await tx.execute(sql`update messages set codex_turn_id = ${turnId} where id = ${child.user_message_id}`);
     });
   }
 
@@ -671,26 +682,12 @@ export class TurnRunsRepo {
   }
 }
 
-interface ExistingSourceMapping {
-  telegram_update_id: number;
-  turn_run_id: number;
-}
-
-function existingSourceMappings(db: SqlExecutor, updateIds: number[]): Promise<ExistingSourceMapping[]> {
-  if (!updateIds.length) return Promise.resolve([]);
-  return db.query<ExistingSourceMapping>(sql`
-    select telegram_update_id, turn_run_id from turn_run_sources
-    where telegram_update_id in (${valueList(updateIds)})
-    order by telegram_update_id asc
-  `);
-}
-
 function existingTurnForMappings(
   db: SqlExecutor,
   mappings: ExistingSourceMapping[],
 ): Promise<TurnRunRow | undefined> {
-  const turnRunIds = [...new Set(mappings.map((mapping) => mapping.turn_run_id))];
-  if (!turnRunIds.length) return Promise.resolve(undefined);
+  const turnRunIds = [...new Set(mappings.flatMap(mapping => mapping.turn_run_id === null ? [] : [mapping.turn_run_id]))];
+  if (!turnRunIds.length) throw new QuestionUpdateReplay([]);
   return queryOne<TurnRunRow>(db, sql`
     select * from turn_runs where id in (${valueList(turnRunIds)}) order by id asc limit 1
   `);
@@ -729,6 +726,8 @@ function turnPayloadForSources(
   fallback: Pick<TurnAcceptanceInput, "kind" | "content" | "textPlain">,
   sources: TelegramTurnSource[],
 ): Pick<TurnAcceptanceInput, "kind" | "content" | "textPlain"> {
+  // Joining raw chunks here would discard the question ID and earlier fields.
+  if (typeof asRecord(fallback.content)?.questionId === "number") throw new QuestionUpdateReplay(sources);
   const payloads = sources.map((source) => source.payload);
   if (payloads.some((payload) => !payload)) return fallback;
   const complete = payloads.filter((payload): payload is NonNullable<TelegramTurnSource["payload"]> => Boolean(payload));
@@ -762,16 +761,18 @@ async function attachFilesToAcceptedMessage(
   tx: SqlExecutor,
   messageId: number,
   attachments: DurableTurnAttachment[],
-): Promise<void> {
+): Promise<boolean> {
+  let hasVideo = false;
   for (const attachment of attachments) {
-    const file = await queryOne<{ id: string; name: string }>(tx, sql`
+    const file = await queryOne<{ id: string; name: string; type: string; mime_type: string | null }>(tx, sql`
       update files
       set message_id = case when thread_id = (select thread_id from messages where id = ${messageId})
         then coalesce(message_id, ${messageId}) else message_id end
       where id = ${attachment.fileId}
-      returning id, name
+      returning id, name, type, mime_type
     `);
     if (!file) throw new Error(`File #${attachment.fileId} does not exist for the accepted turn.`);
+    if (file.type === "other" && isVideoFile(file.name, file.mime_type)) hasVideo = true;
     await tx.execute(sql`
       insert into message_files(message_id, file_id, display_name, caption, created_at)
       values (
@@ -783,6 +784,7 @@ async function attachFilesToAcceptedMessage(
         caption = excluded.caption
     `);
   }
+  return hasVideo;
 }
 
 function unfinishedPredicate(maxQueuedId: number | undefined) {

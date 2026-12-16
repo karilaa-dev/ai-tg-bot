@@ -1,0 +1,90 @@
+button.image-preview-trigger {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: zoom-in;
+  border-radius: inherit;
+}
+.image-frame .image-preview-trigger { position: absolute; inset: 0; }
+.image-preview-trigger:focus-visible { outline: 3px solid var(--color-kumo-brand); outline-offset: -3px; }
+figure[data-file-image] { position: relative; }
+.image-save {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: white;
+  background: rgb(0 0 0 / 62%);
+}
+.image-save:hover { background: rgb(0 0 0 / 80%); }
+
+.image-viewer:modal {
+  --top: max(8px, env(safe-area-inset-top));
+  --right: max(12px, env(safe-area-inset-right));
+  --bottom: max(12px, env(safe-area-inset-bottom));
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  color: white;
+  background: transparent;
+  color-scheme: dark;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.image-viewer::backdrop { background: rgb(6 7 9 / 96%); overflow: hidden; overscroll-behavior: contain; }
+.image-viewer-stage {
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  height: 100%;
+  padding: calc(var(--top) + 52px) 0 var(--bottom);
+  touch-action: pan-y pinch-zoom;
+}
+.image-viewer-stage > img { width: 100%; height: 100%; object-fit: contain; user-select: none; }
+.image-viewer-status { max-width: min(90%, 400px); display: grid; justify-items: center; gap: 16px; color: var(--foreground); background: var(--card); padding: 20px; border-radius: 14px; }
+.image-viewer :is(form button, .image-viewer-save, .image-viewer-nav button) {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: inherit;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 10%);
+}
+.image-viewer :is(form button, .image-viewer-save, .image-viewer-nav button):hover { background: rgb(255 255 255 / 20%); }
+.image-viewer :focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.image-viewer form, .image-viewer-save { position: absolute; top: var(--top); right: var(--right); }
+.image-viewer-save { right: calc(var(--right) + 52px); }
+.image-viewer-nav {
+  position: absolute;
+  bottom: var(--bottom);
+  left: 50%;
+  translate: -50%;
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.image-viewer-nav span { min-width: 84px; }
+.image-viewer:has(.image-viewer-nav) .image-viewer-stage { padding-bottom: calc(var(--bottom) + 52px); }
+
+@media (min-width: 760px), (orientation: landscape) {
+  .image-viewer .image-viewer-stage, .image-viewer:has(.image-viewer-nav) .image-viewer-stage {
+    padding: 0 calc(var(--right) + 56px) 0 max(68px, calc(env(safe-area-inset-left) + 56px));
+  }
+  .image-viewer-save { right: var(--right); top: auto; bottom: var(--bottom); }
+  .image-viewer-nav { inset: 0; translate: none; justify-content: space-between; pointer-events: none; padding: 0 var(--right) 0 max(12px, env(safe-area-inset-left)); }
+  .image-viewer-nav button { pointer-events: auto; }
+  .image-viewer-nav span { position: absolute; top: var(--top); line-height: 44px; min-width: 44px; }
+}

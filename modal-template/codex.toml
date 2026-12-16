@@ -1,0 +1,60 @@
+# Read-only inside the outer chat namespace. The host logs in over stdio.
+cli_auth_credentials_store = "ephemeral"
+approval_policy = "never"
+default_permissions = "chat"
+web_search = "live"
+project_root_markers = []
+check_for_update_on_startup = false
+
+[projects."/home/user/workspace"]
+trust_level = "untrusted"
+
+[permissions.chat.filesystem]
+":root" = "read"
+":workspace_roots" = "write"
+"/tmp" = "write"
+"/home/user/.codex/sessions" = "deny"
+# The private discovery cache can include tools filtered out of the model.
+"/home/user/.codex/cache" = "deny"
+# workspace.py starts only bwrap (init) and the native server in a private PID
+# namespace. Keep their descriptors private without breaking /proc/self/exe.
+"/proc/1" = "deny"
+"/proc/2" = "deny"
+"/home/user/.codex/*.sqlite*" = "deny"
+
+[permissions.chat.network]
+enabled = true
+
+[agents]
+enabled = false
+
+[tools.update_plan]
+enabled = false
+
+[tools.experimental_request_user_input]
+enabled = false
+
+[features]
+multi_agent_v2 = false
+goals = false
+image_generation = true
+default_mode_request_user_input = false
+send_message_to_user_async = true
+apps = false
+plugins = false
+remote_plugin = false
+recommended_plugins = false
+skill_mcp_dependency_install = false
+# Only /etc/codex/requirements.toml may enable its managed resource guard.
+hooks = false
+
+# Never inherit the ChatGPT account's plugin activation choices.
+[plugins._default]
+enabled = false
+
+# Individual video turns supply a scoped policy over the private stdio stream.
+[apps._default]
+enabled = false
+
+[analytics]
+enabled = false

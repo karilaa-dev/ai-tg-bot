@@ -65,7 +65,7 @@ def layout(thread, identity, create=False):
     return root
 
 
-def isolated(root, cwd, argv, env=None, control=False):
+def isolated(root, cwd, argv, env=None, control=False, codex=None):
     # Build a new mount tree. No bind of /, /workspace, host /proc, /run, or
     # another chat's temporary directories. Keep the VM's outbound network.
     args = [
@@ -87,6 +87,12 @@ def isolated(root, cwd, argv, env=None, control=False):
                      "--bind", root / "telegram-files", TELEGRAM])
     else:
         args.extend(["--bind", root / "workspace", WORK, "--ro-bind", root / "telegram-files", TELEGRAM])
+    if codex:
+        home, sessions, images = codex
+        dest = HOME / ".codex"
+        args.extend(["--bind", home, dest, "--bind", sessions, dest / "sessions",
+                     "--bind", images, dest / "generated_images",
+                     "--ro-bind", "/usr/local/share/ai-tg-bot/codex.toml", dest / "config.toml"])
     # root operations only handle the sealed attachment area. User-supplied
     # environment and arguments reach env(1) after irrevocably dropping privileges.
     settings = {
@@ -182,6 +188,43 @@ def write_file(path, size, digest):
             staging.unlink(missing_ok=True)
 
 
+def codex_server(root, family, token):
+    # Only Codex sees rollout storage. Paginated forks reference the parent
+    # rollout. The native chat permission profile denies tools this directory.
+    parent = VOLUME / "codex"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    directory(parent)
+    sessions = parent / uuid(family)
+    images = root / "generated-images"
+    for path in (sessions, images):
+        path.mkdir(mode=0o700, exist_ok=True)
+        directory(path)
+        os.chown(path, 1000, 1000)
+    cancel = JOBS / ("cancel-" + uuid(token))
+    try:
+        # SQLite indexes, configuration, locks and transient state are local.
+        # Never share them across processes or put SQLite WAL on a Volume.
+        with tempfile.TemporaryDirectory(dir=JOBS) as home:
+            os.chown(home, 1000, 1000)
+            args = isolated(root, WORK, ["/usr/local/bin/codex", "app-server", "--strict-config", "--stdio"],
+                            {"CODEX_HOME": str(HOME / ".codex"), "XDG_CACHE_HOME": "/tmp/.cache",
+                             "XDG_CONFIG_HOME": "/tmp/.config", "XDG_DATA_HOME": "/tmp/.local/share"},
+                            codex=(home, sessions, images))
+            check(not cancel.exists(), "Cancelled")
+            with subprocess.Popen(args) as proc:
+                while proc.poll() is None:
+                    if cancel.exists():
+                        proc.kill()
+                        break
+                    try:
+                        proc.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        pass
+                sys.exit(proc.wait())
+    finally:
+        cancel.unlink(missing_ok=True)
+
+
 def main():
     mode, *args = sys.argv[1:]
     # These two modes execute as the unprivileged user in the restricted mount tree.
@@ -204,7 +247,9 @@ def main():
     root = layout(thread, identity, mode == "initialize")
     if mode == "initialize":
         return
-    if mode == "command":
+    if mode == "codex":
+        codex_server(root, *args)
+    elif mode == "command":
         token, timeout, limit, cwd, env, has_stdin, *argv = args
         command(root, token, timeout, limit, cwd, json.loads(env), argv, has_stdin == "1")
     elif mode == "snapshot":

@@ -2,6 +2,11 @@ import { sql } from "drizzle-orm";
 import { insertReturning, queryOne, type SqlExecutor } from "../sql.js";
 import type { Locale, UserRow } from "../types.js";
 
+export async function clearMemoryRevisions(tx: SqlExecutor, userId: number) {
+  await tx.execute(sql`update threads set codex_memory_revision = null
+    where user_id = ${userId} and codex_memory_revision is not null`);
+}
+
 export class UsersRepo {
   constructor(private readonly db: SqlExecutor) {}
 
@@ -63,6 +68,7 @@ export class UsersRepo {
       const user = await queryOne<UserRow>(tx, sql`update users set memory_enabled = ${enabled ? 1 : 0}
         where tg_id = ${tgId} returning *`);
       if (!user) throw new Error(`User #${tgId} no longer exists.`);
+      if (!enabled) await clearMemoryRevisions(tx, tgId);
       return user;
     });
   }

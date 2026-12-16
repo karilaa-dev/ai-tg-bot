@@ -1,3 +1,6 @@
+import type { InlineKeyboardMarkup } from "grammy/types";
+import { numberedQuestion } from "../application/question.js";
+import { telegramQuestion } from "../telegram/question.js";
 import { activeTurnStatuses } from "../db/turnLifecycle.js";
 import { GrammyError, InputFile, type Api } from "grammy";
 import { sql } from "drizzle-orm";
@@ -14,7 +17,7 @@ import { isAbortError } from "../files/cancel.js";
 import { AttachmentPreparation } from "./attachmentPreparation.js";
 
 import type { TurnInput, ThinkingDelivery, TurnInferenceMetadata } from "./types.js";
-import { finishResponseOpenUi, retainOpenUiImages } from "./openui.js";
+import { validateReplyOpenUi, retainOpenUiImages } from "./openui.js";
 import { resolveOpenUiLanguage, type OpenUiLanguage } from "../openui/language.js";
 import { sha256Hex } from "../files/hash.js";
 import { FileResolver } from "../files/resolver.js";
@@ -50,7 +53,7 @@ export async function sendFinalVisible(
   visibleAnswer: string,
   elapsedMs: number,
   attachments: CreatedFileAttachment[],
-  piEntryId?: string,
+  codexTurnId?: string,
   thinkingDelivery?: ThinkingDelivery,
   inference?: TurnInferenceMetadata,
   onPersisted?: () => void,
@@ -78,7 +81,7 @@ export async function sendFinalVisible(
       });
   let deliveredAnswer = visibleAnswer;
   const initialPersistedText = visibleAnswer.trim() ? visibleAnswer : "";
-  const openui = finishResponseOpenUi(input, inference?.openui, initialPersistedText);
+  const openui = validateReplyOpenUi(input, inference?.openui, initialPersistedText);
   const fileResolver = input.fileResolver ?? new FileResolver(input.repos.files, undefined, new LocalFileStore(input.config.FILE_STORAGE_PATH));
   input = { ...input, fileResolver };
   if (openui) await retainOpenUiImages({ ...input, source: openui, fileResolver,
@@ -86,10 +89,29 @@ export async function sendFinalVisible(
   const visualContent = openui
     ? { openui, openuiLanguage: resolveOpenUiLanguage(initialPersistedText, inference?.openuiLanguage) }
     : undefined;
+  const question = input.config.CODEX_QUESTIONS_ENABLED && !visualContent && !outboundAttachments.length
+    ? numberedQuestion(initialPersistedText) : undefined;
+  const assistantMessage = await input.repos.messages.insert({
+    threadId: input.thread.id,
+    role: "assistant",
+    kind: question ? "question" : "text",
+    content: {
+      text: initialPersistedText, question,
+      ...visualContent,
+      ...(outboundAttachments.length && input.turnRunId ? { attachmentDeliveryTurnId: input.turnRunId } : {}),
+      ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}),
+    },
+    textPlain: initialPersistedText,
+    thinking: visibleThinking,
+    tgMessageId: null,
+    codexTurnId: codexTurnId ?? null,
+  });
+  onPersisted?.();
+  const card = question && telegramQuestion(assistantMessage.id, question, input.t);
   const answerMessages = renderFinalAnswer({
     answerMd: visualContent
       ? `${closeOpenStructures(visibleAnswer)}\n\n${webVisualizationMarker(input, visualContent.openuiLanguage)}`
-      : visibleAnswer,
+      : card?.text ?? visibleAnswer,
   });
   input.logger.debug("sending final answer", {
     threadId: input.thread.id,
@@ -99,21 +121,6 @@ export async function sendFinalVisible(
     persistedChars: initialPersistedText.length,
     thinkingChars: visibleThinking.length,
   });
-  const assistantMessage = await input.repos.messages.insert({
-    threadId: input.thread.id,
-    role: "assistant",
-    content: {
-      text: initialPersistedText,
-      ...visualContent,
-      ...(outboundAttachments.length && input.turnRunId ? { attachmentDeliveryTurnId: input.turnRunId } : {}),
-      ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}),
-    },
-    textPlain: initialPersistedText,
-    thinking: visibleThinking,
-    tgMessageId: null,
-    piEntryId: piEntryId ?? null,
-  });
-  onPersisted?.();
   await persistRecoverableAttachments(input, assistantMessage, outboundAttachments);
   await input.onAwaitingDelivery?.({
     assistantMessageId: assistantMessage.id,
@@ -135,7 +142,7 @@ export async function sendFinalVisible(
       thinkingIds.push(...sent.map((message) => message.message_id));
     }
     for (const rich of answerMessages) {
-      const sent = await sendAnswerReplacingPlaceholder(input, rich);
+      const sent = await sendAnswerReplacingPlaceholder(input, rich, answerIds.length ? undefined : card?.keyboard);
       answerIds.push(...sent.map((message) => message.message_id));
       if (input.deliveryTiming) input.deliveryTiming.firstTextMs ??= Date.now() - input.deliveryTiming.startedAt;
     }
@@ -186,7 +193,7 @@ export async function sendFinalVisible(
     }
   }
   const persistedText = deliveredAnswer.trim() ? deliveredAnswer : attachmentPersistedText(retainedAttachments);
-  const persistedContent: Record<string, unknown> = { text: persistedText, ...visualContent, ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}) };
+  const persistedContent: Record<string, unknown> = { text: persistedText, question, ...visualContent, ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}) };
   if (retainedAttachments.length) {
     persistedContent.files = retainedAttachments.map((file) => ({
       id: file.fileId,
@@ -335,6 +342,7 @@ async function editFinalMessageVisible(
   input: TurnInput,
   messageId: number,
   rich: InputRichMessage,
+  keyboard?: InlineKeyboardMarkup,
 ): Promise<boolean> {
   const variants = [rich, ...variantsForRichRetry(rich.markdown ?? rich.html ?? "")];
   const seen = new Set<string>();
@@ -348,6 +356,7 @@ async function editFinalMessageVisible(
         chat_id: input.chatId,
         message_id: messageId,
         rich_message: variant,
+        reply_markup: keyboard,
       }, input.signal);
       if (edited) return true;
     } catch (err) {
@@ -367,21 +376,21 @@ async function editFinalMessageVisible(
   return false;
 }
 
-async function sendAnswerReplacingPlaceholder(input: TurnInput, rich: InputRichMessage): Promise<Array<{ message_id: number }>> {
+async function sendAnswerReplacingPlaceholder(input: TurnInput, rich: InputRichMessage, keyboard?: InlineKeyboardMarkup): Promise<Array<{ message_id: number }>> {
   const placeholder = input.origin === "web" ? input.telegramPlaceholder : undefined;
   if (placeholder?.state === "pending") {
     // A network failure may have applied the edit; do not send a duplicate answer.
     placeholder.state = "attempted";
     try {
-      if (await editFinalMessageVisible(input, placeholder.messageId, rich)) return [{ message_id: placeholder.messageId }];
+      if (await editFinalMessageVisible(input, placeholder.messageId, rich, keyboard)) return [{ message_id: placeholder.messageId }];
     } catch (error) {
       if (!isDefinitiveTelegramRejection(error)) throw error;
     }
-    const sent = await sendRichWithFallback(input, rich);
+    const sent = await sendRichWithFallback(input, rich, keyboard);
     await input.api.deleteMessage(input.chatId, placeholder.messageId, telegramSignal(input)).catch(() => undefined);
     return sent;
   }
-  return sendRichWithFallback(input, rich);
+  return sendRichWithFallback(input, rich, keyboard);
 }
 
 export async function sendCreatedFileAttachments(
@@ -1101,10 +1110,11 @@ function telegramPhotoScore(photo: SentTelegramPhotoSize): number {
 async function sendRichWithFallback(
   input: TurnInput,
   rich: InputRichMessage,
+  keyboard?: InlineKeyboardMarkup,
 ): Promise<SentTelegramFileMessage[]> {
   const markdown = rich.markdown ?? rich.html ?? "";
   try {
-    const sent = await sendRichMessageWithThreadFallback(input, rich);
+    const sent = await sendRichMessageWithThreadFallback(input, rich, keyboard);
     return [sent];
   } catch (err) {
     if (!isRichParseError(err)) throw err;
@@ -1116,7 +1126,7 @@ async function sendRichWithFallback(
 
   for (const variant of variantsForRichRetry(markdown)) {
     try {
-      const sent = await sendRichMessageWithThreadFallback(input, variant);
+      const sent = await sendRichMessageWithThreadFallback(input, variant, keyboard);
       return [sent];
     } catch (err) {
       if (!isRichParseError(err)) throw err;
@@ -1133,7 +1143,7 @@ async function sendRichWithFallback(
   });
   const ids: number[] = [];
   for (const chunk of splitPlainText(markdown)) {
-    const sent = await sendPlainWithThreadFallback(input, chunk);
+    const sent = await sendPlainWithThreadFallback(input, chunk, { reply_markup: ids.length ? undefined : keyboard });
     ids.push(sent.message_id);
   }
   input.logger.info("plain fallback messages sent", { threadId: input.thread.id, messages: ids.length });
@@ -1143,47 +1153,70 @@ async function sendRichWithFallback(
 function sendRichMessageWithThreadFallback(
   input: TurnInput,
   rich: InputRichMessage,
+  keyboard?: InlineKeyboardMarkup,
 ): Promise<SentTelegramFileMessage> {
   return withThreadFallback(
     input,
     { message: "telegram topic send failed; retrying final rich message without message_thread_id" },
     () => sendRich(input.api, {
       chat_id: input.chatId,
+      reply_markup: keyboard,
       message_thread_id: input.messageThreadId,
       rich_message: rich,
     }, input.signal),
     () => sendRich(input.api, {
       chat_id: input.chatId,
-      rich_message: prefixRichForThreadFallback(input.thread.title, rich),
+      // General resolves a different thread and cannot accept these callbacks.
+      rich_message: prefixRichForThreadFallback(fallbackTitle(input, !!keyboard), rich),
     }, input.signal),
   );
+}
+
+function canAnswerOnWeb(input: TurnInput) {
+  return input.config.WEB_ENABLED && !!input.config.WEB_PUBLIC_URL;
+}
+
+function fallbackTitle(input: TurnInput, question: boolean) {
+  if (!question) return input.thread.title;
+  return input.thread.title + " · " + input.t(canAnswerOnWeb(input) ? "question-fallback" : "question-undeliverable");
 }
 
 export function sendPlainWithThreadFallback(
   input: TurnInput,
   text: string,
   other: Parameters<Api["sendMessage"]>[2] = {},
-): Promise<{ message_id: number }> {
+  question = !!other.reply_markup,
+): Promise<{ message_id: number; questionUnavailable?: boolean }> {
+  const send = async (fallback: boolean) => {
+    const prefix = fallback ? prefixPlainForThreadFallback(fallbackTitle(input, question), "", other.parse_mode === "HTML") : "";
+    let first: { message_id: number } | undefined;
+    for (const part of splitPlainText(text, TG_MESSAGE_LIMIT - prefix.length)) {
+      input.signal?.throwIfAborted();
+      const sent = await input.api.sendMessage(input.chatId, prefix + part, {
+        ...other,
+        message_thread_id: fallback ? undefined : input.messageThreadId,
+        reply_markup: fallback || first ? undefined : other.reply_markup,
+      }, telegramSignal(input));
+      first ??= sent;
+    }
+    return fallback && question && !canAnswerOnWeb(input) ? { ...first!, questionUnavailable: true } : first!;
+  };
   return withThreadFallback(
     input,
     { message: "telegram topic send failed; retrying plain message without message_thread_id" },
-    () => input.api.sendMessage(input.chatId, text, {
-      ...other,
-      message_thread_id: input.messageThreadId,
-    }, telegramSignal(input)),
-    () => input.api.sendMessage(input.chatId, prefixPlainForThreadFallback(input.thread.title, text, other.parse_mode === "HTML"), other, telegramSignal(input)),
+    () => send(false), () => send(true),
   );
 }
 
-function splitPlainText(text: string): string[] {
-  const max = TG_MESSAGE_LIMIT;
+function splitPlainText(text: string, max = TG_MESSAGE_LIMIT): string[] {
+  if (max < 2) throw new Error("Telegram topic prefix is too long.");
   if (text.length <= max) return [text || " "];
   const chunks: string[] = [];
   let rest = text;
   while (rest.length > max) {
     const head = rest.slice(0, max);
     const cut = Math.max(head.lastIndexOf("\n\n"), head.lastIndexOf("\n"), head.lastIndexOf(" "));
-    const end = cut > max * MIN_SPLIT_RATIO ? cut : max;
+    const end = cut > max * MIN_SPLIT_RATIO ? cut : /[\uD800-\uDBFF]$/.test(head) ? max - 1 : max;
     chunks.push(rest.slice(0, end));
     rest = rest.slice(end).trimStart();
   }

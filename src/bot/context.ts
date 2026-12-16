@@ -64,5 +64,5 @@ export type BotContext = ConversationFlavor<Context> & {
   services: BotServices;
   user?: UserRow;
   thread?: ThreadRow;
-  t: (key: string, params?: Record<string, string | number>) => string;
+  t: (key: string, params?: Record<string, string | number>, locale?: UserRow["lang"]) => string;
 };

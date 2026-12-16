@@ -6,7 +6,7 @@ import { OfficeValidation, officeFormat } from "../../src/office/validation.js";
 import { OutgoingFiles } from "../../src/files/outgoingFiles.js";
 import { sha256Hex } from "../../src/files/hash.js";
 import { createCreateFileTool } from "../../src/ai/tools/createFile.js";
-import { createFinishResponseTool } from "../../src/ai/tools/finishResponse.js";
+import { createPrepareResponseTool } from "../../src/ai/tools/prepareResponse.js";
 import { createRenderOfficePreviewTool } from "../../src/ai/tools/renderOfficePreview.js";
 import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
 let db: AppDatabase | undefined;
@@ -176,7 +176,7 @@ describe("Office delivery gate", () => {
 
   it("can finish with a blocker and retain failed drafts without attaching them", async () => {
     const { input, runtime } = await setup();
-    const finish = createFinishResponseTool(input);
+    const finish = createPrepareResponseTool(input);
     for (let attempt = 0; attempt < 3; attempt++) {
       expect(
         await finish.execute({
@@ -201,7 +201,7 @@ describe("Office delivery gate", () => {
       ).bytes.toString(),
     ).toBe("office candidate");
   });
-  it("blocks create_file and finish_response until every page is reviewed", async () => {
+  it("blocks create_file and prepare_response until every page is reviewed", async () => {
     const { input, approve } = await setup();
     expect(
       await createCreateFileTool(input).execute({
@@ -210,14 +210,14 @@ describe("Office delivery gate", () => {
       }),
     ).toHaveProperty("error");
     expect(
-      await createFinishResponseTool(input).execute({
+      await createPrepareResponseTool(input).execute({
         files: [{ path: "/deck.pptx", delivery: "auto" }],
       }),
     ).toMatchObject({ completed: false });
     expect(input.outgoingFiles.items).toHaveLength(0);
     expect((await approve()).approved).toBe(true);
     expect(
-      await createFinishResponseTool(input).execute({
+      await createPrepareResponseTool(input).execute({
         text: "Done",
         files: [{ path: "/deck.pptx", delivery: "auto" }],
       }),
@@ -305,7 +305,7 @@ describe("Office delivery gate", () => {
     expect(input.outgoingFiles.items).toHaveLength(0);
     expect(await input.repos.files.get(id)).toBeUndefined();
     expect(
-      await createFinishResponseTool(input).execute({ text: "Done" }),
+      await createPrepareResponseTool(input).execute({ text: "Done" }),
     ).toMatchObject({ completed: false });
   });
   it("does not allow renamed Office packages or alternate MIME types to evade checks", () => {
@@ -327,13 +327,13 @@ describe("Office delivery gate", () => {
       officeFormat("note.txt", "text/plain", Buffer.from("word/document.xml")),
     ).toBeUndefined();
   });
-  it("checks queued Office sources again even when finish_response has no files", async () => {
+  it("checks queued Office sources again even when prepare_response has no files", async () => {
     const { input, runtime, approve } = await setup();
     await approve();
     await input.outgoingFiles.workspace([{ path: "/deck.pptx" }]);
     runtime.put("/deck.pptx", Buffer.from("changed after queuing"));
     expect(
-      await createFinishResponseTool(input).execute({ text: "Done" }),
+      await createPrepareResponseTool(input).execute({ text: "Done" }),
     ).toMatchObject({ completed: false });
     expect(input.outgoingFiles.items).toHaveLength(0);
   });

@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { insertReturning, queryOne, valueList, type SqlExecutor } from "../sql.js";
 import { createTextSearch, messageScopePredicate, type MessageSearchScope } from "../search.js";
 import type { MessageKind, MessageRole, MessageRow, ThreadRow } from "../types.js";
+import { existingSourceMappings, QuestionUpdateReplay, type TelegramTurnSource } from "../telegramSources.js";
 import { lockThreadTransaction } from "../threadLock.js";
 
 export class MessagesRepo {
@@ -15,14 +16,14 @@ export class MessagesRepo {
     textPlain: string;
     thinking?: string | null;
     tgMessageId?: number | null;
-    piEntryId?: string | null;
+    codexTurnId?: string | null;
   }): Promise<MessageRow> {
     return this.db.transaction(async (tx) => {
       await lockThreadTransaction(tx, input.threadId);
       const inserted = await insertReturning<MessageRow>(
         tx,
         sql`
-          insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, pi_entry_id, created_at)
+          insert into messages(thread_id, role, kind, content_json, text_plain, thinking, tg_message_id, codex_turn_id, created_at)
           values (
             ${input.threadId},
             ${input.role},
@@ -31,7 +32,7 @@ export class MessagesRepo {
             ${input.textPlain},
             ${input.thinking ?? null},
             ${input.tgMessageId ?? null},
-            ${input.piEntryId ?? null},
+            ${input.codexTurnId ?? null},
             ${Date.now()}
           )
           returning *
@@ -46,16 +47,8 @@ export class MessagesRepo {
     });
   }
 
-  async setPiEntryId(messageId: number, entryId: string): Promise<void> {
-    await this.db.execute(sql`update messages set pi_entry_id = ${entryId} where id = ${messageId}`);
-  }
-
-  async latestPiEntryId(threadId: string): Promise<string | undefined> {
-    const row = await queryOne<{ pi_entry_id: string }>(this.db, sql`
-      select pi_entry_id from messages where thread_id = ${threadId} and pi_entry_id is not null
-      order by id desc limit 1
-    `);
-    return row?.pi_entry_id;
+  async setCodexTurnId(messageId: number, turnId: string): Promise<void> {
+    await this.db.execute(sql`update messages set codex_turn_id = ${turnId} where id = ${messageId}`);
   }
 
   async setDeliveryContent(input: {
@@ -78,6 +71,57 @@ export class MessagesRepo {
     });
   }
 
+  /** A web answer or a newer prompt may already have closed the card during Telegram delivery. */
+  async bindAsyncQuestion(message: MessageRow, telegramId: number): Promise<boolean> {
+    return this.db.transaction(async tx => {
+      await lockThreadTransaction(tx, message.thread_id);
+      const current = await new MessagesRepo(tx).latestQuestion(message.thread_id);
+      if (current?.id !== message.id) return false;
+      return !!await queryOne(tx, sql`
+        update messages set tg_message_id = ${telegramId}
+        where id = ${message.id} and content_json = ${message.content_json} returning id
+      `);
+    });
+  }
+
+  /** Intermediate Telegram answers have no turn_run_sources row. Commit their
+   * update IDs with the draft, including when undoing a rejected card edit. */
+  async editTelegramQuestion(message: MessageRow, draft: unknown, sources: TelegramTurnSource[], undo = false) {
+    return this.db.transaction(async tx => {
+      await lockThreadTransaction(tx, message.thread_id);
+      const messages = new MessagesRepo(tx);
+      if ((await messages.latestQuestion(message.thread_id))?.id !== message.id) return;
+      const updateIds = sources.map(source => source.updateId);
+      if (!undo) {
+        const mappings = await existingSourceMappings(tx, updateIds);
+        if (mappings.length) {
+          const owned = new Set(mappings.map(row => row.telegram_update_id));
+          return new QuestionUpdateReplay(sources.filter(source => !owned.has(source.updateId)));
+        }
+      }
+      const next = await messages.setQuestionDraft(message, draft);
+      if (!next) return;
+      if (undo) {
+        await tx.execute(sql`delete from telegram_question_updates where message_id = ${message.id} and telegram_update_id in (${valueList(updateIds)})`);
+      } else {
+        for (const id of updateIds) {
+          await tx.execute(sql`insert into telegram_question_updates(telegram_update_id, message_id) values (${id}, ${message.id})`);
+        }
+      }
+      return next;
+    });
+  }
+
+  /** A competing stop or delivery update must never resurrect an old prompt. */
+  setQuestionDraft(message: MessageRow, telegramDraft: unknown): Promise<MessageRow | undefined> {
+    const content = { ...JSON.parse(message.content_json), telegramDraft };
+    return queryOne(this.db, sql`
+      update messages set content_json = ${JSON.stringify(content)}
+      where id = ${message.id} and kind = 'question' and content_json = ${message.content_json}
+      returning *
+    `);
+  }
+
   async setThinking(messageId: number, thinking: string, tgMessageId?: number): Promise<void> {
     await this.db.execute(sql`
       update messages
@@ -89,6 +133,10 @@ export class MessagesRepo {
 
   listThread(threadId: string): Promise<MessageRow[]> {
     return this.db.query<MessageRow>(sql`select * from messages where thread_id = ${threadId} order by id asc`);
+  }
+
+  async hasUserMessage(threadId: string): Promise<boolean> {
+    return !!await queryOne(this.db, sql`select 1 from messages where thread_id = ${threadId} and role = 'user' limit 1`);
   }
 
   async listForThreadChain(threads: ThreadRow[], maxMessageId?: number): Promise<MessageRow[]> {
@@ -111,6 +159,17 @@ export class MessagesRepo {
 
   latest(threadId: string): Promise<MessageRow | undefined> {
     return queryOne<MessageRow>(this.db, sql`select * from messages where thread_id = ${threadId} order by id desc limit 1`);
+  }
+
+  /** An async question can be answered after other assistant progress and the final message. */
+  latestQuestion(threadId: string, beforeId?: number): Promise<MessageRow | undefined> {
+    return queryOne<MessageRow>(this.db, sql`
+      select * from messages where kind = 'question' and id = (
+        select id from messages where thread_id = ${threadId} and (role = 'user' or kind = 'question')
+        ${beforeId === undefined ? sql`` : sql`and id < ${beforeId}`}
+        order by id desc limit 1
+      )
+    `);
   }
 
   get(id: number): Promise<MessageRow | undefined> {

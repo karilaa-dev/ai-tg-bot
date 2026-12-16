@@ -2,7 +2,7 @@ import { z } from "zod";
 
 const positiveInteger = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const MemoryEnvironmentSchema = z.object({
-  OPTMEM_WAKE_LINES: positiveInteger.default(96),
+  OPTMEM_WAKE_LINES: positiveInteger.default(48),
   OPTMEM_ENTRY_CHARS: positiveInteger.max(280).default(280),
   OPTMEM_PART_CHARS: positiveInteger.default(20000),
   OPTMEM_PART_LINES: positiveInteger.default(500),

@@ -10,8 +10,28 @@ import { COMPACTION_ACTION_STALE_MS, compactionDuration, type CompactionAction }
 const image: WebAttachment = { id: fixtureUuid(1), kind: "image", name: "photo.jpg", mimeType: "image/jpeg", size: 500, caption: "Make a picture", description: "A cat [with stripes]." };
 const audio: WebAttachment = { id: fixtureUuid(2), kind: "audio", name: "voice.ogg", mimeType: "audio/ogg", size: 500, caption: null };
 function message(text: string, content: unknown = {}): MessageRow {
-  return { id: 10, thread_id: fixtureUuid(1), role: "user", kind: "file", text_plain: text, content_json: JSON.stringify(content), thinking: null, created_at: 0, tg_message_id: null, pi_entry_id: null };
+  return { id: 10, thread_id: fixtureUuid(1), role: "user", kind: "file", text_plain: text, content_json: JSON.stringify(content), thinking: null, created_at: 0, tg_message_id: null, codex_turn_id: null, pi_entry_id: null };
 }
+
+it("preserves a native plain notice while inferring historical numbered questions", () => {
+  const text = "Which color?\n1. Red\n2. Blue";
+  const row = (content: unknown) => messageView({ ...message(text, content), role: "assistant", kind: "text" }, [], [], false, true);
+  expect(row({ text, notice: true }).questionItems).toBeUndefined();
+  expect(row({ text }).questionOptions).toEqual(["Red", "Blue"]);
+});
+
+it("hides leaked attachment markers in saved answers and tool results without editing user messages", () => {
+  const marker = `[[chat-file:${image.id}]]`;
+  const row = message(`Ready\n\n${marker}`, { toolActivity: { version: 1, calls: [{
+    id: "tool-1", name: "create_file", status: "succeeded", args: null, durationMs: 1,
+    result: { format: "json", text: JSON.stringify({ marker, name: image.name }), truncated: false },
+  }] } });
+  const answer = messageView({ ...row, role: "assistant", kind: "text" }, [image]);
+  expect(answer.text).toBe("Ready");
+  expect(answer.attachments).toHaveLength(1);
+  expect(JSON.parse(answer.toolActivity!.calls[0]!.result!.text)).toEqual({ name: image.name });
+  expect(messageView(row, [image]).text).toBe(row.text_plain);
+});
 
 it("does not turn a filename or a stale cached summary into a new photo description", () => {
   const file = { ...image, name: "photo] [1.jpg" };
@@ -54,7 +74,7 @@ it.each(["queued", "running"] as const)("shows an abandoned %s action as interru
   expect(messageView(row, []).action).toMatchObject({ status: "failed", reason: "interrupted", finishedAt: updatedAt });
 });
 
-it("moves photo descriptions into image details while retaining the caption and following text", () => {
+it("keeps photo descriptions in attachment metadata while retaining the caption and following text", () => {
   const view = messageView(message(`Make a picture\n\n[[chat-file:${fixtureUuid(1)}]] [image #${fixtureUuid(1)}: A cat [with stripes].]\n\nKeep this too.`), [image]);
   expect(view.text).toBe("Make a picture\n\nKeep this too.");
   expect(view.attachments[0]?.description).toBe("A cat [with stripes].");

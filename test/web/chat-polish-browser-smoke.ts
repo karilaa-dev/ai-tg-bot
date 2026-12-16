@@ -4,6 +4,31 @@ import path from "node:path";
 import { chromium, type Route } from "playwright-core";
 import type { ChatHistory, ChatSettings } from "../../src/web/chat-types.js";
 import { deferred } from "../helpers/async.js";
+import { raceWithAbort } from "../../src/files/cancel.js";
+
+function interceptAnswer() {
+  const first = deferred<Route>();
+  let held: Route | undefined;
+  let closed = false;
+  return {
+    hold(route: Route) {
+      if (closed || held) return route.abort();
+      held = route;
+      first.resolve(route);
+    },
+    async during(click: () => Promise<void>, inspect: (route: Route) => Promise<void>) {
+      try {
+        await click();
+        await inspect(await raceWithAbort(first.promise, AbortSignal.timeout(10_000)));
+      } catch (error) {
+        await held?.abort().catch(() => {});
+        throw error;
+      } finally {
+        closed = true;
+      }
+    },
+  };
+}
 
 process.env.TZ = "UTC";
 const browser = await chromium.launch({ headless: true });
@@ -229,6 +254,26 @@ try {
   assert(acks.every(request => request.method === "POST" && request.write === "1" && request.user === "1001"));
   assert.equal(requests.filter(request => request.path === `/api/chat/threads/${fixtureUuid(1)}/read`).length, 0, "Already-read chats are not acknowledged again");
   await page.unroute("**/api/chat/threads?**");
+  // A native question can be answered from either client. Hide old choices as soon as a reply is sent.
+  const choices = page.locator(".chat-question-choices");
+  const messagesPath = `**/api/chat/threads/${fixtureUuid(2)}/messages`;
+  const heldAnswer = interceptAnswer();
+  let answerPosts = 0;
+  await page.route(messagesPath, route => {
+    if (route.request().method() !== "POST") return route.continue();
+    answerPosts++;
+    return heldAnswer.hold(route);
+  });
+  await heldAnswer.during(() => choices.getByRole("button", { name: "No reminder", exact: true }).click(), async answer => {
+    assert.match(answer.request().postData() ?? "", /No reminder/);
+    await choices.waitFor({ state: "hidden" });
+    await answer.continue();
+  });
+  await page.locator('article[data-role="user"][data-message-id]').filter({ hasText: "No reminder" }).waitFor();
+  assert.equal(answerPosts, 1);
+  await page.unroute(messagesPath);
+  assert.equal(await choices.count(), 0);
+  console.log("PASS: native question choices send a single answer and disappear before acknowledgement");
   // This query matches message bodies in all 32 older chats, requiring remote pagination.
   await page.getByRole("button", { name: "Search chats", exact: true }).click();
   await search.fill("Saved");
@@ -442,6 +487,95 @@ try {
   assert.deepEqual(mobileErrors, []);
   await mobile.close();
   console.log("PASS: mobile Russian sidebar without origin labels, unread dot cleared after viewing");
+
+  // Exercise real touch targets, paging, multi-select and free text in a single async request.
+  const quiz = await browser.newPage({ viewport: { width: 320, height: 740 }, hasTouch: true });
+  quiz.setDefaultTimeout(10_000);
+  const quizPath = `/api/chat/threads/${fixtureUuid(3)}/messages`;
+  const posts: { questionId: number; requestId: string; text: string }[] = [];
+  const failedSubmit = interceptAnswer();
+  let promptId: number | undefined;
+  let retrying = false;
+  await quiz.route(`**${quizPath}*`, async route => {
+    if (route.request().method() === "POST") {
+      posts.push(route.request().postDataJSON());
+      if (posts.length === 1) return failedSubmit.hold(route);
+      if (!retrying || posts.length > 2) return route.abort();
+      return route.continue();
+    }
+    if (retrying && posts.length === 2) return route.continue();
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const json: ChatHistory = await response.json();
+    const last = json.messages.findLast(message => message.role !== "system");
+    if (last?.role === "assistant") {
+      promptId ??= last.id;
+      // Older transcripts have a separate acknowledgement after the form.
+      json.messages.push({ ...last, id: last.id + 1, text: "Отправил ещё 4 вопроса 🎵 Жду ответы!" });
+      Object.assign(last, { text: "Текст для истории", questionId: last.id, questionAsync: true, questionItems: [
+        { title: "Любишь сюрпризы?", choices: [{ label: "Да" }, { label: "Смотря какие", description: "Зависит от ситуации" }] },
+        { title: "Какие сюрпризы тебе нравятся? 😊", multiple: true,
+          choices: ["🎁 Неожиданные подарки", "✈️ Спонтанные путешествия", "💌 Приятные сообщения"].map(label => ({ label })) },
+        { title: "Куда поедем?", choices: [] },
+        { title: "Насколько хочешь поехать?", choices: Array.from({ length: 10 }, (_, i) => ({ label: String(i + 1) })) },
+      ] });
+    }
+    await route.fulfill({ response, json });
+  });
+  await quiz.goto(`${root}?thread=${fixtureUuid(3)}`);
+  const card = quiz.locator(".chat-question-choices");
+  const button = (name: RegExp) => card.getByRole("button", { name });
+  await button(/Смотря какие/).waitFor();
+  assert.equal(await quiz.getByText("Текст для истории").count(), 0);
+  assert.equal(await quiz.getByText(/Жду ответы/).count(), 0);
+  assert.equal(await card.getByText("Зависит от ситуации").count(), 1);
+  await button(/Смотря какие/).tap();
+  await button(/подарки/).tap();
+  await button(/путешествия/).tap();
+  assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth && [...node.querySelectorAll("button")].every(b => b.clientHeight >= 44)));
+  await button(/Далее/).tap();
+  await card.getByRole("textbox").fill("Киото");
+  await button(/Назад/).tap();
+  assert.equal(await card.locator('[aria-pressed="true"]').count(), 2);
+  await button(/Далее/).tap();
+  assert.equal(await card.getByRole("textbox").inputValue(), "Киото");
+  await button(/Далее/).tap();
+  await button(/^9$/).tap();
+  assert.equal(await card.locator(".chat-question-scale button").count(), 10);
+  assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth));
+  assert.equal(posts.length, 0);
+  await failedSubmit.during(() => button(/Отправить/).tap(), async failed => {
+    await card.waitFor({ state: "hidden" });
+    await failed.fulfill({ status: 503, json: { error: "Temporary failure" } });
+  });
+  await card.waitFor({ state: "visible" });
+  assert.equal(await button(/^9$/).getAttribute("aria-pressed"), "true");
+  await button(/Назад/).tap();
+  assert.equal(await card.getByRole("textbox").inputValue(), "Киото");
+  await button(/Далее/).tap();
+  assert.equal(posts.length, 1);
+  retrying = true;
+  const [accepted] = await Promise.all([
+    quiz.waitForResponse(response => response.url().endsWith(quizPath) && response.request().method() === "POST" && response.ok(), { timeout: 10_000 }),
+    button(/Отправить/).tap(),
+  ]);
+  const { messageId } = await accepted.json();
+  assert.ok(Number.isSafeInteger(messageId));
+  const savedAnswers = quiz.locator('article[data-role="user"][data-message-id]').filter({ hasText: "Киото" });
+  await savedAnswers.waitFor();
+  assert.equal(await savedAnswers.getAttribute("data-message-id"), String(messageId));
+  assert.equal(await savedAnswers.count(), 1);
+  assert.equal(posts.length, 2);
+  assert.ok(promptId);
+  assert.equal(posts[0].questionId, promptId);
+  assert.equal(posts[1].questionId, promptId);
+  assert.ok(posts[0].requestId);
+  assert.deepEqual(posts[1], posts[0]);
+  assert.equal(await quiz.locator('article[data-pending]').count(), 0);
+  assert.match(posts[0].text, /Смотря какие[\s\S]*подарки, ✈️ Спонтанные путешествия[\s\S]*Киото[\s\S]* — 9/);
+  await quiz.unrouteAll({ behavior: "wait" });
+  await quiz.close();
+  console.log("PASS: touch answers stay grouped until submission, including multiple choices and custom text");
 
   assert(requests.filter(request => request.path.startsWith("/api/chat/") && !request.path.startsWith("/api/chat/session")).every(request => request.user === "1001"));
   assert(requests.filter(request => ["DELETE", "PATCH"].includes(request.method)).every(request => request.write === "1"));

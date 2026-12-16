@@ -122,6 +122,20 @@ if (process.argv.includes("--preview")) {
     await page.keyboard.press("ArrowRight");
     assert.equal(await tabs.getByRole("tab").nth(1).getAttribute("aria-selected"), "true");
     assert.equal(await page.getByRole("tabpanel").locator("img").getAttribute("alt"), `Restaurant ${fileIndices[1]}`);
+    const viewer = page.getByRole("dialog", { name: "Image preview" });
+    await page.getByRole("tabpanel").getByRole("button", { name: "Open image — Restaurant 169", exact: true }).click({ timeout: 3000 });
+    await viewer.waitFor({ timeout: 3000 });
+    assert.equal(await viewer.locator("img").getAttribute("alt"), "Restaurant 169");
+    await viewer.locator("a[download]").focus();
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await viewer.locator("a[download]").getAttribute("download"), "restaurant-170.png");
+    await page.keyboard.press("End");
+    assert.equal(await viewer.locator("a[download]").getAttribute("download"), "restaurant-171.png");
+    await viewer.locator("a[download]").press("ArrowLeft");
+    assert.equal(await viewer.locator("a[download]").getAttribute("download"), "restaurant-170.png");
+    await viewer.getByRole("button", { name: "Previous photo" }).click();
+    await page.keyboard.press("Escape");
+    await viewer.waitFor({ state: "hidden", timeout: 3000 });
     await page.getByRole("button", { name: "Previous photo" }).click();
     assert.equal(await tabs.getByRole("tab").first().getAttribute("aria-selected"), "true");
     assert.deepEqual(await page.locator(".chat-openui a[download]").evaluateAll(links => links.map(link => link.getAttribute("download"))), fileIndices.map(index => `restaurant-${index}.png`));
@@ -163,6 +177,7 @@ if (process.argv.includes("--preview")) {
     await ordinary.locator('[role="tab"] img').nth(3).waitFor();
     assert.equal(await thumbnails.count(), 4);
     assert.equal(await ordinary.locator(".image-frame").count(), 1, "Ordinary photos share a single viewer");
+    assert.equal(await ordinary.locator("details").count(), 0, "Gallery photos have no details disclosure");
     assert.equal(await ordinary.locator(".attachment-image").evaluate(image => getComputedStyle(image).objectFit), "contain");
     await thumbnails.nth(2).click();
     const selectedFile = ordinary.locator("a[download]");
@@ -170,6 +185,25 @@ if (process.argv.includes("--preview")) {
     assert.equal(await selectedFile.getAttribute("href"), originalUrls[2]);
     await ordinary.getByRole("button", { name: "Next photo" }).click();
     assert.equal(await selectedFile.getAttribute("download"), "restaurant-171.png");
+    await page.setViewportSize({ width: 340, height: 740 });
+    await ordinary.getByRole("button", { name: "Open image — restaurant-171.png", exact: true }).click({ timeout: 3000 });
+    await viewer.waitFor({ timeout: 3000 });
+    await viewer.getByText("4 / 4").waitFor({ timeout: 3000 });
+    assert.equal(await viewer.locator("img").getAttribute("src"), originalUrls[3]);
+    assert(await viewer.evaluate(dialog => dialog.matches(":modal") && dialog.clientWidth === innerWidth && dialog.clientHeight === innerHeight));
+    await viewer.getByRole("button", { name: "Next photo" }).click();
+    assert.equal(await viewer.locator("img").getAttribute("src"), originalUrls[0], "Wraps in place");
+    await viewer.locator("img").evaluate(image => {
+      const touch = (clientX: number) => new Touch({ identifier: 1, target: image, clientX, clientY: 260 });
+      image.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch(245)] }));
+      image.dispatchEvent(new TouchEvent("touchend", { bubbles: true, changedTouches: [touch(70)] }));
+    });
+    assert.equal(await viewer.locator("a[download]").getAttribute("href"), originalUrls[1], "Swipe changes the download target");
+    await viewer.getByRole("button", { name: "Close preview" }).click();
+    await page.locator("dialog.image-viewer").waitFor({ state: "detached", timeout: 3000 });
+    assert.equal(await thumbnails.nth(1).getAttribute("aria-selected"), "true", "Closing preserves the last viewed image");
+    assert(await thumbnails.nth(1).evaluate(tab => tab === document.activeElement), "Focus follows the selected photo when its original trigger was removed");
+    await page.setViewportSize({ width: 1440, height: 1000 });
     await thumbnails.last().press("Home");
     assert.equal(await selectedFile.getAttribute("download"), "restaurant-168.png");
     assert.equal(await images.count(), 0);
@@ -248,6 +282,13 @@ if (process.argv.includes("--preview")) {
     const downloaded = await saving;
     assert.equal(downloaded.suggestedFilename(), "restaurant-168.png");
     assert.deepEqual(Buffer.from(await Bun.file(await downloaded.path()).arrayBuffer()), png);
+    await album.getByRole("button", { name: "Previous photo" }).click();
+    await album.getByRole("button", { name: "Open image" }).click({ timeout: 3000 });
+    const manualPreview = albumPage.getByRole("dialog", { name: "Image preview" });
+    await manualPreview.getByRole("button", { name: "Next photo" }).click();
+    await manualPreview.getByRole("button", { name: "Load image" }).waitFor({ timeout: 3000 });
+    await manualPreview.getByRole("button", { name: "Load image" }).press("Home");
+    assert.equal(await manualPreview.locator("a[download]").getAttribute("download"), "restaurant-168.png");
     await albumPage.close();
 
     const recoveries: RecoveryScenario[] = [
@@ -297,6 +338,14 @@ if (process.argv.includes("--preview")) {
       await download.waitFor();
       const url = await download.getAttribute("href");
       assert(url?.startsWith("blob:"));
+      if (scenario.view === "ordinary") {
+        await recoveryPage.getByRole("button", { name: "Open image" }).click();
+        const single = recoveryPage.getByRole("dialog", { name: "Image preview" });
+        assert.equal(await single.locator("img").getAttribute("src"), url);
+        assert.equal(await single.locator(".image-viewer-nav").count(), 0);
+        await recoveryPage.keyboard.press("Escape");
+        await single.waitFor({ state: "hidden", timeout: 3000 });
+      }
       if (scenario.view !== "ordinary") {
         assert.equal(await recoveryPage.locator('[data-message-id="291"] .chat-attachments').count(), 0, `${scenario.name}: the gallery image has no duplicate row`);
         assert.equal(await recoveryPage.locator(".chat-openui img").getAttribute("src"), url, `${scenario.name}: the gallery shows the recovered bytes`);

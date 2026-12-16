@@ -93,6 +93,10 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
     await tx.execute(sql`create index if not exists chat_schedules_user_idx on chat_schedules(user_id)`);
     await tx.execute(sql`create unique index if not exists turn_runs_web_request_idx on turn_runs(user_id, thread_id, web_request_id) where web_request_id is not null`);
     for (const [table, name, definition] of [
+      // The legacy Pi columns remain untouched until a separate history migration.
+      ["threads", "codex_thread_id", "codex_thread_id text"],
+      ["threads", "codex_memory_revision", "codex_memory_revision integer"],
+      ["messages", "codex_turn_id", "codex_turn_id text"],
       ["turn_runs", "steering_open", "steering_open integer not null default 0"],
       ["turn_runs", "steer_into_id", `steer_into_id ${dialect === "postgres" ? "bigint" : "integer"} references turn_runs(id)`],
       ["files", "requires_message", "requires_message integer not null default 0 check(requires_message in (0, 1))"],
@@ -327,6 +331,12 @@ async function initializeCommonTables(
       tg_message_id ${intType},
       pi_entry_id text,
       created_at ${intType} not null
+    )
+  `));
+  await db.execute(sql.raw(`
+    create table if not exists telegram_question_updates (
+      telegram_update_id ${intType} primary key,
+      message_id ${intType} not null references messages(id) on delete cascade
     )
   `));
   await db.execute(sql.raw(`create index if not exists messages_thread_id_idx on messages(thread_id, id)`));

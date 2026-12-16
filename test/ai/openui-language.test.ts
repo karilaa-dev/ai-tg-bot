@@ -1,14 +1,13 @@
 import { fixtureUuid } from "./uuid.js";
 import { describe, expect, it } from "vitest";
 import { resolveOpenUiLanguage } from "../../src/openui/language.js";
-import { currentTurnAssistantResult } from "../../src/ai/currentTurnResult.js";
 import { messageView } from "../../src/web/message-view.js";
 import type { MessageRow } from "../../src/db/types.js";
 
 const openui = 'root = Stack([Text("Useful detail")])';
 const message: MessageRow = {
   id: 1, thread_id: fixtureUuid(2), role: "assistant", kind: "text", text_plain: "An English answer.", thinking: null,
-  content_json: JSON.stringify({ openui }), tg_message_id: null, pi_entry_id: null, created_at: 1,
+  content_json: JSON.stringify({ openui }), tg_message_id: null, codex_turn_id: null, pi_entry_id: null, created_at: 1,
 };
 
 describe("generated UI response language", () => {
@@ -30,18 +29,6 @@ describe("generated UI response language", () => {
     expect(resolveOpenUiLanguage("Готово.", "uk")).toBe("uk");
     expect(resolveOpenUiLanguage("Охайошечки!", "en")).toBe("en");
     expect(resolveOpenUiLanguage("Русский ответ", { language: "en" })).toBe("ru");
-  });
-
-  it("reads language only from successful validated visual completions", () => {
-    const result = currentTurnAssistantResult([{
-      role: "toolResult", toolCallId: "finish", toolName: "finish_response", isError: false, timestamp: 1,
-      content: [{ type: "text", text: "completed" }], details: { completed: true, text: "OK", openui, openuiLanguage: "ru" },
-    }]);
-    expect(result.openuiLanguage).toBe("ru");
-    expect(currentTurnAssistantResult([{
-      role: "toolResult", toolCallId: "finish", toolName: "finish_response", isError: false, timestamp: 1,
-      content: [{ type: "text", text: "completed" }], details: { completed: true, text: "OK", openui: "invalid", openuiLanguage: "ru" },
-    }]).openuiLanguage).toBeUndefined();
   });
 
   it("projects stable language for new and legacy saved messages without viewer settings", () => {

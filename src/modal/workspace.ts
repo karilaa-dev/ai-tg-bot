@@ -1,3 +1,4 @@
+import { CodexRpc } from "../codex/rpc.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { ChatWorkspace } from "../db/repos/modalWorkspaces.js";
@@ -31,6 +32,16 @@ export class ModalWorkspace implements SandboxStorage {
 
   async initialize() {
     checked(await this.machine.run(this.argv("initialize"), this.requestMs));
+  }
+
+  async codex(family: string, timeoutMs: number) {
+    if (!this.machine.stream) throw new Error("Modal streaming exec is unavailable.");
+    const token = randomUUID();
+    const proc = await this.machine.stream(this.argv("codex", family, token), timeoutMs);
+    return new CodexRpc({
+      stdin: proc.stdin, stdout: proc.stdout, stderr: proc.stderr, wait: () => proc.wait(),
+      kill: async () => { checked(await this.machine.run([...RUNNER, "cancel", token], this.requestMs)); },
+    });
   }
 
   async execute(

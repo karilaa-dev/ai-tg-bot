@@ -4,9 +4,7 @@ import { createLoadMessageTool } from "./loadMessage.js";
 import { createSearchInFileTool } from "./searchInFile.js";
 import { createReadFileSectionTool } from "./readFileSection.js";
 import { createCreateFileTool } from "./createFile.js";
-import { createFinishResponseTool } from "./finishResponse.js";
-import { createBashTool } from "./bash.js";
-import { createWebSearchTool } from "./webSearch.js";
+import { createPrepareResponseTool } from "./prepareResponse.js";
 import { createWebExtractTool } from "./webExtract.js";
 import { createBrowserTools } from "./browser.js";
 import { isBrowserUseConfigured } from "../../config.js";
@@ -15,11 +13,10 @@ import { createRenderOfficePreviewTool } from "./renderOfficePreview.js";
 import { createValidateOfficeFileTool } from "./validateOfficeFile.js";
 import { createMaterializeChatFilesTool } from "./materializeChatFiles.js";
 import { createRenderPdfPagesTool } from "./renderPdfPages.js";
-import { createInspectWorkspaceImagesTool } from "./inspectWorkspaceImages.js";
 import type { BotToolRegistry, ToolBuildInput } from "./types.js";
 import { createTranscribeAudioTool } from "./transcribeAudio.js";
 import { createInspectMediaTool } from "./inspectMedia.js";
-import { createVideoViewTool } from "./videoView.js";
+import { createGenerateImageTool } from "./generateImage.js";
 import { createGenerateSpeechTool } from "./generateSpeech.js";
 import { createMemoTool } from "./memo.js";
 
@@ -45,15 +42,15 @@ function toolFactories(input: ToolBuildInput): Record<string, ToolFactory> {
     inspect_office_file: createInspectOfficeFileTool,
     render_office_preview: createRenderOfficePreviewTool,
     validate_office_file: createValidateOfficeFileTool,
-    inspect_workspace_images: createInspectWorkspaceImagesTool,
     create_file: createCreateFileTool,
-    finish_response: createFinishResponseTool,
-    bash: createBashTool,
+    prepare_response: createPrepareResponseTool,
     transcribe_audio: createTranscribeAudioTool,
     inspect_media: createInspectMediaTool,
-    video_view: createVideoViewTool,
+    // Never register or dispatch the separately billed image tool on a
+    // ChatGPT login or a retry of that login through the API.
+    ...(input.imageGeneration === "api" && input.config.OPENAI_API_KEY ? { generate_image: createGenerateImageTool } : {}),
     generate_speech: createGenerateSpeechTool,
-    ...(input.config.TAVILY_API_KEY ? { web_search: createWebSearchTool, web_extract: createWebExtractTool } : {}),
+    ...(input.config.TAVILY_API_KEY ? { web_extract: createWebExtractTool } : {}),
   };
 }
 
@@ -69,5 +66,6 @@ export function buildToolRegistry(input: ToolBuildInput): BotToolRegistry {
 
 export function buildTool(input: ToolBuildInput, name: string) {
   if (name.startsWith("browser_")) return browserTools(input)[name];
-  return toolFactories(input)[name]?.(input);
+  const factories = toolFactories(input);
+  return Object.hasOwn(factories, name) ? factories[name](input) : undefined;
 }

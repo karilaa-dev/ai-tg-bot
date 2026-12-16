@@ -4,7 +4,6 @@ import { BrowserUseRuntimeError } from "../../browserUse/pageOperations.js";
 import { redactBrowserUseError } from "../../browserUse/client.js";
 import { downloadPublicBrowserFile } from "../../browserUse/download.js";
 import { isAbortError } from "../../files/cancel.js";
-import { chatFileMarker } from "../../files/contextMarker.js";
 import { safeJson } from "../../util/records.js";
 import { toToolError } from "./helpers.js";
 import { defineBotTool, type BotToolRegistry, type ToolBuildInput } from "./types.js";
@@ -163,7 +162,6 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
             delivery: attached.delivery,
             attached: true,
             file_id: attached.fileId,
-            marker: chatFileMarker(attached.fileId),
             name: attached.name,
             caption: attached.caption,
             attached_files_used: input.outgoingFiles.items.length,
@@ -246,7 +244,6 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
             source,
             attached: true,
             file_id: attached.fileId,
-            marker: chatFileMarker(attached.fileId),
             name: attached.name,
             type: attached.type,
             size: attached.size,

@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { OAuthCredential, ProviderAuthInteraction } from "@earendil-works/pi-ai";
+import { CodexCredentials, type CodexCredential, type DeviceLogin } from "../../src/codex/credentials.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CodexCliCredentialStore } from "../../src/pi/codexCliCredentials.js";
+import { accessToken } from "../helpers/localCodex.js";
+type ProviderAuthInteraction = Parameters<DeviceLogin>[0];
 import { CodexLoginManager } from "../../src/web/codex-login.js";
 import { deferred } from "../helpers/async.js";
 
@@ -15,57 +16,41 @@ afterEach(async () => {
 });
 
 describe("Codex device login", () => {
-  it("uses the real SDK device flow and atomically creates the bot's native auth file", async () => {
+  it("atomically creates the bot's native login without writing the external CLI file", async () => {
     const authFile = await temporaryAuthFile();
-    const store = new CodexCliCredentialStore(authFile, undefined, "pi");
-    const urls: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
-      urls.push(url);
-      if (url.endsWith("/deviceauth/usercode")) {
-        return Response.json({ device_auth_id: "private-device-id", user_code: "ABCD-EFGH", interval: 0 });
-      }
-      if (url.endsWith("/deviceauth/token")) {
-        expect(JSON.parse(String(init.body))).toEqual({ device_auth_id: "private-device-id", user_code: "ABCD-EFGH" });
-        return Response.json({ authorization_code: "private-authorization-code", code_verifier: "private-verifier" });
-      }
-      expect(url).toBe("https://auth.openai.com/oauth/token");
-      const body = new URLSearchParams(String(init.body));
-      expect(body.get("redirect_uri")).toBe("https://auth.openai.com/deviceauth/callback");
-      expect(body.get("code_verifier")).toBe("private-verifier");
-      return Response.json({ access_token: credential().access, refresh_token: credential().refresh, expires_in: 3600 });
-    }));
+    const cli = path.join(path.dirname(authFile), "cli.json");
+    const store = new CodexCredentials({ CODEX_AUTH_DIR: path.dirname(authFile), CODEX_AUTH_FILE: cli });
+    expect(await store.status()).toBe("missing");
     const manager = new CodexLoginManager({
-      credentialStatus: () => store.status(),
-      saveCredential: (credential, signal) => store.saveLogin(authFile, credential, signal),
+      credentialStatus: () => store.status(), saveCredential: (value, signal) => store.saveLogin(value, signal),
+      login: async ({ notify }) => {
+        notify({ userCode: "ABCD-EFGH", verificationUri: "https://auth.openai.com/codex/device" });
+        return credential();
+      },
     });
     cleanups.push(() => manager.stop());
     await manager.start();
-    await vi.waitFor(async () => expect(await manager.status()).toMatchObject({ credentialStatus: "available", login: { status: "success" } }));
-    expect(urls).toEqual([
-      "https://auth.openai.com/api/accounts/deviceauth/usercode",
-      "https://auth.openai.com/api/accounts/deviceauth/token",
-      "https://auth.openai.com/oauth/token",
-    ]);
-    const stored = JSON.parse(await fs.readFile(authFile, "utf8"));
-    expect(stored).toMatchObject({ "openai-codex": { access: credential().access, refresh: "private-refresh", accountId: "account-new" } });
+    await vi.waitFor(async () => expect((await manager.status()).login.status).toBe("success"));
+    expect(JSON.parse(await fs.readFile(authFile, "utf8"))).toEqual(credential());
     expect((await fs.stat(authFile)).mode & 0o777).toBe(0o600);
+    expect(await fs.readdir(path.dirname(authFile))).toEqual(["auth.json"]);
+    expect(await store.oauth(new AbortController().signal)).toEqual({
+      type: "chatgptAuthTokens", accessToken, chatgptAccountId: "account-new",
+    });
     expect(JSON.stringify(await manager.status())).not.toMatch(/private-|account-new|access_token/);
-    await fs.rm(authFile);
-    expect(await manager.status()).toEqual({ credentialStatus: "missing", login: { status: "idle" } });
   });
 
   it("shares one pending login and preserves previous credentials on cancellation and late completion", async () => {
     const authFile = await temporaryAuthFile();
-    const store = new CodexCliCredentialStore(authFile, undefined, "pi");
-    await store.saveLogin(authFile, credential("old"));
+    const store = new CodexCredentials({ CODEX_AUTH_DIR: path.dirname(authFile), CODEX_AUTH_FILE: authFile });
+    await store.saveLogin(credential("old"));
     const previous = await fs.readFile(authFile, "utf8");
-    const oauth = deferred<OAuthCredential>();
+    const oauth = deferred<CodexCredential>();
     const login = vi.fn(async (interaction: ProviderAuthInteraction) => {
-      expect(await interaction.prompt({ type: "select", message: "Login", options: [{ id: "device_code", label: "Device" }] })).toBe("device_code");
-      interaction.notify({ type: "device_code", userCode: "ABCD-EFGH", verificationUri: "https://auth.openai.com/codex/device", expiresInSeconds: 900 });
+      interaction.notify({ userCode: "ABCD-EFGH", verificationUri: "https://auth.openai.com/codex/device", expiresInSeconds: 900 });
       return oauth.promise;
     });
-    const manager = new CodexLoginManager({ credentialStatus: () => store.status(), saveCredential: (value, signal) => store.saveLogin(authFile, value, signal), login });
+    const manager = new CodexLoginManager({ credentialStatus: () => store.status(), saveCredential: (value, signal) => store.saveLogin(value, signal), login });
     cleanups.push(() => manager.stop());
     await Promise.all([manager.start(), manager.start(), manager.start()]);
     await vi.waitFor(async () => expect((await manager.status()).login).toMatchObject({ status: "pending", userCode: "ABCD-EFGH" }));
@@ -78,12 +63,26 @@ describe("Codex device login", () => {
     expect((await manager.status()).login).toEqual({ status: "cancelled" });
   });
 
+  it("waits for device cleanup after UI cancellation", async () => {
+    const cleanup = deferred<CodexCredential>();
+    const manager = new CodexLoginManager({ credentialStatus: async () => "missing", saveCredential: vi.fn(), login: () => cleanup.promise });
+    await manager.start();
+    await manager.cancel();
+    const stopped = vi.fn();
+    const stopping = manager.stop().then(stopped);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(stopped).not.toHaveBeenCalled();
+    cleanup.reject(new Error("cancelled"));
+    await stopping;
+    expect(stopped).toHaveBeenCalledOnce();
+  });
+
   it("expires a stalled code and startup request without exposing provider errors", async () => {
     vi.useFakeTimers();
     const save = vi.fn();
     const login = vi.fn(async (interaction: ProviderAuthInteraction) => {
-      interaction.notify({ type: "device_code", userCode: "ABCD-EFGH", verificationUri: "https://auth.openai.com/codex/device", expiresInSeconds: 5 });
-      return new Promise<OAuthCredential>(() => {});
+      interaction.notify({ userCode: "ABCD-EFGH", verificationUri: "https://auth.openai.com/codex/device", expiresInSeconds: 5 });
+      return new Promise<CodexCredential>((_, reject) => interaction.signal.addEventListener("abort", () => reject(interaction.signal.reason)));
     });
     const manager = new CodexLoginManager({ credentialStatus: async () => "missing", saveCredential: save, login });
     cleanups.push(() => manager.stop());
@@ -91,7 +90,7 @@ describe("Codex device login", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect((await manager.status()).login).toEqual({ status: "expired", error: expect.any(String) });
     expect(save).not.toHaveBeenCalled();
-    login.mockImplementation(async () => new Promise<OAuthCredential>(() => {}));
+    login.mockImplementation(async ({ signal }) => new Promise<CodexCredential>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
     await manager.start();
     await vi.advanceTimersByTimeAsync(30_000);
     expect((await manager.status()).login.status).toBe("expired");
@@ -137,7 +136,7 @@ describe("Codex device login", () => {
     });
     await manager.start();
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
-    provider.notify({ type: "device_code", userCode: "LATE-CODE", verificationUri: "https://auth.openai.com/codex/device" });
+    provider.notify({ userCode: "LATE-CODE", verificationUri: "https://auth.openai.com/codex/device" });
     const duringCommit = await manager.status();
     const stopping = manager.stop();
     commit.resolve();
@@ -169,7 +168,7 @@ describe("Codex device login", () => {
     const manager = new CodexLoginManager({
       credentialStatus: async () => "missing", saveCredential: save,
       login: async (interaction) => {
-        interaction.notify({ type: "device_code", userCode: "ABCD-EFGH", verificationUri: "https://example.com/phishing" });
+        interaction.notify({ userCode: "ABCD-EFGH", verificationUri: "https://example.com/phishing" });
         return credential();
       },
     });
@@ -184,15 +183,12 @@ describe("Codex device login", () => {
 async function temporaryAuthFile(): Promise<string> {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "codex-login-test-"));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
-  return path.join(directory, "nested", "custom-auth.json");
+  return path.join(directory, "nested", "auth.json");
 }
 
-function credential(account = "new"): OAuthCredential {
+function credential(account = "new"): CodexCredential {
   return {
-    type: "oauth",
-    access: `e30.${Buffer.from(JSON.stringify({ exp: 2_100_000_000, "https://api.openai.com/auth": { chatgpt_account_id: `account-${account}` } })).toString("base64url")}.signature`,
-    refresh: "private-refresh",
-    expires: 2_100_000_000_000,
-    accountId: `account-${account}`,
+    auth_mode: "chatgpt",
+    tokens: { id_token: accessToken, access_token: accessToken, refresh_token: "private-refresh", account_id: `account-${account}` },
   };
 }

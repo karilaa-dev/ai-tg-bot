@@ -1,6 +1,7 @@
 import { uploadMessage } from "../files/uploadMessage.js";
 import type { BotContext, BotServices, PendingMediaGroup, PendingMediaGroupItem } from "./context.js";
 import { ctxLogMeta } from "./logging.js";
+import { writeQuestionAnswer } from "./questions.js";
 import { handleUserText, telegramTurnSource } from "./turns.js";
 
 const mediaGroupFlushMs = 250;
@@ -31,16 +32,18 @@ function rememberCancelledMediaGroup(ctx: BotContext, key: string): void {
 }
 
 export async function enqueueUserText(ctx: BotContext, text: string): Promise<void> {
+  if (ctx.services.config.CODEX_QUESTIONS_ENABLED && await ctx.services.repos.turnRuns.hasTelegramUpdate(ctx.update.update_id)) return;
   const key = textBurstKey(ctx);
   if (!key) {
     ctx.services.logger.debug("text burst unavailable; dispatching immediately", ctxLogMeta(ctx, { chars: text.length }));
-    await handleUserText(ctx, text);
+    if (!await writeQuestionAnswer(ctx, text)) await handleUserText(ctx, text);
     return;
   }
 
   const pendingTextBursts = ctx.services.routerState.pendingTextBursts;
   const existing = pendingTextBursts.get(key);
   if (existing) {
+    if (existing.sources.some(source => source.updateId === ctx.update.update_id)) return;
     clearTimeout(existing.timer);
     existing.ctx = ctx;
     existing.texts.push(text);
@@ -55,7 +58,7 @@ export async function enqueueUserText(ctx: BotContext, text: string): Promise<vo
 
   if (text.length < splitTextChunkMinChars) {
     ctx.services.logger.debug("text below burst threshold; dispatching immediately", ctxLogMeta(ctx, { chars: text.length }));
-    await handleUserText(ctx, text);
+    if (!await writeQuestionAnswer(ctx, text)) await handleUserText(ctx, text);
     return;
   }
 
@@ -138,7 +141,9 @@ async function flushPendingTextBurst(ctx: BotContext, key: string): Promise<void
     parts: pending.texts.length,
     chars: text.length,
   }));
-  await handleUserText(pending.ctx, text, { sources: pending.sources });
+  if (!await writeQuestionAnswer(pending.ctx, text, pending.sources)) {
+    await handleUserText(pending.ctx, text, { sources: pending.sources });
+  }
 }
 
 function textBurstKey(ctx: BotContext): string | undefined {
@@ -178,7 +183,7 @@ export function enqueueMediaGroup(ctx: BotContext, groupId: string, item: Omit<P
   ctx.services.logger.debug("media group queued", ctxLogMeta(ctx, { groupId, items: 1 }));
 }
 
-// Keep earlier album items queued while the next attachment downloads or transcribes.
+// Keep earlier album items queued while the next attachment downloads or is processed.
 export function holdPendingMediaGroup(ctx: BotContext, groupId?: string): () => void {
   if (!groupId || !ctx.chat || !ctx.thread) return () => {};
   const key = `${ctx.chat.id}:${ctx.thread.id}:${groupId}`;

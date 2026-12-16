@@ -7,7 +7,7 @@ description: "Read, create, merge, format and revise Word documents with docx-cl
 
 Use the installed docx-cli 0.26.0. Restore attachments and edit a workspace copy. Keep the original for comparison. Use the existing document structure for targeted edits. For new documents, organize the content around the reader's purpose and omit internal notes unless the user wants them included.
 
-Start with `inspect_office_file` and a chat `file_id` or workspace `path`. Use `query` to locate phrases and follow `next_offset` to continue. Inspect styles, tables, headers, footers, text boxes, comments, revisions and notes. For targeted changes, preserve named styles and the user's template. Use the CLI for tracked changes, comments, precise locators and Markdown. For programmatic layout, repeated sections and data-driven reports, use `office-python` with python-docx 1.2.0. All tools are installed.
+For existing documents start with `tools.office__inspect_office_file` and a chat `file_id` or workspace `path`. Use `query` to locate phrases and follow `next_offset` to continue. Inspect styles, tables, headers, footers, text boxes, comments, revisions and notes. For targeted changes, preserve named styles and the user's template. Use the CLI for tracked changes, comments, precise locators and Markdown. For programmatic layout, repeated sections and data-driven reports, use `office-python` with python-docx 1.2.0. All tools are installed.
 
 ## 1. Check syntax
 
@@ -88,7 +88,7 @@ docx diff FILE --against OLD.docx   # what changed vs another version (snapshot 
 ### Build from scratch / verify layout
 ```sh
 docx create out.docx --from draft.md      # GFM + math + CriticMarkup + inline HTML
-# Use render_office_preview for actual-file visual review
+# Use `tools.office__render_office_preview` for actual-file visual review
 ```
 
 ### Style and paginate
@@ -125,7 +125,7 @@ doc.save("report.docx")
 
 For a template, start from `Document("source.docx")`. Walk `doc.iter_inner_content()` for body paragraphs and tables in order. Inspect cells, footnotes, section headers and footers separately. Avoid setting entire paragraph or cell text when its runs have different styling or links. Use the CLI for revisions and advanced Word features that python-docx cannot represent.
 
-For a literal that spans styled runs, `office-files replace source.docx revised.docx edits.json` accepts a JSON array such as `[{"part":"word/header1.xml","paragraph":1,"find":"Quarter 1","replace":"Quarter 2"}]`. Use the exact part and one-based paragraph from `inspect_office_file`. These differ from docx-cli locators. Each edit requires one match, inherits the first run's style and leaves unrelated parts intact. Use docx-cli for tracked edits.
+For a literal that spans styled runs, `office-files replace source.docx revised.docx edits.json` accepts a JSON array such as `[{"part":"word/header1.xml","paragraph":1,"find":"Quarter 1","replace":"Quarter 2"}]`. Use the exact part and one-based paragraph from `tools.office__inspect_office_file`. These differ from docx-cli locators. Each edit requires one match, inherits the first run's style and leaves unrelated parts intact. Use docx-cli for tracked edits.
 
 To combine documents, use `from docxcompose.composer import Composer`, create `master = Document("first.docx")`, then `combined = Composer(master, preserve_styles=True)`. Use `master.add_page_break()` where needed, `combined.append(Document("next.docx"))`, and `combined.save("combined.docx")`. The first document supplies the main headers and footers. Compare section boundaries, numbering, fields, footnotes, styles, images and page breaks afterwards. Retain separate originals when different section rules matter.
 
@@ -150,6 +150,6 @@ command's flags. This is the right tool for filling a form or applying a review.
 
 Keep tool names, generation messages, invented authors and private paths out of document properties. Preserve genuine authorship, required credits and comments. Use `office-files export-pdf report.docx report.pdf` for a requested PDF. Check page order, links and page numbers in the export.
 
-After creation or editing, run validate_office_file on the saved workspace path. Inspect every rendered page using render_office_preview in batches of up to four. Review content, wrapping, tables, images, footers, pagination, and unintended formatting changes. Compare targeted edits against the original with docx diff. Record visual_reviews through validate_office_file with the current source_sha256. Every edit invalidates the prior review. Fix issues, validate, and review again; after three unsuccessful repair cycles report the blocker and retain the draft without sending it.
+After creation or editing, run `tools.office__validate_office_file` on the saved workspace path. Inspect every rendered page using `tools.office__render_office_preview` in batches of up to four. Review content, wrapping, tables, images, footers, pagination, and unintended formatting changes. Compare targeted edits against the original with docx diff. Record visual_reviews through `tools.office__validate_office_file` with the current source_sha256. Every edit invalidates the prior review. Fix issues, validate, and review again; after three unsuccessful repair cycles report the blocker and retain the draft without sending it.
 
-Only use finish_response or create_file after approved is true. Pass the same workspace path. Validation cleans generator properties on the delivery copy. Generated artwork from generate_image is already in the workspace; embed its returned path and do not queue intermediate images unless the user requests them.
+Call `tools.prepare_response` or `tools.create_file` only after `approved` is true. Pass the same workspace path. Validation cleans generator properties on the delivery copy. Embed requested artwork only from a verified local path. A generated image may already be queued for delivery. Never assume a chat file ID is a path or attach the same image again.

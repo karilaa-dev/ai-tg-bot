@@ -6,7 +6,7 @@ import { telegramFileSource } from "../../src/files/telegramSource.js";
 import { hybridSearch, threadChainScope } from "../../src/memory/retrieval.js";
 import { isUuid } from "../../src/utils/uuid.js";
 
-describe("Pi retrieval tools backend", () => {
+describe("Codex retrieval tools backend", () => {
   let db: AppDatabase;
   let repos: Repos;
 

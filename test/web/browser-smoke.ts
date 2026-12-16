@@ -87,6 +87,11 @@ try {
   await page.waitForURL(new URL("/admin", url).href);
   const navigation = page.getByRole("navigation", { name: "Main navigation" });
   const openNavigation = page.getByRole("button", { name: "Open navigation" });
+  async function resizeAdmin(width: number, height = 844) {
+    await page.setViewportSize({ width, height });
+    // Kumo switches between the sidebar and the drawer after the viewport resize.
+    await (width < 768 ? openNavigation : navigation).waitFor();
+  }
   const main = page.getByRole("main");
   const search = main.getByRole("searchbox", { name: "Find a person" });
   await search.waitFor();
@@ -106,7 +111,7 @@ try {
   const toolbar = main.getByRole("group", { name: "User actions" });
   await toolbar.waitFor();
   for (const width of [320, 390]) {
-    await page.setViewportSize({ width, height: 844 });
+    await resizeAdmin(width);
     assert(await toolbar.evaluate(element => element.scrollWidth <= element.clientWidth &&
       new Set([...element.children].map(button => button.getBoundingClientRect().top)).size === 1), `User actions fit in one row at ${width}px`);
   }
@@ -158,7 +163,7 @@ try {
   await main.getByText("Awaiting /start").waitFor();
   await main.getByRole("button", { name: "Remove Telegram ID 7654321 from allowed users" }).click();
   await main.getByText("Awaiting /start").waitFor({ state: "detached" });
-  await page.setViewportSize({ width: 768, height: 844 });
+  await resizeAdmin(768);
   await navigation.getByRole("button", { name: "Codex" }).click();
   await main.getByRole("button", { name: "Connect Codex" }).click();
   const code = main.getByText("DEMO-CODE");
@@ -176,7 +181,7 @@ try {
   });
   await navigation.getByRole("button", { name: "Switch to dark theme" }).click();
   await navigation.getByRole("button", { name: "Switch to light theme" }).click();
-  await page.setViewportSize({ width: 390, height: 844 });
+  await resizeAdmin(390);
   await page.goto(url);
   await main.getByRole("heading", { name: "Planning the autumn trip" }).waitFor();
 
@@ -205,7 +210,7 @@ try {
   await threadModels.getByText("gpt-6-astra", { exact: true }).waitFor();
   await summary.click();
   for (const width of [320, 390, 1440]) {
-    await page.setViewportSize({ width, height: 844 });
+    await resizeAdmin(width);
     assert(await usageDetails.evaluate(node => node.clientHeight < 100), "Reply stats stay compact");
     // The tool chain opens inline, as it does in the chat.
     for (const region of [toolDetails, usageDetails, summary, main.locator(".admin-header")]) {
@@ -222,11 +227,12 @@ try {
   // Let the visible preview finish its single download slot before testing HTTP revalidation.
   await page.locator(".image-attachment").first().scrollIntoViewIfNeeded();
   await page.locator(".image-attachment").first().locator("img").waitFor();
+  assert.equal(await page.locator(".image-attachment details").count(), 0, "Images have no details disclosure");
   const gallery = page.locator(".file-gallery");
   await gallery.scrollIntoViewIfNeeded();
   await gallery.locator('[role="tab"] img').nth(4).waitFor();
   assert.equal(await gallery.locator(".image-frame").count(), 1);
-  await page.setViewportSize({ width: 320, height: 844 });
+  await resizeAdmin(320);
   const lastPhoto = gallery.getByRole("tab").last();
   await gallery.getByRole("tab").first().press("End");
   assert.equal(await gallery.locator("a[download]").getAttribute("download"), await lastPhoto.getAttribute("title"));
@@ -280,7 +286,7 @@ try {
   await portraitPlayer.waitFor();
   assert.equal(await portrait.locator("a[download]").getAttribute("href"), await portraitPlayer.getAttribute("src"));
   for (const width of [1440, 320]) {
-    await page.setViewportSize({ width, height: 844 });
+    await resizeAdmin(width);
     await portraitPlayer.evaluate(async (player: HTMLVideoElement) => {
       if (!player.paused || player.videoWidth !== 360 || player.videoHeight !== 640) throw new Error("Expected a paused portrait video");
       const box = player.getBoundingClientRect();
@@ -293,13 +299,13 @@ try {
     });
   }
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Attachments fit on narrow screens");
-  await page.setViewportSize({ width: 1440, height: 844 });
+  await resizeAdmin(1440);
   await navigation.getByRole("button", { name: "Usage", exact: true }).click();
   await page.getByRole("img", { name: "Daily token counts", exact: false }).waitFor();
   assert.deepEqual(await main.locator(".model-table th").allTextContents(), ["Model", "Tokens", "Cost"]);
   assert.equal(await main.locator(".model-table tbody tr").count(), 2);
   for (const width of [320, 390, 768, 1440]) {
-    await page.setViewportSize({ width, height: 1000 });
+    await resizeAdmin(width, 1000);
     assert(await main.locator(".admin-header").evaluate(header => header.scrollWidth <= header.clientWidth), `Usage controls fit at ${width}px`);
     assert(await main.locator(".usage-table").evaluateAll(tables => tables.every(table => table.scrollWidth <= table.parentElement!.clientWidth)));
     await page.waitForFunction(() => [...document.querySelectorAll<SVGSVGElement>(".usage-chart svg")].every(svg => Math.abs(svg.viewBox.baseVal.width - svg.getBoundingClientRect().width) < 1));

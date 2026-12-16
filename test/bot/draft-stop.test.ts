@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import type { PiRuntimeService } from "../../src/pi/runtime.js";
+import type { Emit } from "../../src/codex/turn.js";
+import type { CodexRuntimeService } from "../../src/codex/runtime.js";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { sql } from "drizzle-orm";
 import type { ThreadRow } from "../../src/db/types.js";
@@ -73,28 +73,22 @@ it.each([
 ])("acknowledges native Stop ($lang/$draftIdType) and suppresses a model response that settles later", async ({ lang, draftIdType }) => {
   const model = deferred<void>();
   const started = deferred<MessageGenerationStopped>();
-  let emit: ((event: AgentSessionEvent) => void) | undefined;
   const abort = vi.fn(async () => undefined);
   const sent: Array<{ method: string; text: string; topic?: number }> = [];
-  const pi = {
+  const codex = {
     runtime: async () => ({
-      bridge: { beginTurn: async () => undefined, endTurn: async () => undefined, currentTurnBudget: () => undefined,
+      bridge: { beginTurn: async () => undefined, endTurn: async () => undefined, responseDraft: { text: "" },
         attachments: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
-      session: {
-        sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
-        subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
-        prompt: async () => {
-          emit?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Completed answer",
-            contentIndex: 0, partial: { content: [] } } } as unknown as AgentSessionEvent);
-          await model.promise;
-        },
-        abort,
+      run: async (_input: unknown, _message: unknown, emit: Emit) => {
+        emit({ type: "answer", delta: "Completed answer" });
+        await model.promise;
+        return { text: "Completed answer", provider: "openai", model: "test", turnId: "turn" };
       },
     }),
     abort: async () => { await abort(); return true; },
     generateThreadTitle: async () => "Test",
-  } as unknown as PiRuntimeService;
-  env = await createGrammyEmulator({ privateTopics: true, turnRunner: runTurn, pi });
+  } as unknown as CodexRuntimeService;
+  env = await createGrammyEmulator({ privateTopics: true, turnRunner: runTurn, codex });
   await env.repos.users.setLang(env.user.id, lang === "ru" ? "ru" : "en");
   env.bot.api.config.use((previous, method, payload, requestSignal) => {
     if (method === "sendRichMessageDraft") {

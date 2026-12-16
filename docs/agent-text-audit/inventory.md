@@ -4,7 +4,7 @@ Baseline aefa8c56e667fad0459b76c483b6cd0d2a4f3af6. Sizes are Git blob bytes from
 
 **R** means the claim restates code, types, schemas, configuration, executable help, or existing tests. **E** means the applicable invariant can become executable enforcement. **J** means the judgment or rationale is a candidate for concise text. **H** identifies operator instructions, historical evidence, licensing, or other human documentation with an independent audience.
 
-The deployed bot [renders the production prompt](../../src/ai/prompt.ts) from system_prompt.md, [validates the six runtime skills by hash](../../src/pi/officeSkills.ts), and advertises them to its model. The coding-agent skills live under .agents/skills. A coding-task score cannot establish the effect of editing the production prompt or removing a runtime skill. Those changes require Pi evaluations using user-facing output, including built files for Office and CAD.
+At the baseline commit, the bot rendered the production prompt from system_prompt.md, validated the six runtime skills by hash in `src/pi/officeSkills.ts`, and advertised them to its model. The coding-agent skills lived under .agents/skills. A coding-task score could not establish the effect of editing the production prompt or removing a runtime skill. Those changes required Pi evaluations using user-facing output, including built files for Office and CAD. For the current runtime, see [Codex App Server](../../modal-template/README.md#codex-app-server).
 
 ## Instructions, product, and architecture
 

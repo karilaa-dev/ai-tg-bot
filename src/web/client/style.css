@@ -9,6 +9,7 @@
 @import "./chat/search.css";
 @import "./chat/replies.css";
 @import "./tool-details.css";
+@import "./components/ui/image-preview.css";
 @import "./admin.css";
 /* Scan the runtime components, excluding generated type declarations and the component catalog. */
 @source "../../../node_modules/@cloudflare/kumo/dist/{components,chunks,primitives}/**/*.js";
@@ -109,9 +110,6 @@ svg { flex-shrink: 0; }
 .image-actions:empty { display: none; }
 .media-details { min-width: 0; color: var(--muted-foreground); font-size: 14px; }
 .media-details > summary { width: fit-content; padding: 4px 2px; }
-.media-details-content { padding: 10px 2px; }
-.media-details dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin-top: 12px; }
-.media-details dd { margin: 0; overflow-wrap: anywhere; color: var(--foreground); }
 .audio-attachment { width: 380px; max-width: 100%; }
 .audio-card { border: 1px solid var(--border); border-radius: 14px; padding: 12px; background: var(--background); }
 .audio-heading { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-bottom: 10px; }

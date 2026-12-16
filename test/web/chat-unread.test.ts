@@ -86,7 +86,7 @@ describe("shared web and Telegram read state", () => {
   it("does not mark replies produced concurrently in a new fork as already read", async () => {
     const parent = await chat.createThread(env.user.id, "Fork source");
     const inherited = await env.repos.messages.insert({ threadId: parent.id, role: "assistant", textPlain: "Inherited", content: {} });
-    vi.spyOn(env.services.pi, "fork").mockImplementationOnce(async (_parent, child) => {
+    vi.spyOn(env.services.codex, "fork").mockImplementationOnce(async (_parent, child) => {
       await env.repos.messages.insert({ threadId: child.id, role: "assistant", textPlain: "New child reply", content: {} });
     });
     const fork = await chat.fork(env.user.id, parent.id);

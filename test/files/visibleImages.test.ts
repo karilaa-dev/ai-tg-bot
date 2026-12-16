@@ -1,6 +1,6 @@
 import { serve } from "bun";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createFinishResponseTool } from "../../src/ai/tools/finishResponse.js";
+import { createPrepareResponseTool } from "../../src/ai/tools/prepareResponse.js";
 import { sendFinalVisible } from "../../src/ai/responseDelivery.js";
 import { OutgoingFiles } from "../../src/files/outgoingFiles.js";
 import { FileResolver } from "../../src/files/resolver.js";
@@ -43,7 +43,7 @@ const visual = (id: string, kind: "gallery" | "thumbnail") => kind === "gallery"
 it.each(["gallery", "thumbnail"] as const)("retains a reused %s before completion and serves it after restart without any sandbox read", async kind => {
   const { env, input, file, outgoingFiles, sandboxRead } = fixture;
   const openui = visual(file.id, kind);
-  const result = await createFinishResponseTool({ ...input, outgoingFiles, responseDraft: { text: "" } })
+  const result = await createPrepareResponseTool({ ...input, outgoingFiles, responseDraft: { text: "" } })
     .execute({ text: "Here is the picture.", openui });
   expect(result).toMatchObject({ completed: true });
   expect(sandboxRead).toHaveBeenCalledOnce();
@@ -77,7 +77,7 @@ it.each(["gallery", "thumbnail"] as const)("retains a reused %s before completio
 it("rejects a picture outside the thread before downloading it", async () => {
   const { env, input, file, outgoingFiles, sandboxRead } = fixture;
   const thread = await env.repos.threads.create({ userId: input.user.tg_id, topicId: null, title: "Separate", origin: "web" });
-  const result = await createFinishResponseTool({ ...input, thread, outgoingFiles, responseDraft: { text: "" } })
+  const result = await createPrepareResponseTool({ ...input, thread, outgoingFiles, responseDraft: { text: "" } })
     .execute({ text: "Picture", openui: visual(file.id, "gallery") });
   expect(result).toMatchObject({ completed: false, error: expect.stringContaining("not available in this conversation") });
   expect(sandboxRead).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ it("keeps an unavailable visual out of the published answer and lets the model r
   const { input, file, outgoingFiles, sandboxRead } = fixture;
   sandboxRead.mockRejectedValue(new Error("Source expired"));
   const openui = visual(file.id, "gallery");
-  const result = await createFinishResponseTool({ ...input, outgoingFiles, responseDraft: { text: "" } })
+  const result = await createPrepareResponseTool({ ...input, outgoingFiles, responseDraft: { text: "" } })
     .execute({ text: "Picture", openui });
   expect(result).toMatchObject({ completed: false });
   await expect(sendFinalVisible(input, "", "Picture", 0, [], undefined, undefined, { openui })).rejects.toThrow();

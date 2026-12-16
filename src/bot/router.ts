@@ -1,3 +1,4 @@
+import { questionButton } from "./questions.js";
 import { maxStoredFileBytes } from "../files/limits.js";
 import { telegramTurnFrontend } from "../telegram/turnFrontend.js";
 import { DraftStreamer } from "../telegram/draftStreamer.js";
@@ -29,7 +30,7 @@ import { Localizer } from "./i18n.js";
 import { classifyFile } from "../files/ingest.js";
 import { downloadTelegramFile, type TelegramFileDownloader } from "../files/telegram.js";
 import { TG_DOWNLOAD_MAX_BYTES } from "../files/limits.js";
-import { PiRuntimeManager, type PiRuntimeService } from "../pi/runtime.js";
+import { CodexRuntimeManager, type CodexRuntimeService } from "../codex/runtime.js";
 import {
   clearInlineKeyboard,
   editOrReply,
@@ -69,7 +70,7 @@ interface InstallOptions {
   downloadFile?: TelegramFileDownloader;
   fileResolver?: FileResolver;
   commandRuntime?: CommandRuntime;
-  pi?: PiRuntimeService;
+  codex?: CodexRuntimeService;
   awaitTurnProcessingOnAccept?: boolean;
 }
 
@@ -87,11 +88,11 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
     hasCustomRepos: Boolean(options.repos),
     hasCustomLocalizer: Boolean(options.localizer),
     hasCustomTurnRunner: Boolean(options.turnRunner),
-    hasPiRuntime: Boolean(options.pi),
+    hasCodexRuntime: Boolean(options.codex),
   });
   const repos = options.repos ?? createRepos(options.db.db, options.db.search);
   const localizer = options.localizer ?? new Localizer();
-  const pi = options.pi ?? new PiRuntimeManager({
+  const codex = options.codex ?? new CodexRuntimeManager({
     config: options.config,
     db: options.db,
     repos,
@@ -118,7 +119,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
   ) {
     fileResolver.registry.register(new SandboxFileSourceAdapter(options.config, options.commandRuntime));
   }
-  const threadTitles = new ThreadTitleCoordinator({ repos, pi, logger: options.logger });
+  const threadTitles = new ThreadTitleCoordinator({ repos, codex, logger: options.logger });
   fileResolver.registry.register(new WebFileSourceAdapter(options.db.db));
   const turnRunner = options.turnRunner ?? runTurn;
   const routerState = createRouterState();
@@ -131,7 +132,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
     db: options.db,
     repos,
     logger: options.logger,
-    pi,
+    codex,
     fileResolver,
     t: (locale, key, params) => localizer.t(locale, key, params),
     scheduleThreadTitle: (input) => threadTitles.schedule({
@@ -154,7 +155,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
   bot.api.config.use(silentSends());
   bot.use(async (ctx, next) => {
     ctx.services = services;
-    ctx.t = (key, params) => localizer.t(ctx.user?.lang ?? ctx.from?.language_code, key, params);
+    ctx.t = (key, params, locale) => localizer.t(locale ?? ctx.user?.lang ?? ctx.from?.language_code, key, params);
     await next();
   });
   // Shutdown waits for updates that are still being handled before it closes the database.
@@ -241,6 +242,7 @@ export function installBot(bot: Bot<BotContext>, options: InstallOptions): BotSe
       reply_markup: languageKeyboard(),
     });
   });
+  bot.callbackQuery(/^cq:([1-9]\d*):(\w+)(?::(\d+):(\d+))?$/, ctx => questionButton(ctx, ctx.match));
   bot.callbackQuery(/^lang:(en|ru|uk)$/, async (ctx) => {
     const lang = ctx.match[1] as Locale;
     logCallback(ctx, "lang:set", { lang });

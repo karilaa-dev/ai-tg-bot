@@ -1,7 +1,7 @@
 import { locales } from "../locales.js";
 import { FileTooLargeError, MAX_TRANSCRIPTION_BYTES, webFileLimits } from "../files/limits.js";
 import { audioFormat, EmptyTranscriptError, InvalidAudioError, TranscriptionHttpError } from "../audio/transcription.js";
-import { transcribeDictation } from "./dictation.js";
+import { transcribeRecording } from "../audio/recording.js";
 import { matchesIfNoneMatch, privateMediaHeaders } from "./http-cache.js";
 import { createHash } from "node:crypto";
 import type { BunRequest, Server } from "bun";
@@ -10,7 +10,7 @@ import { z } from "zod";
 import { ConversationError } from "../application/errors.js";
 import { WebHttpError } from "./auth.js";
 import { chatClientAddress, ChatRateLimit, readBoundedBody, readBoundedBytes, requireChatMutation, TelegramLoginError, WebChatAuth } from "./chat-auth.js";
-import type { ChatPasskeyPrompt, ChatService, ChatSession } from "./chat-types.js";
+import { ChatSendSchema, type ChatPasskeyPrompt, type ChatService, type ChatSession } from "./chat-types.js";
 import { WebNotFound } from "./repository.js";
 import { PasskeyCredentialSchema, PasskeyIdSchema, PasskeyOptionsSchema, PasskeyRenameSchema, type WebPasskeys } from "./passkeys.js";
 import { uuid } from "./ids.js";
@@ -20,7 +20,7 @@ import { readChatUpload } from "./chat-upload.js";
 import { uploadStorageInstance } from "./upload-budget.js";
 const MAX_JSON_BYTES = 256 * 1024;
 const TitleSchema = z.object({ title: z.string().trim().min(1).refine(value => Array.from(value).length <= 128).optional() }).strict();
-const SendSchema = z.object({ text: z.string().max(32_000), requestId: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/) }).strict();
+const SendSchema = ChatSendSchema.strict();
 const ForkSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() }).strict();
 const ReadSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
 const SettingsSchema = z.object({
@@ -183,7 +183,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           const bytes = await readBoundedBytes(request, Math.min(MAX_TRANSCRIPTION_BYTES, options.config.WEB_FILE_MAX_BYTES));
           if (!bytes.length) throw new WebHttpError(400, "The recording is empty.");
           const signal = AbortSignal.any([request.signal, shutdownSignal]);
-          const { text } = await transcribeDictation(options.config, bytes, format, signal);
+          const { text } = await transcribeRecording(options.config, { bytes, format, signal });
           return Response.json({ text });
         } catch (error) {
           if (error instanceof WebHttpError || request.signal.aborted) throw error;

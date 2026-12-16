@@ -99,6 +99,11 @@ for source in contract.docx report.docx contract.pptx edited.pptx contract.xlsx;
   pdf=$(jq -r .pdf_path "$source.json")
   office-files pages "$pdf" "$task_dir/qa-$source" 1 >/dev/null
   test -s "$task_dir/qa-$source/page-1.jpg"
+  if [[ "$source" == contract.pptx ]]; then
+    office-python -c 'from PIL import Image; assert max(Image.open("qa-contract.pptx/page-1.jpg").size) == 2000'
+    OFFICE_SLIDE_PREVIEW=1 office-files pages "$pdf" "$task_dir/qa-$source" 1 >/dev/null
+    office-python -c 'from PIL import Image; assert max(Image.open("qa-contract.pptx/page-1.jpg").size) == 1280'
+  fi
   jq -c '{file:"'"$source"'",pages:.page_count,elapsed_ms,peak_child_rss_kib,renderer_version}' "$source.json"
   jq -e '.elapsed_ms < 120000 and .peak_child_rss_kib < 1572864' "$source.json" >/dev/null
 done

@@ -230,10 +230,13 @@ describe("shared web and Telegram conversations", () => {
   it("searches titles and visible inherited messages with Unicode and literal wildcards", async () => {
     const parent = await chat.createThread(env.user.id, "Привет мир");
     const first = await chat.send(env.user.id, parent.id, { text: "unique 100%_literal", requestId: randomUUID() });
-    await env.repos.messages.setPiEntryId(first.messageId, "search-checkpoint");
-    const fork = await chat.fork(env.user.id, parent.id, first.messageId);
+    const reply = (await env.repos.messages.latest(parent.id))!;
+    expect(reply.role).toBe("assistant");
+    expect(reply.id).toBeGreaterThan(first.messageId);
+    await env.repos.messages.setCodexTurnId(reply.id, "search-checkpoint");
+    const fork = await chat.fork(env.user.id, parent.id, reply.id);
     await chat.send(env.user.id, parent.id, { text: "later-private-in-parent", requestId: randomUUID() });
-    const nested = await env.repos.threads.create({ userId: env.user.id, title: "Nested", topicId: null, parentThreadId: fork.id, forkPointMessageId: first.messageId });
+    const nested = await env.repos.threads.create({ userId: env.user.id, title: "Nested", topicId: null, parentThreadId: fork.id, forkPointMessageId: reply.id });
     await env.repos.users.ensure({ tgId: 2345 });
     const foreign = await env.repos.threads.create({ userId: 2345, title: "unique 100%_literal", topicId: null });
     expect((await chat.threads(env.user.id, 0, "ПРИВЕТ")).items.map(item => item.id)).toContain(parent.id);
@@ -575,12 +578,15 @@ describe("shared web and Telegram conversations", () => {
   it("forks a visible point without pulling later messages into the new history", async () => {
     const parent = await chat.createThread(env.user.id, "Original");
     const first = await chat.send(env.user.id, parent.id, { text: "First", requestId: randomUUID() });
-    await env.repos.messages.setPiEntryId(first.messageId, "first-user-checkpoint");
+    const reply = (await env.repos.messages.latest(parent.id))!;
+    expect(reply.role).toBe("assistant");
+    expect(reply.id).toBeGreaterThan(first.messageId);
+    await env.repos.messages.setCodexTurnId(reply.id, "first-user-checkpoint");
     await chat.send(env.user.id, parent.id, { text: "Future", requestId: randomUUID() });
-    const fork = await chat.fork(env.user.id, parent.id, first.messageId);
+    const fork = await chat.fork(env.user.id, parent.id, reply.id);
     const history = await chat.history(env.user.id, fork.id);
-    expect(history.messages.map(message => message.text)).toEqual(["First"]);
-    expect(fork).toMatchObject({ origin: "web", parentThreadId: parent.id, forkPointMessageId: first.messageId });
+    expect(history.messages.map(message => message.text)).toEqual(["First", "Echo: First"]);
+    expect(fork).toMatchObject({ origin: "web", parentThreadId: parent.id, forkPointMessageId: reply.id });
     await expect(chat.fork(env.user.id, parent.id, 999999)).rejects.toThrow();
   });
 

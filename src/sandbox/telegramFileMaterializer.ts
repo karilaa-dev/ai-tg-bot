@@ -793,7 +793,7 @@ function sanitizeFileName(value: string): string {
   return normalized || "file";
 }
 
-function sandboxThreadFileName(fileId: string, originalName: string): string {
+export function sandboxThreadFileName(fileId: string, originalName: string): string {
   if (!isUuid(fileId)) throw new Error("invalid Telegram file id");
   const sandboxName = `${fileId}--${sanitizeFileName(originalName)}`;
   const candidate = path.posix.resolve(SANDBOX_TELEGRAM_FILES, sandboxName);

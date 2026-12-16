@@ -1,37 +1,33 @@
 import type { TurnInput, TurnRunner } from "./types.js";
 import { sendFinal, sendFinalVisible, refreshFinalThinkingVisible, normalizeTelegramAttachmentDeliveries, sendPlainWithThreadFallback } from "./responseDelivery.js";
 import { formatMarkdownListItem } from "./turnOutput.js";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import type { MessageRow, UserRow } from "../db/types.js";
+import type { Emit } from "../codex/turn.js";
+import type { MessageRow } from "../db/types.js";
 import { PreviewQueue } from "../telegram/previewQueue.js";
 import { TurnPreview } from "../telegram/turnPreview.js";
 import { isThreadNotFound } from "../telegram/richApi.js";
 import { MAX_CREATED_FILES_PER_ANSWER } from "../files/limits.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import { StreamShaper } from "./shaper.js";
 import type { CreatedFileAttachment } from "../files/types.js";
-import type { PiRuntimeLease, PiRuntimeService } from "../pi/runtime.js";
+import type { CodexRuntimeService } from "../codex/runtime.js";
 import { asRecord, safeJson } from "../util/records.js";
 import { escapeHtml } from "../util/text.js";
 import {
-  inferenceUsageFromEntries,
   InferenceUsageCollector,
   type InferenceUsageDelta,
-} from "../pi/usage.js";
-import { budgetReasonText } from "../pi/turnBudget.js";
-import { currentTurnAssistantResult } from "./currentTurnResult.js";
+} from "../codex/usage.js";
 import { resolveTurnAnswer } from "./turnOutput.js";
-import { turnAllowsOpenUi } from "./openui.js";
+import { checkOpenUiAttachments, turnAllowsOpenUi } from "./openui.js";
 import { ToolActivityCollector, type ToolActivity } from "./toolActivity.js";
+import { isQuestionReceipt } from "../application/question.js";
 import { TurnCancelledError } from "./turnFinalizer.js";
 
 const TYPING_ACTION_INTERVAL_MS = 5000;
 
 export const runTurn: TurnRunner = async (input) => {
   const startedAt = Date.now();
-  let activeBridge: Awaited<ReturnType<PiRuntimeService["runtime"]>>["bridge"] | undefined;
-  // Pins the runtime from before turn preparation until delivery and cleanup finish, not just while streaming.
-  let runtimeLease: PiRuntimeLease | undefined;
+  let activeBridge: Awaited<ReturnType<CodexRuntimeService["runtime"]>>["bridge"] | undefined;
   const afterCommandRelease = <T>(callback: ((result: T) => Promise<void>) | undefined) => async (result: T) => {
     // A terminal write lets another worker claim this thread. Finish sandbox
     // cleanup and its provider timeout update before handing ownership over.
@@ -58,8 +54,7 @@ export const runTurn: TurnRunner = async (input) => {
   const { streamer, status, stop } = createTurnPresenter(input, startedAt);
   let inferenceUsage: InferenceUsageDelta | undefined;
   let inferenceBackend: { inferenceProvider: string; inferenceModel: string } | undefined;
-  let currentTurnMessages: AgentMessage[] = [];
-  let completionEntryId: string | undefined;
+  let completionTurnId: string | undefined;
   let deliveryStarted = false;
   let cancelledToolsSaved = false;
 
@@ -77,13 +72,11 @@ export const runTurn: TurnRunner = async (input) => {
 
   try {
     input.signal?.throwIfAborted();
-    if (!input.pi) throw new Error("Pi runtime is not configured.");
+    if (!input.codex) throw new Error("Codex runtime is not configured.");
     await input.steering?.open();
     const userMessage = await resolveTurnUserMessage(input);
     const currentFiles = userMessage ? await input.repos.files.listForMessage(userMessage.id) : [];
-    const pi: Pick<PiRuntimeService, "runtime"> & Pick<PiRuntimeService, "acquireRuntime"> = input.pi;
-    runtimeLease = await pi.acquireRuntime?.(input.thread, input.user, input.origin);
-    const runtime = runtimeLease?.runtime ?? await pi.runtime(input.thread, input.user, input.origin);
+    const runtime = await input.codex.runtime(input.thread, input.user, input.origin);
     activeBridge = runtime.bridge;
     await runtime.bridge.beginTurn({
       fileResolver: input.fileResolver,
@@ -99,114 +92,51 @@ export const runTurn: TurnRunner = async (input) => {
     });
     input.outgoingBuffers = runtime.bridge.outgoingBuffers;
     await status?.start(buildThinkingStatus(input.t("thinking-placeholder"), shaper.toolStatusMd()));
-    input.logger.info("Pi turn starting", {
-      turnRunId: input.turnRunId,
-      threadId: input.thread.id,
-      modelRole: runtime.session.model?.id,
-      sessionId: runtime.session.sessionId,
-    });
     streamer?.start();
-    input.signal?.throwIfAborted();
-    const stats = createPiStreamLoop(input, shaper, streamer, status, toolActivity);
-    // Pi appends entries even for compaction and context edits. The boundary
-    // avoids rebuilding a set and summing the entire session on each turn.
-    const startEntry = runtime.session.sessionManager.getEntryCount();
-    const usageCollector = new InferenceUsageCollector();
-    const unsubscribe = runtime.session.subscribe(stats.onEvent);
-    const stopSteering = bindSteering(input, runtime, stats.resetAnswer);
+    const emit = createStreamPresenter(input, shaper, streamer, status, toolActivity);
+    const usage = new InferenceUsageCollector();
+    let answer: string;
     try {
-      await usageCollector.run(() => runPiPromptWithTimeout(runtime.session, input.text, input.config.PI_TURN_TIMEOUT_MS, input.signal));
+      const result = await usage.run(() => runtime.run(input, userMessage, emit));
+      completionTurnId = result.turnId;
+      inferenceBackend = { inferenceProvider: result.provider, inferenceModel: result.model };
+      answer = withoutChatFileMarkers(result.text) || withoutChatFileMarkers(runtime.bridge.responseDraft.text);
     } finally {
-      stopSteering?.();
-      unsubscribe();
-      const newEntries = runtime.session.sessionManager.getEntries().slice(startEntry);
-      // A successful finish_response before a correction was never delivered.
-      // Only the latest request can supply a reply or its fork checkpoint.
-      const lastUser = newEntries.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
-      const responseEntries = lastUser < 0 ? newEntries : newEntries.slice(lastUser + 1);
-      currentTurnMessages = responseEntries.flatMap((entry) =>
-        entry.type === "message" ? [entry.message] : []);
-      const finalAssistant = responseEntries.findLast(entry => entry.type === "message" && entry.message.role === "assistant");
-      // A terminal tool is the last persisted entry. Fork after its result so
-      // the next session retains the final text and a complete tool exchange.
-      completionEntryId = responseEntries.findLast((entry) =>
-        entry.type === "message" && entry.message.role === "toolResult"
-        && entry.message.toolName === "finish_response" && !entry.message.isError
-        && asRecord(entry.message.details)?.completed === true)?.id ?? finalAssistant?.id;
-      // All bot provider transports record into this turn's collector. It also
-      // retains failed attempts and helper calls absent from the session log.
-      // Entries are only a fallback: adding them would count the same calls twice.
-      const capturedUsage = usageCollector.usage();
-      inferenceUsage = capturedUsage.calls?.length ? capturedUsage : { ...inferenceUsageFromEntries(newEntries), vm: capturedUsage.vm };
-      if (finalAssistant?.type === "message" && finalAssistant.message.role === "assistant") {
-        inferenceBackend = {
-          inferenceProvider: finalAssistant.message.provider,
-          inferenceModel: finalAssistant.message.model,
-        };
-      }
-      // Save even if cancellation, a tool failure, or delivery failure follows.
+      inferenceUsage = usage.usage();
+      const last = inferenceUsage.calls?.at(-1);
       await input.onInferenceUsage?.({
-        provider: inferenceBackend?.inferenceProvider,
-        model: inferenceBackend?.inferenceModel,
+        provider: inferenceBackend?.inferenceProvider ?? last?.provider,
+        model: inferenceBackend?.inferenceModel ?? last?.model,
         usage: inferenceUsage,
       }).catch(error => input.logger.warn("failed to persist inference usage", {
         turnRunId: input.turnRunId, error: String(error),
       }));
-      const userEntry = newEntries.find(entry => entry.type === "message" && entry.message.role === "user");
-      if (userMessage && userEntry) {
-        await input.repos.messages.setPiEntryId(userMessage.id, userEntry.id).catch((err) => {
-          input.logger.warn("failed to persist Pi entry id for user message", {
-            threadId: input.thread.id,
-            messageId: userMessage.id,
-            err: String(err),
-          });
-        });
-      }
     }
-    input.logger.debug("Pi turn complete", {
-      turnRunId: input.turnRunId,
-      threadId: input.thread.id,
-      contentEvents: stats.counts.contentEvents,
-      toolCalls: stats.counts.toolCalls,
-      toolResults: stats.counts.toolResults,
-    });
     input.signal?.throwIfAborted();
-    const assistantResult = currentTurnAssistantResult(currentTurnMessages);
-    let answer = assistantResult.completed ? assistantResult.text : assistantResult.text || shaper.finalAnswer();
-    const budgetSnapshot = runtime.bridge.currentTurnBudget()?.snapshot();
-    const budgetReason = budgetSnapshot?.terminationReason;
-    if (assistantResult.stopReason === "aborted" && !budgetReason) {
-      await saveCancelledTools();
-      await status?.cancel(shaper.toolStatusMd());
-      await streamer?.finish();
-      input.logger.info("Pi turn cancelled", {
-        threadId: input.thread.id,
-        ...inferenceBackend,
-        ...inferenceUsage,
-      });
-      return;
-    }
-    // Only the final cycle decides completion. Pi may have already recovered
-    // from truncated tool arguments in an earlier cycle.
-    let failureCode: string | undefined = budgetReason;
-    if (budgetReason) {
-      answer = appendBudgetNotice(answer, budgetReasonText(budgetReason, input.user.lang), input.user.lang);
-    } else if (assistantResult.error || assistantResult.stopReason !== "stop") {
-      if (assistantResult.error && !answer.trim()) throw new Error(assistantResult.error);
-      failureCode = assistantResult.stopReason === "length" ? "response_truncated" : "response_interrupted";
-      if (answer.trim()) answer = `${input.t("answer-incomplete")}\n\n${answer}`;
-    } else if (!assistantResult.completed && !answer.trim()) {
-      // Only a successful finish_response may explicitly complete with files alone.
-      failureCode = "empty_answer";
-    }
-    const canPublish = !failureCode;
-    if (canPublish) await runtime.bridge.outgoingFiles.verifyOfficeAttachments(input.signal);
-    const pendingFileErrors = runtime.bridge.outgoingFiles.unresolved;
-    const ready = runtime.bridge.attachments;
-    const createdFiles = canPublish ? ready : [];
-    if (pendingFileErrors.length || (!canPublish && ready.length)) {
-      failureCode ??= "attachment_preparation_failed";
+    let failureCode: string | undefined;
+    const assistantResult = runtime.bridge.responseDraft;
+    await runtime.bridge.outgoingFiles.verifyOfficeAttachments(input.signal);
+    checkOpenUiAttachments(runtime.bridge);
+    const createdFiles = runtime.bridge.attachments;
+    if (runtime.bridge.outgoingFiles.unresolved.length) {
+      failureCode = "attachment_preparation_failed";
       answer = [answer, input.t("files-withheld")].filter(Boolean).join("\n\n");
+    }
+    // Reuse the already delivered question for accounting and forks. Avoid
+    // creating a second assistant message while the user fills in the card.
+    const questionId = input.asyncQuestionId ?? (!answer.trim() ? input.asyncNoticeId : undefined);
+    if (questionId && !failureCode && !createdFiles.length && !assistantResult.openui && isQuestionReceipt(answer)) {
+      if (input.onDeliveryStarting && !input.onDeliveryStarting()) throw new TurnCancelledError();
+      deliveryStarted = true;
+      await streamer?.stop();
+      await status?.remove();
+      await input.repos.messages.setCodexTurnId(questionId, completionTurnId);
+      await input.onAwaitingDelivery?.({
+        assistantMessageId: questionId, provider: inferenceBackend.inferenceProvider,
+        model: inferenceBackend.inferenceModel, usage: inferenceUsage,
+      });
+      await input.onDeliveryConfirmed?.({ assistantMessageId: questionId });
+      return;
     }
     normalizeTelegramAttachmentDeliveries(createdFiles);
     const resolvedAnswer = resolveTurnAnswer({
@@ -241,7 +171,7 @@ export const runTurn: TurnRunner = async (input) => {
       finalAnswer,
       Date.now() - startedAt,
       createdFiles,
-      completionEntryId,
+      completionTurnId,
       thinkingDelivery,
       {
         provider: inferenceBackend?.inferenceProvider,
@@ -301,11 +231,8 @@ export const runTurn: TurnRunner = async (input) => {
       ms: Date.now() - startedAt,
       ...inferenceBackend,
       ...inferenceUsage,
-      modelCycles: budgetSnapshot?.modelCycles,
-      toolCalls: budgetSnapshot?.toolCalls,
-      budgetTerminationReason: budgetReason,
+      toolCalls: shaper.runSummary().toolCallCount,
       failureCode,
-      ...stats.counts.modelTiming,
       ...input.deliveryTiming,
       ...input.outgoingBuffers?.snapshot(),
     });
@@ -318,22 +245,6 @@ export const runTurn: TurnRunner = async (input) => {
         threadId: input.thread.id,
         turnRunId: input.turnRunId,
         ms: Date.now() - startedAt,
-      });
-      return;
-    }
-    const budgetReason = activeBridge?.currentTurnBudget()?.snapshot().terminationReason;
-    if (budgetReason && !deliveryStarted) {
-      await input.onExecutionFailure?.(budgetReason);
-      await status?.finish(shaper.toolStatusMd(), true);
-      await streamer?.finish();
-      const partial = appendBudgetNotice(shaper.finalAnswer(), budgetReasonText(budgetReason, input.user.lang), input.user.lang);
-      await sendFinal(input, "", partial, 0, [], {
-        toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries, "cancelled"),
-      });
-      input.logger.warn("turn stopped by loop budget", {
-        threadId: input.thread.id,
-        turnRunId: input.turnRunId,
-        budgetTerminationReason: budgetReason,
       });
       return;
     }
@@ -365,135 +276,12 @@ export const runTurn: TurnRunner = async (input) => {
     try {
       await activeBridge?.endTurn();
     } catch (err) {
-      input.logger.error("Pi bridge cleanup failed", {
-        threadId: input.thread.id,
-        err: String(err),
-      });
+      input.logger.error("Codex bridge cleanup failed", { threadId: input.thread.id, err: String(err) });
     } finally {
-      try {
-        await runtimeLease?.release();
-      } catch (err) {
-        input.logger.error("Pi runtime release failed", {
-          threadId: input.thread.id,
-          err: String(err),
-        });
-      } finally {
-        await stop();
-      }
+      await stop();
     }
   }
 };
-
-function bindSteering(
-  input: TurnInput,
-  runtime: PiRuntimeLease["runtime"],
-  resetAnswer: () => void,
-): (() => void) | undefined {
-  const { steering } = input;
-  const { agent } = runtime.session;
-  if (!steering || !agent) return;
-
-  // Agent listeners are awaited before Pi drains its steering queue. Session
-  // listeners are fire-and-forget and would race the final model cycle.
-  const queued = new WeakMap<AgentMessage, number>();
-  const unsubscribe = agent.subscribe(async (event, signal) => {
-    if (event.type === "message_end" && event.message.role === "user") {
-      const id = queued.get(event.message);
-      if (id === undefined) return;
-      // AgentSession's own listener has just persisted this exact message.
-      const entry = runtime.session.sessionManager.getLeafEntry();
-      if (entry?.type !== "message" || entry.message.role !== "user") throw new Error("Missing Pi steering entry.");
-      await steering.applied(id, entry.id);
-      return;
-    }
-    if (event.type !== "agent_start" && event.type !== "turn_end") return;
-    if (signal.aborted || input.signal?.aborted || runtime.bridge.currentTurnBudget()?.snapshot().terminationReason) return;
-    let final = false;
-    if (event.type === "turn_end") {
-      if (event.message.role !== "assistant" || ["error", "aborted"].includes(event.message.stopReason)) return;
-      final = event.toolResults.every(result =>
-        result.toolName === "finish_response" && !result.isError && asRecord(result.details)?.completed === true);
-    }
-    const pending = await steering.pending(final);
-    if (!pending.length || signal.aborted || input.signal?.aborted) return;
-    resetAnswer();
-    const ids = pending.map(item => item.message.id);
-    // Preserve the original delivery transport while the newest request
-    // determines which interactive tools the model can use.
-    input.replyOrigin = pending.at(-1)!.run.origin;
-    await runtime.bridge.applySteering(ids, input.replyOrigin);
-    input.userMessageId = ids.at(-1);
-    input.outgoingBuffers = runtime.bridge.outgoingBuffers;
-    if (signal.aborted || input.signal?.aborted) return;
-    agent.steer({
-      role: "custom", customType: "turn-steering", display: false, timestamp: Date.now(),
-      content: "Apply the following updates to the current task. The user has received no final reply yet. The attachment queue was cleared. Include all still-requested files in your final response.",
-    });
-    for (const { run, message } of pending) {
-      const update: AgentMessage = { role: "user", content: [{ type: "text", text: message.text_plain }], timestamp: message.created_at };
-      queued.set(update, run.id);
-      agent.steer(update);
-    }
-  });
-  return () => {
-    unsubscribe();
-    agent.clearSteeringQueue();
-  };
-}
-
-export async function runPiPromptWithTimeout(
-  session: Awaited<ReturnType<PiRuntimeService["runtime"]>>["session"],
-  text: string,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  signal?.throwIfAborted();
-  let timer: NodeJS.Timeout | undefined;
-  let rejectAbort!: (reason?: unknown) => void;
-  let shutdownRequested = false;
-  const abortPromise = new Promise<never>((_, reject) => {
-    rejectAbort = reject;
-  });
-  const onAbort = () => {
-    shutdownRequested = true;
-    rejectAbort(signal?.reason ?? new Error("Turn cancelled."));
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
-  if (signal?.aborted) onAbort();
-  let prompt: ReturnType<typeof session.prompt> | undefined;
-  try {
-    prompt = session.prompt(text, { expandPromptTemplates: false, source: "extension" });
-    const operations: Promise<unknown>[] = [
-      prompt,
-      abortPromise,
-    ];
-    if (timeoutMs > 0) {
-      operations.push(new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          shutdownRequested = true;
-          reject(new Error(`Pi turn timed out after ${timeoutMs} ms.`));
-        }, timeoutMs);
-      }));
-    }
-    await Promise.race(operations);
-  } catch (error) {
-    if (shutdownRequested) {
-      await session.abort().catch(() => undefined);
-      await prompt?.catch(() => undefined);
-    }
-    throw error;
-  } finally {
-    if (timer) clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
-  }
-}
-
-function appendBudgetNotice(answer: string, reason: string, locale: UserRow["lang"]): string {
-  const notice = locale === "uk" ? `Роботу зупинено, бо ${reason}` : locale === "ru"
-    ? `Остановлено безопасным лимитом цикла: ${reason}`
-    : `Stopped by an agent-loop safety limit: ${reason}`;
-  return answer.trim() ? `${answer.trimEnd()}\n\n${notice}` : notice;
-}
 
 interface TurnPresenter {
   streamer: TurnPreview | undefined;
@@ -540,39 +328,25 @@ function createTurnPresenter(input: TurnInput, startedAt: number): TurnPresenter
   };
 }
 
-interface TurnStreamStats {
-  modelTiming: { modelMs: number; peakContextTokens: number };
-  contentEvents: number;
-  toolCalls: number;
-  toolResults: number;
-}
-
-function createPiStreamLoop(
+function createStreamPresenter(
   input: TurnInput,
   shaper: StreamShaper,
   streamer: TurnPreview | undefined,
   status: TurnStatusMessage | undefined,
   toolActivity: ToolActivityCollector,
-): { counts: TurnStreamStats; onEvent: (event: AgentSessionEvent) => void; resetAnswer: () => void } {
-  const counts: TurnStreamStats = {
-    modelTiming: { modelMs: 0, peakContextTokens: 0 },
-    contentEvents: 0,
-    toolCalls: 0,
-    toolResults: 0,
-  };
-  let cycleStartedAt = Date.now();
-  let cycle = 0;
-  const toolStartedAt = new Map<string, number>();
+): Emit {
   let liveActivity: ToolActivity | undefined;
   let draftThinking = "", telegramThinking = "";
-  const refreshActivity = () => { liveActivity = toolActivity.snapshot(shaper.runSummary().reasoningSummaries, "running"); };
+  const refreshActivity = () => { liveActivity = toolActivity.snapshot(shaper.runSummary(true).reasoningSummaries, "running"); };
   const updatePresenter = (textOnly = false) => {
     // Text deltas change only the answer. Refresh both views on any reasoning
     // or tool event, which may also introduce new values to redact.
     if (!textOnly) {
-      if (input.onDraft && input.user.stream_mode) draftThinking = shaper.runSummary().reasoningSummaries.join("\n\n");
+      if (input.onDraft && input.user.stream_mode) draftThinking = shaper.runSummary(true).reasoningSummaries.join("\n\n");
       if (streamer) telegramThinking = shaper.streamingThinkingMd();
     }
+    // Wait for the complete result to distinguish a receipt from real work.
+    if (input.asyncQuestionId) return;
     const text = shaper.finalAnswer();
     input.onDraft?.({ text: input.user.stream_mode ? text : "",
       thinking: draftThinking,
@@ -582,94 +356,33 @@ function createPiStreamLoop(
   const updateStatus = () => {
     status?.update(buildThinkingStatus(input.t("thinking-placeholder"), shaper.toolStatusMd()));
   };
-  const onEvent = (event: AgentSessionEvent) => {
-    if (event.type === "tool_execution_start" || event.type === "tool_execution_update" || event.type === "tool_execution_end") {
+  return event => {
+    if (event.type === "reset") {
+      shaper.resetAnswer();
+      shaper.onReasoningEnd();
+      updatePresenter();
+    } else if (event.type === "answer") {
+      shaper.onTextDelta(event.delta);
+      updatePresenter(true);
+    } else if (event.type === "commentary") {
+      shaper.onReasoningDelta(event.delta);
+      updatePresenter();
+    } else if ("toolName" in event) {
+      if (event.toolName === "prepare_response") return;
       toolActivity.onEvent(event, input.signal?.aborted,
-        event.type === "tool_execution_start" ? shaper.runSummary().reasoningSummaries.length : undefined);
+        event.type === "tool_execution_start" ? shaper.runSummary(true).reasoningSummaries.length : undefined);
       refreshActivity();
-    }
-    if (event.type === "turn_start") { cycleStartedAt = Date.now(); cycle++; }
-    if (event.type === "message_end" && event.message.role === "assistant") {
-      const usage = event.message.usage;
-      const ms = Date.now() - cycleStartedAt;
-      const contextTokens = usage.input + usage.cacheRead + usage.cacheWrite;
-      counts.modelTiming.modelMs += ms;
-      counts.modelTiming.peakContextTokens = Math.max(counts.modelTiming.peakContextTokens, contextTokens);
-      input.logger.info("Pi model cycle complete", {
-        threadId: input.thread.id, turnRunId: input.turnRunId, cycle, ms,
-        provider: event.message.provider, model: event.message.model,
-        inputTokens: usage.input, outputTokens: usage.output,
-        cacheReadTokens: usage.cacheRead, cacheWriteTokens: usage.cacheWrite,
-        cacheReadRatio: contextTokens ? usage.cacheRead / contextTokens : null,
-        contextTokens, stopReason: event.message.stopReason,
-      });
-    }
-
-    if (event.type === "message_update") {
-      const update = event.assistantMessageEvent;
-      const commentary = update.type === "text_delta" && "phase" in update && update.phase === "commentary";
-      if (update.type === "toolcall_start" && shaper.finalAnswer()) {
-        // Some models emit unlabelled provisional text before a tool call.
-        shaper.resetAnswer();
-      } else if (update.type === "text_delta" && !commentary) {
-        shaper.onTextDelta(update.delta);
-        counts.contentEvents += 1;
-      } else if (update.type === "thinking_start") {
-        shaper.resetAnswer();
-        shaper.onReasoningStart();
-      } else if (update.type === "thinking_delta" || commentary) {
-        shaper.resetAnswer();
-        shaper.onReasoningDelta(update.delta);
-        counts.contentEvents += 1;
-      } else if (update.type === "thinking_end") {
-        shaper.onReasoningEnd();
-        refreshActivity();
-      } else {
-        // Provider framing and partial tool JSON never change the visible draft.
-        return;
+      if (event.type === "tool_execution_start") shaper.onToolCall(event.toolName);
+      if (event.type === "tool_execution_end") {
+        shaper.onToolResult(event.toolName, summarizeToolOutput(event.toolName, event.result, event.isError));
       }
-      updatePresenter(update.type === "text_delta" && !commentary);
-      return;
-    }
-    if (event.type === "tool_execution_update") {
-      updatePresenter();
-      return;
-    }
-    if (event.type === "tool_execution_start") {
-      toolStartedAt.set(event.toolCallId, Date.now());
-      // Telegram status is visible before completion. Keep arbitrary argument
-      // text in the redacted activity view only.
-      shaper.onToolCall(event.toolName);
-      counts.toolCalls += 1;
-      input.logger.info("Pi tool call started", {
-        threadId: input.thread.id,
-        turnRunId: input.turnRunId,
-        toolName: event.toolName,
-      });
-      updatePresenter();
-      updateStatus();
-      return;
-    }
-    if (event.type === "tool_execution_end") {
-      const startedAt = toolStartedAt.get(event.toolCallId);
-      toolStartedAt.delete(event.toolCallId);
-      shaper.onToolResult(event.toolName, summarizeToolOutput(event.toolName, event.result));
-      counts.toolResults += 1;
-      input.logger.info("Pi tool call finished", {
-        threadId: input.thread.id,
-        turnRunId: input.turnRunId,
-        toolName: event.toolName,
-        error: event.isError || undefined,
-        latencyMs: startedAt === undefined ? undefined : Math.max(0, Date.now() - startedAt),
-      });
       updatePresenter();
       updateStatus();
     }
   };
-  return { counts, onEvent, resetAnswer: () => { shaper.resetAnswer(); updatePresenter(); } };
 }
 
-async function resolveTurnUserMessage(input: TurnInput): Promise<MessageRow | undefined> {
+async function resolveTurnUserMessage(input: TurnInput): Promise<MessageRow> {
   if (input.userMessageId !== undefined) {
     const accepted = await input.repos.messages.get(input.userMessageId);
     if (!accepted || accepted.thread_id !== input.thread.id || accepted.role !== "user") {
@@ -738,6 +451,15 @@ class TurnStatusMessage {
     } catch (err) {
       this.input.logger.warn("failed to finish thinking status message", { err: String(err) });
     }
+  }
+
+  async remove(): Promise<void> {
+    this.updates?.stop();
+    if (!this.messageId) return;
+    if (this.input.telegramPlaceholder) this.input.telegramPlaceholder.state = "attempted";
+    const { api, chatId } = this.input;
+    await api.deleteMessage(chatId, this.messageId, AbortSignal.timeout(3_000) as Parameters<typeof api.deleteMessage>[2])
+      .catch(() => this.input.logger.warn("Could not clear question progress", { messageId: this.messageId }));
   }
 
   async fail(): Promise<void> {
@@ -825,14 +547,14 @@ export function buildFinalThinkingSummary(input: {
   return sections.join("\n\n");
 }
 
-function summarizeToolOutput(toolName: string, value: unknown): string {
+function summarizeToolOutput(toolName: string, value: unknown, failed = false): string {
   const wrapper = asRecord(value);
   const record = asRecord(wrapper?.details) ?? wrapper;
-  if (toolName === "bash" && record) {
+  if (toolName === "exec_command" && record) {
     if (record.timed_out === true) return "timed out";
     if (typeof record.exit_code === "number") return `exit ${record.exit_code}`;
   }
-  if (record?.error) return "error";
+  if (failed || record?.error) return "error";
 
   if (toolName === "create_file" && record) {
     return record.file_id === undefined ? "done" : formatCount(1, "file");
@@ -855,7 +577,7 @@ function summarizeToolOutput(toolName: string, value: unknown): string {
     return record.approved === true ? "approved" : "review required";
   }
 
-  if (toolName === "inspect_workspace_images" && record && Array.isArray(record.images)) {
+  if (toolName === "view_image" && record && Array.isArray(record.images)) {
     return formatCount(record.images.length, "image");
   }
 

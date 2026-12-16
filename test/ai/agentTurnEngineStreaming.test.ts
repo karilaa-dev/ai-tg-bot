@@ -1,5 +1,5 @@
 import { fixtureUuid } from "./uuid.js";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { Emit } from "../../src/codex/turn.js";
 import { describe, expect, it, vi } from "vitest";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { ToolActivityCollector } from "../../src/ai/toolActivity.js";
@@ -8,12 +8,15 @@ import { loadTestConfig } from "../../src/config.js";
 import { deferred } from "../helpers/async.js";
 import { DraftStreamer } from "../../src/telegram/draftStreamer.js";
 
+function completed(text = "Completed answer") {
+  return { text, turnId: "turn", provider: "openai", model: "test" };
+}
+
 describe("turn streaming", () => {
   it("honors Stop for the answer draft while its final summary is being sent", async () => {
     const controller = new AbortController();
     const summaryStarted = deferred<void>();
     const releaseSummary = deferred<void>();
-    let emit: ((event: AgentSessionEvent) => void) | undefined;
     let draftId: number | undefined;
     const sent: string[] = [];
     const api = { raw: {
@@ -32,20 +35,14 @@ describe("turn streaming", () => {
       user: { tg_id: 1, stream_mode: true, lang: "en" }, thread: { id: fixtureUuid(1), title: "Test" },
       text: "work", t: (key: string) => key, signal: controller.signal,
       onCancel: async () => { controller.abort(); return true; },
-      pi: { runtime: async () => ({
+      codex: { runtime: async () => ({
         bridge: { beginTurn: async () => undefined, endTurn: async () => undefined,
-          currentTurnBudget: () => undefined,
+          responseDraft: { text: "" },
           attachments: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
-        session: {
-          sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
-          subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
-          prompt: async () => {
-            for (const [type, delta] of [["thinking_delta", "Preparing the answer"], ["text_delta", "Completed answer"]]) {
-              emit?.({ type: "message_update", assistantMessageEvent: {
-                type, delta, contentIndex: 0, partial: { content: [] },
-              } } as unknown as AgentSessionEvent);
-            }
-          },
+        run: async (_input: unknown, _message: unknown, emit: Emit) => {
+          emit({ type: "commentary", delta: "Preparing the answer" });
+          emit({ type: "answer", delta: "Completed answer" });
+          return completed();
         },
       }) },
     } as unknown as TurnInput);
@@ -64,11 +61,10 @@ describe("turn streaming", () => {
     })).toBe(false);
   });
 
-  it("keeps the Pi runtime owned through final delivery and bridge cleanup, and releases it afterwards", async () => {
+  it("keeps the Codex bridge alive through final delivery and cleans up afterwards", async () => {
     const events: string[] = [];
     const deliveryStarted = deferred<void>();
     const releaseDelivery = deferred<void>();
-    let emit: ((event: AgentSessionEvent) => void) | undefined;
     const api = { raw: {
       sendRichMessageDraft: async () => true,
       sendRichMessage: async () => {
@@ -80,17 +76,12 @@ describe("turn streaming", () => {
     } };
     const runtime = {
       bridge: { beginTurn: async () => { events.push("beginTurn"); }, endTurn: async () => { events.push("endTurn"); },
-        currentTurnBudget: () => undefined, releaseCommandActivity: async () => undefined,
+        responseDraft: { text: "" }, releaseCommandActivity: async () => undefined,
         attachments: [], outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] } },
-      session: {
-        sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
-        subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
-        prompt: async () => {
-          events.push("prompt");
-          emit?.({ type: "message_update", assistantMessageEvent: {
-            type: "text_delta", delta: "Completed answer", contentIndex: 0, partial: { content: [] },
-          } } as unknown as AgentSessionEvent);
-        },
+      run: async (_input: unknown, _message: unknown, emit: Emit) => {
+        events.push("prompt");
+        emit({ type: "answer", delta: "Completed answer" });
+        return completed();
       },
     };
     const execution = runTurn({
@@ -99,9 +90,8 @@ describe("turn streaming", () => {
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       user: { tg_id: 1, stream_mode: true, lang: "en" }, thread: { id: fixtureUuid(1), title: "Test" },
       text: "work", t: (key: string) => key,
-      pi: {
-        runtime: async () => { throw new Error("The engine must pin the runtime instead of borrowing it."); },
-        acquireRuntime: async () => { events.push("acquire"); return { runtime, release: async () => { events.push("release"); } }; },
+      codex: {
+        runtime: async () => { events.push("acquire"); return runtime; },
       },
     } as unknown as TurnInput);
     await deliveryStarted.promise;
@@ -109,12 +99,11 @@ describe("turn streaming", () => {
     expect(events).toEqual(["acquire", "beginTurn", "prompt", "deliver"]);
     releaseDelivery.resolve();
     await execution;
-    expect(events).toEqual(["acquire", "beginTurn", "prompt", "deliver", "endTurn", "release"]);
+    expect(events).toEqual(["acquire", "beginTurn", "prompt", "deliver", "endTurn"]);
   });
 
-  it("releases the Pi runtime when the turn is cancelled during preparation, before streaming", async () => {
+  it("releases the Codex runtime when the turn is cancelled during preparation, before streaming", async () => {
     const controller = new AbortController();
-    const release = vi.fn(async () => undefined);
     const endTurn = vi.fn(async () => undefined);
     await runTurn({
       api: { raw: { sendRichMessageDraft: async () => true, sendRichMessage: async () => ({ message_id: 1 }) } },
@@ -123,20 +112,16 @@ describe("turn streaming", () => {
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       user: { tg_id: 1, stream_mode: false, lang: "en" }, thread: { id: fixtureUuid(1), title: "Test" },
       text: "work", t: (key: string) => key,
-      pi: { runtime: async () => { throw new Error("unused"); }, acquireRuntime: async () => ({
-        runtime: { bridge: { beginTurn: async () => { controller.abort(); throw new Error("preparation aborted"); }, endTurn, currentTurnBudget: () => undefined }, session: {} },
-        release,
+      codex: { runtime: async () => ({
+        bridge: { beginTurn: async () => { controller.abort(); throw new Error("preparation aborted"); }, endTurn },
       }) },
     } as unknown as TurnInput);
     expect(endTurn).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledOnce();
-    expect(release.mock.invocationCallOrder[0]).toBeGreaterThan(endTurn.mock.invocationCallOrder[0]!);
   });
 
   it("stops drafts immediately while the cancelled model is still settling", async () => {
     const controller = new AbortController();
     const prompt = deferred<void>();
-    let emit: ((event: AgentSessionEvent) => void) | undefined;
     const abort = vi.fn(async () => undefined);
     const sendRichMessageDraft = vi.fn(async (_payload: unknown) => true);
     const sendRichMessage = vi.fn(async () => ({ message_id: 1 }));
@@ -149,17 +134,13 @@ describe("turn streaming", () => {
       user: { tg_id: 1, stream_mode: true, lang: "en" },
       thread: { id: fixtureUuid(1), title: "Test" }, text: "work", t: (key: string) => key,
       signal: controller.signal, onCancel,
-      pi: { runtime: async () => ({
+      codex: { runtime: async () => ({
         bridge: { beginTurn: async () => undefined, endTurn: async () => undefined },
-        session: {
-          sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
-          subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
-          prompt: () => {
-            emit?.({ type: "message_update", assistantMessageEvent: {
-              type: "text_delta", delta: "Partial", contentIndex: 0, partial: { content: [] },
-            } } as unknown as AgentSessionEvent);
-            return prompt.promise;
-          }, abort,
+        run: async (input: TurnInput, _message: unknown, emit: Emit) => {
+          input.signal!.addEventListener("abort", abort, { once: true });
+          emit({ type: "answer", delta: "Partial" });
+          await prompt.promise;
+          return completed();
         },
       }) },
     } as unknown as TurnInput);
@@ -186,13 +167,9 @@ describe("turn streaming", () => {
     const prompt = deferred<void>();
     const releaseStarted = deferred<void>();
     const releaseCommandActivity = deferred<void>();
-    const getEntries = vi.fn().mockReturnValue([{
-      id: "answer", type: "message",
-      message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Created and validated the STL." }] },
-    }]);
+    let emit: Emit | undefined;
     const onDeliveryConfirmed = vi.fn(async () => undefined);
     const onDraft = vi.fn();
-    let emit: ((event: AgentSessionEvent) => void) | undefined;
     const drafts: string[] = [];
     const sent: string[] = [];
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -228,40 +205,34 @@ describe("turn streaming", () => {
         if (key === "thinking-summary-final") return `Thought for ${params?.time}`;
         return key;
       },
-      pi: { runtime: async () => ({
+      codex: { runtime: async () => ({
         bridge: {
           beginTurn: async () => undefined,
           endTurn: async () => undefined,
           releaseCommandActivity: async () => { releaseStarted.resolve(); await releaseCommandActivity.promise; },
           attachments: [],
           outgoingFiles: { verifyOfficeAttachments: async () => undefined, unresolved: [] },
-          currentTurnBudget: () => undefined,
+          responseDraft: { text: "" },
         },
-        session: {
-          sessionManager: { getEntryCount: () => 0, getEntries },
-          subscribe: (listener: typeof emit) => { emit = listener; return () => undefined; },
-          prompt: () => prompt.promise,
+        run: async (_input: unknown, _message: unknown, listener: Emit) => {
+          emit = listener;
+          await prompt.promise;
+          return completed("Created and validated the STL.");
         },
       }) },
     } as unknown as TurnInput);
 
     try {
       await vi.waitFor(() => expect(emit).toBeDefined());
-      const update = (type: string, delta: string) => emit!({
-        type: "message_update",
-        assistantMessageEvent: { type, delta, contentIndex: 0, partial: { content: [{ type: "text", text: delta }] } },
-      } as AgentSessionEvent);
-      update("thinking_delta", "**Refining the wall offset**");
-      emit!({ type: "message_update", assistantMessageEvent: {
-        type: "text_delta", phase: "commentary", delta: " Checking geometry.", contentIndex: 1, partial: { content: [] },
-      } } as unknown as AgentSessionEvent);
+      emit!({ type: "commentary", delta: "**Refining the wall offset**" });
+      emit!({ type: "commentary", delta: " Checking geometry." });
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(drafts).toEqual([]);
       expect(onDraft.mock.calls.at(-1)?.[0]?.thinking).toContain("Checking geometry.");
       const redact = vi.spyOn(ToolActivityCollector.prototype, "sanitizeText");
       try {
-        update("text_delta", "I'll use ");
-        update("text_delta", "3");
+        emit!({ type: "answer", delta: "I'll use " });
+        emit!({ type: "answer", delta: "3" });
         expect(redact).not.toHaveBeenCalled();
         expect(onDraft.mock.calls.at(-1)?.[0]?.thinking).toContain("Refining the wall offset");
       } finally { redact.mockRestore(); }
@@ -273,35 +244,33 @@ describe("turn streaming", () => {
       expect(drafts.at(-1)).not.toContain("Refining the wall offset");
       const count = drafts.length;
 
-      emit!({ type: "tool_execution_start", toolCallId: "build", toolName: "bash", args: { command: "build" } });
+      emit!({ type: "tool_execution_start", toolCallId: "build", toolName: "exec_command", args: { command: "build" } });
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(drafts).toHaveLength(count);
       expect(drafts.join(" ")).not.toContain("Running bash");
       expect(sent).toEqual([]);
-      expect(onDraft.mock.calls.at(-1)?.[0]?.toolActivity.calls[0]).toMatchObject({ name: "bash", status: "running" });
-      emit!({ type: "tool_execution_update", toolCallId: "build", toolName: "bash", args: { command: "build" },
+      expect(onDraft.mock.calls.at(-1)?.[0]?.toolActivity.calls[0]).toMatchObject({ name: "exec_command", status: "running" });
+      emit!({ type: "tool_execution_update", toolCallId: "build", toolName: "exec_command", args: { command: "build" },
         partialResult: { content: [{ type: "text", text: "Partial precise result: 123.4500" }] } });
       expect(onDraft.mock.calls.at(-1)?.[0]?.toolActivity.calls[0]).toMatchObject({ status: "running", result: { text: "Partial precise result: 123.4500" } });
       emit!({
-        type: "tool_execution_end", toolCallId: "build", toolName: "bash",
+        type: "tool_execution_end", toolCallId: "build", toolName: "exec_command",
         result: { content: [{ type: "text", text: "Build complete" }], details: {} }, isError: false,
       });
       const openui = 'root = Stack([Text("Private DSL")])';
-      const previousDrafts = onDraft.mock.calls.length;
-      update("toolcall_delta", JSON.stringify({ openui }));
-      expect(onDraft).toHaveBeenCalledTimes(previousDrafts);
-      emit!({ type: "tool_execution_start", toolCallId: "finish", toolName: "finish_response", args: { text: "Fallback", openui } });
+      emit!({ type: "tool_execution_start", toolCallId: "finish", toolName: "prepare_response", args: { text: "Fallback", openui } });
       emit!({
-        type: "tool_execution_end", toolCallId: "finish", toolName: "finish_response",
+        type: "tool_execution_end", toolCallId: "finish", toolName: "prepare_response",
         result: { content: [{ type: "text", text: JSON.stringify({ openui }) }], details: { completed: true, text: "Fallback", openui } }, isError: false,
       });
-      update("text_delta", "Created and validated the STL.");
+      emit!({ type: "reset" });
+      emit!({ type: "answer", delta: "Created and validated the STL." });
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect([...sent]).toEqual([]);
       expect(drafts.at(-1)).not.toContain("Thinking");
       expect(drafts.at(-1)).toContain("Created and validated the STL.");
       expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ text: "Created and validated the STL.", thinking: expect.any(String),
-        toolActivity: expect.objectContaining({ calls: [expect.objectContaining({ name: "bash", status: "succeeded" })] }) }));
+        toolActivity: expect.objectContaining({ calls: [expect.objectContaining({ name: "exec_command", status: "succeeded" })] }) }));
       expect(JSON.stringify(onDraft.mock.calls)).not.toContain("Private DSL");
       expect(JSON.stringify(drafts)).not.toContain("Private DSL");
     } finally {

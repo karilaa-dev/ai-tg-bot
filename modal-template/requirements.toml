@@ -1,0 +1,23 @@
+# System policy for the embedded App Server. Only this image supplies hooks.
+allow_managed_hooks_only = true
+
+[features]
+multi_agent = false
+multi_agent_v2 = false
+goals = false
+plugins = false
+remote_plugin = false
+recommended_plugins = false
+skill_mcp_dependency_install = false
+hooks = true
+
+# Codex filters app tools by connector, but the generic MCP resource handlers
+# can enumerate resources from the entire account. Video needs no resources.
+[[hooks.PreToolUse]]
+matcher = "^(list_mcp_resources|list_mcp_resource_templates|read_mcp_resource)$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "echo 'MCP resources are disabled for this chat.' >&2; exit 2"
+onFailure = "block"
+timeout = 3

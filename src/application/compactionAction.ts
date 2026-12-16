@@ -5,9 +5,9 @@ const base = z.object({ kind: z.literal("compaction"), requestedAt: z.number(), 
 export const CompactionActionSchema = z.discriminatedUnion("status", [
   base.extend({ status: z.literal("queued") }),
   base.extend({ status: z.literal("running"), startedAt: z.number() }),
-  base.extend({ status: z.literal("succeeded"), startedAt: z.number(), finishedAt: z.number(), messagesCompacted: z.number().int().nonnegative() }),
+  base.extend({ status: z.literal("succeeded"), startedAt: z.number(), finishedAt: z.number(), messagesCompacted: z.number().int().nonnegative().nullable() }),
   base.extend({ status: z.literal("failed"), startedAt: z.number().nullable(), finishedAt: z.number(),
-    reason: z.enum(["too_small", "recent", "unchanged", "failed", "interrupted"]), retryAt: z.number().nullable() }),
+    reason: z.enum(["no_context", "too_small", "recent", "unchanged", "failed", "interrupted"]), retryAt: z.number().nullable() }),
 ]);
 export type CompactionAction = z.infer<typeof CompactionActionSchema>;
 export const COMPACTION_ACTION_STALE_MS = 90_000;
@@ -32,6 +32,7 @@ const compactionLabels = {
     running: "Compacting context…",
     succeeded: "Context compacted",
     unchangedHistory: "Your message history is unchanged.",
+    no_context: "Finish one chat turn with Codex before compacting this conversation.",
     too_small: "The available context is still too small. Keep chatting first.",
     recent: "Context was just compacted. Wait a minute and continue chatting first.",
     unchanged: "There is not enough new context since the last compaction.",
@@ -46,6 +47,7 @@ const compactionLabels = {
     running: "Сжатие контекста…",
     succeeded: "Контекст сжат",
     unchangedHistory: "История сообщений сохранена.",
+    no_context: "Сначала дождитесь первого ответа Codex в этом чате.",
     too_small: "Доступный контекст ещё слишком мал. Продолжайте общение.",
     recent: "Контекст только что сжат. Подождите минуту и продолжите общение.",
     unchanged: "После прошлого сжатия пока недостаточно новой информации.",
@@ -60,6 +62,7 @@ const compactionLabels = {
     running: "Стискаємо контекст…",
     succeeded: "Контекст стиснуто",
     unchangedHistory: "Історію повідомлень збережено.",
+    no_context: "Спочатку дочекайтеся першої відповіді Codex у цьому чаті.",
     too_small: "Контекст ще замалий. Продовжуйте розмову.",
     recent: "Контекст щойно стиснуто. Зачекайте хвилину й продовжуйте розмову.",
     unchanged: "Після останнього стиснення ще недостатньо нової інформації.",

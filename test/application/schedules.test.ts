@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createGrammyEmulator, type GrammyEmulator } from "../helpers/grammy-emulate.js";
 import { BotChatService } from "../../src/web/chat-service.js";
 import { ConversationRepository } from "../../src/web/repository.js";
-import { createPiToolAdapters } from "../../src/pi/toolAdapter.js";
+import { testTools } from "../helpers/codexTools.js";
 import { deferred } from "../helpers/async.js";
 import { ChatScheduler } from "../../src/scheduling/runner.js";
 
@@ -17,11 +17,11 @@ it("runs a tool-created check through the normal conversation engine and surface
   const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
   const user = await env.repos.users.get(env.user.id);
   if (!user) throw new Error("Missing fixture user");
-  const tool = createPiToolAdapters({ buildInput: () => ({ config: env.config, db: env.db, repos: env.repos, user, thread }) }).find(tool => tool.name === "schedule_chat");
+  const tool = testTools({ buildInput: () => ({ config: env.config, db: env.db, repos: env.repos, user, thread }) }).find(tool => tool.name === "schedule_chat");
   if (!tool) throw new Error("Scheduling tool is not registered");
   expect(tool.parameters).toMatchObject({ type: "object" });
   const nextRunAt = Date.now() + 1000;
-  const result = await tool.execute("schedule-call", { request: { action: "create", title: "Weather", prompt: "Check today's weather", nextRunAt, intervalMinutes: null } }, new AbortController().signal, undefined, {} as never);
+  const result = await tool.execute("schedule-call", { request: { action: "create", title: "Weather", prompt: "Check today's weather", nextRunAt, intervalMinutes: null } }, new AbortController().signal);
   expect(result.isError).not.toBe(true);
   const chat = new BotChatService({ services: env.services, api: env.bot.api, repository: new ConversationRepository(env.db.db, env.repos) });
   const listed = await chat.schedules(user.tg_id);

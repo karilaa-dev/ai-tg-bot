@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { audioFormat, AudioFormatSchema, MAX_TRANSCRIPTION_BYTES, transcribeAudio } from "../../audio/transcription.js";
+import { audioFormat, AudioFormatSchema, MAX_TRANSCRIPTION_BYTES } from "../../audio/transcription.js";
+import { transcribeRecording } from "../../audio/recording.js";
 import { boundTranscript, transcriptPage } from "../../audio/transcripts.js";
 import { threadVisibilityScope } from "../../memory/retrieval.js";
 import { getScopedFile, normalizeBashCwd, toToolError } from "./helpers.js";
@@ -7,7 +8,6 @@ import { defineBotTool, type ToolBuildInput } from "./types.js";
 
 export function createTranscribeAudioTool(input: ToolBuildInput) {
   return defineBotTool({
-    holdsCommandActivity: true,
     description: "Reuse an existing transcript or preview unless asked to transcribe again. Supply exactly one of file_id, absolute workspace path or transcript_id. For saved pages use transcript_id and offset=next_offset until you have the needed passage. This avoids another provider request. New OpenRouter transcriptions accept WAV, MP3, FLAC, M4A, OGG/Opus, WebM and AAC up to 20 MB. Use returned timestamps and speaker labels only when present. Preserve original wording in quotes.",
     inputSchema: z.object({
       file_id: z.string().uuid().optional(),
@@ -45,8 +45,9 @@ export function createTranscribeAudioTool(input: ToolBuildInput) {
             return { error: "Transcript not found in this thread." };
           }
           signal?.throwIfAborted();
-          return transcriptPage(input.config, transcript, transcript.id, offset);
+          return transcriptPage(transcript, transcript.id, offset);
         }
+        if (!input.config.OPENROUTER_API_KEY) return { error: "New transcripts are unavailable. Use inspect_media to listen directly." };
         let name: string;
         let mime: string | undefined;
         let bytes: Buffer;
@@ -74,13 +75,13 @@ export function createTranscribeAudioTool(input: ToolBuildInput) {
         }
         const detected = format ?? audioFormat(name, mime);
         if (!detected) return { error: "Unsupported audio format." };
-        const transcript = await transcribeAudio(input.config, {
+        const transcript = await transcribeRecording(input.config, {
           bytes, format: detected, language, speakers: speaker_labels, timestamps, signal,
         });
         signal?.throwIfAborted();
         const scope = await (input.currentScope?.() ?? threadVisibilityScope(input.repos, input.thread, input.maxMessageId));
         signal?.throwIfAborted();
-        return await boundTranscript(input.config, input.repos.audioTranscripts, {
+        return await boundTranscript(input.repos.audioTranscripts, {
           userId: input.user.tg_id, threadId: input.thread.id, fileId: file_id,
           messageId: input.maxMessageId ?? scope.messageIds.at(-1),
         }, transcript);

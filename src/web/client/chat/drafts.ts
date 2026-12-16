@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { ChatSendSchema, type ChatSendInput } from "../../chat-types.js";
 
 /** `requestId` is kept while the content is unchanged so a retried send cannot post twice. */
-export interface Draft { text: string; files: File[]; requestId: string | null }
+export interface Draft extends Pick<ChatSendInput, "questionId" | "questionAnswers"> { text: string; files: File[]; requestId: string | null }
 export type DraftKey = string;
-export type PendingSend = { requestId: string; text: string } & (
+export type PendingSend = { requestId: string; questionId?: number; questionAnswers?: string[]; text: string } & (
   | { status: "sending"; files: File[] }
   | { status: "sent"; messageId: number; fileNames: string[]; sentAt: number }
   | { status: "failed"; files: File[]; error: unknown }
@@ -12,10 +13,7 @@ export type PendingSend = { requestId: string; text: string } & (
 export const emptyDraft: Draft = { text: "", files: [], requestId: null };
 const noPendingSends: readonly PendingSend[] = [];
 const storagePrefix = "chat-draft:";
-const TextSend = z.object({
-  text: z.string().min(1).max(32_000),
-  requestId: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
-});
+const TextSend = ChatSendSchema.refine(input => input.text.length > 0);
 const PendingText = z.array(z.unknown());
 
 export function clearStoredDrafts(keepPrefix?: string) {
@@ -34,6 +32,18 @@ export function newRequestId(): string {
 }
 
 export const isEmptyDraft = (draft: Draft) => !draft.text.trim() && !draft.files.length;
+
+/** The server trims text before sending. Only a different answer invalidates the structured choices. */
+export function editDraft(draft: Draft, change: { text: string } | { files: File[] }): Draft {
+  if ("files" in change) {
+    const { files } = change;
+    if (files.length === draft.files.length && files.every((file, i) => file === draft.files[i])) return draft;
+    return { ...draft, files, requestId: null };
+  }
+  const { text } = change;
+  if (text.trim() === draft.text.trim()) return { ...draft, text };
+  return { text, files: draft.files, requestId: null, questionId: text.trim() ? draft.questionId : undefined };
+}
 
 /** Each verified login owns a revocable store, including callbacks still in flight. */
 export class DraftStore {
@@ -60,7 +70,7 @@ export class DraftStore {
     try {
       text = sessionStorage.getItem(this.prefix + key) ?? "";
       const retry = TextSend.safeParse(JSON.parse(sessionStorage.getItem(this.prefix + "retry:" + key) ?? "null"));
-      if (retry.success && retry.data.text === text) return { ...emptyDraft, text, requestId: retry.data.requestId };
+      if (retry.success && retry.data.text === text) return { ...emptyDraft, ...retry.data };
     } catch { /* Storage can be disabled or contain invalid data. */ }
     return { ...emptyDraft, text };
   }
@@ -72,7 +82,7 @@ export class DraftStore {
       if (draft.text) sessionStorage.setItem(this.prefix + key, draft.text); else sessionStorage.removeItem(this.prefix + key);
       const retryKey = this.prefix + "retry:" + key;
       if (draft.text && draft.requestId && !draft.files.length) {
-        sessionStorage.setItem(retryKey, JSON.stringify({ text: draft.text, requestId: draft.requestId }));
+        sessionStorage.setItem(retryKey, JSON.stringify({ text: draft.text, requestId: draft.requestId, questionId: draft.questionId, questionAnswers: draft.questionAnswers }));
       } else sessionStorage.removeItem(retryKey);
     } catch { /* Keep the draft in memory only. */ }
   }
@@ -116,9 +126,10 @@ export class DraftStore {
 
   beginSend(key: DraftKey, item: Extract<PendingSend, { status: "sending" }>): boolean {
     if (this.closed) return false;
-    const existing = this.pending(key).find(entry => entry.requestId === item.requestId);
-    if (existing && existing.status !== "failed") return false;
-    this.updatePending(key, list => [...list.filter(entry => entry.requestId !== item.requestId), item]);
+    const same = (entry: PendingSend) => entry.requestId === item.requestId
+      || (item.questionId !== undefined && entry.questionId === item.questionId);
+    if (this.pending(key).some(entry => same(entry) && entry.status !== "failed")) return false;
+    this.updatePending(key, list => [...list.filter(entry => !same(entry)), item]);
     return true;
   }
 
@@ -140,7 +151,7 @@ export class DraftStore {
 
   confirmSend(key: DraftKey, requestId: string, messageId: number) {
     this.updatePending(key, list => list.map(entry => entry.requestId === requestId && entry.status !== "sent"
-      ? { requestId, text: entry.text, status: "sent", messageId, fileNames: entry.files.map(file => file.name), sentAt: Date.now() } : entry));
+      ? { requestId, questionId: entry.questionId, text: entry.text, status: "sent", messageId, fileNames: entry.files.map(file => file.name), sentAt: Date.now() } : entry));
   }
 
   subscribe = (listener: () => void): (() => void) => {

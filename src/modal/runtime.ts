@@ -1,7 +1,8 @@
 import type { ChatWorkspace, WorkspaceScope } from "../db/repos/modalWorkspaces.js";
 import { raceWithAbort, throwIfAborted } from "../files/cancel.js";
 import { SandboxConsentRequired, type FileReadPolicy } from "../files/source.js";
-import { beginVmOperation } from "../pi/usage.js";
+import { beginVmOperation } from "../codex/usage.js";
+import type { CodexRpc } from "../codex/rpc.js";
 import { fileMaterializer, type RuntimeInput } from "../sandbox/files.js";
 import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
 import { requestedFileSyncResult, syncThreadFiles, type ThreadFileSync } from "../sandbox/telegramFileMaterializer.js";
@@ -62,7 +63,7 @@ export class ModalRuntime implements CommandRuntime {
     return state;
   }
 
-  // finish_response and several conditional tools can hold a lease without
+  // Conditional tools can hold a lease without
   // touching a file. Only a lease actually used for VM work can renew it.
   acquireActivityLease(userId: number, threadId: string): SandboxActivityLease {
     const state = this.state(userId);
@@ -131,7 +132,9 @@ export class ModalRuntime implements CommandRuntime {
       }
       if (machine && Date.now() + requiredMs >= machine.startedAt + MAX_LIFETIME_MS) {
         if (!allowStart) throw new SandboxConsentRequired();
-        await Promise.all(state.active);
+        // An active app-server can itself call a tool which needs acquire().
+        // Never wait for it under the lifecycle lock or terminate its VM.
+        if (state.active.size) throw new Error("Insufficient Modal VM lifetime while operations are active.");
         throwIfAborted(scope.signal);
         await syncVolume(machine);
         await machine.stop();
@@ -185,13 +188,17 @@ export class ModalRuntime implements CommandRuntime {
     request: Scope,
     files: SandboxThreadFile[],
     operation: (workspace: ModalWorkspace, synced: SandboxThreadFileSyncResult) => Promise<T>,
-    options: { durationMs?: number; source?: SandboxSourceFileReadRequest; writes?: boolean } = {},
+    options: { durationMs?: number; source?: SandboxSourceFileReadRequest; writes?: boolean; streaming?: boolean } = {},
   ): Promise<T> {
     const { userId, threadId, signal } = request;
     const { config, repos } = this.input;
     const state = this.state(userId);
     const scope = { userId, threadId, deploymentId: config.SANDBOX_DEPLOYMENT_ID };
     const previous = state.queues.get(threadId) ?? Promise.resolve();
+    // Hold the VM until the process exits and commits its rollout. Release
+    // the workspace queue after setup so tools can use the same workspace.
+    let ready!: () => void;
+    const setup = new Promise<void>(resolve => { ready = resolve; });
     const result = previous.then(async () => {
       throwIfAborted(signal);
       const row: ChatWorkspace = await this.workspace(scope, options.source);
@@ -214,6 +221,7 @@ export class ModalRuntime implements CommandRuntime {
             ? await syncThreadFiles(this.materializer, cache, scope, workspace, files, signal)
             : emptyFiles();
           throwIfAborted(signal);
+          ready();
           return await operation(workspace, synced);
         } finally {
           // Persist partial progress even on timeout or cancellation. Never retry
@@ -224,13 +232,40 @@ export class ModalRuntime implements CommandRuntime {
         await release();
       }
     });
-    const tail = result.then(() => undefined, () => undefined);
+    const completed = result.then(() => undefined, () => undefined);
+    const tail = options.streaming ? Promise.race([completed, setup]) : completed;
     state.queues.set(threadId, tail);
     void tail.then(() => {
       if (state.queues.get(threadId) === tail) state.queues.delete(threadId);
       this.scheduleCleanup(userId, state);
     });
+    if (options.streaming) {
+      void completed.then(() => this.scheduleCleanup(userId, state));
+      return result;
+    }
     return raceWithAbort(result, signal);
+  }
+
+  async withCodex<T>(scope: Scope, operation: (rpc: CodexRpc) => Promise<T>): Promise<T> {
+    const thread = await this.input.repos.threads.get(scope.threadId);
+    if (thread?.user_id !== scope.userId) throw new Error("Invalid Codex workspace owner.");
+    // A paginated fork needs the ancestor rollouts. The workspace itself
+    // (including all generated files) is still private to the selected chat.
+    const [root] = await this.input.repos.threads.chain(thread);
+    return this.enqueue(scope, [], async workspace => {
+      const remaining = workspace.machine.startedAt + MAX_LIFETIME_MS - Date.now() - ROTATION_GUARD_MS;
+      const rpc = await workspace.codex(root.id, remaining);
+      try {
+        await rpc.initialize(scope.signal);
+        return await operation(rpc);
+      } finally {
+        // Process teardown is best effort. The enclosing workspace operation
+        // still commits the volume and propagates any commit failure.
+        await rpc.close().catch(error => this.input.logger?.warn("Codex process cleanup failed", {
+          threadId: scope.threadId, error: String(error),
+        }));
+      }
+    }, { streaming: true, writes: true, durationMs: MAX_COMMAND_MS });
   }
 
   execute(request: SandboxCommandRequest) {
@@ -262,6 +297,7 @@ export class ModalRuntime implements CommandRuntime {
     for (const state of this.users.values()) {
       await Promise.all(state.queues.values());
       await state.lifecycle;
+      await Promise.all(state.active);
       clearInterval(state.heartbeat);
       clearTimeout(state.forget);
       state.machine?.detach();
