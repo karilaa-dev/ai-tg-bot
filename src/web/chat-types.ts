@@ -51,6 +51,7 @@ export interface ChatSendResult {
 export const ChatSendSchema = z.object({
   text: z.string().max(32_000),
   requestId: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
+  browserMessageId: z.number().int().positive().optional(),
   questionId: z.number().int().positive().optional(),
   questionAnswers: z.array(z.string().min(1).max(32_000)).min(1).max(512).optional(),
 }).refine(input => !input.questionAnswers || (input.questionId && input.questionAnswers.join(", ") === input.text.trim()));

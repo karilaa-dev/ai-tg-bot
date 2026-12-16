@@ -17,6 +17,7 @@ import { WebHttpError as HttpError, requireAdminMutation } from "./auth.js";
 import type { AdminSession, CodexStatus } from "./admin-types.js";
 import type { ChatService } from "./chat-types.js";
 import { readBoundedBody, WebChatAuth, type TelegramAuthDependencies } from "./chat-auth.js";
+import { browserSocket, type BrowserSocket } from "./browser-socket.js";
 import { createChatRoutes, json } from "./chat-routes.js";
 import { PasskeyCredentialSchema, PasskeyIdSchema, PasskeyOptionsSchema, PasskeyRenameSchema, WebPasskeys } from "./passkeys.js";
 import { WebPasskeyStore } from "./passkey-store.js";
@@ -40,6 +41,7 @@ export interface WebServerOptions {
   repository: ConversationRepository;
   fileResolver: FileResolver;
   logger: Logger;
+  browserRuntime?: Pick<import("../browserUse/runtime.js").BrowserUseRuntimeManager, "thumbnail" | "openView">;
   assetsDirectory?: string;
   development?: boolean;
   chat?: { service: ChatService; botUsername: string };
@@ -181,6 +183,7 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
   };
   const chat = createChatRoutes(options, shutdownSignal, attachment, auth, passkeys);
   return {
+    browser: browserSocket(options, auth, shutdownSignal),
     routes: {
       ...chat.routes,
       "/api/admin/session": read(async request => {
@@ -350,7 +353,7 @@ export async function startWebServer(options: WebServerOptions) {
     });
     return { GET: respond, HEAD: respond };
   };
-  let server: Server<undefined>;
+  let server: Server<BrowserSocket>;
   try {
     server = serve({
       hostname: options.config.WEB_HOST,
@@ -360,7 +363,9 @@ export async function startWebServer(options: WebServerOptions) {
       maxRequestBodySize: maxChatBodyBytes(options.config.WEB_FILE_MAX_BYTES),
       development: options.development ? { hmr: true, console: false } : false,
       routes: { ...assets, ...api.routes, "/admin/": redirect("/admin"), "/chat": redirect("/chat/") },
-      fetch: api.fetch,
+      websocket: api.browser.websocket,
+      fetch: (request, server) => new URL(request.url).pathname === "/api/chat/browser/live"
+        ? api.browser.upgrade(request, server) : api.fetch(request as BunRequest),
       error(error) {
         options.logger.error("website response failed", { error: error.name });
         return new Response("Could not load this page.", { status: 500, headers });

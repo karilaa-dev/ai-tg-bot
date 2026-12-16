@@ -1,6 +1,8 @@
 import { sha256Hex } from "../files/hash.js";
 import { throwIfAborted } from "../files/cancel.js";
 import { BrowserUseRuntimeError, SCREEN, DEFAULT_VIEWPORT, inspectPage, capturePage } from "./pageOperations.js";
+import { prepareHandoff, restartAddress, savedBrowserHandoff, type BrowserHandoff } from "./handoff.js";
+import { BrowserView, type BrowserInput, type BrowserOpen, type BrowserStream } from "./view.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
@@ -17,6 +19,7 @@ import {
 } from "./client.js";
 
 const DEADLINE_MARGIN_MS = 15_000;
+const MAX_BROWSER_MINUTES = 240;
 const EXTENSION_REQUIRED_MS = 60_000;
 const STOP_RETRY_DELAY_MS = 30_000;
 const STOP_RETRIES = 3;
@@ -26,6 +29,7 @@ const STORAGE_STATE_TIMEOUT_MS = 2_000;
 
 type BrowserUseRuntimeConfig = Pick<
   AppConfig,
+  | "WEB_ENABLED"
   | "BROWSER_USE_API_KEY"
   | "BROWSER_USE_DEPLOYMENT_ID"
   | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES"
@@ -72,11 +76,15 @@ interface SessionState {
   id: string;
   profileId: string;
   storageSignature: string | null;
+  providerTimeoutAt: number;
   timeoutAt: number;
   timeoutMinutes: number;
+  lastInteractionAt?: number;
   browser: Browser;
   context: BrowserContext;
   tabs: Map<string, TabState>;
+  view?: BrowserView;
+  lastViewed?: { messageId: number; page: Page };
   downloadHints: DownloadHint[];
   downloadSelections: Map<string, string[]>;
 }
@@ -97,6 +105,7 @@ interface UserState {
 }
 
 export interface BrowserUseToolRuntime {
+  handoff(tabId: string, signal?: AbortSignal): Promise<BrowserHandoff>;
   open(url: string, timeoutMinutes?: number, signal?: AbortSignal): Promise<Record<string, unknown>>;
   listTabs(signal?: AbortSignal): Promise<Record<string, unknown>>;
   navigate(tabId: string, url: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
@@ -136,10 +145,27 @@ export class BrowserUseRuntimeManager {
     this.connect = input.connect ?? ((cdpUrl, timeoutMs) => chromium.connectOverCDP(cdpUrl, { timeout: timeoutMs }));
   }
 
+  // Called by the single bot worker before it accepts turns. Reuse the normal
+  // stop/retry path so reopening cannot race an unacknowledged provider stop.
+  async recoverSessions() {
+    const sessions = await this.input.repos.browserUseProfiles.sessions(this.input.config.BROWSER_USE_DEPLOYMENT_ID);
+    await Promise.all(sessions.map(row => {
+      const state = this.state(row.user_id);
+      state.session = { phase: "stop_pending", id: row.session_id, timeoutAt: row.session_timeout_at };
+      return this.autoClose(state, state.session, "retry");
+    }));
+  }
+
   async beginTurn(userId: number, threadId: string): Promise<void> {
     const state = this.state(userId);
-    clearTimer(state, "idleTimer");
     state.activeTurns.set(threadId, (state.activeTurns.get(threadId) ?? 0) + 1);
+    await state.lock.run(async () => {
+      if (state.session.phase !== "open") return;
+      const session = state.session.value;
+      if (session.view?.request.threadId === threadId) session.view.dispose();
+      if (!session.view && session.lastInteractionAt !== undefined) this.resumeTask(session);
+      this.scheduleCleanup(state);
+    });
   }
 
   async endTurn(userId: number, threadId: string): Promise<void> {
@@ -155,6 +181,14 @@ export class BrowserUseRuntimeManager {
 
   forThread(userId: number, threadId: string): BrowserUseToolRuntime {
     return {
+      handoff: (tabId, signal) => this.withTab(userId, threadId, tabId, signal, async (session, tab) => {
+        const handoff = await prepareHandoff(tab.id, tab.page);
+        // A pending login gets the full idle window even if the AI spent
+        // most of its own session allowance reaching the sign-in page.
+        session.timeoutAt = session.providerTimeoutAt;
+        if (!session.view) session.lastInteractionAt = Date.now();
+        return handoff;
+      }),
       open: (url, timeout, signal) => this.open(userId, threadId, url, timeout, signal),
       listTabs: (signal) => this.listTabs(userId, threadId, signal),
       navigate: (tabId, url, signal) => this.navigate(userId, threadId, tabId, url, signal),
@@ -175,6 +209,92 @@ export class BrowserUseRuntimeManager {
       extendSession: (timeout, signal) => this.extendSession(userId, threadId, timeout, signal),
       closeSession: (signal) => this.closeSession(userId, threadId, signal),
     };
+  }
+
+  private async pendingHandoff(userId: number, threadId: string, messageId: number) {
+    const [thread, message] = await Promise.all([
+      this.input.repos.threads.get(threadId),
+      this.input.repos.messages.latestChatMessage(threadId),
+    ]);
+    if (!thread || thread.user_id !== userId || thread.archived) return;
+    if (message?.id === messageId) return savedBrowserHandoff(message);
+  }
+
+  async thumbnail(userId: number, threadId: string, messageId: number) {
+    return (await this.pendingHandoff(userId, threadId, messageId))?.thumbnail;
+  }
+
+  // Check the durable request inside the same lock as model actions. Reading
+  // history, background refreshes and stale input must never start a browser.
+  async openView(request: BrowserOpen, stream: BrowserStream, signal: AbortSignal) {
+    const { userId, threadId, messageId } = request;
+    const closed = () => new BrowserUseRuntimeError("closed", "This request is no longer active.");
+    return this.withUser(userId, signal, async state => {
+      const handoff = await this.pendingHandoff(userId, threadId, messageId);
+      if (!handoff) throw closed();
+      const previous = state.session;
+      const session = await this.ensureSessionLocked(state, undefined, signal);
+      const tab = session.tabs.get(handoff.tabId);
+      if (tab && tab.ownerThreadId !== threadId) throw closed();
+      const last = session.lastViewed;
+      const existing = last?.messageId === messageId && !last.page.isClosed() ? last.page : tab?.page;
+      let created: Page | undefined;
+      const view = new BrowserView(request, session.context, stream, selected => {
+        if (state.session.phase !== "open") return;
+        const current = state.session.value;
+        const known = [...current.tabs.values()].find(tab => tab.page === selected);
+        if (known) known.refs.clear();
+        else this.registerTab(current, selected, threadId);
+        if (current.view === view) current.lastViewed = { messageId, page: selected };
+      }, () => {
+        signal.removeEventListener("abort", view.dispose);
+        if (state.session.phase === "open" && state.session.value.view === view) delete state.session.value.view;
+      });
+      const checkPending = async () => {
+        if (view.closed || !await this.input.repos.messages.isLatestChatMessage(userId, threadId, messageId)) {
+          view.dispose();
+          throw closed();
+        }
+      };
+      try {
+        let page = existing;
+        if (!page || page.isClosed()) {
+          created = await this.availablePage(session, { width: request.width, height: request.height });
+          page = created;
+          this.registerTab(session, page, threadId, handoff.tabId);
+          await this.goto(page, handoff.url, signal, false);
+        }
+        await checkPending();
+        throwIfAborted(signal);
+        signal.addEventListener("abort", view.dispose, { once: true });
+        await view.start(page);
+        if (view.closed || !view.activePage) throw closed();
+        session.view?.replacedBy(view);
+        session.view = view;
+        session.lastViewed = { messageId, page: view.activePage };
+      } catch (error) {
+        view.dispose();
+        if (previous !== state.session) await this.closeSessionLocked(state, "reopen_failed");
+        else if (created) await created.close().catch(() => undefined);
+        throw error;
+      }
+      session.timeoutAt = session.providerTimeoutAt;
+      session.lastInteractionAt = Date.now();
+      this.scheduleCleanup(state);
+
+      return async (input?: BrowserInput) => {
+        // Revocation must interrupt a batch even when navigation holds the user lock.
+        if (!input) return checkPending();
+        await this.withUser(userId, signal, async current => {
+          await checkPending();
+          if (current.session.phase !== "open" || current.session.value.view !== view) throw closed();
+          if (await view.input(input)) {
+            current.session.value.lastInteractionAt = Date.now();
+            this.scheduleCleanup(current);
+          }
+        });
+      };
+    });
   }
 
   dispose(): Promise<void> {
@@ -354,8 +474,9 @@ export class BrowserUseRuntimeManager {
     return this.withTab(userId, threadId, tabId, signal, async (session, tab) => {
       const deltaX = direction === "left" ? -amount : direction === "right" ? amount : 0;
       const deltaY = direction === "up" ? -amount : direction === "down" ? amount : 0;
-      await tab.page.evaluate(`window.scrollBy(${deltaX}, ${deltaY})`);
-      const position = await tab.page.evaluate<{ x: number; y: number }>("({x: window.scrollX, y: window.scrollY})");
+      const position = await tab.page.evaluate<{ x: number; y: number }>(
+        `(() => { window.scrollBy(${deltaX}, ${deltaY}); return {x: window.scrollX, y: window.scrollY}; })()`,
+      );
       return { ...await pageResult(session, tab), scroll_x: position.x, scroll_y: position.y };
     });
   }
@@ -493,37 +614,92 @@ export class BrowserUseRuntimeManager {
           session_remaining_seconds: remainingSeconds(created),
         };
       }
-      const tabs = await Promise.all([...old.tabs.values()].filter((tab) => !tab.page.isClosed()).map(async (tab) => ({
-        id: tab.id,
-        ownerThreadId: tab.ownerThreadId,
-        url: tab.page.url(),
-        scroll: await tab.page.evaluate<{ x: number; y: number }>("({x: window.scrollX, y: window.scrollY})").catch(() => ({ x: 0, y: 0 })),
-      })));
-      await this.closeSessionLocked(state, "rollover");
-      const replacement = await this.ensureSessionLocked(state, timeoutMinutes, signal);
-      const failures: Array<{ tab_id: string; error: string }> = [];
-      for (const saved of tabs) {
-        try {
-          const page = await this.availablePage(replacement);
-          this.registerTab(replacement, page, saved.ownerThreadId, saved.id);
-          if (/^https?:/i.test(saved.url)) await this.goto(page, saved.url, signal);
-          if (saved.scroll.x || saved.scroll.y) {
-            await page.evaluate(`window.scrollTo(${saved.scroll.x}, ${saved.scroll.y})`);
-          }
-        } catch (error) {
-          replacement.tabs.delete(saved.id);
-          failures.push({ tab_id: saved.id, error: String(error) });
-        }
-      }
+      const { replacement, failures, reopened } = await this.rolloverLocked(state, old, timeoutMinutes, signal);
       return {
         extended: true,
         timeout_minutes: timeoutMinutes,
-        reopened_tabs: tabs.length - failures.length,
+        reopened_tabs: reopened,
         ...(failures.length ? { failed_tabs: failures } : {}),
         warning: "Cookies and persistent storage were preserved, but unsaved forms, sessionStorage, dialogs, and JavaScript state were not.",
         session_remaining_seconds: remainingSeconds(replacement),
       };
     });
+  }
+
+  private async rolloverLocked(
+    state: UserState,
+    old: SessionState,
+    timeoutMinutes: number,
+    signal?: AbortSignal,
+    interactive?: { activeTabId?: string; viewport: { width: number; height: number } },
+  ) {
+    const tabs = await Promise.all([...old.tabs.values()].filter((tab) => !tab.page.isClosed()).map(async (tab) => ({
+      id: tab.id,
+      ownerThreadId: tab.ownerThreadId,
+      url: interactive ? restartAddress(tab.page) : tab.page.url(),
+      scroll: await tab.page.evaluate<{ x: number; y: number }>("({x: window.scrollX, y: window.scrollY})").catch(() => ({ x: 0, y: 0 })),
+    })));
+    await this.closeSessionLocked(state, "rollover");
+    const replacement = await this.ensureSessionLocked(state, timeoutMinutes, signal);
+    const failures: Array<{ tab_id: string; error: string }> = [];
+    const prepared: Array<{ saved: (typeof tabs)[number]; page: Page }> = [];
+    for (const saved of tabs) {
+      try {
+        const viewport = interactive && saved.id === interactive.activeTabId ? interactive.viewport : DEFAULT_VIEWPORT;
+        const page = await this.availablePage(replacement, viewport);
+        this.registerTab(replacement, page, saved.ownerThreadId, saved.id);
+        prepared.push({ saved, page });
+      } catch (error) {
+        replacement.tabs.delete(saved.id);
+        failures.push({ tab_id: saved.id, error: String(error) });
+      }
+    }
+    await Promise.all(prepared.map(async ({ saved, page }) => {
+      try {
+        if (interactive && saved.url) await page.goto(saved.url, { waitUntil: "commit", timeout: 5000 });
+        else if (/^https?:/i.test(saved.url)) await this.goto(page, saved.url, signal);
+        if (saved.scroll.x || saved.scroll.y) {
+          await page.evaluate(`window.scrollTo(${saved.scroll.x}, ${saved.scroll.y})`);
+        }
+      } catch (error) {
+        replacement.tabs.delete(saved.id);
+        await page.close().catch(() => undefined);
+        failures.push({ tab_id: saved.id, error: String(error) });
+      }
+    }));
+    return { replacement, failures, reopened: tabs.length - failures.length };
+  }
+
+  // The provider cannot extend a running browser. Keep the same chat socket
+  // and profile across its hard limit, without replaying typed input.
+  private async renewViewLocked(state: UserState, old: SessionState, view: BrowserView) {
+    const { threadId, messageId } = view.request;
+    try {
+      const pending = await this.pendingHandoff(state.userId, threadId, messageId);
+      if (!pending || view.closed) return await this.closeSessionLocked(state, "deadline");
+      await this.syncPages(old, threadId);
+      const current = old.lastViewed?.page;
+      const selected = [...old.tabs.values()].find(tab => tab.page === current);
+      const activeTabId = selected?.id ?? pending.tabId;
+      delete old.view;
+      view.detach();
+      const { replacement } = await this.rolloverLocked(state, old, old.timeoutMinutes, undefined, {
+        activeTabId,
+        viewport: view.viewportSize,
+      });
+      replacement.timeoutAt = replacement.providerTimeoutAt;
+      replacement.lastInteractionAt = old.lastInteractionAt;
+      this.scheduleCleanup(state);
+      if (view.closed) return;
+      const page = replacement.tabs.get(activeTabId)?.page;
+      if (!page) return view.close("restore");
+      if (!await this.input.repos.messages.isLatestChatMessage(state.userId, threadId, messageId)) return view.dispose();
+      replacement.view = view;
+      await view.start(page, replacement.context);
+    } catch (error) {
+      view.dispose();
+      throw error;
+    }
   }
 
   private async closeSession(
@@ -577,11 +753,14 @@ export class BrowserUseRuntimeManager {
     const timeoutMinutes = clampTimeout(
       requestedTimeout ?? this.input.config.BROWSER_USE_DEFAULT_TIMEOUT_MINUTES,
     );
+    // Browser Use fixes the lifetime at creation. Leave room for the user
+    // to take control later without reloading a partially completed form.
+    const providerMinutes = this.input.config.WEB_ENABLED ? MAX_BROWSER_MINUTES : timeoutMinutes;
     const profileId = await this.ensureProfile(state, signal);
     const remote = await this.api.createBrowser({
       profileId,
       proxyCountryCode: null,
-      timeout: timeoutMinutes,
+      timeout: providerMinutes,
       browserScreenWidth: SCREEN.width,
       browserScreenHeight: SCREEN.height,
       allowResizing: true,
@@ -589,9 +768,12 @@ export class BrowserUseRuntimeManager {
     }, signal);
     this.logUnexpectedProxyUsage(remote, "create");
     const timeout = Date.parse(remote.timeoutAt);
-    const timeoutAt = Number.isFinite(timeout) ? timeout : Date.now() + timeoutMinutes * 60_000;
+    const providerTimeoutAt = Number.isFinite(timeout) ? timeout : Date.now() + providerMinutes * 60_000;
+    const timeoutAt = Math.min(providerTimeoutAt, Date.now() + timeoutMinutes * 60_000);
     let browser: Browser | undefined;
     try {
+      await this.input.repos.browserUseProfiles.setSession(this.input.config.BROWSER_USE_DEPLOYMENT_ID,
+        state.userId, { id: remote.id, timeoutAt: providerTimeoutAt });
       if (!remote.cdpUrl) throw new Error("Browser Use Cloud did not return a CDP URL.");
       browser = await this.connect(remote.cdpUrl, this.input.config.BROWSER_USE_API_TIMEOUT_MS);
       const context = browser.contexts()[0];
@@ -600,6 +782,7 @@ export class BrowserUseRuntimeManager {
         id: remote.id,
         profileId,
         storageSignature: await browserStorageSignature(context),
+        providerTimeoutAt,
         timeoutAt,
         timeoutMinutes,
         browser,
@@ -614,7 +797,7 @@ export class BrowserUseRuntimeManager {
       return session;
     } catch (error) {
       // Even a browser that never connected remains billable until the provider acknowledges stop.
-      state.session = { phase: "stop_pending", id: remote.id, timeoutAt };
+      state.session = { phase: "stop_pending", id: remote.id, timeoutAt: providerTimeoutAt };
       await browser?.close().catch(() => undefined);
       await this.closeSessionLocked(state, "setup_failed").catch(() => undefined);
       throw error;
@@ -655,11 +838,11 @@ export class BrowserUseRuntimeManager {
     }
   }
 
-  private async availablePage(session: SessionState): Promise<Page> {
+  private async availablePage(session: SessionState, viewport: { width: number; height: number } = DEFAULT_VIEWPORT): Promise<Page> {
     const owned = new Set([...session.tabs.values()].map((tab) => tab.page));
-    const spare = session.context.pages().find((page) => !owned.has(page) && page.url() === "about:blank");
+    const spare = session.context.pages().find((page) => !owned.has(page) && page !== session.lastViewed?.page && page.url() === "about:blank");
     const page = spare ?? await session.context.newPage();
-    await page.setViewportSize(DEFAULT_VIEWPORT);
+    await page.setViewportSize(viewport);
     return page;
   }
 
@@ -676,22 +859,29 @@ export class BrowserUseRuntimeManager {
   }
 
   private async syncPages(session: SessionState, defaultThreadId: string): Promise<void> {
-    const known = new Set([...session.tabs.values()].map((tab) => tab.page));
-    for (const page of session.context.pages()) {
-      if (known.has(page) || page.isClosed() || page.url() === "about:blank") continue;
-      const opener = await page.opener().catch(() => null);
-      const owner = [...session.tabs.values()].find((tab) => tab.page === opener)?.ownerThreadId ?? defaultThreadId;
+    const pageOwners = new Map([...session.tabs.values()].map((tab) => [tab.page, tab.ownerThreadId]));
+    const unknown = session.context.pages().filter((page) => !pageOwners.has(page) && !page.isClosed() && page.url() !== "about:blank");
+    if (!unknown.length) return;
+    const openers = await Promise.all(unknown.map((page) => page.opener().catch(() => null)));
+    for (let index = 0; index < unknown.length; index += 1) {
+      const page = unknown[index]!;
+      const opener = openers[index];
+      if ([...session.tabs.values()].some(tab => tab.page === page)) continue;
+      const owner = (opener ? pageOwners.get(opener) : undefined) ?? session.view?.request.threadId ?? defaultThreadId;
       this.registerTab(session, page, owner);
+      pageOwners.set(page, owner);
     }
   }
 
-  private async goto(page: Page, url: string, signal?: AbortSignal): Promise<void> {
+  private async goto(page: Page, url: string, signal?: AbortSignal, waitForNetworkIdle = true): Promise<void> {
     throwIfAborted(signal);
     await page.goto(url, {
       waitUntil: "domcontentloaded",
       timeout: this.input.config.BROWSER_USE_NAVIGATION_TIMEOUT_MS,
     });
-    await page.waitForLoadState("networkidle", { timeout: 2_000 }).catch(() => undefined);
+    if (waitForNetworkIdle) {
+      await page.waitForLoadState("networkidle", { timeout: 2_000 }).catch(() => undefined);
+    }
   }
 
   private assertTime(session: SessionState, substantial: boolean): void {
@@ -704,12 +894,23 @@ export class BrowserUseRuntimeManager {
   }
 
   private assertNoOtherActiveThread(state: UserState, threadId: string): void {
-    if ([...state.activeTurns.keys()].some((activeThreadId) => activeThreadId !== threadId)) {
+    if ([...state.activeTurns.keys()].some((activeThreadId) => activeThreadId !== threadId)
+      || state.session.phase === "open" && state.session.value.view && state.session.value.view.request.threadId !== threadId) {
       throw new BrowserUseRuntimeError(
         "session_busy",
         "Another thread is actively using this user's browser session.",
       );
     }
+  }
+
+  private resumeTask(session: SessionState) {
+    delete session.lastInteractionAt;
+    session.timeoutAt = Math.min(session.providerTimeoutAt, Date.now() + session.timeoutMinutes * 60_000);
+  }
+
+  private idleRemaining(session: SessionState): number {
+    const elapsed = session.lastInteractionAt === undefined ? 0 : Date.now() - session.lastInteractionAt;
+    return Math.max(0, this.input.config.BROWSER_USE_IDLE_TIMEOUT_MS - elapsed);
   }
 
   private scheduleCleanup(state: UserState): void {
@@ -728,8 +929,8 @@ export class BrowserUseRuntimeManager {
     const deadlineDelay = Math.max(0, session.value.timeoutAt - Date.now() - DEADLINE_MARGIN_MS);
     state.deadlineTimer = setTimeout(() => void this.autoClose(state, session, "deadline"), deadlineDelay);
     state.deadlineTimer.unref?.();
-    if (!state.activeTurns.size) {
-      const idleDelay = Math.max(0, Math.min(this.input.config.BROWSER_USE_IDLE_TIMEOUT_MS, deadlineDelay));
+    if (!state.activeTurns.size || session.value.lastInteractionAt !== undefined) {
+      const idleDelay = this.idleRemaining(session.value);
       state.idleTimer = setTimeout(() => void this.autoClose(state, session, "idle"), idleDelay);
       state.idleTimer.unref?.();
     }
@@ -738,9 +939,24 @@ export class BrowserUseRuntimeManager {
   private async autoClose(state: UserState, expected: BrowserSession, reason: "idle" | "deadline" | "retry"): Promise<void> {
     await state.lock.run(async () => {
       if (this.lifecycle.phase !== "running" || state.session !== expected) return;
-      if (reason === "idle" && state.activeTurns.size) {
-        this.scheduleCleanup(state);
-        return;
+      if (expected.phase === "open") {
+        const session = expected.value;
+        // A timer may already be queued behind an input or a handoff
+        // holding the user lock. Recheck the current deadline under it.
+        if (reason === "idle") {
+          if (session.lastInteractionAt !== undefined && this.idleRemaining(session) > 0) return this.scheduleCleanup(state);
+          if (state.activeTurns.size) {
+            session.view?.dispose();
+            if (session.lastInteractionAt !== undefined) this.resumeTask(session);
+            return this.scheduleCleanup(state);
+          }
+        }
+        if (reason === "deadline") {
+          if (session.timeoutAt > Date.now() + DEADLINE_MARGIN_MS) return this.scheduleCleanup(state);
+          if (session.view && this.idleRemaining(session) > 0) {
+            return this.renewViewLocked(state, session, session.view);
+          }
+        }
       }
       await this.closeSessionLocked(state, reason);
     }).catch((error) => {
@@ -763,6 +979,7 @@ export class BrowserUseRuntimeManager {
     const pending = state.session;
     try {
       await this.stopRemote(pending.id);
+      await this.input.repos.browserUseProfiles.setSession(this.input.config.BROWSER_USE_DEPLOYMENT_ID, state.userId);
       if (pending.profileSave?.before?.updatedAt) {
         const saved = await this.waitForProfileSave(pending.profileSave.id, pending.profileSave.before);
         if (!saved) this.input.logger?.warn("Browser Use profile save was not confirmed before disconnect", {
@@ -789,6 +1006,7 @@ export class BrowserUseRuntimeManager {
   }
 
   private async prepareStop(session: SessionState): Promise<Extract<BrowserSession, { phase: "stop_pending" }>> {
+    session.view?.dispose();
     const finalStorageSignature = await browserStorageSignature(session.context);
     // An unavailable initial or final snapshot means the storage state is unknown,
     // not unchanged. Wait for the provider's profile-save signal in that case so
@@ -799,7 +1017,7 @@ export class BrowserUseRuntimeManager {
     const pages = new Set([...session.tabs.values()].map((tab) => tab.page));
     for (const page of session.context.pages()) pages.add(page);
     for (const tab of session.tabs.values()) tab.refs.clear();
-    for (const page of pages) await page.close().catch(() => undefined);
+    await Promise.all([...pages].map((page) => page.close().catch(() => undefined)));
     session.tabs.clear();
     session.downloadHints.length = 0;
     session.downloadSelections.clear();
@@ -807,7 +1025,7 @@ export class BrowserUseRuntimeManager {
       ? await this.api.getProfile(session.profileId).catch(() => undefined)
       : undefined;
     return {
-      phase: "stop_pending", id: session.id, timeoutAt: session.timeoutAt,
+      phase: "stop_pending", id: session.id, timeoutAt: session.providerTimeoutAt,
       ...(storageChanged ? { profileSave: { id: session.profileId, before: profileBefore, browser: session.browser } } : {}),
     };
   }
@@ -917,7 +1135,7 @@ function remainingSeconds(session: SessionState): number {
 }
 
 function clampTimeout(value: number): number {
-  return Math.max(5, Math.min(240, Math.trunc(value)));
+  return Math.max(5, Math.min(MAX_BROWSER_MINUTES, Math.trunc(value)));
 }
 
 function clearTimer(state: UserState, key: "idleTimer" | "deadlineTimer"): void {

@@ -18,6 +18,7 @@ import { maxChatBodyBytes } from "../../src/web/chat-upload.js";
 import { ChatRateLimit } from "../../src/web/chat-auth.js";
 import { WebHttpError } from "../../src/web/auth.js";
 import { WebSessionStore } from "../../src/web/session-store.js";
+import { ChatSocket } from "../helpers/telegram-login.js";
 import { audioFixture } from "../helpers/audio.js";
 import { detectAudioType } from "../../src/audio/transcription.js";
 
@@ -111,6 +112,55 @@ it("refuses every private route before identity and keeps admin routes from ordi
   expect(session.headers.get("Set-Cookie")).toContain(`${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000; Secure`);
   for (const path of ["/api/users", "/api/usage", "/api/admin/codex", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`]) expect((await request(path, { headers: { Cookie: cookie } })).status).toBe(403);
   expect((await request("/api/auth/login", { method: "POST", headers: { "X-Admin-Request": "1", "Content-Type": "application/json" }, body: '{"token":"anything"}' })).status).toBe(405);
+});
+
+it("binds the browser stream to the owner, enforces revocation, and rejects untrusted origins or commands", async () => {
+  const path = `/api/chat/threads/${fixtureUuid(1)}/browser/42`;
+  const control = vi.fn(async () => {});
+  const openView = vi.fn<NonNullable<WebServerOptions["browserRuntime"]>["openView"]>(async (_, stream) => {
+    stream.frame(Buffer.from("frame"));
+    return control;
+  });
+  const thumbnail = vi.fn(async () => Buffer.from("preview").toString("base64"));
+  options.browserRuntime = { openView, thumbnail };
+  options.config.WEB_ADMIN_USER_IDS = [84];
+  const cookie = await login();
+  const adminCookie = await login(84);
+  expect((await request(path)).status).toBe(401);
+  const preview = await request(path, { headers: { ...mutation, Cookie: cookie } });
+  expect(await preview.text()).toBe("preview");
+  expect(openView).not.toHaveBeenCalled();
+
+  const live = serve({ hostname: "127.0.0.1", port: 0, websocket: api.browser.websocket, fetch: api.browser.upgrade });
+  const open = { type: "open", userId: 42, threadId: fixtureUuid(1), messageId: 42, width: 800, height: 600 };
+  const target = crypto.randomUUID();
+  const connect = (commands: unknown[], Origin = publicOrigin, Cookie = cookie) => new Promise<string[]>(resolve => {
+    const socket = new ChatSocket(live.url.href.replace("http:", "ws:"), { headers: { Origin, Cookie } });
+    socket.binaryType = "arraybuffer";
+    const messages: string[] = [];
+    socket.onopen = () => { for (const command of commands) socket.send(JSON.stringify(command)); };
+    socket.onmessage = ({ data }) => messages.push(typeof data === "string" ? data : Buffer.from(data).toString());
+    socket.onerror = () => resolve(["rejected"]);
+    socket.onclose = () => resolve(messages);
+  });
+  try {
+    expect(await connect([open], "https://other.example")).toEqual(["rejected"]);
+    expect(await connect([open], publicOrigin, "")).toEqual(["rejected"]);
+    expect(await connect([{ ...open, userId: 84 }])).toEqual([]);
+    expect(await connect([{ ...open, userId: 84 }], publicOrigin, adminCookie)).toEqual([]);
+    expect(await connect([{ ...open, url: "https://other.example" }])).toEqual([]);
+    expect(openView).not.toHaveBeenCalled();
+    const input = { type: "input", target, actions: [{ type: "back" }] };
+    expect(await connect([open, input, { ...input, actions: [{ type: "evaluate", text: "script" }] }])).toEqual(["frame", "ok"]);
+    expect(control).toHaveBeenCalledExactlyOnceWith(input);
+    expect(await connect([open, { ...input, actions: [{ type: "navigate", url: "file:///etc" }] }])).toEqual(["frame"]);
+    control.mockRejectedValueOnce(new Error("secret user input"));
+    expect(await connect([open, input])).toEqual(["frame"]);
+    await access.revoke(42);
+    await access.revoke(84);
+    expect(await connect([open])).toEqual(["rejected"]);
+    expect(await connect([{ ...open, userId: 84, threadId: fixtureUuid(2) }], publicOrigin, adminCookie)).toEqual(["rejected"]);
+  } finally { await live.stop(true); }
 });
 
 it("serves the frontend at both / and /admin when started with OAuth alone", async () => {

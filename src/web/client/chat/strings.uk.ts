@@ -2,6 +2,23 @@ import { plural } from "../i18n.js";
 import type { ChatStrings } from "./strings.js";
 
 export const uk: ChatStrings = {
+  browserOpen: "Відкрити браузер",
+  browserSignIn: "Відкрити браузер і увійти",
+  browserTitle: "Хмарний браузер",
+  browserLoading: "Підключаємося до браузера…",
+  browserExpired: "Сеанс завершився. Відкрийте браузер знову, щоб продовжити зі збереженим профілем.",
+  browserRestoreFailed: "Не вдалося відновити вкладку. Відкрийте браузер знову.",
+  browserFailed: "Не вдалося підключитися до браузера.",
+  browserNavigationFailed: "Не вдалося завантажити сторінку. Перевірте адресу або спробуйте ще раз.",
+  browserReopen: "Відкрити знову",
+  browserKeyboard: "Показати клавіатуру",
+  browserNewTab: "Нова вкладка",
+  browserCloseTab: "Закрити вкладку",
+  browserForward: "Вперед",
+  browserReload: "Оновити",
+  browserAddress: "Адреса сайту",
+  browserHint: "Перевірте адресу сайту. Вхід може зберегтися для інших ваших чатів. Натисніть «Готово» або дайте відповідь у чаті.",
+  browserDone: "Готово",
   appName: "AI KaRiLaA",
   signInDescription: "Продовжуйте розмови з помічником із Telegram у браузері.",
   checkingSession: "Перевіряємо сеанс…",

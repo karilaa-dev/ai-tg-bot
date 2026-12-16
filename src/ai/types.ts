@@ -18,6 +18,7 @@ export interface TurnInferenceMetadata {
   provider?: string;
   model?: string;
   usage?: InferenceUsageDelta;
+  browserHandoff?: import("../browserUse/handoff.js").BrowserHandoff;
   openui?: string;
   openuiLanguage?: OpenUiLanguage;
   toolActivity?: ToolActivity;

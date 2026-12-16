@@ -161,6 +161,27 @@ export class MessagesRepo {
     return queryOne<MessageRow>(this.db, sql`select * from messages where thread_id = ${threadId} order by id desc limit 1`);
   }
 
+  /** System notices such as compaction progress do not answer a browser request. */
+  latestChatMessage(threadId: string, beforeId?: number): Promise<MessageRow | undefined> {
+    return queryOne<MessageRow>(this.db, sql`
+      select * from messages where thread_id = ${threadId} and role in ('user','assistant')
+      ${beforeId === undefined ? sql`` : sql`and id < ${beforeId}`}
+      order by id desc limit 1
+    `);
+  }
+
+  /** Recheck an open browser request without fetching its thumbnail on every input. */
+  async isLatestChatMessage(userId: number, threadId: string, messageId: number): Promise<boolean> {
+    return !!await queryOne(this.db, sql`
+      select 1 from threads
+      where id = ${threadId} and user_id = ${userId} and archived = 0
+        and ${messageId} = (
+          select id from messages where thread_id = ${threadId} and role in ('user','assistant')
+          order by id desc limit 1
+        )
+    `);
+  }
+
   /** An async question can be answered after other assistant progress and the final message. */
   latestQuestion(threadId: string, beforeId?: number): Promise<MessageRow | undefined> {
     return queryOne<MessageRow>(this.db, sql`

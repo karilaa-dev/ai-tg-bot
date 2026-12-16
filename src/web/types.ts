@@ -76,6 +76,9 @@ export interface WebAttachment {
 }
 
 export interface WebMessage {
+  browserOrigin?: string;
+  browserSignIn?: boolean;
+  browserThumbnail?: boolean;
   action?: CompactionAction;
   id: number;
   threadId: string;

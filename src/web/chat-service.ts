@@ -177,7 +177,7 @@ export class BotChatService implements ChatService {
       await budget?.assertActive();
       const accepted = await this.conversations.accept({
         userId, threadId, source: { kind: "web", requestId: input.requestId },
-        kind, text, content: { ...content, webText: input.text.trim(), questionId: input.questionId, questionAnswers: input.questionAnswers },
+        kind, text, content: { ...content, webText: input.text.trim(), browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers },
         attachments: prepared.map(file => ({ fileId: file.fileId })),
       });
       return sendResult(accepted);

@@ -14,13 +14,37 @@ const targetShape = {
   selector: z.string().min(1).max(2_000).optional(),
 };
 
+const signInControl = /\b(?:button|link) "(?:log ?in|sign ?in|войти|увійти)"/iu;
+
 export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
+  const interactive = input.config.WEB_ENABLED && !!input.config.WEB_PUBLIC_URL;
   const runtime = () => {
     if (!input.browserRuntime) throw new Error("Browser Use Cloud runtime is unavailable.");
     return input.browserRuntime;
   };
 
   return {
+    ...(interactive ? {
+      browser_request_user_action: defineBotTool({
+        description: "Give the user an interactive cloud browser preview. When signed out of an account they need, open sign-in and call this first with purpose=sign_in. Ask them to sign in there and tap Done. Never ask users to solve CAPTCHAs or send passwords or codes in chat. Leave the browser open and end the turn on success.",
+        inputSchema: z.object({ tab_id: tabIdSchema, message: z.string().trim().min(1).max(900), purpose: z.enum(["sign_in", "other"]).optional() }),
+        execute: async ({ tab_id, message, purpose }, signal) => {
+          if (!input.responseDraft) return { completed: false, error: "Response draft is unavailable." };
+          if (/captcha|капч|(?:verify|prove|confirm) (?:that )?you(?: are|['’]re) (?:a )?human|not a robot|не робот/iu.test(message)) {
+            return { completed: false, error: "Never delegate CAPTCHAs. Wait for automatic handling or report the blocker." };
+          }
+          try {
+            const handoff = await runtime().handoff(tab_id, signal);
+            signal?.throwIfAborted();
+            input.responseDraft.text = message;
+            input.responseDraft.browserHandoff = purpose === "sign_in" ? { ...handoff, signIn: true } : handoff;
+            return { completed: true, awaiting_user: true, instruction: "End this turn now. The request and browser preview are ready. Wait for the user's reply." };
+          } catch (error) {
+            return { completed: false, ...browserToolError(input, "browser_request_user_action", error, {}, signal) };
+          }
+        },
+      }),
+    } : {}),
     browser_open: defineBotTool({
       description:
         "Open a Browser Use Cloud tab for interactive or visual work. Use the default duration unless more time is needed. If extension_required is set, use browser_extend_session and account for lost form state.",
@@ -73,7 +97,10 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
           return browserToolError(input, "browser_snapshot", error, { tabId: tab_id }, signal);
         }
       },
-      toModelOutput: ({ output }) => browserImageOutput(output, "Browser snapshot"),
+      toModelOutput: ({ output }) => browserImageOutput(
+        interactive && typeof output.snapshot === "string" && signInControl.test(output.snapshot)
+          ? { ...output, browser_guidance: "If the task needs this user's account and they are signed out, open sign-in and use browser_request_user_action now. Leave the tab open. Offer a public link only as a fallback." }
+          : output, "Browser snapshot"),
       toToolDetails: ({ output }) => withoutImageData(output),
     }),
     browser_click: defineBotTool({
@@ -282,7 +309,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
     }),
     browser_close_session: defineBotTool({
       description:
-        "Close the session as soon as browser work is complete to stop billing and save cookies. This closes all of the user's tabs across threads. Keep it open only for immediate work needing transient state. On session_busy, allow idle cleanup.",
+        "Close the session when browser work is complete to stop billing and save cookies. This closes all of the user's tabs across threads. Keep it open for pending sign-in, user action or immediate work needing transient state. On session_busy, allow idle cleanup.",
       inputSchema: z.object({}),
       execute: async (_args, signal) => {
         try {

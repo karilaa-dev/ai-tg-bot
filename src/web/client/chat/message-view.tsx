@@ -17,6 +17,8 @@ import { RichText } from "../rich-text.js";
 import { LiveDraft } from "./live-draft.js";
 import { ResponseChain, type LiveChainState } from "../tool-details.js";
 import type { ChatMessage } from "./api.js";
+import type { Reply } from "./drafts.js";
+import { BrowserPreview } from "./browser-preview.js";
 import { QuestionCard } from "./question-card.js";
 import { CompactionStatus } from "./compaction-status.js";
 import { chatFormat, useChatStrings } from "./strings.js";
@@ -38,7 +40,7 @@ interface MessagesProps {
   threadId: string;
   files: TranscriptFiles;
   onFork?: (message: ChatMessage) => void;
-  onAction?: (text: string, questionId?: number, questionAnswers?: string[]) => void;
+  onAction?: (text: string, reply?: Reply) => void;
   sending?: boolean;
   /** Extra content shown under a message, such as usage details. */
   after?: (message: ChatMessage) => ReactNode;
@@ -81,15 +83,19 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
   const language = useUiLanguage();
   const format = useMemo(() => chatFormat(language), [language]);
   const today = new Date().toDateString();
+  const lastChat = history.messages.findLastIndex(message => message.role !== "system");
   const lastInput = history.messages.findLastIndex(message => message.role === "user" || Boolean(message.questionItems || message.questionOptions));
   return history.messages.map((message, index) => {
     const previous = history.messages[index - 1];
     // Older conversations can have a separate delivery receipt under the
     // form. Keep its message ID for read tracking, but leave the card last.
     if (onAction && previous?.questionAsync && previous.threadId === threadId && message.role === "assistant" &&
-        !message.attachments.length && !message.openui && !message.questionItems && isQuestionReceipt(message.text)) {
+        !message.attachments.length && !message.browserOrigin && !message.openui && !message.questionItems && isQuestionReceipt(message.text)) {
       return <span key={message.id} data-message-id={message.id} />;
     }
+    const current = message.threadId === threadId && history.newerCursor === null;
+    const answerable = message.browserOrigin ? !history.thread.archived && index === lastChat
+      : index === (message.questionAsync ? lastInput : history.messages.length - 1);
     const newDay = !previous || new Date(previous.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
     const boundary = message.threadId !== previous?.threadId && (message.threadId !== threadId || index > 0);
     return <div key={message.id} className="chat-turn">
@@ -97,8 +103,7 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
       {boundary && <div className="chat-boundary">{message.threadId === threadId ? t.continuedInFork : t.fromChat(history.chain.find(item => item.id === message.threadId)?.title ?? t.originalChat)}</div>}
       <MessageView message={message} format={format} files={message.attachments.length ? files.files : undefined} maxBytes={history.maxFileBytes} autoLoadMaxBytes={history.autoLoadMaxBytes} autoLoad={files.autoLoad} language={language}
         imageSource={files.imageSource} load={files.load} onFork={message.canFork ? onFork : undefined} onAction={onAction}
-        sending={sending} answerable={message.threadId === threadId && history.newerCursor === null
-          && index === (message.questionAsync ? lastInput : history.messages.length - 1)} />
+        sending={sending} answerable={current && answerable} />
       {after?.(message)}
     </div>;
   });
@@ -109,7 +114,7 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
   answerable: boolean; sending?: boolean;
   message: ChatMessage; format: ReturnType<typeof chatFormat>; files?: Map<string, LoadedAttachment>; maxBytes: number; autoLoadMaxBytes: number; autoLoad: (file: WebAttachment) => void; language: UiLanguage;
   imageSource: { threadId: string; source: AttachmentSource };
-  load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string, questionId?: number, questionAnswers?: string[]) => void;
+  load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string, reply?: Reply) => void;
 }) {
   const t = useChatStrings();
   const [renderedImages, setRenderedImages] = useState<{ source: ChatMessage["openui"]; ids: ReadonlySet<string> }>();
@@ -136,17 +141,22 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
   const renderFile = (file: WebAttachment, photoPosition?: string) => <FileAttachment chat key={file.id} file={file} photoPosition={photoPosition} messageText={message.text} messageAttachments={message.attachments}
     state={files?.get(file.id)} maxBytes={maxBytes} autoLoad={visibleLoader(file)} load={action => load(file, action)} />;
   const stopped = assistant && !hasContent && Boolean(message.toolActivity?.calls.some(call => call.status === "cancelled"));
+  const browser = assistant && message.browserOrigin && answerable && onAction && !sending &&
+    <BrowserPreview threadId={message.threadId} messageId={message.id} origin={message.browserOrigin}
+      signIn={message.browserSignIn} hasThumbnail={message.browserThumbnail} send={text => onAction(text, { browserMessageId: message.id })} />;
   return <article className="chat-message" data-role={message.role} data-message-id={message.id}>
     {assistant && !questions && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
       durationMs={message.durationMs ?? null} stopped={stopped} />}
+    {message.browserSignIn && browser}
     {questions && onAction ? <div hidden={sending}>
       <QuestionCard items={questions} progress={message.questionProgress}
-        send={(text, values) => onAction(text, message.questionId, message.questionId ? values : undefined)} />
+        send={(text, values) => onAction(text, { questionId: message.questionId, questionAnswers: message.questionId ? values : undefined })} />
     </div>
       : assistant && message.questionItems && message.questionItems.length > 1 && onAction
         ? <details className="chat-question-history"><summary>{message.questionItems[0].title} (+{message.questionItems.length - 1})</summary>
           <RichText text={message.text} /></details>
       : message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
+    {!message.browserSignIn && browser}
     {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}
     {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => {
       if (photos.length < 2 || attachmentKind(file) !== "image") return renderFile(file);

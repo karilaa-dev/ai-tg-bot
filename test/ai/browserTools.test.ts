@@ -45,6 +45,37 @@ describe("Browser Use Codex tools", () => {
     expect(enabled.find((tool) => tool.name === "render_office_preview")?.namespace).toBe("office");
   });
 
+  it("gates handoff on web chat, guides sign-in snapshots, blocks CAPTCHAs and keeps handoff metadata private", async () => {
+    const runtime = fakeBrowserRuntime();
+    const draft = { text: "" };
+    const name = "browser_request_user_action";
+    const tab_id = fixtureUuid(7);
+    const offline = testTools(bridge(browserConfig(), runtime));
+    expect(offline.some(tool => tool.name === name)).toBe(false);
+
+    const tools = testTools(bridge({ ...browserConfig(), WEB_ENABLED: true, WEB_PUBLIC_URL: "https://chat.example" }, runtime, { responseDraft: draft }));
+    const snapshot = { url: "https://login.example/private", tab_id, snapshot: '- navigation:\n  - button "Log In"' };
+    runtime.snapshot.mockResolvedValue(snapshot);
+    const read = await tools.find(tool => tool.name === "browser_snapshot")!.execute("read", { tab_id });
+    expect(JSON.stringify(read.content)).toContain(name);
+    expect(read.details).toEqual(snapshot);
+    expect(JSON.stringify((await offline.find(tool => tool.name === "browser_snapshot")!.execute("read", { tab_id })).content)).not.toContain(name);
+
+    const action = tools.find(tool => tool.name === name)!;
+    expect((await action.execute("blocked", { tab_id, message: "Solve this CAPTCHA." })).isError).toBe(true);
+    expect(runtime.handoff).not.toHaveBeenCalled();
+
+    const message = "Sign in here, then tap Done.";
+    const handoff = { tabId: tab_id, url: snapshot.url, thumbnail: "sensitive" };
+    runtime.handoff.mockResolvedValue(handoff);
+    const submitted = await action.execute("handoff", { tab_id, message, purpose: "sign_in" });
+    expect(submitted.details).toMatchObject({ awaiting_user: true });
+    expect(JSON.stringify(submitted)).not.toMatch(/sensitive|login.example/);
+    expect(draft).toEqual({ text: message, browserHandoff: { ...handoff, signIn: true } });
+    expect((await tools.find(tool => tool.name === "browser_close_session")!.execute("close", {})).isError).toBe(true);
+    expect(runtime.closeSession).not.toHaveBeenCalled();
+  });
+
   it("closes the whole session through the model-facing tool", async () => {
     const browserRuntime = fakeBrowserRuntime();
     const close = testTools(bridge(browserConfig(), browserRuntime))
@@ -244,6 +275,7 @@ function bridge(
 
 function fakeBrowserRuntime() {
   return {
+    handoff: vi.fn(),
     open: vi.fn(),
     listTabs: vi.fn(),
     navigate: vi.fn(),

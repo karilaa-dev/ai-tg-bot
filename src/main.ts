@@ -70,6 +70,7 @@ try {
   recovery.start();
   codex = new CodexRuntimeManager({ config, db, repos, logger, commandRuntime: sandboxRuntime });
   await codex.initialize();
+  await codex.browserRuntime?.recoverSessions();
   const codexRuntime = codex;
   codexLogin = new CodexLoginManager({
     credentialStatus: () => codexRuntime.credentials.status(),
@@ -94,6 +95,7 @@ try {
   const repository = new ConversationRepository(db.db, repos, bot.botInfo.id);
   web = await startWebServer({
     db: db.db,
+    browserRuntime: codexRuntime.browserRuntime,
     development: process.argv.includes("--web-dev"), config, repository,
     fileResolver: services.fileResolver, logger, codexLogin, access,
     turnDraft: threadId => services.turnCoordinator.draft(threadId),

@@ -87,7 +87,7 @@ export function renderMemoryPrompt(enabled: boolean, entryChars: number) {
 }
 
 export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
-  & Partial<Pick<AppConfig, "TAVILY_API_KEY" | "OPENROUTER_API_KEY">>) {
+  & Partial<Pick<AppConfig, "TAVILY_API_KEY" | "OPENROUTER_API_KEY" | "WEB_ENABLED" | "WEB_PUBLIC_URL">>) {
   const base = renderPromptTemplate(await loadTemplate(), {
     web_guidance: config?.TAVILY_API_KEY
       ? "Search the web with Codex. Use web_extract for readable pages or the shell for raw URLs and APIs."
@@ -214,12 +214,18 @@ function singleLine(value: string): string {
 }
 
 function browserGuidance(
-  config: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES"> | undefined,
+  config: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
+    & Partial<Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL">> | undefined,
 ): string {
   if (!config || !isBrowserUseConfigured(config)) return "";
   return [
     "",
     "Use browser_* for interactive remote websites, screenshots, login and downloads. This cloud browser cannot reach local previews. Refresh snapshots after navigation, verify results and close finished sessions. Leave session_busy to idle cleanup.",
+    ...(config.WEB_ENABLED && config.WEB_PUBLIC_URL ? [
+      "For the user's own favorites, saved items, orders or other account data, check the site with browser_open and browser_snapshot. Reuse an existing login. If signed out, offer cloud browser sign-in first. Open the site's sign-in form when possible, then call browser_use__browser_request_user_action with tab_id, purpose=sign_in and a short message asking the user to sign in there and tap Done or reply.",
+      "Use the same tool for two-factor authentication and other personal steps. Never ask for credentials or codes in chat or ask users to solve CAPTCHAs. Let the browser handle CAPTCHAs automatically. If blocked, report it. Suggest public links or exports only if the user asks, declines sign-in or cannot sign in.",
+      "After a successful handoff, end the turn immediately and leave the browser open. On confirmation use browser_list_tabs and a fresh snapshot to verify before continuing. If the tab expired, reopen the site with the saved profile.",
+    ] : []),
     `New sessions default to ${config.BROWSER_USE_DEFAULT_TIMEOUT_MINUTES} minutes. Extend only for long tasks because extension loses transient form state.\n`,
   ].join("\n");
 }

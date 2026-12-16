@@ -148,7 +148,11 @@ export class TurnRunsRepo {
           ? input : turnPayloadForSources(input, acceptedSources);
         // Validate both clients' card submissions under the thread lock, after
         // request deduplication. A stale button must never start another turn.
-        const questionId = asRecord(acceptedPayload.content)?.questionId;
+        const { browserMessageId, questionId } = asRecord(acceptedPayload.content) ?? {};
+        if (typeof browserMessageId === "number" &&
+            !await new MessagesRepo(tx).isLatestChatMessage(input.userId, input.threadId, browserMessageId)) {
+          throw new QuestionClosedError("This browser request is closed.");
+        }
         if (typeof questionId === "number") {
           const messages = new MessagesRepo(tx);
           const prompt = await messages.latestQuestion(input.threadId);
