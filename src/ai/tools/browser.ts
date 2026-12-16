@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { BrowserUseRuntimeError } from "../../browserUse/pageOperations.js";
-import { hasSignInControl } from "../../browserUse/handoff.js";
 import { redactBrowserUseError } from "../../browserUse/client.js";
 import { downloadPublicBrowserFile } from "../../browserUse/download.js";
 import { isAbortError } from "../../files/cancel.js";
@@ -15,23 +14,7 @@ const targetShape = {
   selector: z.string().min(1).max(2_000).optional(),
 };
 
-export async function requestBrowserAction(input: ToolBuildInput, tabId: string, message: string, signal?: AbortSignal, purpose?: "sign_in" | "other") {
-  if (!input.config.WEB_ENABLED || !input.config.WEB_PUBLIC_URL || !input.browserRuntime || !input.responseDraft) {
-    return { completed: false, error: "Interactive browser access is unavailable." };
-  }
-  if (/captcha|капч|(?:verify|prove|confirm) (?:that )?you(?: are|['’]re) (?:a )?human|not a robot|не робот/iu.test(message)) {
-    return { completed: false, error: "Never delegate CAPTCHAs. Wait for automatic handling or report the blocker." };
-  }
-  try {
-    const handoff = await input.browserRuntime.handoff(tabId, signal);
-    signal?.throwIfAborted();
-    input.responseDraft.text = message;
-    input.responseDraft.browserHandoff = purpose === "sign_in" ? { ...handoff, signIn: true } : handoff;
-    return { completed: true, awaiting_user: true, instruction: "End this turn now. The request and browser preview are ready. Wait for the user's reply." };
-  } catch (error) {
-    return { completed: false, ...browserToolError(input, "browser_request_user_action", error, {}, signal) };
-  }
-}
+const signInControl = /\b(?:button|link) "(?:log ?in|sign ?in|войти|увійти)"/iu;
 
 export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
   const interactive = input.config.WEB_ENABLED && !!input.config.WEB_PUBLIC_URL;
@@ -45,7 +28,21 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       browser_request_user_action: defineBotTool({
         description: "Give the user an interactive cloud browser preview. When signed out of an account they need, open sign-in and call this first with purpose=sign_in. Ask them to sign in there and tap Done. Never ask users to solve CAPTCHAs or send passwords or codes in chat. Leave the browser open and end the turn on success.",
         inputSchema: z.object({ tab_id: tabIdSchema, message: z.string().trim().min(1).max(900), purpose: z.enum(["sign_in", "other"]).optional() }),
-        execute: ({ tab_id, message, purpose }, signal) => requestBrowserAction(input, tab_id, message, signal, purpose),
+        execute: async ({ tab_id, message, purpose }, signal) => {
+          if (!input.responseDraft) return { completed: false, error: "Response draft is unavailable." };
+          if (/captcha|капч|(?:verify|prove|confirm) (?:that )?you(?: are|['’]re) (?:a )?human|not a robot|не робот/iu.test(message)) {
+            return { completed: false, error: "Never delegate CAPTCHAs. Wait for automatic handling or report the blocker." };
+          }
+          try {
+            const handoff = await runtime().handoff(tab_id, signal);
+            signal?.throwIfAborted();
+            input.responseDraft.text = message;
+            input.responseDraft.browserHandoff = purpose === "sign_in" ? { ...handoff, signIn: true } : handoff;
+            return { completed: true, awaiting_user: true, instruction: "End this turn now. The request and browser preview are ready. Wait for the user's reply." };
+          } catch (error) {
+            return { completed: false, ...browserToolError(input, "browser_request_user_action", error, {}, signal) };
+          }
+        },
       }),
     } : {}),
     browser_open: defineBotTool({
@@ -101,7 +98,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
         }
       },
       toModelOutput: ({ output }) => browserImageOutput(
-        interactive && typeof output.snapshot === "string" && hasSignInControl(output.snapshot)
+        interactive && typeof output.snapshot === "string" && signInControl.test(output.snapshot)
           ? { ...output, browser_guidance: "If the task needs this user's account and they are signed out, open sign-in and use browser_request_user_action now. Leave the tab open. Offer a public link only as a fallback." }
           : output, "Browser snapshot"),
       toToolDetails: ({ output }) => withoutImageData(output),

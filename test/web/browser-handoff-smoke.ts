@@ -229,26 +229,6 @@ try {
   assert.equal(await manager.thumbnail(userId, thread.id, message.id), undefined);
   await manager.endTurn(userId, thread.id);
   await tools.closeSession();
-
-  // A pre-handoff chat can still offer sign-in after the model closed the tab.
-  const visited = { tab_id: crypto.randomUUID(), url: "https://makerworld.com/en?state=private" };
-  const call = (name: string, result: object) => ({ id: name, status: "succeeded", name, args: null, durationMs: 10,
-    result: { format: "json", text: JSON.stringify(result), truncated: false } });
-  const calls = [call("browser_open", visited), call("browser_snapshot", { ...visited, snapshot: '- button "Log In"' }),
-    call("browser_close_session", { closed: true })];
-  await repos.messages.insert({ threadId: thread.id, role: "assistant",
-    textPlain: "I’m not signed into your account. Send me a public favorites link.",
-    content: { toolActivity: { version: 1, calls } } });
-  await page.reload();
-  await card.getByText("Open browser and sign in").waitFor();
-  assert.equal(await card.locator("bdi").textContent(), "https://makerworld.com");
-  assert.equal(sessions, 2);
-  await card.tap();
-  await canvas.waitFor();
-  assert.equal(remote!.contexts()[0].pages()[0].url(), "https://makerworld.com/");
-  assert.equal(sessions, 3);
-  assert.equal((await mapping())?.profile_id, profileId);
-  await page.getByRole("button", { name: "Close", exact: true }).click();
   assert.deepEqual(errors, []);
   console.log("Browser Use passed live streaming, tabs, navigation, mobile input, profile reuse and return to the agent.");
 } finally {

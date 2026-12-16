@@ -65,21 +65,17 @@ function browserConfig(defaultMinutes = 5) {
 }
 
 describe("renderSystemPrompt", () => {
-  it("uses the cloud browser for account sign-in before asking for public links, including resumed chats", async () => {
+  it("offers sign-in through the browser tool when interactive access is available", async () => {
     const config = loadTestConfig({ BROWSER_USE_API_KEY: "browser-secret", WEB_ENABLED: true,
       WEB_PUBLIC_URL: "https://bot.example", WEB_TELEGRAM_CLIENT_ID: "123", WEB_TELEGRAM_CLIENT_SECRET: "private" });
-    expect(await renderSystemPrompt(config)).toContain("browser_request_user_action before suggesting public links");
-    for (const origin of ["web", "telegram"] as const) {
-      const prompt = renderDeliveryPrompt({ origin, config });
-      expect(prompt).toContain("own favorites");
-      expect(prompt).toContain("offer cloud browser sign-in FIRST");
-      expect(prompt).toContain("browser_use__browser_request_user_action");
-      expect(prompt).toContain("purpose=sign_in");
-      expect(prompt).toContain("[[browser:TAB_ID]]");
-      expect(prompt).not.toContain("browser-secret");
-      expect(renderDeliveryPrompt({ origin, config: { ...config, WEB_ENABLED: false } })).not.toContain("browser_request_user_action");
-      expect(renderDeliveryPrompt({ origin, config: { ...config, BROWSER_USE_API_KEY: undefined } })).not.toContain("browser_request_user_action");
-    }
+    const prompt = await renderSystemPrompt(config);
+    expect(prompt).toContain("own favorites");
+    expect(prompt).toContain("offer cloud browser sign-in first");
+    expect(prompt).toContain("browser_use__browser_request_user_action");
+    expect(prompt).toContain("purpose=sign_in");
+    expect(prompt).not.toContain("browser-secret");
+    expect(await renderSystemPrompt({ ...config, WEB_ENABLED: false })).not.toContain("browser_request_user_action");
+    expect(await renderSystemPrompt({ ...config, BROWSER_USE_API_KEY: undefined })).not.toContain("browser_request_user_action");
   });
 
   it("keeps release guidance for direct answers, corrections and verification with native tools", async () => {

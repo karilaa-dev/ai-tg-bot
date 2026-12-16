@@ -26,23 +26,15 @@ describe("BrowserUseRuntimeManager", () => {
     database = undefined;
   });
 
-  it("recovers old signed-out replies only from an unambiguous HTTPS visit with a matching sign-in control", () => {
-    const page = { tab_id: crypto.randomUUID(), url: "https://example.com/path?secret=123" };
-    const call = (name: string, data: object) => ({ id: name, name, status: "succeeded", args: null, durationMs: 20,
-      result: { text: JSON.stringify(data), format: "json", truncated: false } });
-    const recover = (calls: unknown[], text = "I’m not signed into your account. See https://other.example/") =>
-      savedBrowserHandoff({ role: "assistant", kind: "text", text_plain: text,
-        content_json: JSON.stringify({ toolActivity: { version: 1, calls } }) });
-    const opened = call("browser_open", page);
-    const view = { ...page, snapshot: '- link "Sign in"' };
-    const snapshot = call("browser_snapshot", view);
-    expect(recover([opened, snapshot])).toEqual({ url: "https://example.com/", tabId: page.tab_id, signIn: true });
-    expect(recover([opened, snapshot], "Here are the public listings.")).toBeUndefined();
-    expect(recover([opened, opened, snapshot])).toBeUndefined();
-    expect(recover([opened, call("browser_snapshot", { ...view, tab_id: crypto.randomUUID() })])).toBeUndefined();
-    expect(recover([opened, call("browser_snapshot", { ...view, url: "https://other.example/" })])).toBeUndefined();
-    expect(recover([opened, call("browser_snapshot", { ...view, snapshot: "Sign in" })])).toBeUndefined();
-    expect(recover([])).toBeUndefined();
+  it("does not infer a browser handoff from a signed-out reply and tool history", () => {
+    const page = { tab_id: crypto.randomUUID(), url: "https://example.com/" };
+    const calls = ["browser_open", "browser_snapshot"].map(name => ({
+      id: name, name, status: "succeeded", args: null, durationMs: 20,
+      result: { text: JSON.stringify({ ...page, snapshot: '- link "Sign in"' }), format: "json", truncated: false },
+    }));
+    const message = { role: "assistant", kind: "text", text_plain: "I’m not signed in.",
+      content_json: JSON.stringify({ toolActivity: { version: 1, calls } }) } as const;
+    expect(savedBrowserHandoff(message)).toBeUndefined();
   });
 
   it("restarts a timed-out tab only on an owner click and retires the handoff on reply", async () => {

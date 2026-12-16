@@ -1,4 +1,3 @@
-import { requestBrowserAction } from "./browser.js";
 import { z } from "zod";
 import { MAX_CREATED_FILES_PER_ANSWER } from "../../files/limits.js";
 import { CreateFileSchema } from "./createFile.js";
@@ -29,14 +28,6 @@ export function createPrepareResponseTool(input: ToolBuildInput) {
         signal?.throwIfAborted();
         if (!input.outgoingFiles) throw new Error("Attachment queue is unavailable.");
         if (!input.responseDraft) throw new Error("Response draft is unavailable.");
-        // Older Codex threads retain the tool list from thread/start. They can
-        // explicitly request the same handoff through this existing tool.
-        const legacy = text?.match(/^\[\[browser:([\da-f-]{36})\]\]\s+([\s\S]+)$/i);
-        if (legacy) {
-          const message = legacy[2].trim();
-          if (!message || message.length > 900 || files.length || retain_drafts.length || openui) return { completed: false, error: "Provide only a short browser request." };
-          return await requestBrowserAction(input, legacy[1], message, signal);
-        }
         const ui = validateReplyOpenUi(input, openui, text ?? input.responseDraft.text);
         if (text !== undefined) input.responseDraft.text = text.trim();
         if (retain_drafts.length && !input.responseDraft.text) throw new Error("Explain the draft blocker in text.");

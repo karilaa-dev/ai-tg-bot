@@ -66,11 +66,6 @@ describe("Browser Use Codex tools", () => {
     const close = tools.find(tool => tool.name === "browser_close_session")!;
     expect((await close.execute("close", {})).isError).toBe(true);
     expect(runtime.closeSession).not.toHaveBeenCalled();
-
-    const legacy = { text: "" };
-    const prepare = testTools(bridge(config, runtime, { responseDraft: legacy })).find(tool => tool.name === "prepare_response")!;
-    expect((await prepare.execute("legacy", { text: `[[browser:${tab_id}]] ${message}` })).isError).toBe(false);
-    expect(legacy).toEqual(draft);
   });
 
   it("reminds the model about a visible Log In control and stages the sign-in preview", async () => {
