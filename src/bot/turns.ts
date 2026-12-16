@@ -2,9 +2,8 @@ import type { MessageKind } from "../db/types.js";
 import type { BotContext } from "./context.js";
 import { ctxLogMeta } from "./logging.js";
 import { replyWithThreadFallback, threadExtra } from "./replies.js";
-import { QuestionClosedError, QuestionUpdateReplay } from "../db/repos/turnRuns.js";
-import type { TelegramTurnSource } from "../db/repos/turnRuns.js";
-import type { DurableTurnAttachment } from "../db/repos/turnRuns.js";
+import { QuestionClosedError, type DurableTurnAttachment } from "../db/repos/turnRuns.js";
+import { QuestionUpdateReplay, type TelegramTurnSource } from "../db/telegramSources.js";
 import { throwIfAborted } from "../files/cancel.js";
 
 /**

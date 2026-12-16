@@ -343,9 +343,15 @@ it.each([true, false])("offers web recovery after topic deletion only if enabled
   expect((await h.history()).messages.at(-1)?.text).toBe("Thanks");
 }, 15_000);
 
-it.each([false, true])("ignores a replay during a draft commit while preserving new chunks (%s)", async mixed => {
+it.each([
+  { mixed: false, intermediate: false }, { mixed: true, intermediate: false },
+  { mixed: false, intermediate: true }, { mixed: true, intermediate: true },
+  { mixed: true, intermediate: true, stale: true },
+])("drops replays during a draft commit %j", async ({ mixed, intermediate, stale }) => {
+  const questions = [{ title: "First city?" }, { title: "Second city?" }];
+  if (intermediate) questions.push({ title: "Third city?" });
   const h = await setupQuestions((_, n) => n === 1 ? { name: "request_user_input_async",
-    arguments: { questions: [{ title: "First city?" }, { title: "Second city?" }] } } : n === 2 ? "Sent 2 questions" : "Thanks");
+    arguments: { questions } } : n === 2 ? "Sent questions" : "Thanks");
   await h.send("Choose cities");
   await h.wait();
   const { messages, turnRuns } = h.repos;
@@ -368,12 +374,18 @@ it.each([false, true])("ignores a replay during a draft commit while preserving 
     await h.send(first);
     await h.bot.handleUpdate(tail);
     await raceWithAbort(writing.promise, AbortSignal.timeout(5000));
-    // The timer removed the burst. A replay sees an unclaimed update, then
-    // resumes after the first answer advanced the draft to its final field.
+    // The timer removed the burst. The first edit can commit between the
+    // ownership precheck and the draft read, or even after that read.
     if (mixed) await h.send(second);
+    if (stale) vi.spyOn(messages, "editTelegramQuestion").mockImplementationOnce(async (...args) => {
+      release.resolve();
+      await raceWithAbort(committed.promise, AbortSignal.timeout(5000));
+      return edit(...args);
+    });
     const seen = turnRuns.hasTelegramUpdate.bind(turnRuns);
     const precheck = vi.spyOn(turnRuns, "hasTelegramUpdate").mockImplementationOnce(async id => {
       const duplicate = await seen(id);
+      if (stale) return duplicate;
       release.resolve();
       await raceWithAbort(committed.promise, AbortSignal.timeout(5000));
       return duplicate;
@@ -382,15 +394,19 @@ it.each([false, true])("ignores a replay during a draft commit while preserving 
     const sent = h.sends.length;
     await h.bot.handleUpdate(tail);
     expect(await precheck.mock.results[0].value).toBe(false);
-    if (mixed) {
-      await vi.waitFor(() => expect(h.runner).toHaveBeenCalledTimes(2), { timeout: 5000 });
-    } else {
-      expect(accept).toHaveBeenCalledOnce();
+    if (!mixed) {
+      expect(accept).toHaveBeenCalledTimes(intermediate ? 0 : 1);
       expect(await turnRuns.listForThread(h.thread.id)).toHaveLength(1);
       expect(h.sends).toHaveLength(sent);
       expect((await h.history()).messages.at(-1)?.questionProgress?.step).toBe(1);
       await h.send(second);
     }
+    if (intermediate) {
+      await vi.waitFor(async () => expect((await h.history()).messages.at(-1)?.questionProgress?.step).toBe(2), { timeout: 5000 });
+      expect(accept).not.toHaveBeenCalled();
+      await h.send("Nara");
+    }
+    await vi.waitFor(() => expect(h.runner).toHaveBeenCalledTimes(2), { timeout: 5000 });
   } finally {
     release.resolve();
   }
@@ -398,7 +414,8 @@ it.each([false, true])("ignores a replay during a draft commit while preserving 
   const rows = await messages.listThread(h.thread.id);
   expect(rows.filter(row => row.role === "user")).toHaveLength(2);
   expect(JSON.parse(rows.at(-2)!.content_json).questionId).toBe(rows[1].id);
-  expect(rows.at(-2)?.text_plain).toBe("First city? — " + first + "\n\nTokyo\nSecond city? — " + second);
+  expect(rows.at(-2)?.text_plain).toBe("First city? — " + first + "\n\nTokyo\nSecond city? — " + second
+    + (intermediate ? "\nThird city? — Nara" : ""));
 }, 15_000);
 
 it.each([false, true])("deduplicates Telegram field updates, including split messages (%s)", async split => {

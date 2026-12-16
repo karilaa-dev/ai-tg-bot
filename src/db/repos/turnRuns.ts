@@ -7,6 +7,7 @@ import { insertReturning, queryOne, valueList, type SqlExecutor } from "../sql.j
 import { asRecord } from "../../util/records.js";
 import { MessagesRepo, messageSearchScopesForChain } from "./messages.js";
 import { ThreadsRepo } from "./threads.js";
+import { existingSourceMappings, QuestionUpdateReplay, type ExistingSourceMapping, type TelegramTurnSource } from "../telegramSources.js";
 import { lockThreadTransaction } from "../threadLock.js";
 import type {
   Locale,
@@ -16,15 +17,7 @@ import type {
   TurnRunRow,
 } from "../types.js";
 
-export interface TelegramTurnSource {
-  updateId: number;
-  messageId: number | null;
-  payload?: {
-    kind: MessageKind;
-    content: unknown;
-    textPlain: string;
-  };
-}
+export type { TelegramTurnSource } from "../telegramSources.js";
 
 export interface DurableTurnAttachment {
   fileId: string;
@@ -51,13 +44,6 @@ export function turnMessageContent(message: MessageRow): unknown {
 }
 
 export class QuestionClosedError extends Error {}
-
-/** Only the bot can reformat a grouped answer from the remaining text chunks. */
-export class QuestionUpdateReplay extends Error {
-  constructor(readonly remaining: TelegramTurnSource[]) {
-    super("Telegram already processed part or all of this question reply.");
-  }
-}
 
 interface TurnAcceptanceInput {
   userId: number;
@@ -694,26 +680,6 @@ export class TurnRunsRepo {
         )
     `);
   }
-}
-
-interface ExistingSourceMapping {
-  telegram_update_id: number;
-  turn_run_id: number | null;
-}
-
-// A timer can commit a draft after Telegram's early duplicate check. Read
-// both kinds of ownership together under the same lock as draft edits.
-function existingSourceMappings(db: SqlExecutor, updateIds: number[]): Promise<ExistingSourceMapping[]> {
-  if (!updateIds.length) return Promise.resolve([]);
-  const ids = valueList(updateIds);
-  return db.query<ExistingSourceMapping>(sql`
-    select telegram_update_id, turn_run_id from turn_run_sources
-    where telegram_update_id in (${ids})
-    union all
-    select telegram_update_id, null as turn_run_id from telegram_question_updates
-    where telegram_update_id in (${ids})
-    order by telegram_update_id asc
-  `);
 }
 
 function existingTurnForMappings(

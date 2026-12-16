@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { insertReturning, queryOne, valueList, type SqlExecutor } from "../sql.js";
 import { createTextSearch, messageScopePredicate, type MessageSearchScope } from "../search.js";
 import type { MessageKind, MessageRole, MessageRow, ThreadRow } from "../types.js";
+import { existingSourceMappings, QuestionUpdateReplay, type TelegramTurnSource } from "../telegramSources.js";
 import { lockThreadTransaction } from "../threadLock.js";
 
 export class MessagesRepo {
@@ -85,21 +86,23 @@ export class MessagesRepo {
 
   /** Intermediate Telegram answers have no turn_run_sources row. Commit their
    * update IDs with the draft, including when undoing a rejected card edit. */
-  async editTelegramQuestion(message: MessageRow, draft: unknown, updateIds: number[], undo = false) {
+  async editTelegramQuestion(message: MessageRow, draft: unknown, sources: TelegramTurnSource[], undo = false) {
     return this.db.transaction(async tx => {
       await lockThreadTransaction(tx, message.thread_id);
       const messages = new MessagesRepo(tx);
       if ((await messages.latestQuestion(message.thread_id))?.id !== message.id) return;
-      const ids = valueList(updateIds);
-      if (!undo && await queryOne(tx, sql`
-        select 1 from telegram_question_updates where telegram_update_id in (${ids})
-        union all select 1 from turn_run_sources where telegram_update_id in (${ids})
-        limit 1
-      `)) return;
+      const updateIds = sources.map(source => source.updateId);
+      if (!undo) {
+        const mappings = await existingSourceMappings(tx, updateIds);
+        if (mappings.length) {
+          const owned = new Set(mappings.map(row => row.telegram_update_id));
+          return new QuestionUpdateReplay(sources.filter(source => !owned.has(source.updateId)));
+        }
+      }
       const next = await messages.setQuestionDraft(message, draft);
       if (!next) return;
       if (undo) {
-        await tx.execute(sql`delete from telegram_question_updates where message_id = ${message.id} and telegram_update_id in (${ids})`);
+        await tx.execute(sql`delete from telegram_question_updates where message_id = ${message.id} and telegram_update_id in (${valueList(updateIds)})`);
       } else {
         for (const id of updateIds) {
           await tx.execute(sql`insert into telegram_question_updates(telegram_update_id, message_id) values (${id}, ${message.id})`);

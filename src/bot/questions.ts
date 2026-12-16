@@ -1,11 +1,11 @@
 import { GrammyError } from "grammy";
-import type { TelegramTurnSource } from "../db/repos/turnRuns.js";
+import { QuestionUpdateReplay, type TelegramTurnSource } from "../db/telegramSources.js";
 import { answerValues, formatAnswers } from "../application/answers.js";
 import { savedQuestion, type Question } from "../application/question.js";
 import type { MessageRow } from "../db/types.js";
 import { questionDraft, telegramQuestion, type QuestionDraft } from "../telegram/question.js";
 import type { BotContext } from "./context.js";
-import { handleUserText } from "./turns.js";
+import { handleUserText, telegramTurnSource } from "./turns.js";
 
 async function activeQuestion(ctx: BotContext) {
   if (!ctx.services.config.CODEX_QUESTIONS_ENABLED) return;
@@ -26,10 +26,10 @@ function move(state: QuestionDraft, step: number) {
   state.details = false;
 }
 
-async function update(ctx: BotContext, prompt: MessageRow, question: Question, state: QuestionDraft, sources?: TelegramTurnSource[]) {
+async function update(ctx: BotContext, prompt: MessageRow, question: Question, state: QuestionDraft, sources = [telegramTurnSource(ctx)]) {
   const messages = ctx.services.repos.messages;
-  const ids = sources?.map(source => source.updateId) ?? [ctx.update.update_id];
-  const next = await messages.editTelegramQuestion(prompt, state, ids);
+  const next = await messages.editTelegramQuestion(prompt, state, sources);
+  if (next instanceof QuestionUpdateReplay) return next;
   if (!next) return false;
   const card = telegramQuestion(prompt.id, question, ctx.t, state);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -39,7 +39,7 @@ async function update(ctx: BotContext, prompt: MessageRow, question: Question, s
     } catch (error) {
       if (error instanceof GrammyError && /message is not modified/i.test(error.description)) return true;
       if (error instanceof GrammyError && error.error_code >= 400 && error.error_code < 500) {
-        if (!attempt) await messages.editTelegramQuestion(next, JSON.parse(prompt.content_json).telegramDraft, ids, true);
+        if (!attempt) await messages.editTelegramQuestion(next, JSON.parse(prompt.content_json).telegramDraft, sources, true);
         break;
       }
       // Retry an ambiguous edit once. The first edit may already be visible.
@@ -111,37 +111,44 @@ export async function questionButton(ctx: BotContext, match: string | RegExpMatc
 // A grouped free-text field is ready for typing immediately. Do not turn a
 // number typed for a rating into a separate model turn.
 export async function writeQuestionAnswer(ctx: BotContext, text: string, sources?: TelegramTurnSource[]) {
-  const current = await activeQuestion(ctx);
-  if (!current || !text.trim()) return false;
-  const { prompt, question, state } = current;
-  const i = state.step;
-  const item = question.items[i];
-  const batch = question.items.length > 1;
-  const rating = item.choices.length && item.choices.every(choice => /^\d+$/.test(choice.label));
-  const numeric = rating ? item.choices.findIndex(choice => choice.label === text.trim()) : -1;
-  if (!state.writing && !(batch && (!item.choices.length || numeric >= 0))) return false;
-  if (!item.multiple) state.selected[i] = [];
-  if (numeric >= 0) {
-    state.selected[i] = [numeric];
-    state.custom[i] = "";
-  } else {
-    state.custom[i] = text.trim();
-  }
-  if (batch && i === question.items.length - 1 && !item.multiple) {
-    for (;;) {
-      const answer = formatAnswers(question.items, state.selected, state.custom);
-      const replay = await handleUserText(ctx, answer, { sources, userMessageContent: { text: answer, questionId: prompt.id } });
-      if (!replay?.remaining.length) return true;
-      // A mixed burst lost one or more chunks to an earlier field. Rebuild
-      // just the last answer, keeping the original prompt and prior choices.
-      sources = replay.remaining;
-      state.custom[i] = sources.map(source => source.payload?.textPlain).join("\n\n").trim();
-      if (!state.custom[i]) return true;
+  let current = await activeQuestion(ctx);
+  let value = text.trim();
+  if (!current || !value) return false;
+  const id = current.prompt.id;
+
+  // A timer can commit some chunks after the early duplicate check. Every
+  // retry drops at least one ID and uses the latest step of this prompt only.
+  while (current?.prompt.id === id) {
+    const { prompt, question, state } = current;
+    const i = state.step;
+    const item = question.items[i];
+    const batch = question.items.length > 1;
+    const rating = item.choices.length && item.choices.every(choice => /^\d+$/.test(choice.label));
+    const numeric = rating ? item.choices.findIndex(choice => choice.label === value) : -1;
+    if (!state.writing && !(batch && (!item.choices.length || numeric >= 0))) return false;
+    if (!item.multiple) state.selected[i] = [];
+    if (numeric >= 0) {
+      state.selected[i] = [numeric];
+      state.custom[i] = "";
+    } else {
+      state.custom[i] = value;
     }
+
+    let result: boolean | void | QuestionUpdateReplay;
+    if (batch && i === question.items.length - 1 && !item.multiple) {
+      const answer = formatAnswers(question.items, state.selected, state.custom);
+      result = await handleUserText(ctx, answer, { sources, userMessageContent: { text: answer, questionId: prompt.id } });
+    } else {
+      move(state, Math.min(i + 1, question.items.length - 1));
+      result = await update(ctx, prompt, question, state, sources);
+    }
+    if (result === false) break;
+    if (!(result instanceof QuestionUpdateReplay) || !result.remaining.length) return true;
+    sources = result.remaining;
+    value = sources.map(source => source.payload?.textPlain).join("\n\n").trim();
+    if (!value) return true;
+    current = await activeQuestion(ctx);
   }
-  move(state, Math.min(i + 1, question.items.length - 1));
-  if (!await update(ctx, prompt, question, state, sources)) {
-    await ctx.reply(ctx.t("question-failed"), { message_thread_id: ctx.message?.message_thread_id });
-  }
+  await ctx.reply(ctx.t("question-failed"), { message_thread_id: ctx.message?.message_thread_id });
   return true;
 }
