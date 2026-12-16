@@ -3,10 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "overrides": {
-    "image-size": "2.0.4"
+    "image-size": "2.4.0"
   },
   "dependencies": {
-    "image-size": "2.0.4",
+    "image-size": "2.4.0",
     "pptxgenjs": "4.0.1"
   }
 }

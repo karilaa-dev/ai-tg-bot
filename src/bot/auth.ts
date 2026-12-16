@@ -13,7 +13,7 @@ export function isStopCommand(ctx: BotContext): boolean {
 export function isStartCommand(ctx: BotContext): boolean {
   const text = ctx.message && "text" in ctx.message ? ctx.message.text : undefined;
   const command = /^\/start(?:@(\w+))?(?:\s|$)/.exec(text ?? "");
-  return Boolean(command && (!command[1] || command[1].toLowerCase() === ctx.me.username.toLowerCase()));
+  return Boolean(command && (!command[1] || command[1].toLowerCase() === ctx.me.username?.toLowerCase()));
 }
 
 async function denyAccess(ctx: BotContext, key: "access-denied" | "registration-required") {

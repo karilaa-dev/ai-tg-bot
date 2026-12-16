@@ -9,7 +9,7 @@ office-python - <<'PY'
 import docx, pptx, openpyxl, pypdf
 from docxcompose.composer import Composer
 assert docx.__version__ == '1.2.0'
-assert pypdf.__version__ == '7.3.1'
+assert pypdf.__version__ == '7.4.0'
 assert pptx.__version__ == '1.0.2'
 assert openpyxl.__version__ == '3.1.5'
 PY

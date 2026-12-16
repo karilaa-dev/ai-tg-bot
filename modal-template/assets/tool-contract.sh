@@ -36,7 +36,7 @@ npm --version >/dev/null
 openscad_version="$(openscad --version 2>&1 || true)"
 grep -Fxq "OpenSCAD version 2026.09.29" <<<"$openscad_version"
 dpkg-query -W -f='${Version}\n' povray | grep -Fq '3.7.0.10'
-[[ "$(pdf-inspector --version)" == "1.25.2" ]]
+[[ "$(pdf-inspector --version)" == "1.27.2" ]]
 office-contract
 
 magick -size 2x2 xc:red "${tmp_dir}/image.png"
