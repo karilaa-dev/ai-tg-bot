@@ -2,6 +2,7 @@ import { AttachmentCache, type AttachmentSource } from "../attachments.js";
 import type { ChatHistory, ChatPasskeyPrompt, ChatPasskeys, ChatSchedule, ChatScheduleInput, ChatSchedulePatch, ChatSendResult, ChatSession, ChatSettings, ChatSettingsPatch, ChatThread } from "../../chat-types.js";
 import type { WebMemories, WebMessage, WebPage } from "../../types.js";
 import { localizeServerError, type UiLanguage } from "../i18n.js";
+import type { Reply } from "./drafts.js";
 import type { PasskeyApi } from "../passkeys.js";
 
 export const CHAT_SESSION_EXPIRED_EVENT = "chat-session-expired";
@@ -126,9 +127,9 @@ export const chatApi = {
     const query = cursor === null ? "" : "before" in cursor ? `?before=${cursor.before}` : `?after=${cursor.after}`;
     return historyJson(`/api/chat/threads/${threadId}/messages${query}`, signal);
   },
-  send: (threadId: string, input: { text: string; requestId: string; questionId?: number; questionAnswers?: string[]; files: File[] }) => {
+  send: (threadId: string, input: Reply & { text: string; requestId: string; files: File[] }) => {
     const url = `/api/chat/threads/${threadId}/messages`;
-    if (!input.files.length) return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, questionId: input.questionId, questionAnswers: input.questionAnswers }));
+    if (!input.files.length) return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers }));
     const form = new FormData();
     form.set("text", input.text);
     form.set("requestId", input.requestId);

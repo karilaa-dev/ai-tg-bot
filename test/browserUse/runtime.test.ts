@@ -134,6 +134,17 @@ describe("BrowserUseRuntimeManager", () => {
     expect(Object.keys(fixture.api.createProfile.mock.calls[0]![0])).toEqual(["userId", "name"]);
   });
 
+  it("reclaims a billed session after a restart without touching another deployment", async () => {
+    const { repos, manager, api } = await runtimeFixture();
+    for (const id of ["test-browser", "other"]) {
+      await repos.browserUseProfiles.ensure(id, 7);
+      await repos.browserUseProfiles.setSession(id, 7, { id, timeoutAt: Date.now() + 60_000 });
+    }
+    await manager.recoverSessions();
+    expect(api.stopBrowser).toHaveBeenCalledExactlyOnceWith("test-browser", expect.anything());
+    expect(await repos.browserUseProfiles.sessions("test-browser")).toEqual([]);
+  });
+
   it("waits for profile persistence when the initial storage snapshot is unavailable", async () => {
     const fixture = await runtimeFixture({}, true);
     await fixture.manager.beginTurn(7, THREAD_ID);
@@ -375,12 +386,25 @@ describe("BrowserUseRuntimeManager", () => {
     const message = await repos.messages.insert({ threadId: thread.id, role: "assistant",
       textPlain: "Sign in.", content: { browserHandoff } });
     await manager.endTurn(7, thread.id);
-    const stream = { state: vi.fn<(state: BrowserState) => void>(), frame: vi.fn(), reconnecting: vi.fn(), close: vi.fn() };
+    const stream = { state: vi.fn<(state: BrowserState) => void>(), frame: vi.fn(), navigationFailed: vi.fn(), reconnecting: vi.fn(), close: vi.fn() };
     const input = await manager.openView({ type: "open", userId: 7, threadId: thread.id, messageId: message.id,
       width: 800, height: 600 }, stream, new AbortController().signal);
     const target = stream.state.mock.calls[0][0].target;
-    return { ...fixture, stream, input, target, browser, tabId, thread };
+    return { ...fixture, stream, input, target, browser, tabId, thread, message };
   }
+
+  it("stops a restarted browser if a reply arrived while the page was loading", async () => {
+    const { manager, thread, message, repos, api } = await interactiveBrowser();
+    await vi.advanceTimersByTimeAsync(300_000);
+    vi.spyOn(FakePage.prototype, "goto").mockImplementationOnce(async () => {
+      await repos.messages.insert({ threadId: thread.id, role: "user", textPlain: "Done", content: {} });
+    });
+    const stream = { state: vi.fn(), frame: vi.fn(), close: vi.fn() };
+    await expect(manager.openView({ type: "open", userId: 7, threadId: thread.id, messageId: message.id,
+      width: 800, height: 600 }, stream, new AbortController().signal)).rejects.toMatchObject({ code: "closed" });
+    expect(stream.state).not.toHaveBeenCalled();
+    expect(api.stopBrowser).toHaveBeenCalledTimes(2);
+  });
 
   it("drops queued typing on tab creation and hides private fields when the assistant resumes", async () => {
     const { input, target, browsers, manager, thread, browser, tabId } = await interactiveBrowser();
@@ -392,8 +416,38 @@ describe("BrowserUseRuntimeManager", () => {
     expect(other.keyboard.insertText).not.toHaveBeenCalled();
     await manager.beginTurn(7, thread.id);
     expect((await browser.snapshot(tabId, 0, true)).snapshot).toBe("Visible prose");
-    expect(login.lastScreenshotMask?.map(m => m.selector)).toEqual(["input:not([type=button],[type=submit],[type=reset]), textarea"]);
+    expect(login.lastScreenshotMask?.[0].selector).toMatch(/input:not.*textarea.*contenteditable/);
     expect((await browser.handoff(tabId)).thumbnail).toBeUndefined();
+  });
+
+  it("keeps login focused during another chat and reserves new user tabs for the handoff", async () => {
+    const { manager, browser, stream, input, target, api } = await interactiveBrowser();
+    const other = manager.forThread(7, OTHER_THREAD_ID);
+    await manager.beginTurn(7, OTHER_THREAD_ID);
+    await other.open("https://other.example/");
+    expect(stream.state.mock.calls.at(-1)![0]).toMatchObject({ target, tabs: [{ label: "login.example" }, { label: "other.example" }] });
+    await input({ type: "input", target, actions: [{ type: "new" }] });
+    await input({ type: "input", target: stream.state.mock.calls.at(-1)![0].target,
+      actions: [{ type: "navigate", url: "https://private.example/" }] });
+    expect((await other.listTabs()).tabs).toHaveLength(1);
+    expect((await browser.listTabs()).tabs).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect(api.stopBrowser).not.toHaveBeenCalled();
+    expect((await other.listTabs()).session_remaining_seconds).toBe(300);
+  });
+
+  it("reports failed navigation and rejects old typing after same-tab navigation", async () => {
+    const { input, target, browsers, stream } = await interactiveBrowser();
+    const page = browsers[0].context.pageList[0];
+    vi.spyOn(page, "goto").mockRejectedValueOnce(new Error("failed"));
+    const actions = [{ type: "navigate" as const, url: "https://another.example/" }];
+    await input({ type: "input", target, actions });
+    expect(stream.navigationFailed).toHaveBeenCalledOnce();
+    expect(stream.close).not.toHaveBeenCalled();
+    await input({ type: "input", target, actions: [...actions, { type: "text", text: "private" }] });
+    expect(stream.state.mock.calls.at(-1)![0].target).not.toBe(target);
+    expect(page.keyboard.insertText).not.toHaveBeenCalled();
   });
 
   it("streams only the active tab and reconnects a broken stream on return", async () => {
@@ -412,11 +466,20 @@ describe("BrowserUseRuntimeManager", () => {
     expect(stream.frame).toHaveBeenLastCalledWith(Buffer.from("restored"));
   });
 
-  it("revokes browser control when the thread is archived", async () => {
-    const { input, repos, thread, stream } = await interactiveBrowser();
+  it("revokes control during a blocked navigation without waiting for the remaining batch", async () => {
+    const { input, repos, thread, stream, browsers, target } = await interactiveBrowser();
+    const page = browsers[0].context.pageList[0];
+    const gate = page.nextGotoGate = { started: deferred<void>(), release: deferred<void>() };
+    const navigate = vi.spyOn(page, "goto");
+    const action = { type: "navigate" as const, url: "https://example.org/" };
+    const batch = input({ type: "input", target, actions: [action, action] });
+    await gate.started.promise;
     await repos.threads.archive(thread.id);
     await expect(input()).rejects.toMatchObject({ code: "closed" });
     expect(stream.close).toHaveBeenCalledOnce();
+    gate.release.resolve();
+    await batch;
+    expect(navigate).toHaveBeenCalledOnce();
   });
 
   it("keeps the same active login past the AI timeout and stops five minutes after the last real interaction", async () => {
@@ -464,6 +527,14 @@ describe("BrowserUseRuntimeManager", () => {
     expect(stream.close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(stream.close).toHaveBeenCalledOnce();
+  });
+
+  it("offers a retry if provider rollover cannot load the active site", async () => {
+    const { stream, browser } = await interactiveBrowser(5);
+    vi.spyOn(FakePage.prototype, "goto").mockRejectedValueOnce(new Error("failed"));
+    await vi.advanceTimersByTimeAsync(285_000);
+    expect(stream.close).toHaveBeenCalledWith("restore");
+    expect((await browser.listTabs()).tabs).toEqual([]);
   });
 
   it("renews a provider-limited browser on the same stream without renewing its idle clock or replaying input", async () => {
@@ -844,14 +915,13 @@ class FakeContext extends EventEmitter {
   }
 }
 
-class FakePage {
+class FakePage extends EventEmitter {
   cdp!: EventEmitter & { send: ReturnType<typeof vi.fn> };
   readonly mouse = { click: vi.fn(async () => {}) };
   readonly keyboard = { insertText: vi.fn(async () => {}) };
   currentUrl = "about:blank";
   closed = false;
   scroll = { x: 0, y: 0 };
-  closeListeners: Array<() => void> = [];
   screenshotBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
   lastInjectedHtml?: string;
   lastLocatorSelector?: string;
@@ -872,7 +942,8 @@ class FakePage {
   }
   async bringToFront(): Promise<void> {}
   viewportSize() { return this.currentViewport; }
-  off() { return this; }
+  mainFrame() { return this; }
+  page() { return this; }
 
   url(): string {
     return this.currentUrl;
@@ -884,6 +955,7 @@ class FakePage {
     gate?.started.resolve();
     await gate?.release.promise;
     this.currentUrl = url;
+    this.emit("framenavigated", this);
   }
 
   async waitForLoadState(): Promise<void> {}
@@ -912,7 +984,6 @@ class FakePage {
         return this.screenshotBytes;
       },
       ariaSnapshot: async () => "Page content",
-      innerText: async () => "Visible prose",
     };
     return locator;
   }
@@ -921,20 +992,8 @@ class FakePage {
     return `Title ${this.currentUrl}`;
   }
 
-  downloadListeners: Array<(download: { suggestedFilename(): string }) => void> = [];
-
-  on(event: string, listener: (download: { suggestedFilename(): string }) => void): this {
-    if (event === "download") this.downloadListeners.push(listener);
-    return this;
-  }
-
   emitDownload(filename: string): void {
-    for (const listener of this.downloadListeners) listener({ suggestedFilename: () => filename });
-  }
-
-  once(event: string, listener: () => void): this {
-    if (event === "close") this.closeListeners.push(listener);
-    return this;
+    this.emit("download", { suggestedFilename: () => filename });
   }
 
   isClosed(): boolean {
@@ -944,7 +1003,7 @@ class FakePage {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    for (const listener of this.closeListeners) listener();
+    this.emit("close");
   }
 
   async evaluate<T, Arg = unknown>(expression: string | ((arg: Arg) => T), arg?: Arg): Promise<T> {
@@ -956,6 +1015,7 @@ class FakePage {
       if (typeof arg === "string") this.lastInjectedHtml = arg;
       return undefined as T;
     }
+    if (expression.includes("createTreeWalker")) return "Visible prose" as T;
     if (expression.includes("window.scrollX")) return this.scroll as T;
     if (expression.includes("data-ai-tg-browser-ref")) return [] as T;
     const match = expression.match(/window\.scrollTo\(([-\d]+), ([-\d]+)\)/);

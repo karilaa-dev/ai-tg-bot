@@ -113,6 +113,8 @@ interface BrowserUseProfilesTable {
   user_id: number;
   provider_user_key: string;
   profile_id: string | null;
+  session_id: string | null;
+  session_timeout_at: number | null;
   created_at: number;
   updated_at: number;
 }

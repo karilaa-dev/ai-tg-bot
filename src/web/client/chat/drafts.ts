@@ -2,9 +2,10 @@ import { z } from "zod";
 import { ChatSendSchema, type ChatSendInput } from "../../chat-types.js";
 
 /** `requestId` is kept while the content is unchanged so a retried send cannot post twice. */
-export interface Draft extends Pick<ChatSendInput, "questionId" | "questionAnswers"> { text: string; files: File[]; requestId: string | null }
+export type Reply = Pick<ChatSendInput, "questionId" | "questionAnswers" | "browserMessageId">;
+export interface Draft extends Reply { text: string; files: File[]; requestId: string | null }
 export type DraftKey = string;
-export type PendingSend = { requestId: string; questionId?: number; questionAnswers?: string[]; text: string } & (
+export type PendingSend = Reply & { requestId: string; text: string } & (
   | { status: "sending"; files: File[] }
   | { status: "sent"; messageId: number; fileNames: string[]; sentAt: number }
   | { status: "failed"; files: File[]; error: unknown }
@@ -82,7 +83,7 @@ export class DraftStore {
       if (draft.text) sessionStorage.setItem(this.prefix + key, draft.text); else sessionStorage.removeItem(this.prefix + key);
       const retryKey = this.prefix + "retry:" + key;
       if (draft.text && draft.requestId && !draft.files.length) {
-        sessionStorage.setItem(retryKey, JSON.stringify({ text: draft.text, requestId: draft.requestId, questionId: draft.questionId, questionAnswers: draft.questionAnswers }));
+        sessionStorage.setItem(retryKey, JSON.stringify(TextSend.parse(draft)));
       } else sessionStorage.removeItem(retryKey);
     } catch { /* Keep the draft in memory only. */ }
   }
@@ -127,6 +128,7 @@ export class DraftStore {
   beginSend(key: DraftKey, item: Extract<PendingSend, { status: "sending" }>): boolean {
     if (this.closed) return false;
     const same = (entry: PendingSend) => entry.requestId === item.requestId
+      || (item.browserMessageId !== undefined && entry.browserMessageId === item.browserMessageId)
       || (item.questionId !== undefined && entry.questionId === item.questionId);
     if (this.pending(key).some(entry => same(entry) && entry.status !== "failed")) return false;
     this.updatePending(key, list => [...list.filter(entry => !same(entry)), item]);
@@ -151,7 +153,7 @@ export class DraftStore {
 
   confirmSend(key: DraftKey, requestId: string, messageId: number) {
     this.updatePending(key, list => list.map(entry => entry.requestId === requestId && entry.status !== "sent"
-      ? { requestId, questionId: entry.questionId, text: entry.text, status: "sent", messageId, fileNames: entry.files.map(file => file.name), sentAt: Date.now() } : entry));
+      ? { requestId, questionId: entry.questionId, browserMessageId: entry.browserMessageId, text: entry.text, status: "sent", messageId, fileNames: entry.files.map(file => file.name), sentAt: Date.now() } : entry));
   }
 
   subscribe = (listener: () => void): (() => void) => {

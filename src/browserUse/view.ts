@@ -44,7 +44,8 @@ export interface BrowserStream {
   state(state: BrowserState): void;
   frame(bytes: Buffer): void;
   reconnecting?(): void;
-  close(): void;
+  navigationFailed?(): void;
+  close(reason?: "restore"): void;
 }
 
 function address(page: Page) {
@@ -89,6 +90,13 @@ export class BrowserView {
   }
 
   get closed() { return this.stopped; }
+  get activePage() { return this.current; }
+
+  replacedBy(view: BrowserView) {
+    if (view.current) this.visited.delete(view.current);
+    this.dispose();
+  }
+
   get viewportSize() { return { ...this.viewport }; }
 
   async start(page: Page, context = this.context) {
@@ -110,8 +118,10 @@ export class BrowserView {
 
   private add = (page: Page) => {
     this.watch(page);
-    void this.select(page).catch(this.dispose);
+    this.publish();
   };
+
+  private popup = (page: Page) => { void this.select(page).catch(this.dispose); };
 
   private remove = (page: Page) => {
     page.off("framenavigated", this.navigate).off("close", this.remove);
@@ -129,7 +139,10 @@ export class BrowserView {
 
   private navigate = (frame: Frame) => {
     if (frame !== frame.page().mainFrame()) return;
-    if (frame.page() === this.current) this.target = crypto.randomUUID();
+    if (frame.page() === this.current) {
+      this.target = crypto.randomUUID();
+      if (this.cdp) this.expectFrame(this.cdp);
+    }
     this.publish();
   };
 
@@ -214,17 +227,21 @@ export class BrowserView {
       this.cdp = fresh;
       return this.startScreencast(page, fresh, false);
     }
-    // Some idle pages do not repaint until the first interaction.
-    if (this.cdp === cdp && !this.frameReceived && !this.firstFrame) {
-      this.firstFrame = setTimeout(async () => {
-        this.firstFrame = undefined;
-        if (this.frameReceived || this.cdp !== cdp || this.stopped) return;
-        const shot = await cdp.send("Page.captureScreenshot", {
-          format: "jpeg", quality: SCREENCAST_QUALITY, optimizeForSpeed: true,
-        }).catch(() => null);
-        if (shot && !this.frameReceived) this.deliverFrame(cdp, shot.data);
-      }, FIRST_FRAME_FALLBACK_MS);
-    }
+    if (this.cdp === cdp && !this.frameReceived && !this.firstFrame) this.expectFrame(cdp);
+  }
+
+  // An idle page may not repaint after a tab or document change.
+  private expectFrame(cdp: CDPSession) {
+    clearTimeout(this.firstFrame);
+    this.frameReceived = false;
+    const target = this.target;
+    this.firstFrame = setTimeout(async () => {
+      this.firstFrame = undefined;
+      const shot = await cdp.send("Page.captureScreenshot", {
+        format: "jpeg", quality: SCREENCAST_QUALITY, optimizeForSpeed: true,
+      }).catch(() => null);
+      if (shot && target === this.target && !this.frameReceived) this.deliverFrame(cdp, shot.data);
+    }, FIRST_FRAME_FALLBACK_MS);
   }
 
   private select(page: Page): Promise<void> {
@@ -242,6 +259,7 @@ export class BrowserView {
   private async selectNow(page: Page) {
     this.stopFrames();
     this.current = page;
+    page.on("popup", this.popup);
     this.onSelect(page);
     this.target = crypto.randomUUID();
     this.publish();
@@ -266,6 +284,7 @@ export class BrowserView {
   }
 
   private stopFrames() {
+    this.current?.off("popup", this.popup);
     clearTimeout(this.firstFrame);
     this.firstFrame = undefined;
     const old = this.cdp;
@@ -296,13 +315,15 @@ export class BrowserView {
     if (!this.stopped) this.stream.reconnecting?.();
   }
 
-  dispose = () => {
+  dispose = () => this.close();
+
+  close(reason?: "restore") {
     if (this.stopped) return;
     this.stopped = true;
     this.detach();
     this.onClose();
-    this.stream.close();
-  };
+    this.stream.close(reason);
+  }
 
   async input(request: BrowserInput) {
     const page = this.current;
@@ -332,11 +353,17 @@ export class BrowserView {
           await this.startScreencast(page, this.cdp, true);
         }
         continue;
-      } else if (event.type === "navigate") await page.goto(event.url, navigation).catch(() => {});
-      else if (event.type === "back") await page.goBack(navigation).catch(() => {});
-      else if (event.type === "forward") await page.goForward(navigation).catch(() => {});
-      else if (event.type === "reload") await page.reload(navigation).catch(() => {});
-      else if (!address(page)) continue;
+      } else if (event.type === "navigate" || event.type === "back" || event.type === "forward" || event.type === "reload") {
+        try {
+          if (event.type === "navigate") await page.goto(event.url, navigation);
+          else if (event.type === "back") await page.goBack(navigation);
+          else if (event.type === "forward") await page.goForward(navigation);
+          else await page.reload(navigation);
+        } catch {
+          if (!this.stopped && page === this.current) this.stream.navigationFailed?.();
+          return true;
+        }
+      } else if (!address(page)) continue;
       else if (event.type === "key") {
         const key = event.key;
         const windowsVirtualKeyCode = navigationKeys[key];

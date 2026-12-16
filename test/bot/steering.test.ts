@@ -58,6 +58,17 @@ async function setup(respond: Parameters<typeof localCodex>[0]) {
   return { ...env, stage, local, codex, runner, send, submit, history, thread, sends, wait, web };
 }
 
+it("rejects an old Done button if another browser request has replaced it", async () => {
+  const h = await setup(() => "Resumed");
+  const request = () => h.repos.messages.insert({ threadId: h.thread.id, role: "assistant", textPlain: "Sign in.",
+    content: { browserHandoff: { tabId: randomUUID(), url: "https://login.example/" } } });
+  const first = await request();
+  await request();
+  await expect(h.web.send(h.user.id, h.thread.id, { text: "Done", browserMessageId: first.id, requestId: randomUUID() }))
+    .rejects.toMatchObject({ status: 409 });
+  expect(h.runner).not.toHaveBeenCalled();
+});
+
 it("compacts an idle web chat through Codex and resumes from the checkpoint on Telegram", async () => {
   const h = await setup((_, n) => n === 2
     ? { item: { type: "compaction", id: "cmp_idle", encrypted_content: "idle_checkpoint" } } : "Done");

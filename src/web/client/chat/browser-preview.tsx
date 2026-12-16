@@ -52,7 +52,7 @@ export function BrowserPreview({ threadId, messageId, origin, signIn, hasThumbna
   </Dialog.Root>;
 }
 
-type Phase = "loading" | "live" | "expired" | "failed";
+type Phase = "loading" | "live" | "expired" | "restore" | "failed";
 const keys = ["Enter", "Tab", "Backspace", "Delete", "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"] as const;
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, Math.round(n)));
 
@@ -68,7 +68,8 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
     activeTab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     editAddress(undefined);
     if (browser && !browser.url) locationBar.current?.focus();
-  }, [browser?.active]);
+  }, [browser?.target]);
+  const [navigationFailed, setNavigationFailed] = useState(false);
   const [pending, setPending] = useState(false);
   const screen = useRef<HTMLCanvasElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
@@ -87,8 +88,8 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
     endpoint.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(endpoint);
     const size = () => ({ width: clamp(box.clientWidth, 320, 1920), height: clamp(box.clientHeight, 240, 1080) });
-    let sentSize = size();
-    let target = "", active = "", queued = 0, flushId = 0;
+    let sentSize: ReturnType<typeof size> | undefined;
+    let target = "", painted = "", queued = 0, flushId = 0;
     let decoding = false, latest: Blob | undefined;
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     setPhase("loading");
@@ -100,7 +101,7 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
     };
     socket.onclose = event => {
       target = "";
-      if (!signal.aborted) setPhase(event.code === 4001 ? "expired" : "failed");
+      if (!signal.aborted) setPhase(event.code === 4001 ? "expired" : event.code === 4011 ? "restore" : "failed");
     };
 
     // One decode at a time. If the phone is slow, paint the latest image next.
@@ -109,13 +110,14 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
       decoding = true;
       try {
         while (latest && !signal.aborted) {
-          const blob = latest, tab = active;
+          const blob = latest, frameTarget = target;
           latest = undefined;
           const image = await createImageBitmap(blob);
-          if (tab === active && target && !signal.aborted) {
+          if (frameTarget === target && target && !signal.aborted) {
             if (canvas.width !== image.width) canvas.width = image.width;
             if (canvas.height !== image.height) canvas.height = image.height;
             ctx.drawImage(image, 0, 0);
+            painted = target;
             setPhase("live");
           }
           image.close();
@@ -130,10 +132,13 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
         latest = data;
         void paint();
       } else if (data === "reconnecting") {
-        target = active = "";
+        target = painted = "";
+        sentSize = undefined;
         latest = undefined;
         actions.length = 0;
         setPhase("loading");
+      } else if (data === "navigation-failed") {
+        setNavigationFailed(true);
       } else if (data === "ok") {
         queued = Math.max(0, queued - 1);
         if (actions.length && !flushId) flush();
@@ -143,19 +148,20 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
         if (target !== state.target) {
           actions.length = 0;
           setPending(queued > 0);
+          if (target) sentSize = undefined;
           target = state.target;
-        }
-        if (active !== state.active) {
-          active = state.active;
+          painted = "";
+          pointer.current = null;
           latest = undefined;
+          setNavigationFailed(false);
           setPhase("loading");
-          // The dialog may have resized while we were waiting for a target.
           enqueue.current({ type: "resize", ...size() });
         }
         setBrowser(state);
       }
     };
 
+    const encoder = new TextEncoder();
     function flush() {
       if (flushId) {
         cancelAnimationFrame(flushId);
@@ -164,18 +170,26 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
       // Keep the next input ready without building a long queue of wheel
       // events or individual letters on a high-latency connection.
       if (!actions.length || queued >= 2 || socket.readyState !== WebSocket.OPEN) return;
-      const batch = actions.splice(0, 32);
+      let count = Math.min(actions.length, 32);
+      let payload: string;
+      while (true) {
+        payload = JSON.stringify({ type: "input", target, actions: actions.slice(0, count) });
+        if (encoder.encode(payload).length <= 32768) break;
+        count = Math.floor(count / 2);
+        if (!count) return socket.close();
+      }
+      const batch = actions.splice(0, count);
       const resized = batch.findLast(item => item.type === "resize");
       if (resized) sentSize = { width: resized.width, height: resized.height };
-      socket.send(JSON.stringify({ type: "input", target, actions: batch }));
+      socket.send(payload);
       queued++;
       if (actions.length && queued < 2) flushId = requestAnimationFrame(flush);
     }
     enqueue.current = action => {
-      if (!target || signal.aborted) return;
+      if (!target || signal.aborted || (action.type !== "resize" && painted !== target)) return;
       if (action.type === "resize") {
         const current = actions.findLast(item => item.type === "resize") ?? sentSize;
-        if (action.width === current.width && action.height === current.height) return;
+        if (action.width === current?.width && action.height === current.height) return;
       }
       const last = actions.at(-1);
       if (action.type === "text" && last?.type === "text" && last.text.length + action.text.length <= 4096) last.text += action.text;
@@ -330,13 +344,13 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
         }} />
       {!live && <div className="browser-status" role="status">
         {phase === "loading" ? <><Loader />{t.browserLoading}</> : <>
-          <span>{phase === "expired" ? t.browserExpired : t.browserFailed}</span>
+          <span>{phase === "expired" ? t.browserExpired : phase === "restore" ? t.browserRestoreFailed : t.browserFailed}</span>
           <Button variant="secondary" onClick={() => retry(attempt + 1)}>{t.browserReopen}</Button>
         </>}
       </div>}
     </div>
     <footer className="browser-toolbar">
-      <Dialog.Description>{t.browserHint}</Dialog.Description>
+      <Dialog.Description aria-live="polite">{navigationFailed ? t.browserNavigationFailed : t.browserHint}</Dialog.Description>
       <Button variant="primary" disabled={!live || pending} onClick={done} icon={<IconCheck size={16} />}>{t.browserDone}</Button>
     </footer>
   </>;

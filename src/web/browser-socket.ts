@@ -41,7 +41,7 @@ export function browserSocket(options: WebServerOptions, auth: WebChatAuth, shut
     const { userId, request, abort } = data;
     if (abort.signal.aborted || shutdown.aborted) return;
     const command = JSON.parse(raw);
-    if (await browserUser(request) !== userId) return socket.close(4001);
+    if (await browserUser(request) !== userId) return revoke();
     if (data.control) {
       await data.control(browserInput.parse(command));
       if (!abort.signal.aborted && !shutdown.aborted) socket.sendText("ok");
@@ -52,6 +52,21 @@ export function browserSocket(options: WebServerOptions, auth: WebChatAuth, shut
     await options.chat!.service.requireThread(userId, open.threadId);
     clearTimeout(data.timer);
     const signal = AbortSignal.any([abort.signal, shutdown]);
+    function revoke() {
+      abort.abort();
+      socket.close(4001);
+    }
+    let checking = false;
+    data.timer = setInterval(async () => {
+      if (checking || signal.aborted) return;
+      checking = true;
+      try {
+        if (await browserUser(request) !== userId) return revoke();
+        await data.control?.();
+        if (!signal.aborted) socket.ping();
+      } catch { revoke(); }
+      finally { checking = false; }
+    }, 4000);
     data.control = await options.browserRuntime!.openView(open, {
       state(state) {
         if (signal.aborted) return;
@@ -64,25 +79,16 @@ export function browserSocket(options: WebServerOptions, auth: WebChatAuth, shut
         if (socket.getBufferedAmount()) data.latest = bytes;
         else socket.sendBinary(bytes);
       },
+      navigationFailed() {
+        if (!signal.aborted) socket.sendText("navigation-failed");
+      },
       reconnecting() {
         if (signal.aborted) return;
         data.latest = undefined;
         socket.sendText("reconnecting");
       },
-      close() { socket.close(4001); },
+      close(reason) { socket.close(reason === "restore" ? 4011 : 4001); },
     }, signal);
-    if (signal.aborted) return;
-    let checking = false;
-    data.timer = setInterval(async () => {
-      if (checking || signal.aborted) return;
-      checking = true;
-      try {
-        if (await browserUser(request) !== userId) return socket.close(4001);
-        await data.control?.();
-        if (!signal.aborted) socket.ping();
-      } catch { socket.close(4001); }
-      finally { checking = false; }
-    }, 4000);
   }
 
   const websocket: WebSocketHandler<BrowserSocket> = {

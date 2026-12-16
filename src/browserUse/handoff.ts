@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Page } from "playwright-core";
 import type { MessageRow } from "../db/types.js";
-import { BrowserUseRuntimeError, DEFAULT_VIEWPORT, hasPersonalInput } from "./pageOperations.js";
+import { BrowserUseRuntimeError, hasPersonalInput, privateFields } from "./pageOperations.js";
 
 // Only the original, pre-handoff preview belongs in the message. Live frames
 // and user input never enter a tool result, message, attachment or log.
@@ -39,20 +39,7 @@ export async function prepareHandoff(tabId: string, page: Page): Promise<Browser
 }
 
 async function captureThumbnail(page: Page) {
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    const { width, height } = page.viewportSize() ?? DEFAULT_VIEWPORT;
-    const { cssVisualViewport: view } = await cdp.send("Page.getLayoutMetrics");
-    const { data } = await cdp.send("Page.captureScreenshot", {
-      format: "jpeg", quality: 60, captureBeyondViewport: false, optimizeForSpeed: true,
-      clip: { x: view.pageX, y: view.pageY, width, height, scale: Math.min(1, 480 / width) },
-    });
-    // CDP applies the cloud display's device scale after the CSS clip.
-    const image = new Bun.Image(Buffer.from(data, "base64"));
-    const thumbnail = (await image.metadata()).width > 480
-      ? await image.resize(480).jpeg({ quality: 60 }).toBase64() : data;
-    return thumbnail.length <= 96 * 1024 ? thumbnail : undefined;
-  } finally {
-    void cdp.detach().catch(() => undefined);
-  }
+  const bytes = await page.screenshot({ type: "jpeg", quality: 65, timeout: 5000, scale: "css", mask: privateFields(page, true) });
+  const thumbnail = await new Bun.Image(bytes).resize(480).jpeg({ quality: 60 }).toBase64();
+  return thumbnail.length <= 96 * 1024 ? thumbnail : undefined;
 }

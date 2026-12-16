@@ -11,7 +11,7 @@ import { useUiLanguage } from "../i18n.js";
 import { activityLabel } from "../thread-activity.js";
 import { ChatApiError, chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
 import { Composer } from "./composer.js";
-import { emptyDraft, newRequestId, type Draft, type DraftStore, type PendingSend } from "./drafts.js";
+import { emptyDraft, newRequestId, type Draft, type DraftStore, type PendingSend, type Reply } from "./drafts.js";
 import { MobileNavButton } from "./shell-parts.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 import type { ChatHistory, ChatThread } from "../../chat-types.js";
@@ -182,7 +182,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     return () => { cancelAnimationFrame(ackFrame.current); window.removeEventListener("focus", scheduleAck); document.removeEventListener("visibilitychange", scheduleAck); };
   }, [scheduleAck]);
   const send = useCallback(async (input: Draft) => {
-    const { questionId, questionAnswers } = input;
+    const { questionId, questionAnswers, browserMessageId } = input;
     if (!drafts.active) return;
     const text = input.text.trim();
     // Retrying from the card is the same operation as using the Retry button.
@@ -190,11 +190,11 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
       && item.questionId === questionId && item.text === text
       && JSON.stringify(item.questionAnswers) === JSON.stringify(questionAnswers));
     const requestId = input.requestId ?? (retry ? retry.requestId : newRequestId());
-    const item: PendingSend = { requestId, questionId, questionAnswers, text, files: input.files, status: "sending" };
+    const item: PendingSend = { requestId, questionId, questionAnswers, browserMessageId, text, files: input.files, status: "sending" };
     if (!drafts.beginSend(threadId, item)) return;
     following.current = true;
     try {
-      const result = await chatApi.send(threadId, { text: item.text, requestId, questionId, questionAnswers, files: item.files });
+      const result = await chatApi.send(threadId, { text: item.text, requestId, questionId, questionAnswers, browserMessageId, files: item.files });
       if (!drafts.active) return;
       drafts.confirmSend(threadId, requestId, result.messageId);
       const messages = historyRef.current?.messages;
@@ -209,7 +209,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     } catch (error) {
       if (!drafts.active) return;
       drafts.failSend(threadId, requestId, error ?? new Error());
-      if (questionId && error instanceof ChatApiError && error.status === 409) {
+      if ((questionId || browserMessageId) && error instanceof ChatApiError && error.status === 409) {
         drafts.removeFailedSend(threadId, requestId);
         if (mounted.current) void load();
       }
@@ -224,7 +224,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   const submit = (value: Draft) => { void send(value); setDraft(emptyDraft); };
   const editFailed = (item: Extract<PendingSend, { status: "failed" }>) => {
     if (!drafts.removeFailedSend(threadId, item.requestId)) return;
-    setDraft({ text: item.text, files: item.files, requestId: item.requestId, questionId: item.questionId, questionAnswers: item.questionAnswers });
+    setDraft({ text: item.text, files: item.files, requestId: item.requestId, questionId: item.questionId, questionAnswers: item.questionAnswers, browserMessageId: item.browserMessageId });
   };
 
   const run = async (kind: ActionKind, task: () => Promise<void>) => {
@@ -255,7 +255,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     void load(); onThreadChange();
   });
   const forkFrom = useCallback((message: ChatMessage) => setDialog({ kind: "fork", message }), []);
-  const followUp = useCallback((text: string, questionId?: number, questionAnswers?: string[]) => void send({ text, files: [], requestId: null, questionId, questionAnswers }), [send]);
+  const followUp = useCallback((text: string, reply?: Reply) => void send({ text, files: [], requestId: null, ...reply }), [send]);
   const thread = history?.thread;
   const count = history?.messages.length ?? 0;
   const last = history?.messages.at(-1)?.createdAt;

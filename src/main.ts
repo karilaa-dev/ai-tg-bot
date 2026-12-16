@@ -70,6 +70,7 @@ try {
   recovery.start();
   codex = new CodexRuntimeManager({ config, db, repos, logger, commandRuntime: sandboxRuntime });
   await codex.initialize();
+  await codex.browserRuntime?.recoverSessions();
   const codexRuntime = codex;
   codexLogin = new CodexLoginManager({
     credentialStatus: () => codexRuntime.credentials.status(),
