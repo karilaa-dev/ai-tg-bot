@@ -350,8 +350,6 @@ For a local preview with synthetic conversations and files, run `bun test/web/ht
 
 To preview the user chat with synthetic data, run `bun run build:web`, then `bun test/web/chat-preview.ts`, and open `http://127.0.0.1:3006`. This fixture provides a signed-in demo account, OpenUI replies, uploads, and settings without real Telegram login or model calls.
 
-To test the live browser handoff, run `bun run build:web && bun run live:browser-handoff-check` with `BROWSER_USE_API_KEY` set. This uses billable, disposable Browser Use sessions for both the chat and the controlled website. It tests a simulated sign-in without using your personal profile.
-
 For browser interaction checks, install Chromium once with `bun node_modules/playwright-core/cli.js install --with-deps chromium`, then run `bun run build:web && bun run test:web:browser`. The admin checks cover rejected-token retry, mobile input sizing, chart label readability, and keyboard day selection. The chat checks use the real application bundle with controlled API responses to cover live drafts, sign-out races, account switching, and delayed send/create/fork callbacks. CI runs both after the production build. Run `bun test/web/chat-browser-smoke.ts` to check Bun's development bundle too.
 
 ### Passkeys

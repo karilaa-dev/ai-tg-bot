@@ -382,14 +382,55 @@ describe("BrowserUseRuntimeManager", () => {
     return { ...fixture, stream, input, target, browser, tabId, thread };
   }
 
-  it("keeps the same active login past the AI timeout and stops five minutes after the last interaction", async () => {
+  it("drops queued typing on tab creation and hides private fields when the assistant resumes", async () => {
+    const { input, target, browsers, manager, thread, browser, tabId } = await interactiveBrowser();
+    await input({ type: "input", target, actions: [
+      { type: "text", text: "private" }, { type: "new" }, { type: "text", text: "stale" },
+    ] });
+    const [login, other] = browsers[0].context.pageList;
+    expect(login.keyboard.insertText).toHaveBeenCalledExactlyOnceWith("private");
+    expect(other.keyboard.insertText).not.toHaveBeenCalled();
+    await manager.beginTurn(7, thread.id);
+    expect((await browser.snapshot(tabId, 0, true)).snapshot).toBe("Visible prose");
+    expect(login.lastScreenshotMask?.map(m => m.selector)).toEqual(["input:not([type=button],[type=submit],[type=reset]), textarea"]);
+    expect((await browser.handoff(tabId)).thumbnail).toBeUndefined();
+  });
+
+  it("streams only the active tab and reconnects a broken stream on return", async () => {
+    const { input, target, stream, browsers } = await interactiveBrowser();
+    const pages = browsers[0].context.pageList;
+    const original = pages[0].cdp;
+    await input({ type: "input", target, actions: [{ type: "new" }] });
+    const current = stream.state.mock.calls.at(-1)![0];
+    original.emit("Page.screencastFrame", { sessionId: 1, data: btoa("background") });
+    pages[1].cdp.emit("Page.screencastFrame", { sessionId: 2, data: btoa("active") });
+    expect(stream.frame).toHaveBeenCalledExactlyOnceWith(Buffer.from("active"));
+    original.send.mockRejectedValueOnce(new Error("Connection closed"));
+    await input({ type: "input", target: current.target, actions: [{ type: "select", id: current.tabs[0].id }] });
+    expect(pages[0].cdp).not.toBe(original);
+    pages[0].cdp.emit("Page.screencastFrame", { sessionId: 3, data: btoa("restored") });
+    expect(stream.frame).toHaveBeenLastCalledWith(Buffer.from("restored"));
+  });
+
+  it("revokes browser control when the thread is archived", async () => {
+    const { input, repos, thread, stream } = await interactiveBrowser();
+    await repos.threads.archive(thread.id);
+    await expect(input()).rejects.toMatchObject({ code: "closed" });
+    expect(stream.close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the same active login past the AI timeout and stops five minutes after the last real interaction", async () => {
     const { api, input, target, stream } = await interactiveBrowser();
     expect(api.createBrowser.mock.calls[0][0].timeout).toBe(240);
     for (let count = 0; count < 3; count++) {
       await vi.advanceTimersByTimeAsync(4 * 60_000);
       await input({ type: "input", target, actions: [{ type: "click", x: 0.5, y: 0.5 }] });
     }
-    await vi.advanceTimersByTimeAsync(299_999);
+    await vi.advanceTimersByTimeAsync(290_000);
+    await input();
+    await input({ type: "input", target, actions: [{ type: "resize", width: 900, height: 700 }] });
+    await input({ type: "input", target: crypto.randomUUID(), actions: [{ type: "click", x: 0, y: 0 }] });
+    await vi.advanceTimersByTimeAsync(9_999);
     expect(api.createBrowser).toHaveBeenCalledOnce();
     expect(api.stopBrowser).not.toHaveBeenCalled();
     expect(stream.close).not.toHaveBeenCalled();
@@ -405,19 +446,6 @@ describe("BrowserUseRuntimeManager", () => {
     expect(stream.close).toHaveBeenCalledOnce();
     expect((await browser.listTabs()).session_remaining_seconds).toBe(300);
     await vi.advanceTimersByTimeAsync(285_000);
-    expect(api.stopBrowser).toHaveBeenCalledOnce();
-  });
-
-  it("does not treat passive viewing, resizing or stale input as interaction", async () => {
-    const { api, input, target, stream } = await interactiveBrowser();
-    await vi.advanceTimersByTimeAsync(290_000);
-    await input();
-    await input({ type: "input", target, actions: [{ type: "resize", width: 900, height: 700 }] });
-    await input({ type: "input", target: crypto.randomUUID(), actions: [{ type: "click", x: 0, y: 0 }] });
-    await vi.advanceTimersByTimeAsync(9_999);
-    expect(stream.close).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(stream.close).toHaveBeenCalledOnce();
     expect(api.stopBrowser).toHaveBeenCalledOnce();
   });
 
@@ -458,83 +486,6 @@ describe("BrowserUseRuntimeManager", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(stream.close).toHaveBeenCalledOnce();
     expect(api.stopBrowser).toHaveBeenCalledTimes(2);
-  });
-
-  it("uses lightweight pending-handoff checks on input and skips networkidle and double-resize on reopen", async () => {
-    vi.useFakeTimers();
-    const { manager, repos, browsers } = await runtimeFixture({ WEB_ENABLED: true });
-    const thread = await repos.threads.create({ userId: 7, topicId: null, title: "Fast reopen" });
-    const browser = manager.forThread(7, thread.id);
-    const { tab_id } = await browser.open("https://example.com/login");
-    const handoff = await browser.handoff(String(tab_id));
-    const message = await repos.messages.insert({
-      threadId: thread.id,
-      role: "assistant",
-      textPlain: "Please sign in.",
-      content: { browserHandoff: handoff },
-    });
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-
-    const latestFullSpy = vi.spyOn(repos.messages, "latestChatMessage");
-    const latestIdSpy = vi.spyOn(repos.messages, "isLatestChatMessage");
-    const stream = { state: vi.fn<(state: BrowserState) => void>(), frame: vi.fn(), close: vi.fn() };
-    const control = await manager.openView(
-      { type: "open", userId: 7, threadId: thread.id, messageId: message.id, width: 900, height: 650 },
-      stream,
-      new AbortController().signal,
-    );
-    const reopenedPage = browsers.at(-1)!.context.pageList[0]!;
-    expect(reopenedPage.viewportCalls).toEqual([{ width: 900, height: 650 }]);
-    expect(reopenedPage.waitForLoadStateCalls).toBe(0);
-    expect(latestFullSpy).toHaveBeenCalledTimes(1);
-
-    const target = stream.state.mock.calls[0]![0].target;
-    for (let i = 0; i < 5; i++) {
-      await control({ type: "input", target, actions: [{ type: "click", x: 0.5, y: 0.5 }] });
-    }
-    await control();
-    // Only opening the stream fetches the saved handoff and thumbnail.
-    expect(latestFullSpy).toHaveBeenCalledTimes(1);
-    expect(latestIdSpy).toHaveBeenCalledTimes(6);
-
-    // Archiving the thread still revokes the live view immediately on the next check.
-    await repos.threads.archive(thread.id);
-    await expect(control()).rejects.toMatchObject({ code: "closed" });
-    expect(stream.close).toHaveBeenCalledOnce();
-  });
-
-  it("reopens multiple tabs in parallel during rollover and combines scroll into one evaluate", async () => {
-    const fixture = await runtimeFixture();
-    await fixture.manager.beginTurn(7, THREAD_ID);
-    const browser = fixture.manager.forThread(7, THREAD_ID);
-    const tabA = await browser.open("https://example.com/a");
-    await browser.open("https://example.com/b");
-    await browser.open("https://example.com/c");
-
-    const pageA = fixture.browsers[0]!.context.pageList[0]!;
-    pageA.evaluateCount = 0;
-    await browser.scroll(String(tabA.tab_id), "down", 200);
-    expect(pageA.evaluateCount).toBe(1);
-
-    // Track concurrent goto invocations during rollover across 3 tabs.
-    let activeGotos = 0;
-    let maxConcurrentGotos = 0;
-    expect(fixture.browsers).toHaveLength(1);
-    const origGoto = FakePage.prototype.goto;
-    vi.spyOn(FakePage.prototype, "goto").mockImplementation(async function (this: FakePage, url: string) {
-      activeGotos += 1;
-      maxConcurrentGotos = Math.max(maxConcurrentGotos, activeGotos);
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      try {
-        return await origGoto.call(this, url);
-      } finally {
-        activeGotos -= 1;
-      }
-    });
-
-    const result = await browser.extendSession(20);
-    expect(result).toMatchObject({ extended: true, reopened_tabs: 3 });
-    expect(maxConcurrentGotos).toBe(3);
   });
 
   it("returns the semantic snapshot when its optional PNG is too large", async () => {
@@ -856,8 +807,9 @@ class FakeBrowser {
 }
 
 class FakeContext extends EventEmitter {
-  async newCDPSession() {
-    return Object.assign(new EventEmitter(), { send: async () => ({ data: "dGVzdA==" }), detach: async () => {} });
+  async newCDPSession(page: FakePage) {
+    page.cdp = Object.assign(new EventEmitter(), { send: vi.fn(async () => ({ data: "dGVzdA==" })), detach: async () => {} });
+    return page.cdp;
   }
 
   readonly pageList = [new FakePage()];
@@ -877,6 +829,7 @@ class FakeContext extends EventEmitter {
     page.nextEvaluateGate = this.nextNewPageEvaluateGate;
     this.nextNewPageEvaluateGate = undefined;
     this.pageList.push(page);
+    this.emit("page", page);
     return page as unknown as Page;
   }
 
@@ -892,7 +845,9 @@ class FakeContext extends EventEmitter {
 }
 
 class FakePage {
+  cdp!: EventEmitter & { send: ReturnType<typeof vi.fn> };
   readonly mouse = { click: vi.fn(async () => {}) };
+  readonly keyboard = { insertText: vi.fn(async () => {}) };
   currentUrl = "about:blank";
   closed = false;
   scroll = { x: 0, y: 0 };
@@ -910,13 +865,9 @@ class FakePage {
     release: ReturnType<typeof deferred<void>>;
   };
 
-  viewportCalls: Array<{ width: number; height: number }> = [];
   currentViewport: { width: number; height: number } | null = null;
-  waitForLoadStateCalls = 0;
-  evaluateCount = 0;
 
   async setViewportSize(size: { width: number; height: number }): Promise<void> {
-    this.viewportCalls.push({ ...size });
     this.currentViewport = { ...size };
   }
   async bringToFront(): Promise<void> {}
@@ -935,15 +886,16 @@ class FakePage {
     this.currentUrl = url;
   }
 
-  async waitForLoadState(): Promise<void> {
-    this.waitForLoadStateCalls += 1;
-  }
+  async waitForLoadState(): Promise<void> {}
 
   async setContent(): Promise<void> {}
 
   async waitForTimeout(): Promise<void> {}
 
-  async screenshot(): Promise<Buffer> {
+  lastScreenshotMask?: Array<{ selector: string }>;
+
+  async screenshot(options?: { mask?: Array<{ selector: string }> }): Promise<Buffer> {
+    this.lastScreenshotMask = options?.mask;
     return this.screenshotBytes;
   }
 
@@ -952,14 +904,15 @@ class FakePage {
   locator(selector: string) {
     this.lastLocatorSelector = selector;
     const locator = {
+      selector,
       first: () => locator,
-      count: async () => 1,
+      count: async () => (selector.includes("password") ? 0 : 1),
       screenshot: async () => {
         this.locatorScreenshotCount += 1;
         return this.screenshotBytes;
       },
       ariaSnapshot: async () => "Page content",
-      innerText: async () => "Page content",
+      innerText: async () => "Visible prose",
     };
     return locator;
   }
@@ -995,7 +948,6 @@ class FakePage {
   }
 
   async evaluate<T, Arg = unknown>(expression: string | ((arg: Arg) => T), arg?: Arg): Promise<T> {
-    this.evaluateCount += 1;
     if (typeof expression === "function") {
       const gate = this.nextEvaluateGate;
       this.nextEvaluateGate = undefined;

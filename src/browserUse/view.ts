@@ -196,7 +196,7 @@ export class BrowserView {
     return cdp;
   }
 
-  private async startScreencast(page: Page, cdp: CDPSession, allowRetry: boolean) {
+  private async startScreencast(page: Page, cdp: CDPSession, allowRetry: boolean): Promise<void> {
     try {
       // Browser Use can run at a high device scale. Stream at the size
       // displayed in chat instead of transmitting unused device pixels.
@@ -206,16 +206,13 @@ export class BrowserView {
       });
     } catch (error) {
       if (this.stopped || this.cdp !== cdp || page.isClosed()) return;
-      if (allowRetry) {
-        this.dropSession(page, cdp);
-        const fresh = await this.ensureSession(page);
-        if (this.stopped || page !== this.current || page.isClosed()) return;
-        if (!fresh) throw new Error("Browser stream unavailable.");
-        this.cdp = fresh;
-        await this.startScreencast(page, fresh, false);
-        return;
-      }
-      throw error;
+      if (!allowRetry) throw error;
+      this.dropSession(page, cdp);
+      const fresh = await this.ensureSession(page);
+      if (this.stopped || page !== this.current || page.isClosed()) return;
+      if (!fresh) throw new Error("Browser stream unavailable.");
+      this.cdp = fresh;
+      return this.startScreencast(page, fresh, false);
     }
     // Some idle pages do not repaint until the first interaction.
     if (this.cdp === cdp && !this.frameReceived && !this.firstFrame) {
@@ -254,11 +251,7 @@ export class BrowserView {
     const resize = this.needsResize(page);
     if (cached && !resize) {
       this.cdp = cached;
-      this.frameReceived = false;
-      await Promise.all([
-        page.bringToFront().catch(() => {}),
-        this.startScreencast(page, cached, true),
-      ]);
+      await Promise.all([page.bringToFront().catch(() => {}), this.startScreencast(page, cached, true)]);
       return;
     }
     const [cdp] = await Promise.all([
@@ -269,7 +262,6 @@ export class BrowserView {
     if (this.stopped || page !== this.current || page.isClosed()) return;
     if (!cdp) throw new Error("Browser stream unavailable.");
     this.cdp = cdp;
-    this.frameReceived = false;
     await this.startScreencast(page, cdp, Boolean(cached));
   }
 
@@ -319,7 +311,7 @@ export class BrowserView {
     let interacted = false;
     const navigation = { waitUntil: "commit", timeout: 5000 } as const;
     for (let index = 0; index < request.actions.length; index++) {
-      let event = request.actions[index]!;
+      const event = request.actions[index]!;
       // A click can navigate or open a popup. Never redirect queued typing.
       if (this.stopped || request.target !== this.target || page.isClosed()) break;
       if (event.type === "select" || event.type === "close") {
@@ -332,17 +324,12 @@ export class BrowserView {
         this.watch(created);
         await this.select(created);
       } else if (event.type === "resize") {
-        let resized = event;
-        while (request.actions[index + 1]?.type === "resize") {
-          const next = request.actions[++index]!;
-          if (next.type === "resize") resized = next;
-        }
-        if (resized.width !== this.viewport.width || resized.height !== this.viewport.height) {
-          this.viewport = { width: resized.width, height: resized.height };
-          await page.setViewportSize(this.viewport);
-          if (this.cdp && !this.stopped && this.current === page && !page.isClosed()) {
-            await this.startScreencast(page, this.cdp, true);
-          }
+        if (request.actions[index + 1]?.type === "resize") continue;
+        if (event.width === this.viewport.width && event.height === this.viewport.height) continue;
+        this.viewport = { width: event.width, height: event.height };
+        await page.setViewportSize(this.viewport);
+        if (this.cdp && !this.stopped && this.current === page && !page.isClosed()) {
+          await this.startScreencast(page, this.cdp, true);
         }
         continue;
       } else if (event.type === "navigate") await page.goto(event.url, navigation).catch(() => {});

@@ -45,49 +45,35 @@ describe("Browser Use Codex tools", () => {
     expect(enabled.find((tool) => tool.name === "render_office_preview")?.namespace).toBe("office");
   });
 
-  it("requires the website, rejects CAPTCHA requests and keeps handoff metadata private", async () => {
+  it("gates handoff on web chat, guides sign-in snapshots, blocks CAPTCHAs and keeps handoff metadata private", async () => {
     const runtime = fakeBrowserRuntime();
     const draft = { text: "" };
     const name = "browser_request_user_action";
-    expect(testTools(bridge(browserConfig(), runtime)).some(tool => tool.name === name)).toBe(false);
-    const config = { ...browserConfig(), WEB_ENABLED: true, WEB_PUBLIC_URL: "https://chat.example" };
-    const tools = testTools(bridge(config, runtime, { responseDraft: draft }));
-    const action = tools.find(tool => tool.name === name)!;
     const tab_id = fixtureUuid(7);
-    const message = "Sign in here, then reply when done.";
+    const offline = testTools(bridge(browserConfig(), runtime));
+    expect(offline.some(tool => tool.name === name)).toBe(false);
+
+    const tools = testTools(bridge({ ...browserConfig(), WEB_ENABLED: true, WEB_PUBLIC_URL: "https://chat.example" }, runtime, { responseDraft: draft }));
+    const snapshot = { url: "https://login.example/private", tab_id, snapshot: '- navigation:\n  - button "Log In"' };
+    runtime.snapshot.mockResolvedValue(snapshot);
+    const read = await tools.find(tool => tool.name === "browser_snapshot")!.execute("read", { tab_id });
+    expect(JSON.stringify(read.content)).toContain(name);
+    expect(read.details).toEqual(snapshot);
+    expect(JSON.stringify((await offline.find(tool => tool.name === "browser_snapshot")!.execute("read", { tab_id })).content)).not.toContain(name);
+
+    const action = tools.find(tool => tool.name === name)!;
     expect((await action.execute("blocked", { tab_id, message: "Solve this CAPTCHA." })).isError).toBe(true);
     expect(runtime.handoff).not.toHaveBeenCalled();
-    const handoff = { tabId: tab_id, url: "https://login.example/private", thumbnail: "sensitive" };
+
+    const message = "Sign in here, then tap Done.";
+    const handoff = { tabId: tab_id, url: snapshot.url, thumbnail: "sensitive" };
     runtime.handoff.mockResolvedValue(handoff);
-    const submitted = await action.execute("handoff", { tab_id, message });
+    const submitted = await action.execute("handoff", { tab_id, message, purpose: "sign_in" });
     expect(submitted.details).toMatchObject({ awaiting_user: true });
     expect(JSON.stringify(submitted)).not.toMatch(/sensitive|login.example/);
-    expect(draft).toEqual({ text: message, browserHandoff: handoff });
-    const close = tools.find(tool => tool.name === "browser_close_session")!;
-    expect((await close.execute("close", {})).isError).toBe(true);
+    expect(draft).toEqual({ text: message, browserHandoff: { ...handoff, signIn: true } });
+    expect((await tools.find(tool => tool.name === "browser_close_session")!.execute("close", {})).isError).toBe(true);
     expect(runtime.closeSession).not.toHaveBeenCalled();
-  });
-
-  it("reminds the model about a visible Log In control and stages the sign-in preview", async () => {
-    const runtime = fakeBrowserRuntime();
-    const draft = { text: "" };
-    const config = { ...browserConfig(), WEB_ENABLED: true, WEB_PUBLIC_URL: "https://chat.example" };
-    const tools = testTools(bridge(config, runtime, { responseDraft: draft }));
-    const tab_id = fixtureUuid(7);
-    const site = "https://makerworld.com/en";
-    const snapshot = { url: site, tab_id, snapshot: '- navigation:\n  - button "Log In"' };
-    runtime.snapshot.mockResolvedValue(snapshot);
-    const read = tools.find(tool => tool.name === "browser_snapshot")!;
-    const result = await read.execute("read", { tab_id });
-    expect(JSON.stringify(result.content)).toContain("browser_request_user_action");
-    expect(result.details).toEqual(snapshot);
-    const offline = testTools(bridge(browserConfig(), runtime)).find(tool => tool.name === "browser_snapshot")!;
-    expect(JSON.stringify((await offline.execute("read", { tab_id })).content)).not.toContain("browser_request_user_action");
-    const message = "Sign in to MakerWorld here, then tap Done to retrieve your favorites.";
-    runtime.handoff.mockResolvedValue({ tabId: tab_id, url: site });
-    const handoff = tools.find(tool => tool.name === "browser_request_user_action")!;
-    await handoff.execute("user", { tab_id, message, purpose: "sign_in" });
-    expect(draft).toEqual({ text: message, browserHandoff: { url: site, tabId: tab_id, signIn: true } });
   });
 
   it("closes the whole session through the model-facing tool", async () => {

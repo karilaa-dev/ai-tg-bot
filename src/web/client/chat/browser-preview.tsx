@@ -90,18 +90,7 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
     let sentSize = size();
     let target = "", active = "", queued = 0, flushId = 0;
     let decoding = false, latest: Blob | undefined;
-    let currentPhase: Phase = "loading", isPending = false;
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-    const updatePhase = (next: Phase) => {
-      if (currentPhase === next) return;
-      currentPhase = next;
-      setPhase(next);
-    };
-    const updatePending = (next: boolean) => {
-      if (isPending === next) return;
-      isPending = next;
-      setPending(next);
-    };
     setPhase("loading");
     setBrowser(undefined);
     setPending(false);
@@ -111,7 +100,7 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
     };
     socket.onclose = event => {
       target = "";
-      if (!signal.aborted) updatePhase(event.code === 4001 ? "expired" : "failed");
+      if (!signal.aborted) setPhase(event.code === 4001 ? "expired" : "failed");
     };
 
     // One decode at a time. If the phone is slow, paint the latest image next.
@@ -127,7 +116,7 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
             if (canvas.width !== image.width) canvas.width = image.width;
             if (canvas.height !== image.height) canvas.height = image.height;
             ctx.drawImage(image, 0, 0);
-            updatePhase("live");
+            setPhase("live");
           }
           image.close();
         }
@@ -144,22 +133,22 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
         target = active = "";
         latest = undefined;
         actions.length = 0;
-        updatePhase("loading");
+        setPhase("loading");
       } else if (data === "ok") {
         queued = Math.max(0, queued - 1);
         if (actions.length && !flushId) flush();
-        updatePending(queued > 0 || actions.length > 0);
+        setPending(queued > 0 || actions.length > 0);
       } else {
         const state: BrowserState = JSON.parse(data);
         if (target !== state.target) {
           actions.length = 0;
-          updatePending(queued > 0);
+          setPending(queued > 0);
           target = state.target;
         }
         if (active !== state.active) {
           active = state.active;
           latest = undefined;
-          updatePhase("loading");
+          setPhase("loading");
           // The dialog may have resized while we were waiting for a target.
           enqueue.current({ type: "resize", ...size() });
         }
@@ -197,7 +186,7 @@ function BrowserSession({ threadId, messageId, close, done }: { threadId: string
         last.width = action.width;
         last.height = action.height;
       } else actions.push(action);
-      updatePending(true);
+      setPending(true);
       if (queued < 2) {
         if (action.type === "scroll" || (action.type === "text" && queued > 0)) {
           if (!flushId) flushId = requestAnimationFrame(flush);
