@@ -227,6 +227,7 @@ try {
   // Let the visible preview finish its single download slot before testing HTTP revalidation.
   await page.locator(".image-attachment").first().scrollIntoViewIfNeeded();
   await page.locator(".image-attachment").first().locator("img").waitFor();
+  assert.equal(await page.locator(".image-attachment details").count(), 0, "Images have no details disclosure");
   const gallery = page.locator(".file-gallery");
   await gallery.scrollIntoViewIfNeeded();
   await gallery.locator('[role="tab"] img').nth(4).waitFor();

@@ -74,7 +74,7 @@ it.each(["queued", "running"] as const)("shows an abandoned %s action as interru
   expect(messageView(row, []).action).toMatchObject({ status: "failed", reason: "interrupted", finishedAt: updatedAt });
 });
 
-it("moves photo descriptions into image details while retaining the caption and following text", () => {
+it("keeps photo descriptions in attachment metadata while retaining the caption and following text", () => {
   const view = messageView(message(`Make a picture\n\n[[chat-file:${fixtureUuid(1)}]] [image #${fixtureUuid(1)}: A cat [with stripes].]\n\nKeep this too.`), [image]);
   expect(view.text).toBe("Make a picture\n\nKeep this too.");
   expect(view.attachments[0]?.description).toBe("A cat [with stripes].");

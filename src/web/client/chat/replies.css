@@ -67,9 +67,7 @@
 .file-gallery .image-frame { width: 100%; height: clamp(240px, 100cqi, min(58dvh, 500px)); aspect-ratio: auto; border: 0; border-radius: 0; background: var(--chat-bubble); }
 .file-gallery .attachment-image { max-width: 100%; border-radius: 0; }
 .file-gallery .image-attachment > :not(.image-frame) { margin-inline: 12px; overflow-wrap: anywhere; }
-.file-gallery-actions { float: right; display: flex; align-items: center; min-height: 36px; gap: 8px; margin-left: 8px; color: var(--chat-subtle); font-size: var(--chat-meta-size); font-variant-numeric: tabular-nums; }
-.file-gallery .media-details > summary { min-height: 36px; font-size: var(--chat-meta-size); }
-.file-gallery .media-details-content { clear: both; }
+.file-gallery-actions { display: flex; justify-content: flex-end; align-items: center; min-height: 36px; gap: 8px; color: var(--chat-subtle); font-size: var(--chat-meta-size); font-variant-numeric: tabular-nums; }
 .file-gallery > button { display: grid; place-items: center; width: 40px; height: 44px; margin-inline: 2px; border-radius: 12px; }
 .file-gallery > button:hover { background: var(--chat-hover); }
 .file-gallery [role=tablist] { gap: 6px; padding-block: 8px 10px; justify-content: safe center; }

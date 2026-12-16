@@ -5,7 +5,7 @@ import { attachmentKind, attachmentVideoType, isAudioMime, isVideoMime, imageMim
 import { useFirstVisible } from "./authenticated-image.js";
 import type { AttachmentAction, LoadedAttachment } from "./attachments.js";
 import { fileSize, localizeServerError, useSharedStrings, useUiLanguage } from "./i18n.js";
-import { RichText } from "./rich-text.js";
+import { PreviewImage } from "./components/ui/image-preview.js";
 import { Button, buttonVariants } from "./components/ui/button.js";
 
 type AutoLoad = (file: WebAttachment) => void;
@@ -32,7 +32,7 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
 }) {
   const language = useUiLanguage();
   const t = useSharedStrings();
-  const [decoded, setDecoded] = useState<{ url: string; width: number; height: number }>();
+  const [decodedUrl, setDecodedUrl] = useState<string>();
   const [broken, setBroken] = useState<string>();
   const [show, setShow] = useState(true);
   const size = file.size === null ? t.unknownSize : fileSize(language, file.size);
@@ -74,23 +74,24 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
   const placeholder = oversized ? t.exceedsLimit(fileSize(language, maxBytes)) : needsSandbox ? t.waitingSandbox
     : state?.status === "error" || mediaError ? t.previewUnavailable : pending ? t.loadingKind(kind) : t.mediaPreview(image ? "image" : "audio");
 
+  const alternative = file.description?.trim() || caption || t.attachedImage;
+  const recovery = <>
+    {needsSandbox && <div className="sandbox-prompt" role="status"><p>{t.sandboxPrompt}</p><Button variant="outline" size="sm" onClick={() => load("sandbox")}>{t.sandboxLoad}</Button></div>}
+    {state?.status === "error" && state.error && <p role="status" className="file-error">{localizeServerError(state.error, language)}</p>}
+    {mediaError && <p role="status" className="file-error">{t.mediaErrorBefore}<button className="underline" onClick={() => load("open")}>{t.mediaErrorRetry}</button>{t.mediaErrorAfter}</p>}
+  </>;
+
   return <div ref={ref} className={`file-block ${image ? "image-attachment" : audio ? "audio-attachment" : ""}`}>
     {image && <>
-      <div className="image-frame" aria-label={t.imageLabel(file.caption ?? t.attachedPhoto)} aria-busy={pending || Boolean(readyImage && decoded?.url !== ready.url && !mediaError)}>
-        {readyImage && <img className="attachment-image" src={ready.url} alt={file.caption ?? t.attachedImage} style={{ visibility: decoded?.url === ready.url ? "visible" : "hidden" }} onLoad={e => setDecoded({ url: ready.url, width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })} onError={() => setBroken(ready.url)} />}
-        {(!readyImage || decoded?.url !== ready?.url) && <div className="image-placeholder" role="status"><IconPhoto className="size-9" aria-hidden="true" /><span>{readyImage && !mediaError ? t.loadingImage : placeholder}</span></div>}
+      <div className="image-frame" aria-label={t.imageLabel(file.caption ?? t.attachedPhoto)} aria-busy={pending || Boolean(readyImage && decodedUrl !== ready.url && !mediaError)}>
+        <PreviewImage language={language} url={readyImage && !mediaError ? ready.url : undefined} alt={alternative} name={file.name}
+          fallback={<><span role="status">{placeholder}</span>{action}{recovery}</>}>
+          {readyImage && !mediaError && <img className="attachment-image" src={ready.url} alt={alternative} style={{ visibility: decodedUrl === ready.url ? "visible" : "hidden" }} onLoad={() => setDecodedUrl(ready.url)} onError={() => setBroken(ready.url)} />}
+        </PreviewImage>
+        {(!readyImage || decodedUrl !== ready.url) && <div className="image-placeholder" role="status"><IconPhoto className="size-9" aria-hidden="true" /><span>{readyImage && !mediaError ? t.loadingImage : placeholder}</span></div>}
         {!photoPosition && <div className="image-actions">{action}</div>}
       </div>
-      <div>
-        {photoPosition && <div className="file-gallery-actions"><span>{photoPosition}</span>{action}</div>}
-        <details className="media-details"><summary>{t.imageDetails}</summary><div className="media-details-content">
-          {file.description && <RichText text={file.description} />}
-          <dl><dt>{t.detailFile}</dt><dd>{file.name}</dd><dt>{t.detailSize}</dt><dd>{size}</dd>
-            {file.mimeType && <><dt>{t.detailFormat}</dt><dd>{file.mimeType}</dd></>}
-            {decoded?.url === ready?.url && decoded && <><dt>{t.detailDimensions}</dt><dd>{decoded.width} × {decoded.height}</dd></>}
-          </dl>
-        </div></details>
-      </div>
+      {photoPosition && <div className="file-gallery-actions"><span>{photoPosition}</span>{action}</div>}
     </>}
     {audio && <div className="audio-card">
       <div className="audio-heading"><IconMicrophone className="size-4" aria-hidden="true" /><span>{t.audioMessage}</span><small>{size}</small>{action}</div>
@@ -105,9 +106,7 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
       {video ? <IconMovie aria-hidden="true" /> : <IconFileText aria-hidden="true" />}
       <div className="file-info"><strong>{file.name}</strong><small>{size}{pending ? t.loadingSuffix : oversized ? t.exceedsLimitShort(fileSize(language, maxBytes)) : ""}</small></div>{action}
     </div>}
-    {needsSandbox && <div className="sandbox-prompt" role="status"><p>{t.sandboxPrompt}</p><Button variant="outline" size="sm" onClick={() => load("sandbox")}>{t.sandboxLoad}</Button></div>}
-    {state?.status === "error" && state.error && <p role="status" className="file-error">{localizeServerError(state.error, language)}</p>}
-    {mediaError && <p role="status" className="file-error">{t.mediaErrorBefore}<button className="underline" onClick={() => load("open")}>{t.mediaErrorRetry}</button>{t.mediaErrorAfter}</p>}
+    {recovery}
     {ready?.text !== undefined && !image && !audio && <details className="text-preview" open><summary>{t.textPreview}{file.size !== null && file.size > 65536 ? t.firstKilobytes : ""}</summary><pre>{ready.text}</pre></details>}
     {showCaption && <p className="file-caption">{caption}</p>}
   </div>;
