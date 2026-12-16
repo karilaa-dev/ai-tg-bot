@@ -33,6 +33,18 @@ export function newRequestId(): string {
 
 export const isEmptyDraft = (draft: Draft) => !draft.text.trim() && !draft.files.length;
 
+/** The server trims text before sending. Only a different answer invalidates the structured choices. */
+export function editDraft(draft: Draft, change: { text: string } | { files: File[] }): Draft {
+  if ("files" in change) {
+    const { files } = change;
+    if (files.length === draft.files.length && files.every((file, i) => file === draft.files[i])) return draft;
+    return { ...draft, files, requestId: null };
+  }
+  const { text } = change;
+  if (text.trim() === draft.text.trim()) return { ...draft, text };
+  return { text, files: draft.files, requestId: null, questionId: text.trim() ? draft.questionId : undefined };
+}
+
 /** Each verified login owns a revocable store, including callbacks still in flight. */
 export class DraftStore {
   readonly id = newRequestId();
