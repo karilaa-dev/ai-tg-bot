@@ -16,7 +16,7 @@ export type ContentItem =
 export function dynamicTools(input: ToolBuildInput) {
   const registry = buildToolRegistry({ ...input, origin: "web" });
   const groups: Record<string, { description: string; tools: ReturnType<typeof toolSpec>[] }> = {
-    images: { description: "Generate and edit images with the OpenAI Images API.", tools: [] },
+    images: { description: "Explicitly requested image synthesis and generative edits with the OpenAI Images API.", tools: [] },
     audio: { description: "Listen to recordings, transcribe speech or synthesize narration.", tools: [] },
     office: { description: "Inspect, preview and validate documents, slides and spreadsheets.", tools: [] },
     browser_use: { description: "Interact with browser sessions, capture pages and deliver downloads.", tools: [] },

@@ -72,23 +72,32 @@ export async function userInput(bridge: ThreadBridge, message: MessageRow, signa
   return { input, clientUserMessageId: String(message.id) };
 }
 
+export type TurnCapabilities = { model: string; imageGeneration: ImageGeneration; nativeVideo: boolean };
+
 // turn/steer replaces the entire context map. Refresh the file list through the
 // accepted message, keeping application instructions separate from user data.
 export async function additionalContext(
-  bridge: ThreadBridge, imageGeneration: ImageGeneration, nativeVideo: boolean,
+  bridge: ThreadBridge, { model, imageGeneration, nativeVideo }: TurnCapabilities,
   steering?: { messageId: number; origin: ThreadRow["origin"] },
 ) {
   const context: Record<string, { kind: "untrusted" | "application"; value: string }> = {};
-  // Codex retains developer instructions across resumes. Use the current
-  // turn's capabilities for media, including after a provider change.
-  context.images = { kind: "application", value: {
-    native: "Use only native Codex imagegen for requested image generation and edits. If unavailable or unsuccessful, report it. Do not use the CLI or an API key.",
-    api: "For requested image generation and edits use images__generate_image in Code Mode.",
-    off: "Image generation and editing are unavailable on this retry. Do not use a substitute service.",
-  }[imageGeneration] };
+  // Codex retains developer instructions across resumes and only adds changed
+  // application entries. Keep the current model and media policy here.
+  context.model = { kind: "application", value: `Current chat model: ${model}` };
+  const generation = {
+    native: "Use only native Codex imagegen for synthesis. Report failures. Never use the CLI or an API key.",
+    api: "Use only images__generate_image in Code Mode for synthesis.",
+    off: "Image generation and generative edits are unavailable on this retry. Local assembly and ordinary edits still work.",
+  }[imageGeneration];
+  context.images = { kind: "application", value:
+    "For collages and collections, assemble existing images locally by default. Use supplied images first, otherwise find high-resolution public originals online without asking, respecting source restrictions. "
+    + "Verify the requested number of distinct works and give artist credits and source links in layout order. "
+    + "Send finished images including collages as photos (delivery=photo) at full available quality, even with a separate credits file. Use document for an image only if the user asks for a file or lossless original. "
+    + "Only synthesize images or make generative edits on explicit request. Ambiguity or failed retrieval gives no permission. If the user rules out generation, continue the requested assembly with existing images without asking again. Never switch generation services. "
+    + generation };
   if (nativeVideo) {
     context.video = { kind: "application", value:
-      "Use only native Video Understanding to analyze uploads. If the tools are missing, explain the limitation. Otherwise restore the selected upload with materialize_chat_files, use its read-only path for metadata and the returned reference for playback. Forward frames and sound in order with image() and audio()." };
+      "Use only native Video Understanding to analyze uploads. If the tools are missing, explain the limitation. Otherwise restore the selected upload with materialize_chat_files, use its read-only path for metadata and the returned reference for playback. Focus on relevant segments to limit context use. Forward frames and sound in order with image() and audio()." };
   } else if (bridge.currentTurnVideos().length) {
     context.video = { kind: "application", value: "Video analysis is unavailable. Do not extract frames or audio for analysis. Conversion and editing remain available." };
   }

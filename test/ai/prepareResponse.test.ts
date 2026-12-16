@@ -1,4 +1,5 @@
 import { OUTGOING_BUFFER_BYTES } from "../../src/files/outgoingBuffers.js";
+import { InputFile } from "grammy";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -365,6 +366,24 @@ describe("prepare_response", () => {
     expect(await input.repos.files.listForMessage(assistant.id)).toHaveLength(1);
   });
 
+  it("mirrors a web collage to Telegram as an unmodified photo upload with a separate credits document", async () => {
+    const { input, runtime, contexts } = await setupCodex([
+      { name: "prepare_response", arguments: { files: [{ path: "/collage.jpg" }, { path: "/credits.txt" }] } },
+    ], "Ready", "web");
+    const sendPhoto = vi.fn(async () => ({ message_id: 8, photo: [{ file_id: "collage" }] }));
+    const sendDocument = vi.fn(async () => ({ message_id: 9, document: { file_id: "credits" } }));
+    await runTurn({ ...input, origin: "web", user: { ...input.user, stream_mode: 0 }, logger: input.logger!,
+      api: { raw: { sendRichMessage: async () => ({ message_id: 7 }), editMessageText: async () => true },
+        sendPhoto, sendDocument, sendChatAction: async () => true } as never,
+      chatId: input.user.tg_id, text: "Create a collage", codex: { runtime: async () => runtime }, t: key => key,
+    });
+    expect(JSON.stringify(contexts[0].payload.input)).toContain("Send finished images including collages as photos");
+    expect(sendPhoto).toHaveBeenCalledOnce();
+    expect(sendPhoto).toHaveBeenCalledWith(input.user.tg_id, new InputFile(Buffer.from([255, 216, 255, 224, 0]), "collage.jpg"), expect.any(Object), undefined);
+    expect(sendDocument).toHaveBeenCalledOnce();
+    expect(sendDocument).toHaveBeenCalledWith(input.user.tg_id, expect.objectContaining({ filename: "credits.txt" }), expect.any(Object), undefined);
+  });
+
   it("persists and sends retained text before files after repair through create_file", async () => {
     const { input, runtime, read, calls } = await setupCodex([
       { name: "prepare_response", arguments: { text: "Ready to print", files: [{ path: "/model.stl" }, { path: "/model.final.png" }] } },
@@ -442,7 +461,8 @@ async function setup(origin: "telegram" | "web" = "telegram") {
   const user = await repos.users.ensure({ tgId: 9191, firstName: "Test", lang: "en" });
   const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Harness", origin });
   const read = vi.fn(async (request: { virtualPath: string }) => {
-    const bytes = request.virtualPath.endsWith(".stl") ? Buffer.alloc(84) : Buffer.from([255, 216, 255, 224, 0]);
+    const bytes = request.virtualPath.endsWith(".stl") ? Buffer.alloc(84)
+      : request.virtualPath.endsWith(".txt") ? Buffer.from("Artist credits") : Buffer.from([255, 216, 255, 224, 0]);
     return { bytes, size: bytes.length, sandboxId: "test", canonicalPath: request.virtualPath, sourceCanonicalPath: "/home/user/.file-sources/test", contentSha256: createHash("sha256").update(bytes).digest("hex") };
   });
   const execute = vi.fn(async (request: SandboxCommandRequest) => ({

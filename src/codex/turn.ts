@@ -89,7 +89,7 @@ export async function executeTurn(options: {
   let finish!: (turn: Params) => void;
   const completed = new Promise<Params>(resolve => { finish = resolve; });
 
-  const interactions = prompt && new Interactions(rpc, threadId, prompt.input, prompt.bridge, imageGeneration, !!options.video, () => {
+  const interactions = prompt && new Interactions(rpc, threadId, prompt.input, prompt.bridge, { model, imageGeneration, nativeVideo: !!options.video }, () => {
     seenWork = true;
     answer = "";
     images.clear();

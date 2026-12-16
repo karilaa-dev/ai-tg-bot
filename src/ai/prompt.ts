@@ -82,7 +82,7 @@ export function renderMemoryPrompt(enabled: boolean, entryChars: number) {
   if (!enabled) return "Permanent memory is disabled for this user. Ignore earlier memory snapshots. Do not call memo or save permanent memories.";
   return [
     memoryInstructions("memo", "this user's private database", entryChars, true),
-    'Use the memo tool with {"args":["note","fact"]} and similar commands, never bash. Users toggle memory with /memory on or /memory off.',
+    'Use the memo tool with {"args":["note","fact"]} and similar commands, never bash. Global settings are read-only. Users toggle memory with /memory on or /memory off.',
   ].join("\n\n");
 }
 
@@ -97,7 +97,7 @@ export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_A
   return [
     base.trimEnd(),
     `The user's chats share a sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Answer general hardware questions from these limits without running commands. For measurements, distinguish current guest readings from limits. The model runs separately.`,
-    "Use schedule_chat for requested reminders or future checks. Resolve ambiguous times in the user's zone and confirm only saved changes.",
+    "Use schedule_chat for requested reminders or future checks. Use the user's time zone and clarify ambiguous times. Each chat supports one schedule. Repeats are at least an hour apart and can shift with daylight saving. Confirm the saved time only after success.",
     config && !config.OPENROUTER_API_KEY
       ? "Speech synthesis and new transcripts are unavailable. You can listen to recordings directly and read saved transcripts." : "",
   ].filter(Boolean).join("\n\n");
@@ -110,9 +110,10 @@ export function renderDeliveryPrompt(input: {
 }): string {
   const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
+    "Unless the user requests another format, export and attach finished videos, including FFrames animations, as MP4 (.mp4, video/mp4) with H.264 video, yuv420p and AAC if there is audio.",
     site
-      ? `For this bot's website, give a clickable link to ${site} (New chat). Sign in with the same Telegram account.`
-        + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only to reopen this chat.` : "")
+      ? `When asked where to chat online, give a clickable link to ${site} (New chat). Signing in with the same Telegram account shows the shared history. Never substitute a provider's website.`
+        + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only when asked to reopen this chat.` : "")
       : "This bot has no configured website. Never invent a chat link or substitute a provider's site.",
     // The native thread can outlive a change to the worker's question setting.
     input.config?.CODEX_QUESTIONS_ENABLED
@@ -123,7 +124,7 @@ export function renderDeliveryPrompt(input: {
       : "Interactive questions are disabled. Ask for any essential clarification in a plain chat reply.",
     turnAllowsOpenUi(input) ? "Current reply surface is the website.\n" + openUiInstructions()
       : "Current reply surface is Telegram. Deliver text and attachments without OpenUI."
-        + " For OpenUI visualizations explain that Telegram cannot display it inline."
+        + " If asked for interactive content (including interactive animation), explain that Telegram cannot display it inline."
         + (site ? " Link to the chat on the website for supported views." : "")
         + " Offer a standalone HTML file only as an alternative. Send it only on request or acceptance.",
   ].filter(Boolean).join("\n\n");
@@ -218,7 +219,7 @@ function browserGuidance(
   if (!config || !isBrowserUseConfigured(config)) return "";
   return [
     "",
-    "Use browser_* for remote websites, login and downloads. This cloud browser cannot reach local previews. Refresh snapshots after navigation, verify results and close finished sessions. Leave session_busy to idle cleanup.",
+    "Use browser_* for interactive remote websites, screenshots, login and downloads. This cloud browser cannot reach local previews. Refresh snapshots after navigation, verify results and close finished sessions. Leave session_busy to idle cleanup.",
     `New sessions default to ${config.BROWSER_USE_DEFAULT_TIMEOUT_MINUTES} minutes. Extend only for long tasks because extension loses transient form state.\n`,
   ].join("\n");
 }

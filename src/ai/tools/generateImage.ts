@@ -62,7 +62,7 @@ async function generate(input: ToolBuildInput, key: string, { prompt, references
 // Check the actual connection before authorizing a separately billed request.
 export function createGenerateImageTool(input: ToolBuildInput) {
   return defineBotTool({
-    description: "Generate or edit one requested image using the OpenAI Images API. The result is queued for delivery automatically.",
+    description: "Use the OpenAI Images API only for explicitly requested image synthesis or generative edits. Assemble existing images locally. The result is queued for delivery automatically.",
     inputSchema: schema,
     async execute(args, signal) {
       const key = input.config.OPENAI_API_KEY;

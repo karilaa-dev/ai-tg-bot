@@ -65,9 +65,22 @@ function browserConfig(defaultMinutes = 5) {
 }
 
 describe("renderSystemPrompt", () => {
+  it("keeps release guidance for direct answers, corrections and verification with native tools", async () => {
+    const prompt = await renderSystemPrompt(browserConfig());
+    expect(prompt).toContain("Lead with the answer");
+    expect(prompt).toContain("answer directly when the conversation or attachments suffice");
+    expect(prompt).toContain("continue toward the same result by an allowed method");
+    expect(prompt).toContain("check the final raster with view_image");
+    expect(prompt).toContain("Each chat supports one schedule");
+    expect(prompt).toContain("daylight saving");
+    expect(prompt).not.toMatch(/finish_response|inspect_workspace_images|bash\.inspect_images|tool_search/);
+  });
+
   it("keeps video creation instructions independent of per-turn video analysis", async () => {
     const prompt = await renderSystemPrompt();
     expect(prompt).toContain("fframes-video skill");
+    expect(prompt).toContain("default to fframes-run");
+    expect(prompt).toContain("Check the final export with ffprobe");
     expect(prompt).toContain("FFmpeg for simple conversions");
     expect(prompt).not.toMatch(/video-understanding|video_view|get_metadata/);
   });
@@ -112,6 +125,8 @@ describe("renderSystemPrompt", () => {
       WEB_TELEGRAM_CLIENT_ID: "123", WEB_TELEGRAM_CLIENT_SECRET: "private-login-secret" });
     const prompt = renderDeliveryPrompt({ thread: { ...thread, origin }, config });
     expect(prompt).toContain("clickable link to https://bot.example/ (New chat)");
+    expect(prompt).toContain("Unless the user requests another format");
+    expect(prompt).toContain("FFrames animations, as MP4 (.mp4, video/mp4) with H.264 video, yuv420p and AAC");
     expect(prompt).toContain(`https://bot.example/?thread=${thread.id}`);
     expect(prompt).not.toContain("private-login-secret");
     expect(prompt).toContain("standalone HTML file");

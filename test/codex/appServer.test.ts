@@ -148,6 +148,30 @@ it("delivers pending OptMem compression instructions even when wake exits nonzer
   expect((await h.repos.threads.get(h.thread.id))?.codex_memory_revision).toBeNull();
 }, 20_000);
 
+it("refreshes media defaults on a legacy resume without repeating them every turn", async () => {
+  const h = await fixture(() => "Done");
+  const request = CodexRpc.prototype.request;
+  const legacy = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, params, ...args) {
+    if (method === "thread/start") params = { ...params, developerInstructions: "Prefer originals." };
+    if (method === "turn/start") params = { ...params, additionalContext: {} };
+    return request.call(this, method, params, ...args);
+  });
+  try {
+    await h.run("Hello");
+  } finally {
+    legacy.mockRestore();
+  }
+  await h.run("Create a collage of 20 artworks");
+  await h.run("Don't generate images");
+  for (const { payload } of h.requests.slice(1)) {
+    const context = JSON.stringify(payload.input);
+    expect(context).toContain("Prefer originals.");
+    expect(context.match(/assemble existing images locally by default/g)).toHaveLength(1);
+    expect(context.match(/FFrames animations, as MP4/g)).toHaveLength(1);
+    expect(context).toContain("continue the requested assembly with existing images without asking again");
+  }
+}, 25_000);
+
 it("updates delivery instructions, language and links across native resumes and forks", async () => {
   const h = await fixture(() => "Done");
   h.config.WEB_ENABLED = true;
@@ -807,7 +831,7 @@ it.each(["managed", "missing", "unprotected", "unsupported", "API first"])("isol
     const apiInput = JSON.stringify(h.requests.at(-1)?.payload.input);
     expect(apiInput).not.toContain("mcp__codex_apps__");
     expect(apiInput).toContain("Video analysis is unavailable");
-    expect(apiInput).toContain("Image generation and editing are unavailable");
+    expect(apiInput).toContain("Image generation and generative edits are unavailable");
     expect(JSON.stringify(h.requests[1]?.payload.input).includes("native Video Understanding")).toBe(managed);
     const names = inventory(h.requests.at(-1)!.payload);
     expect([...names].filter(name => /video_understanding|images__generate_image|image_gen__imagegen/.test(name))).toEqual([]);
@@ -822,11 +846,11 @@ it("restores only native imagegen on the same thread after an API fallback ends"
   await h.manager.credentials.saveLogin(credential);
   const currentTools = () => [...inventory(h.requests.at(-1)!.payload)].join(" ");
   const instructions = () => JSON.stringify(h.requests.at(-1)?.payload.input)
-    .match(/Use only native Codex imagegen|Image generation and editing are unavailable/g)?.at(-1);
+    .match(/Use only native Codex imagegen|Image generation and generative edits are unavailable/g)?.at(-1);
   expect((await h.run("Start")).provider).toBe("openai-codex");
   expect(instructions()).toBe("Use only native Codex imagegen");
   expect((await h.run("List during fallback")).provider).toBe("openai");
-  expect(instructions()).toBe("Image generation and editing are unavailable");
+  expect(instructions()).toBe("Image generation and generative edits are unavailable");
   expect(currentTools()).not.toMatch(/video_understanding|images__generate_image|image_gen__imagegen/);
   expect((await h.run("List after recovery")).provider).toBe("openai-codex");
   expect(instructions()).toBe("Use only native Codex imagegen");
@@ -917,6 +941,10 @@ it.each([false, true])("checks available native tools OAuth=%s", async oauth => 
   expect(tools).toContain("audio__inspect_media");
   expect(tools).not.toMatch(/video_understanding|video_view|get_metadata/);
   const initial = JSON.stringify(h.requests[0].payload);
+  expect(initial).toContain(`Current chat model: ${result.model}`);
+  expect(initial).toContain("Only synthesize images or make generative edits on explicit request");
+  expect(initial).toContain("assemble existing images locally by default");
+  expect(initial).toContain("distinct works and give artist credits and source links in layout order");
   for (const name of CODEX_SKILLS) {
     expect(initial).toContain(`/${name}/SKILL.md`);
     const skill = await fs.readFile(path.join("skills", name, "SKILL.md"), "utf8");

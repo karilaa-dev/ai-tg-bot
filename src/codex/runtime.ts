@@ -230,7 +230,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
           const id = threadId(response);
           if (saved && id !== saved) throw new Error("Codex resumed a different thread.");
           const model = stringField(response, "model") ?? config.CODEX_MODEL;
-          const additional = await additionalContext(bridge, imageGeneration, !!video);
+          const additional = await additionalContext(bridge, { model, imageGeneration, nativeVideo: !!video });
           memory = await startupMemory(bridge, signal, memory);
           if (memory.output) additional.memory = { kind: "untrusted", value: "Private memo wake output\n" + memory.output };
           const { turnId, text, compacted } = await executeTurn({

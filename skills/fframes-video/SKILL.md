@@ -1,6 +1,6 @@
 ---
 name: fframes-video
-description: Create videos and animated GIFs with FFrames, including motion graphics, animated data and diagrams, explainers, product demos, title sequences, captions, audio visualizers, Lottie renders and seamless loops.
+description: Render MP4 videos and requested GIFs with FFrames, including motion graphics, animated data and diagrams, explainers, product demos, title sequences, captions, audio visualizers, Lottie renders and seamless loops.
 ---
 
 # Create a video with FFrames
@@ -26,7 +26,7 @@ Write a self-contained `scene.rs` using the example's `Video` implementation and
 
 ## Preview and deliver
 
-Run these checks with `exec_command` in the project directory.
+Deliver a playable MP4 by default, including for short animations and loops. Honor an explicit request for a different format. Run these checks with `exec_command` in the project directory.
 
 ```bash
 set -e
@@ -39,9 +39,11 @@ Open the generated contact sheet with `view_image` using the absolute path to `r
 ```bash
 set -e
 fframes-run scene.rs render -o final.mp4
-ffprobe -v error -show_entries stream=codec_name,width,height,avg_frame_rate:format=duration,size -of json final.mp4
+ffprobe -v error -show_entries stream=codec_name,pix_fmt,width,height,avg_frame_rate:format=format_name,duration,size -of json final.mp4
 ```
 
-Default to H.264 MP4. For longer work, render contiguous ranges such as `render 0s..10s -o part1.mp4` and join with FFmpeg. For requested GIFs, convert the render using FFmpeg's palettegen and paletteuse filters and check the loop. Verify the final file's format, dimensions, duration, audio when requested and size (maximum 50 MiB). Review motion with scene strips and check any separate audio mix with `audio(await tools.audio__inspect_media({path}))`. The native video connector accepts original chat uploads only.
+Verify H.264 video with `yuv420p` and AAC for any audio track. If needed, convert with FFmpeg and check the new file again. For longer work, render contiguous ranges such as `render 0s..10s -o part1.mp4` and join with FFmpeg. For requested GIFs, convert the render using FFmpeg's palettegen and paletteuse filters and check the loop.
+
+Verify the final file's format, dimensions, duration, audio when requested and size (maximum 50 MiB). Review motion with scene strips and check any separate audio mix with `audio(await tools.audio__inspect_media({path}))`. The native video connector accepts original chat uploads only.
 
 Call `tools.prepare_response` and give your final reply. Provide the absolute workspace path, MIME type and document delivery to preserve the finished file, for example `{"files":[{"path":"/home/user/workspace/project/final.mp4","mime":"video/mp4","delivery":"document"}]}`. Use `image/gif` for GIFs. Keep review images and intermediate files private. Include editable source and necessary assets only on request.

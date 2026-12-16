@@ -4,12 +4,11 @@ import { interactiveQuestion, questionText, type QuestionItem } from "../applica
 import { telegramQuestion } from "../telegram/question.js";
 import { sendPlainWithThreadFallback } from "../ai/responseDelivery.js";
 import type { TurnInput } from "../ai/types.js";
-import type { ImageGeneration } from "../ai/tools/types.js";
 import { raceWithAbort } from "../files/cancel.js";
 import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import { asRecord } from "../util/records.js";
 import { turnMessageContent, type TurnRunMessage } from "../db/repos/turnRuns.js";
-import { additionalContext, MediaPreparationError, userInput } from "./inputs.js";
+import { additionalContext, MediaPreparationError, type TurnCapabilities, userInput } from "./inputs.js";
 import { CodexRpc, RpcError, type Params } from "./rpc.js";
 import type { ThreadBridge } from "./threadBridge.js";
 
@@ -60,8 +59,7 @@ export class Interactions {
     private readonly threadId: string,
     private readonly input: TurnInput,
     private readonly bridge: ThreadBridge,
-    private readonly imageGeneration: ImageGeneration,
-    private readonly nativeVideo: boolean,
+    private readonly capabilities: TurnCapabilities,
     private readonly onCorrection: () => void,
     signal: AbortSignal,
   ) {
@@ -275,7 +273,7 @@ export class Interactions {
     try {
       const result = await this.rpc.request("turn/steer", {
         threadId: this.threadId, expectedTurnId: this.turnId, ...update,
-        additionalContext: await additionalContext(bridge, this.imageGeneration, this.nativeVideo, { messageId: message.id, origin: run.origin }),
+        additionalContext: await additionalContext(bridge, this.capabilities, { messageId: message.id, origin: run.origin }),
       }, this.signal);
       if (result.turnId !== this.turnId) throw new Error("Codex steered a different turn.");
     } catch (error) {
