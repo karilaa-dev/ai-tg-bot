@@ -65,7 +65,7 @@ function parseUsage(row: Pick<UsageRow, "usage" | "provider" | "model">) {
     ? { starts: rawVm.starts, operations: rawVm.operations, activeMs: rawVm.activeMs } : undefined;
   const totals = value as unknown as InferenceUsageCall;
   const rawCalls = value.calls;
-  if (Array.isArray(rawCalls) && rawCalls.length) {
+  if (Array.isArray(rawCalls)) {
     const calls = rawCalls.map(parseCall);
     if (calls.every((call): call is InferenceUsageCall => call !== null)
       && tokenKeys.every(key => calls.reduce((sum, call) => sum + call[key], 0) === totals[key])) return { calls, perCall: true, vm };
@@ -107,6 +107,7 @@ export function summarizeUsage(row: UsageInput, catalog: PricingCatalog): WebMes
   if (!parsed) { totals.missingUsageTurns = 1; return totals; }
   if (parsed.vm) totals.vm = parsed.vm;
   if (parsed.perCall) totals.calls = [];
+  if (!parsed.calls.length) totals.estimatedCostUsd = 0;
   const models = new Map<string, WebModelUsage>();
   const duration = (row.timestamp ?? 0) - (row.startedAt ?? row.timestamp ?? 0);
   const neighbor = (usage: string | null | undefined, index: number) =>
