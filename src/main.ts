@@ -97,7 +97,7 @@ try {
     development: process.argv.includes("--web-dev"), config, repository,
     fileResolver: services.fileResolver, logger, codexLogin, access,
     turnDraft: threadId => services.turnCoordinator.draft(threadId),
-    chat: { service: new BotChatService({ services, repository, api: bot.api, uploadRecovery: recovery }), botUsername: bot.botInfo.username },
+    chat: { service: new BotChatService({ services, repository, api: bot.api, uploadRecovery: recovery }), botUsername: bot.botInfo.username ?? "" },
   });
   logger.debug("registering bot commands");
   await bot.api.setMyCommands(localizedCommands("en"));

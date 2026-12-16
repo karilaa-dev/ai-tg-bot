@@ -65,8 +65,11 @@ export function inspectOpenUi(source: string): { source: string; fileIds: string
       }
     };
     const normalized = render(ast);
-    // The permissive SDK parser may ignore trailing/incomplete syntax; require a full round trip.
-    if (JSON.stringify(tokenize(normalized)) !== JSON.stringify(tokens)) throw new Error("Malformed OpenUI expression.");
+    // Require a full token round trip. Normalizing whitespace changes source offsets.
+    const roundTrip = tokenize(normalized);
+    if (roundTrip.length !== tokens.length || tokens.some(({ t, v }, i) => t !== roundTrip[i]?.t || v !== roundTrip[i]?.v)) {
+      throw new Error("Malformed OpenUI expression.");
+    }
     statements.set(id, ast);
     canonical.push(`${id} = ${normalized}`);
   }

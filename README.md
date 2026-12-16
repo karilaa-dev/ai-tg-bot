@@ -54,7 +54,7 @@ For an existing deployment, [upgrade the Modal image](modal-template/README.md) 
 
 ## Requirements
 
-- Bun 1.4.4
+- Bun 1.4.5
 - A Telegram BotFather token
 - Modal service credentials and a toolbox image built from this checkout
 - A ChatGPT sign-in for Codex, an OpenAI API key, or both
@@ -64,7 +64,7 @@ For an existing deployment, [upgrade the Modal image](modal-template/README.md) 
 
 ## Local setup
 
-Install [Bun 1.4.4](https://bun.com/docs/installation). The application and its scripts run on Bun. SQLite uses Bun's built-in `node:sqlite` API, including Unicode name search; existing database files need no conversion.
+Install [Bun 1.4.5](https://bun.com/docs/installation). The application and its scripts run on Bun. SQLite uses Bun's built-in `node:sqlite` API, including Unicode name search; existing database files need no conversion.
 
 Bun loads `.env` automatically. Environment variables supplied by your deployment take precedence. Configuration still passes through the same validation at startup.
 
@@ -100,7 +100,7 @@ External bookmarks using old numeric thread or file IDs need to be refreshed.
 
 ## Dokploy
 
-Dokploy can deploy this repository with Railpack auto-detection. The `packageManager` field pins Bun 1.4.4, and `bun.lock` fixes dependency versions. Railpack runs `bun run build` and starts the bot with `bun run start`.
+Dokploy can deploy this repository with Railpack auto-detection. The `packageManager` field pins Bun 1.4.5, and `bun.lock` fixes dependency versions. Railpack runs `bun run build` and starts the bot with `bun run start`.
 
 Mount persistent storage at `/app/data`. SQLite remains the default; leave `DB_URL` unset or set it to `sqlite:/app/data/bot.db`, and set `CODEX_AUTH_DIR=/app/data/codex` and `FILE_STORAGE_PATH=/app/data/files`. To use PostgreSQL, set `DB_URL` to an explicit `postgres://` or `postgresql://` URL.
 
@@ -296,7 +296,7 @@ Every authenticated chat request, including downloads and logout, requires `X-Ch
 
 Web uploads have a durable storage budget of 5 GiB per user by default. Existing uploads and concurrent reservations count toward this limit, including after restarts. `WEB_UPLOAD_USER_MAX_BYTES` configures the per-user budget. `WEB_UPLOAD_MIN_FREE_BYTES` keeps 512 MiB free on temporary and persistent upload volumes by default; uploads fail before writing when space is low. These limits do not automatically delete accepted files. A website upload that dies before its message is accepted, for example when the process is killed, is recorded durably (including its private temporary directory) under a five-minute lease that live requests keep renewing. After the lease expires, startup, a periodic task and later uploads reclaim the invisible file, its bytes and its quota, never touching accepted or shared attachments; removals that fail are kept and retried. Only artifacts that were recorded are removed, by file UUID or generated directory name and only on the storage volume that recorded them (`FILE_STORAGE_PATH` holds an `.upload-instance` marker). Private upload spool directories live under the host's temporary root, so their records are owned by that volume plus the host and temporary root: a process with a different temporary root never touches or forgets them, and records left by a host whose temporary storage no longer exists stay in the database until that root is back. Reclamation also fences what it removes, so a request that was merely paused cannot publish afterwards: a reclaimed stored file is replaced by an empty directory at its UUID path (linking, renaming or writing onto it fails) and a reclaimed spool path by a zero-byte file (neither `mkdir` nor creating files under it succeeds). Fences are permanent, tiny and never in the way because names are random; stranded staging copies of fenced files are swept at startup. Leftovers from before this tracking existed are not guessed at and must be cleaned manually. Attachment downloads allow one outstanding request per user, three active users globally, and at most 24 distinct users waiting in FIFO order. Cancellation and timeouts release waiting and active slots.
 
-Run `bun install --frozen-lockfile`, `bun run build`, then `bun run start`. Both modes use Bun 1.4.4, pinned in `package.json`. The website defaults to disabled and opens no listener in that mode.
+Run `bun install --frozen-lockfile`, `bun run build`, then `bun run start`. Both modes use Bun 1.4.5, pinned in `package.json`. The website defaults to disabled and opens no listener in that mode.
 
 `bun run dev` watches the backend and enables Bun's HTML development server when `WEB_ENABLED=true`. React and Tailwind edits update the browser through HMR, preserving React state without a separate frontend build. Use this mode for local development: Bun serves source maps and development diagnostics. API responses and attachments retain the production privacy and consent checks.
 

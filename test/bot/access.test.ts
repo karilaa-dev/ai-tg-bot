@@ -48,6 +48,15 @@ it("registers an invited user only through /start addressed to this bot", async 
   expect(entry?.registered).toBe(true);
 });
 
+it("accepts only unaddressed /start commands when the bot has no username", async () => {
+  const { user, chat } = visitor();
+  await env.services.access.allow(user.id);
+  delete env.bot.botInfo.username;
+  expect((await env.bot.sendCommand(user, chat, "/start@another_bot")).text).toContain("Send /start");
+  await env.bot.sendCommand(user, chat, "/start");
+  expect(await env.repos.users.get(user.id)).toMatchObject({ tg_id: user.id });
+});
+
 it("blocks a revoked existing user before profile, thread, message or file writes", async () => {
   const picker = await env.bot.sendCommand(env.user, env.chat, "/lang");
   await env.services.access.revoke(env.user.id);
