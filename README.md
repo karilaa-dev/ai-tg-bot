@@ -225,6 +225,8 @@ Set `CODEX_IDLE_COMPACTION_MIN_TOKENS=0` to disable idle compaction or choose a 
 
 **Upgrade requires a new [Modal image](modal-template/README.md).** Drain turns, back up the database, local files and existing Pi state, then switch the worker and image together. Preserve the deployment ID and volume mappings. Sign in again if the only existing credentials are in Pi's storage format. Remove obsolete `PI_*`, `MODEL_CONTEXT_TOKENS`, `CODEX_SERVER_COMPACTION` and OpenRouter chat/image model settings.
 
+The [Pi cutover tools](scripts/pi-cutover/README.md) can preview the environment changes, check the existing SQLite deployment, verify a stopped-worker backup and rehearse the schema upgrade on a temporary copy.
+
 This change leaves previous chat histories in place. Existing messages and attachments remain available in both clients and through scoped retrieval. The first new turn in an old conversation starts a fresh Codex thread. Old messages do not have native checkpoints. See the [history migration design](docs/codex-history-migration.md) for a future offline import.
 
 ## Telegram commands

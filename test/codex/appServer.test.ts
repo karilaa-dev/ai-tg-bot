@@ -9,6 +9,7 @@ import { audioFixture } from "../helpers/audio.js";
 import { SANDBOX_TELEGRAM_FILES } from "../../src/sandbox/paths.js";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { sql } from "drizzle-orm";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { DatabaseMemoryStore } from "../../src/memory/optmem/databaseStore.js";
@@ -221,6 +222,28 @@ it("uses real Codex to call a scoped tool, stream, resume a cold session and for
   expect(history).not.toContain("NEWER");
   expect(h.methods).toContain("thread/resume");
   expect(h.methods).toContain("thread/fork");
+}, 30_000);
+
+it("continues a Pi chat, retrieves its older messages on demand and resumes the new context", async () => {
+  const h = await fixture((_request, n) => n === 1
+    ? { name: "search_thread", arguments: { query: "oldcanary" } } : "Found it");
+  await h.manager.credentials.saveLogin(credential);
+  const old = await h.repos.messages.insert({
+    threadId: h.thread.id, role: "assistant", textPlain: "oldcanary quartz951", content: { text: "oldcanary quartz951" },
+  });
+  await h.db.db.execute(sql`update threads set pi_session_file = 'old.jsonl', pi_session_id = 'old' where id = ${h.thread.id}`);
+  await h.db.db.execute(sql`update messages set pi_entry_id = 'legacy' where id = ${old.id}`);
+  await h.run("Look up oldcanary");
+  expect(h.methods).toContain("thread/start");
+  expect(h.methods).not.toContain("thread/resume");
+  expect(JSON.stringify(h.requests[0]?.payload.input)).not.toContain("quartz951");
+  expect(JSON.stringify(h.requests[1]?.payload.input)).toContain("quartz951");
+  const row = await h.repos.threads.get(h.thread.id);
+  expect(row?.codex_thread_id).toBeTruthy();
+  expect(row?.pi_session_id).toBe("old");
+  await h.run("Follow-up");
+  expect(h.methods).toContain("thread/resume");
+  expect((await h.repos.threads.get(h.thread.id))?.codex_thread_id).toEqual(row?.codex_thread_id);
 }, 30_000);
 
 it("does not save a non-resumable thread when Codex rejects the first turn", async () => {
