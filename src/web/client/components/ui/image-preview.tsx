@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { IconChevronLeft, IconChevronRight, IconDownload, IconX } from "@tabler/icons-react";
+import { IconChevronLeft, IconChevronRight, IconDownload, IconMinus, IconPlus, IconRotateClockwise, IconX } from "@tabler/icons-react";
 import { sharedStrings, type UiLanguage } from "../../i18n.js";
 
 type Viewer = { open(): void; stage: HTMLDivElement | null };
@@ -35,9 +35,86 @@ export function PreviewImage({ language, url, alt, name, children, fallback }: {
     </button> : children}
     {single.dialog}
     {stage && createPortal(url ? <>
-      <img key={url} alt={alt} src={url} draggable={false} />
+      <ViewerImage key={url} url={url} alt={alt} language={language} />
       <a className="image-viewer-save" href={url} download={name} aria-label={t.saveImage} title={t.saveImage}><IconDownload /></a>
     </> : <div className="image-viewer-status">{fallback ?? children}</div>, stage)}
+  </>;
+}
+
+const initialView = { zoom: 1, x: 0, y: 0 };
+const zoomSteps = [1, 1.5, 2, 3, 4, 6, 8];
+const maxZoom = zoomSteps.at(-1)!;
+
+function ViewerImage({ url, alt, language }: { url: string; alt: string; language: UiLanguage }) {
+  const t = sharedStrings(language);
+  const frame = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; y: number } | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [ratio, setRatio] = useState(0);
+  const [rotation, setRotation] = useState(0);
+  const [view, setView] = useState(initialView);
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setSize(entry.contentRect));
+    observer.observe(frame.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  // Size the element to the actual picture so the empty margins remain clickable.
+  const sideways = rotation % 180 !== 0;
+  const aspect = sideways && ratio ? 1 / ratio : ratio;
+  const width = Math.min(size.width, size.height * aspect);
+  const height = aspect ? width / aspect : 0;
+  function constrain({ zoom, x, y }: typeof initialView) {
+    const maxX = Math.max(0, (width * zoom - size.width) / 2);
+    const maxY = Math.max(0, (height * zoom - size.height) / 2);
+    return { zoom, x: Math.max(-maxX, Math.min(maxX, x)), y: Math.max(-maxY, Math.min(maxY, y)) };
+  }
+  const { zoom, x, y } = constrain(view);
+  function zoomTo(target: (current: number) => number, anchorX = 0, anchorY = 0) {
+    setView(current => {
+      const next = Math.max(1, Math.min(maxZoom, target(current.zoom)));
+      const scale = next / current.zoom;
+      const offset = constrain(current);
+      return constrain({ zoom: next, x: anchorX + (offset.x - anchorX) * scale, y: anchorY + (offset.y - anchorY) * scale });
+    });
+  }
+
+  return <>
+    <div className="image-viewer-frame" ref={frame}>
+      <img alt={alt} src={url} draggable={false} data-zoomed={zoom > 1 || undefined}
+        onLoad={({ currentTarget }) => setRatio(currentTarget.naturalWidth / currentTarget.naturalHeight)}
+        style={{ width: sideways ? height : width, rotate: `${rotation}deg`, scale: zoom, translate: `${x}px ${y}px` }}
+        onWheel={event => {
+          if (event.ctrlKey || event.metaKey || !event.deltaY) return;
+          const rect = frame.current!.getBoundingClientRect();
+          const delta = event.deltaMode === 0 ? event.deltaY : event.deltaY * 16;
+          zoomTo(current => current * Math.exp(-delta * 0.002), event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
+        }}
+        onPointerDown={event => {
+          if (zoom === 1 || !event.isPrimary || event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { x: event.clientX - x, y: event.clientY - y };
+        }}
+        onPointerMove={event => {
+          if (!drag.current || !event.isPrimary) return;
+          setView(constrain({ zoom, x: event.clientX - drag.current.x, y: event.clientY - drag.current.y }));
+        }}
+        onLostPointerCapture={() => { drag.current = null; }} />
+    </div>
+    <div className="image-viewer-tools">
+      <button type="button" aria-label={t.zoomOut} title={t.zoomOut} disabled={zoom === 1}
+        onClick={() => zoomTo(current => zoomSteps.findLast(step => step < current) ?? 1)}><IconMinus /></button>
+      <button type="button" className="image-viewer-reset" aria-label={`${t.resetView} (${Math.round(zoom * 100)}%)`} title={t.resetView}
+        onClick={() => { setView(initialView); setRotation(0); }}>
+        {Math.round(zoom * 100)}%
+      </button>
+      <button type="button" aria-label={t.zoomIn} title={t.zoomIn} disabled={zoom === maxZoom}
+        onClick={() => zoomTo(current => zoomSteps.find(step => step > current) ?? maxZoom)}><IconPlus /></button>
+      <button type="button" aria-label={t.rotateImage} title={t.rotateImage} onClick={() => {
+        setRotation((rotation + 90) % 360);
+        setView({ zoom, x: 0, y: 0 });
+      }}><IconRotateClockwise /></button>
+    </div>
   </>;
 }
 
@@ -70,9 +147,15 @@ function ImageDialog({ language, gallery, stage, close }: {
     const options = { signal: controller.signal, passive: true };
     const surface = dialog.querySelector<HTMLDivElement>(".image-viewer-stage")!;
     let start: Touch | undefined;
+    let pressedOutside = false;
     dialog.addEventListener("keydown", onKeyDown, { signal: controller.signal });
+    // The dialog fills the viewport, so the margins are inside its bounds.
+    surface.addEventListener("pointerdown", event => { pressedOutside = event.target === surface; }, options);
+    surface.addEventListener("click", event => {
+      if (pressedOutside && event.target === surface) dialog.close();
+    }, options);
     surface.addEventListener("touchstart", ({ touches }) => {
-      start = touches.length === 1 ? touches[0] : undefined;
+      start = touches.length === 1 && !surface.querySelector("[data-zoomed]") ? touches[0] : undefined;
     }, options);
     surface.addEventListener("touchcancel", () => { start = undefined; }, options);
     surface.addEventListener("touchend", ({ changedTouches }) => {
@@ -93,7 +176,7 @@ function ImageDialog({ language, gallery, stage, close }: {
     // The selected slide can take the focused Save or Load button with it.
     if (document.activeElement === document.body) ref.current?.focus({ preventScroll: true });
   }, [gallery?.index]);
-  return <dialog ref={ref} className="image-viewer" aria-label={t.imagePreview}
+  return <dialog ref={ref} className="image-viewer" aria-label={t.imagePreview} closedby="any"
     onClose={event => {
       if (event.currentTarget.open) return;
       close();
@@ -105,8 +188,7 @@ function ImageDialog({ language, gallery, stage, close }: {
     <form method="dialog">
       <button type="submit" aria-label={t.closePreview} title={t.closePreview}><IconX /></button>
     </form>
-    <div className="image-viewer-stage" ref={stage}
-      onClick={event => { if (event.target === event.currentTarget) ref.current?.close(); }} />
+    <div className="image-viewer-stage" ref={stage} />
     {gallery && <div className="image-viewer-nav">
       <button type="button" onClick={() => move(-1)} aria-label={t.previousPhoto}><IconChevronLeft /></button>
       <span aria-live="polite" aria-atomic="true">{gallery.index + 1} / {gallery.count}</span>
