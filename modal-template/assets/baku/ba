@@ -1,0 +1,5 @@
+#!/bin/sh
+# Each chat gets a private /tmp. The Codex permission profile keeps $HOME read-only.
+export BAKU_RUNTIME_DIR="${BAKU_RUNTIME_DIR:-/tmp/baku}"
+export BAKU_GPU=0
+exec /opt/baku/bin/ba "$@"

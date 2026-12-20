@@ -62,6 +62,21 @@ assert frames[30] > 140 > frames[290]
 assert frames[45 * 640 + 30] < 140 < frames[45 * 640 + 290]'
 )
 
+(
+  [[ "$(uname -m)" == x86_64 ]] || exit 0
+  cd "$tmp_dir"
+  ba --version
+  export BAKU_RUNTIME_DIR="$tmp_dir/baku"
+  trap 'ba --session test session.shutdown >/dev/null' EXIT
+  ba --session test script /usr/local/share/ai-tg-bot/baku/example.js --root "$PWD" |
+    jq -e '.result.triangles > 0' >/dev/null
+  [[ -s block.blend && "$(head -c 4 block.glb)" == glTF ]]
+  [[ "$(magick identify -format '%m %w %h' block.png)" == "PNG 320 240" ]]
+  magick block.png -format '%[fx:standard_deviation > 0.05]' info: | grep -qx 1
+  ba --session test session.shutdown >/dev/null
+  ba --session test session.open --path "$PWD/block.blend" | jq -e '.object_count == 3' >/dev/null
+)
+
 mkdir "${tmp_dir}/openscad"
 cat > "${tmp_dir}/openscad/test.scad" <<'SCAD'
 difference() {

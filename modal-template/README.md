@@ -42,6 +42,20 @@ bun run modal:check --docker ai-tg-modal-tools:test --codex
 
 The Docker `--codex` check runs the application, App Server, dynamic tools, command execution and Volume persistence together. A loopback server in the disposable container supplies synthetic Responses events, including a compaction checkpoint. The test verifies that the initial turn includes a real Ogg recording and PNG as native inputs. The fixture only returns the expected facts if the checkpoint reappears after VM replacement and in the fork. The image and production configuration are unchanged.
 
+## Baku
+
+The [installer](assets/baku/install.sh) verifies the pinned Baku 0.7.5 Linux x86-64 archive and installs it with Blender 5.3 under `/opt/baku`. Local ARM builds skip Baku because the release has no Linux ARM binary. The [CLI wrapper](assets/baku/ba) disables GPU use and puts session state in the chat's private `/tmp`. Keep scripts, saved scenes and exports in the persistent workspace.
+
+Run the [example](assets/baku/example.js) from a fresh workspace directory inside the image.
+
+```sh
+set -e
+trap 'ba --session demo session.shutdown >/dev/null' EXIT
+ba --session demo script /usr/local/share/ai-tg-bot/baku/example.js --root "$PWD"
+```
+
+The [toolbox check](assets/tool-contract.sh) runs this example as the sandbox user, checks the GLB and CPU-rendered PNG, then reopens the Blender scene in a fresh session.
+
 ## Office toolbox
 
 The installed `office-python` environment includes python-docx, docxcompose, python-pptx, openpyxl, XlsxWriter and pypdf. The `office_uno` module loads Debian's matching LibreOffice Python bindings for advanced edits in a detached document. Use `docx` for Word locators, redlines and comments. Use `pptxgenjs-run` for new decks. The runnable [report](assets/office/example-report.py) and [presentation](assets/office/example-deck.cjs) examples exercise native text, tables, charts, notes and proportional image placement.

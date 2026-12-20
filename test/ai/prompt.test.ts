@@ -89,6 +89,12 @@ describe("renderSystemPrompt", () => {
     expect(prompt).not.toMatch(/finish_response|inspect_workspace_images|bash\.inspect_images|tool_search/);
   });
 
+  it("routes general 3D work to Baku and keeps parametric printing in OpenSCAD", async () => {
+    const prompt = await renderSystemPrompt();
+    expect(prompt).toContain("3D animation, read the baku skill and use Baku (ba)");
+    expect(prompt).toContain("openscad skill for dimensioned parametric parts and print-ready STL");
+  });
+
   it("keeps video creation instructions independent of per-turn video analysis", async () => {
     const prompt = await renderSystemPrompt();
     expect(prompt).toContain("fframes-video skill");

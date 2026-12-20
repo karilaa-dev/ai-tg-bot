@@ -4,6 +4,6 @@ The Word skill adapts `kklimuk/docx-cli` release 0.25.0, commit `e528738ed22d129
 
 The [Modal image](../modal-template/image.ts) installs the reviewed directories in `/etc/codex/skills`. Codex discovers the metadata at startup and reads the instructions when needed. Keep the image allowlist in sync when adding a skill.
 
-The chat skills cover document inspection, Word, Excel, new and existing PowerPoint decks, OpenSCAD, FFrames, [local web previews](web-preview/SKILL.md) and speech. FFrames runs locally. Speech uses a deferred host tool so service credentials stay outside the workspace. Video Understanding comes from the native ChatGPT connector. It has no bot skill or local analysis tool.
+The chat skills cover document inspection, Word, Excel, new and existing PowerPoint decks, [Baku for general 3D](baku/SKILL.md), OpenSCAD for parametric parts, FFrames, [local web previews](web-preview/SKILL.md) and speech. Baku and FFrames render locally. Speech uses a deferred host tool so service credentials stay outside the workspace. Video Understanding comes from the native ChatGPT connector. It has no bot skill or local analysis tool.
 
 Use the Code Mode names in the current tool catalog. Dynamic tools return strings. Parse JSON for structured work, pass each image data URL to `image()` and send recordings to `audio()`. Keep credentials, user data and per-chat state out of skills.
