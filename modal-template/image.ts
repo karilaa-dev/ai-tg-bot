@@ -12,7 +12,7 @@ export const MODAL_BASE = "node:24-bookworm-slim";
 const require = createRequire(import.meta.url);
 const codexVersion: string = require("@openai/codex/package.json").version;
 const bunVersion: string = require("../package.json").packageManager.split("@")[1];
-export const CODEX_SKILLS = ["docx-cli", "fframes-video", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
+export const CODEX_SKILLS = ["baku", "docx-cli", "fframes-video", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
 const assets = new URL("./assets/", import.meta.url);
 const share = "/usr/local/share/ai-tg-bot";
 
@@ -72,6 +72,14 @@ export async function modalImageLayers(): Promise<string[][]> {
     ],
     [
       ...await installAssets({
+        [`${share}/baku/ba`]: new URL("baku/ba", assets),
+        [`${share}/baku/install.sh`]: new URL("baku/install.sh", assets),
+      }),
+      `RUN bash ${share}/baku/install.sh`,
+    ],
+    [
+      ...await installAssets({
+        [`${share}/baku/example.js`]: new URL("baku/example.js", assets),
         [`${share}/python/requirements.txt`]: new URL("python/requirements.txt", assets),
         [`${share}/python/contract.py`]: new URL("python/contract.py", assets),
         "/usr/local/bin/tool-contract.sh": new URL("tool-contract.sh", assets),

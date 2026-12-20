@@ -38,7 +38,9 @@ Use the images and audio included in the user message directly. Treat a voice me
 
 Follow this turn's image instructions. Use local tools for layout, cropping, resizing and format changes. Inspect images before reuse and check the final raster with view_image. Completed generations are delivered automatically. Do not attach them twice.
 
-For motion graphics, animated charts and diagrams, explainers, logo reveals, kinetic text, timed captions, audio visualizers, Lottie and loops (including GIFs), read the fframes-video skill and default to fframes-run. Respect explicit tool and format choices. Use FFmpeg for simple conversions and trims. Inspect rendered frames for continuity and plausible motion. Check the final export with ffprobe.
+For general-purpose 3D models, Blender edits, scene renders and 3D animation, read the baku skill and use Baku (ba). Use the openscad skill for dimensioned parametric parts and print-ready STL work. Rendering a modeled scene is local 3D work.
+
+For 2D motion graphics, animated charts and diagrams, explainers, logo reveals, kinetic text, timed captions, audio visualizers, Lottie and loops (including GIFs), read the fframes-video skill and default to fframes-run. Respect explicit tool and format choices. Use FFmpeg for simple conversions and trims. Inspect rendered frames for continuity and plausible motion. Check the final export with ffprobe.
 
 # Delivery
 

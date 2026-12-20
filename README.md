@@ -44,6 +44,12 @@ Telegram and web uploads resolve to scoped files in the chat. The worker supplie
 - Only an API-only installation with no ChatGPT login registers the [OpenAI Images API](https://developers.openai.com/api/docs/guides/image-generation) tool. A malformed login or a token refresh failure keeps this tool disabled. It accepts workspace images and visible chat file IDs. Both generation methods queue completed images for delivery.
 - `generate_speech` uses [Fish Audio S3 Pro on OpenRouter](https://openrouter.ai/fish-audio/s3-pro:free) for requested speech. It accepts up to 4,000 characters per call, inline directions such as `[whispering]`, and an optional Fish voice ID. By default the MP3 is queued for a Telegram voice reply and plays in the web chat. Use `delivery: "document"` to queue a file or `delivery: "workspace"` for an intermediate asset. Set `OPENROUTER_SPEECH_MODEL` to override the Fish model and `SPEECH_TIMEOUT_MS` to change the two-minute timeout.
 
+### 3D modeling and rendering
+
+The bot uses [Baku](https://anoma.ly/baku/) for general-purpose 3D work. Ask for a portable GLB model, an editable Blender scene, a still render or a 3D animation. For example, ask it to model a ceramic lamp, render it in a studio and attach the GLB. Dimensioned parametric parts and print-ready STL files use [OpenSCAD](skills/openscad/SKILL.md).
+
+The [Baku skill](skills/baku/SKILL.md) runs headless Blender locally in the x86-64 Modal image. Rendering uses Cycles on CPU and needs no additional API key. Existing installations need a [toolbox image update](modal-template/README.md#baku).
+
 ### Creating animations and videos
 
 Videos default to MP4 with H.264 video, yuv420p pixel format and AAC for any audio. You can request another format, such as a looping GIF. The bot reads the [fframes-video skill](skills/fframes-video/SKILL.md) and uses [FFrames](https://github.com/dmtrKovalenko/fframes) by default for motion graphics, animated charts, explainers, title sequences, caption effects and audio visualizers. It checks the rendered file before delivery. Simple trims and conversions use FFmpeg.
