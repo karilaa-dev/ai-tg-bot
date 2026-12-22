@@ -1,0 +1,60 @@
+/* Kumo still handles the color scheme and semantic states (success, danger, warning). */
+:root[data-theme="burgundy"][data-mode="dark"] {
+  --color-kumo-brand: #b14b63;
+  --color-kumo-brand-hover: #bb576d;
+  --color-kumo-focus: #d77a91;
+  --color-kumo-base: #1d1218;
+  --color-kumo-canvas: #140b10;
+  --color-kumo-elevated: #28181f;
+  --color-kumo-recessed: #170d12;
+  --color-kumo-tint: #36202a;
+  --color-kumo-overlay: #301c25;
+  --color-kumo-control: #301c25;
+  --color-kumo-fill: #432431;
+  --color-kumo-fill-hover: #542b3a;
+  --color-kumo-interact: #69404f;
+  --color-kumo-line: rgb(255 173 195 / 16%);
+  --color-kumo-hairline: #40242e;
+  --color-kumo-shadow-edge: rgb(255 188 203 / 12%);
+  --text-color-kumo-default: #f1e3e7;
+  --text-color-kumo-strong: #fff7f8;
+  --text-color-kumo-subtle: #ba9ba6;
+  --text-color-kumo-placeholder: var(--text-color-kumo-subtle);
+  --text-color-kumo-brand: #d77a91;
+  --text-color-kumo-link: #e09bad;
+  --text-color-kumo-info: var(--text-color-kumo-link);
+  --color-kumo-info: #bd546d;
+  --color-kumo-info-tint: #40202d;
+  --color-kumo-banner-info: var(--color-kumo-info-tint);
+  --muted-foreground: var(--text-color-kumo-subtle);
+  --chat-panel: var(--color-kumo-canvas);
+  --chat-raised: var(--color-kumo-elevated);
+  --chat-card: var(--color-kumo-elevated);
+  --chat-bubble: #4c1c2c;
+  --chat-highlight: rgb(161 47 77 / 22%);
+  --chat-hover: rgb(255 151 178 / 8%);
+  --chat-active: rgb(255 151 178 / 14%);
+  accent-color: var(--color-kumo-brand);
+}
+
+/* Keep filled actions deeper than small indicators and focus outlines. */
+:root[data-theme="burgundy"] :is(.chat-new, .chat-avatar, .voice-toggle, [data-kumo-component="Button"], [data-kumo-component="LinkButton"]) {
+  --color-kumo-brand: #762039;
+  --color-kumo-brand-hover: #8e2a44;
+}
+
+/* Kumo's switch uses blue utilities directly instead of the brand token. */
+:root[data-theme="burgundy"] [data-kumo-component="Switch"][aria-checked="true"] {
+  --color-blue-500: var(--color-kumo-brand-hover);
+  --color-blue-600: var(--color-kumo-brand);
+}
+:root[data-theme="burgundy"] [data-kumo-component="Switch"] > div { background: var(--text-color-kumo-default); }
+
+.theme-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; }
+.theme-option { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--color-kumo-line); border-radius: 16px; cursor: pointer; }
+.theme-option img { flex-shrink: 0; border-radius: 10px; }
+.theme-option .chat-muted { font-size: var(--chat-meta-size); }
+.theme-option input { flex-shrink: 0; width: 16px; height: 16px; accent-color: var(--color-kumo-brand); cursor: pointer; }
+.theme-option:hover { background: var(--chat-hover); }
+.theme-option:has(:checked) { background: var(--chat-highlight); border-color: var(--color-kumo-brand-hover); }
+.theme-option:has(:focus-visible) { outline: 2px solid var(--text-color-kumo-link); outline-offset: 2px; }

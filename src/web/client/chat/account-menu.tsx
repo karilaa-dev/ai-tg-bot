@@ -62,8 +62,8 @@ export function AccountMenu({ session, signOut, onSettings }: {
         <div className="chat-account-summary">{identity}</div>
         <DropdownMenu.RadioGroup className="chat-themes" value={theme.dark ? "dark" : "light"}
           onValueChange={value => { if ((value === "dark") !== theme.dark) theme.toggle(); }}>
-          <DropdownMenu.RadioItem value="light" closeOnClick={false}><IconSun size={16} aria-hidden="true" />{t.light}</DropdownMenu.RadioItem>
-          <DropdownMenu.RadioItem value="dark" closeOnClick={false}><IconMoon size={16} aria-hidden="true" />{t.dark}</DropdownMenu.RadioItem>
+          <DropdownMenu.RadioItem disabled={theme.dark && !theme.canToggle} value="light" closeOnClick={false}><IconSun size={16} aria-hidden="true" />{t.light}</DropdownMenu.RadioItem>
+          <DropdownMenu.RadioItem disabled={!theme.dark && !theme.canToggle} value="dark" closeOnClick={false}><IconMoon size={16} aria-hidden="true" />{t.dark}</DropdownMenu.RadioItem>
         </DropdownMenu.RadioGroup>
         {session.botUsername && <DropdownMenu.LinkItem icon={<IconBrandTelegram size={16} aria-hidden="true" />} href={`https://t.me/${encodeURIComponent(session.botUsername)}`} target="_blank" rel="noopener noreferrer">{t.openBot(session.botUsername)}</DropdownMenu.LinkItem>}
         {session.admin && !window.matchMedia("(display-mode: standalone)").matches && <DropdownMenu.LinkItem icon={<IconLayoutDashboard size={16} aria-hidden="true" />} href="/admin">{t.adminPanel}</DropdownMenu.LinkItem>}

@@ -12,6 +12,7 @@
 @import "./tool-details.css";
 @import "./components/ui/image-preview.css";
 @import "./admin.css";
+@import "./themes.css";
 /* Scan the runtime components, excluding generated type declarations and the component catalog. */
 @source "../../../node_modules/@cloudflare/kumo/dist/{components,chunks,primitives}/**/*.js";
 

@@ -1,38 +1,65 @@
-const themeKey = "conversation-theme";
+import { getPalette, modeKey, paletteKey, type Mode } from "./palettes.js";
+
 const preferred = matchMedia("(prefers-color-scheme: dark)");
-let saved: string | null = null;
-try { saved = localStorage.getItem(themeKey); } catch { /* Storage can be disabled. */ }
-let explicit: "light" | "dark" | null = saved === "light" || saved === "dark" ? saved : null;
-function apply(theme: "light" | "dark") {
-  document.documentElement.dataset.mode = theme;
+function read(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function save(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* Keep the choice for this page. */ }
+}
+function parseMode(value: string | null): Mode | null {
+  return value === "light" || value === "dark" ? value : null;
+}
+
+let palette = getPalette(read(paletteKey));
+let explicit = parseMode(read(modeKey));
+function apply() {
+  // A single-mode palette temporarily overrides the user's preferred mode.
+  const { modes } = palette;
+  const requested = explicit ?? (preferred.matches ? "dark" : "light");
+  const mode = modes[requested] ? requested : modes.dark ? "dark" : "light";
+  document.documentElement.dataset.theme = palette.id;
+  document.documentElement.dataset.mode = mode;
+  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (icon) icon.href = palette.favicon;
   const [browserBar, fallback] = document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]');
   if (browserBar) {
     // The document's media queries set the initial colors. The app's choice wins once it loads.
-    browserBar.content = theme === "dark" ? "#101010" : "#ffffff";
+    browserBar.content = modes[mode]!;
     browserBar.removeAttribute("media");
     fallback?.remove();
   }
 }
-apply(explicit ?? (preferred.matches ? "dark" : "light"));
-function onPreferenceChange() { if (!explicit) apply(preferred.matches ? "dark" : "light"); }
+apply();
+function onPreferenceChange() { if (!explicit) apply(); }
 function onToggle() {
-  explicit = document.documentElement.dataset.mode === "dark" ? "light" : "dark";
-  try { localStorage.setItem(themeKey, explicit); } catch { /* Keep the choice for this page. */ }
-  apply(explicit);
+  const next = document.documentElement.dataset.mode === "dark" ? "light" : "dark";
+  if (!palette.modes[next]) return;
+  explicit = next;
+  save(modeKey, next);
+  apply();
+}
+function onPalette(event: Event) {
+  palette = getPalette((event as CustomEvent).detail);
+  save(paletteKey, palette.id);
+  apply();
 }
 function onStorage(event: StorageEvent) {
-  if (event.key !== themeKey && event.key !== null) return;
-  explicit = event.newValue === "light" || event.newValue === "dark" ? event.newValue : null;
-  apply(explicit ?? (preferred.matches ? "dark" : "light"));
+  if (event.key !== modeKey && event.key !== paletteKey && event.key !== null) return;
+  if (event.key === modeKey || event.key === null) explicit = parseMode(event.newValue);
+  if (event.key === paletteKey || event.key === null) palette = getPalette(event.newValue);
+  apply();
 }
 preferred.addEventListener("change", onPreferenceChange);
-window.addEventListener("conversation-theme", onToggle);
+window.addEventListener(modeKey, onToggle);
+window.addEventListener(paletteKey, onPalette);
 window.addEventListener("storage", onStorage);
 if (import.meta.hot) {
   import.meta.hot.accept();
   import.meta.hot.dispose(() => {
     preferred.removeEventListener("change", onPreferenceChange);
-    window.removeEventListener("conversation-theme", onToggle);
+    window.removeEventListener(modeKey, onToggle);
+    window.removeEventListener(paletteKey, onPalette);
     window.removeEventListener("storage", onStorage);
   });
 }

@@ -220,9 +220,9 @@ function App() {
         <div className="admin-account">
           <span className="chat-avatar"><IconShieldCheck size={18} aria-hidden="true" /></span>
           <span className="chat-account-copy"><span className="chat-account-name">Admin</span><span className="chat-muted">Telegram ID {account.userId}</span></span>
-          <Button variant="ghost" shape="square" aria-label={themeLabel} title={themeLabel} onClick={theme.toggle}>
+          {theme.canToggle && <Button variant="ghost" shape="square" aria-label={themeLabel} title={themeLabel} onClick={theme.toggle}>
             {theme.dark ? <IconSun size={18} aria-hidden="true" /> : <IconMoon size={18} aria-hidden="true" />}
-          </Button>
+          </Button>}
         </div>
       </Sidebar.Footer>
     </Sidebar>

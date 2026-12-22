@@ -4,7 +4,7 @@ import { Loader } from "@cloudflare/kumo/components/loader";
 import { IconAlertCircle, IconBrandTelegram, IconFingerprint, IconLock, IconRefresh } from "@tabler/icons-react";
 import type { ChatProfile } from "../../chat-types.js";
 import { loginReturnPath, type LoginFailure } from "../../login-return.js";
-import { logo } from "../brand.js";
+import { BrandMark } from "../brand.js";
 import { localizeServerError, UiLanguageContext, useUiLanguage } from "../i18n.js";
 import { useLoginFailure } from "../login-failure.js";
 import type { PasskeyError } from "../passkeys.js";
@@ -55,7 +55,7 @@ function AccessFrame({ busy, children, title, description }: { busy: boolean; ch
   const t = useChatStrings();
   return <main className="chat-access">
     <section className="chat-access-panel" aria-labelledby="chat-access-title" aria-busy={busy}>
-      <img className="chat-access-logo" src={logo} alt="" width={56} height={56} />
+      <BrandMark className="chat-access-logo" />
       <h1 id="chat-access-title">{title ?? t.appName}</h1>
       <p className="chat-access-lede">{description ?? t.signInDescription}</p>
       <div className="chat-access-slot">{children}</div>

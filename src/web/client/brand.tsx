@@ -1,7 +1,6 @@
-import logo from "../../../assets/logo.jpg";
+import { usePalette } from "./use-theme.js";
 
-export { logo };
-
-export function BrandMark() {
-  return <img className="brand-mark" src={logo} alt="" width={32} height={32} />;
+export function BrandMark({ className = "brand-mark" }: { className?: string }) {
+  const { logo } = usePalette();
+  return <img className={className} src={logo} alt="" width={32} height={32} />;
 }

@@ -10,6 +10,8 @@ import { Switch } from "@cloudflare/kumo/components/switch";
 import { IconAlertCircle, IconBolt, IconBookmarks, IconBrain, IconCheck, IconLanguage, IconRefresh, IconWorld } from "@tabler/icons-react";
 import type { ChatSettings, ChatSettingsPatch } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
+import { palettes } from "../palettes.js";
+import { selectPalette, usePalette } from "../use-theme.js";
 import { describeError } from "./api.js";
 import type { PasskeyApi } from "../passkeys.js";
 import { PasskeySettings } from "./passkey-settings.js";
@@ -65,6 +67,7 @@ export function ChatSettingsView({ onOpenMemories, passkeys, onPasskeyAdded, pas
     <PageHeader actions={<span className="chat-save-state" role="status" aria-live="polite">{anySaving ? <><Loader size={14} /> {t.saving}</> : result.kind === "saved" ? <><IconCheck size={14} aria-hidden="true" /> {t.saved}</> : ""}</span>} />
     <div className="chat-page-scroll"><div className="chat-page">
       <PageTitle title={t.settings} description={t.settingsDescription} />
+      <ThemeSettings />
       {result.kind === "failed" && <Banner variant="error" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(result.error, t.saveFailed, language)} />}
       {state.kind === "failed" && <Banner variant="error" icon={<IconAlertCircle aria-hidden="true" />} title={t.settingsUnavailable} description={describeError(state.error, t.settingsFailed, language)}
         action={<Button size="sm" icon={<IconRefresh size={16} aria-hidden="true" />} onClick={reload}>{t.tryAgain}</Button>} />}
@@ -140,4 +143,23 @@ function ZonePicker({ zones, value, disabled, labelledBy, onChange }: {
       </Combobox.Item>}</Combobox.List>
     </Combobox.Content>
   </Combobox>;
+}
+
+function ThemeSettings() {
+  const t = useChatStrings();
+  const selected = usePalette();
+  return <section className="chat-settings-section" aria-labelledby="settings-theme">
+    <h2 id="settings-theme">{t.colorTheme}</h2>
+    <div className="theme-options" role="radiogroup" aria-labelledby="settings-theme">
+      {palettes.map(({ id, logo, modes }) => <label className="theme-option" key={id}>
+        <img src={logo} width={36} height={36} alt="" />
+        <span className="chat-setting-copy">
+          <span className="chat-setting-label" id={`theme-${id}`}>{t[id]}</span>
+          <span className="chat-muted" id={`modes-${id}`}>{"light" in modes && "dark" in modes ? t.bothModes : "dark" in modes ? t.darkOnly : t.lightOnly}</span>
+        </span>
+        <input type="radio" name="color-theme" value={id} checked={id === selected.id}
+          aria-labelledby={`theme-${id}`} aria-describedby={`modes-${id}`} onChange={() => selectPalette(id)} />
+      </label>)}
+    </div>
+  </section>;
 }
