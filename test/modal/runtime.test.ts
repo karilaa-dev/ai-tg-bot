@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
+import { SandboxStartupError } from "../../src/application/errors.js";
 import { loadTestConfig } from "../../src/config.js";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
@@ -188,6 +189,80 @@ it("keeps separate user volumes and refuses the wrong owner before VM creation",
   const deploymentId = config.SANDBOX_DEPLOYMENT_ID;
   expect((await repos.modalWorkspaces.getVolume(deploymentId, other.tg_id))!.volume_name)
     .not.toBe((await repos.modalWorkspaces.getVolume(deploymentId, request.userId))!.volume_name);
+});
+
+function expiredSandbox() {
+  const path = "/modal.task_command_router.TaskCommandRouter/TaskExecStart";
+  const details = "Modal Sandbox with container ID ta-test not found. This means this Sandbox has already shut down.";
+  return Object.assign(new Error(`${path} NOT_FOUND: ${details}`), { name: "ClientError", path, code: 5, details });
+}
+
+function mockCodexLaunch() {
+  const rpc = { initialize: vi.fn(async () => {}), close: vi.fn(async () => {}) };
+  const launch = vi.spyOn(ModalWorkspace.prototype, "codex").mockResolvedValue(rpc as never);
+  cleanup.push(async () => { launch.mockRestore(); });
+  return { launch, rpc };
+}
+
+it("reconnects once when an idle VM disappears between poll and Codex launch", async () => {
+  const { runtime, request, connect, machines, run } = await setup();
+  await runtime.execute(request);
+  run.mockClear();
+  const { launch, rpc } = mockCodexLaunch();
+  launch.mockRejectedValueOnce(expiredSandbox());
+  const operation = vi.fn(async () => "answer");
+  await expect(runtime.withCodex(request, operation)).resolves.toBe("answer");
+  expect(machines[0].running).toHaveBeenCalledOnce();
+  expect(machines[0].detach).toHaveBeenCalledOnce();
+  expect(machines[0].stop).not.toHaveBeenCalled();
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(launch).toHaveBeenCalledTimes(2);
+  const [expired, replacement] = launch.mock.contexts as ModalWorkspace[];
+  expect(replacement.id).toBe(expired.id);
+  expect(replacement.machine).toBe(machines[1]);
+  expect(rpc.initialize).toHaveBeenCalledOnce();
+  expect(operation).toHaveBeenCalledOnce();
+  expect(rpc.close).toHaveBeenCalledOnce();
+  expect(run.mock.calls.map(([args]) => args)).toEqual([["sync", "/workspace"]]);
+});
+
+it("bounds expired sandbox recovery and reports a startup failure", async () => {
+  const { runtime, request, connect } = await setup();
+  const { launch } = mockCodexLaunch();
+  launch.mockRejectedValue(expiredSandbox());
+  const operation = vi.fn();
+  await expect(runtime.withCodex(request, operation)).rejects.toThrow(SandboxStartupError);
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(launch).toHaveBeenCalledTimes(2);
+  expect(operation).not.toHaveBeenCalled();
+});
+
+it("does not reconnect a cancelled launch", async () => {
+  const { runtime, request, connect } = await setup();
+  const { launch } = mockCodexLaunch();
+  const controller = new AbortController();
+  launch.mockImplementationOnce(async () => {
+    controller.abort(new Error("cancelled"));
+    throw expiredSandbox();
+  });
+  await expect(runtime.withCodex({ ...request, signal: controller.signal }, vi.fn())).rejects.toThrow("cancelled");
+  expect(connect).toHaveBeenCalledOnce();
+});
+
+it("never retries ambiguous launches, active turns or failed commits", async () => {
+  const { runtime, request, connect, run } = await setup();
+  const { launch } = mockCodexLaunch();
+  const operation = vi.fn(async () => "answer");
+  launch.mockRejectedValueOnce(new Error("connection lost"));
+  await expect(runtime.withCodex(request, operation)).rejects.toThrow("connection lost");
+  expect(operation).not.toHaveBeenCalled();
+  operation.mockRejectedValueOnce(expiredSandbox());
+  await expect(runtime.withCodex(request, operation)).rejects.toThrow(/already shut down/);
+  run.mockRejectedValueOnce(expiredSandbox());
+  await expect(runtime.withCodex(request, operation)).rejects.toThrow(/already shut down/);
+  expect(operation).toHaveBeenCalledTimes(2);
+  expect(launch).toHaveBeenCalledTimes(3);
+  expect(connect).toHaveBeenCalledOnce();
 });
 
 it("keeps the operation result across RPC cleanup failures but still requires the volume commit", async () => {

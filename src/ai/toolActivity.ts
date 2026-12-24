@@ -35,7 +35,7 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 export type ToolEvent = { toolName: string; toolCallId: string } & (
   | { type: "tool_execution_start"; args: unknown }
   | { type: "tool_execution_update"; args: unknown; partialResult: unknown }
-  | { type: "tool_execution_end"; result: unknown; isError: boolean }
+  | { type: "tool_execution_end"; result: unknown; isError: boolean; args?: unknown }
 );
 
 function normalizedKey(key: string): string { return key.toLowerCase().replace(/[^a-z0-9]/g, ""); }
@@ -432,7 +432,7 @@ export class ToolActivityCollector {
   /** `reasoningCount` is how many reasoning summaries preceded the event; it is kept from the call's first event. */
   onEvent(event: ToolEvent, aborted = false, reasoningCount?: number): void {
     if (event.toolName === "prepare_response" || event.toolName === "finish_response" || !/^[a-zA-Z0-9_.:-]{1,120}$/.test(event.toolName)) return;
-    const args = event.type === "tool_execution_end" || event.toolName === "memo" ? undefined : privateToolArgs(event.toolName, event.args, this.secrets);
+    const args = event.args === undefined || event.toolName === "memo" ? undefined : privateToolArgs(event.toolName, event.args, this.secrets);
     let entry = this.calls.get(event.toolCallId);
     if (!entry && this.calls.size >= TOOL_ACTIVITY_LIMITS.calls) {
       if (event.type === "tool_execution_start") this.omittedCalls++;
@@ -442,9 +442,11 @@ export class ToolActivityCollector {
     }
     if (!entry) {
       entry = { startedAt: Date.now(), call: { id: `tool-${this.calls.size + 1}`, name: event.toolName,
-        status: "running", args: event.type === "tool_execution_end" ? null : safePayload(args, this.secrets), result: null, durationMs: null,
+        status: "running", args: safePayload(args, this.secrets), result: null, durationMs: null,
         ...(reasoningCount === undefined ? {} : { reasoningBefore: Math.min(1_000, Math.max(0, Math.trunc(reasoningCount))) }) } };
       this.calls.set(event.toolCallId, entry);
+    } else if (event.type === "tool_execution_end" && args !== undefined) {
+      entry.call.args = safePayload(args, this.secrets);
     }
     if (event.type === "tool_execution_start") return;
     const output = usefulResult(event.toolName, event.type === "tool_execution_update" ? event.partialResult : event.result);
@@ -495,6 +497,14 @@ export function savedToolActivity(input: unknown): ToolActivity | undefined {
     const parsed = callSchema.safeParse(candidate);
     if (!parsed.success || ["prepare_response", "finish_response"].includes(parsed.data.name)) return [];
     const call = parsed.data;
+    // Older records kept only Codex's placeholder. Show "No details recorded"
+    // instead of implying the model actually submitted an empty search.
+    if (call.name === "web_search" && call.args?.format === "json" && !call.args.truncated) {
+      try {
+        const args = asRecord(JSON.parse(call.args.text));
+        if (args?.query === "" && Object.keys(args).length === 1) call.args = null;
+      } catch { /* Keep malformed historical payloads readable as text. */ }
+    }
     if (call.name === "memo") call.args = call.result = null;
     if ((call.name === "browser_type" || call.name === "codemode") && call.args) {
       let args: unknown = call.args.text;

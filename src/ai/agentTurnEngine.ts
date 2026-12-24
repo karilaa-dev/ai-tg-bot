@@ -20,6 +20,7 @@ import {
 import { resolveTurnAnswer } from "./turnOutput.js";
 import { checkOpenUiAttachments, turnAllowsOpenUi } from "./openui.js";
 import { ToolActivityCollector, type ToolActivity } from "./toolActivity.js";
+import { SandboxStartupError } from "../application/errors.js";
 import { isQuestionReceipt } from "../application/question.js";
 import { TurnCancelledError } from "./turnFinalizer.js";
 
@@ -258,7 +259,8 @@ export const runTurn: TurnRunner = async (input) => {
       ...inferenceBackend,
       ...inferenceUsage,
     });
-    await input.onExecutionFailure?.("agent_execution_failed");
+    const startupFailed = err instanceof SandboxStartupError;
+    await input.onExecutionFailure?.(startupFailed ? "sandbox_startup_failed" : "agent_execution_failed");
     await status?.finish(shaper.toolStatusMd(), true);
     await streamer?.finish();
     if (deliveryStarted) {
@@ -271,7 +273,8 @@ export const runTurn: TurnRunner = async (input) => {
     }
     const reference = input.turnRunId ? `#${input.turnRunId}` : "unavailable";
     const label = input.user.lang === "uk" ? "Код звернення" : input.user.lang === "ru" ? "Код обращения" : "Turn reference";
-    await sendFinal(input, "", `${input.t("error-generic")}\n\n${label}: ${reference}`, 0, [], {
+    const explanation = input.t(startupFailed ? "error-sandbox-startup" : "error-generic");
+    await sendFinal(input, "", `${explanation}\n\n${label}: ${reference}`, 0, [], {
       toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries),
     });
   } finally {

@@ -86,7 +86,7 @@ function recommendedTools(file: FileRow): string[] {
     const inspect = ["office-files inspect <path>", `inspect_office_file({ file_id: ${JSON.stringify(file.id)} })`];
     if (format === ".pptx") return [...inspect, "Read pptx-edit for template-preserving changes with office-python"];
     if (format === ".xlsx") return [...inspect, "Read xlsx for formulas and edits with office-python"];
-    return [...inspect, "docx outline <path>", "docx read <path>"];
+    return [...inspect, "docx outline <path>", "docx read <path>", "Use office-python for scripts importing docx"];
   }
   if (file.type === "image") return file.size > MAX_FILE_BYTES
     ? ["resize the original in the workspace and inspect it with view_image"]

@@ -44,6 +44,15 @@ export function checked(result: RemoteResult): Buffer {
   return result.stdout;
 }
 
+// The command router can lose a sandbox after a successful poll. The SDK
+// propagates the gRPC ClientError here, reserving NotFoundError for lookups.
+export function sandboxGoneAtExecStart(error: unknown): boolean {
+  return error instanceof Error && "path" in error && "code" in error
+    && error.path === "/modal.task_command_router.TaskCommandRouter/TaskExecStart"
+    && error.code === 5 // gRPC NOT_FOUND
+    && error.message.includes("Sandbox has already shut down");
+}
+
 export async function syncVolume(machine: Machine): Promise<void> {
   // Volumes v2 support explicit commit through sync on the mountpoint.
   checked(await machine.run(["sync", "/workspace"], 120_000));

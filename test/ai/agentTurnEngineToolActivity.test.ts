@@ -10,6 +10,7 @@ import { createRepos } from "../../src/db/repos/index.js";
 import { loadTestConfig } from "../../src/config.js";
 import { createLogger } from "../../src/logger.js";
 import { CodexRuntimeManager } from "../../src/codex/runtime.js";
+import { SandboxStartupError } from "../../src/application/errors.js";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { messageView } from "../../src/web/message-view.js";
 import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
@@ -25,6 +26,38 @@ const openui = 'root = Stack([Text("Private response program")])';
 const inspect = { name: "inspect_media", arguments: { path: "/sample.ogg" } };
 
 describe("website tool activity through real Codex execution and response persistence", () => {
+  it("explains an exhausted workspace reconnect without leaking provider diagnostics", async () => {
+    const h = await setup([], true);
+    vi.spyOn(h.codex, "runtime").mockRejectedValueOnce(new SandboxStartupError("internal diagnostic"));
+    const failure = vi.fn();
+    await runTurn({ ...h.input, turnRunId: 123, onExecutionFailure: failure });
+    expect(failure).toHaveBeenCalledWith("sandbox_startup_failed");
+    const row = (await h.repos.messages.latest(h.thread.id))!;
+    expect(row.text_plain).toBe("error-sandbox-startup\n\nTurn reference: #123");
+    expect(h.local.requests).toHaveLength(0);
+  });
+
+  it.each([
+    { action: { type: "search", query: "lake levels", queries: ["lake levels", "rainfall"] },
+      expected: { query: "lake levels", queries: ["lake levels", "rainfall"] } },
+    { action: { type: "open_page", url: "https://example.org/paper" },
+      expected: { action: "openPage", url: "https://example.org/paper" } },
+    { action: { type: "find_in_page", url: "https://example.org/paper", pattern: "level" },
+      expected: { action: "findInPage", url: "https://example.org/paper", pattern: "level" } },
+  ])("saves the completed native web search arguments for $action.type", async ({ action, expected }) => {
+    const h = await setup([{ name: "web_search", arguments: action }], true);
+    const drafts: TurnDraft[] = [];
+    await runTurn({ ...h.input, onDraft: draft => { drafts.push(draft); } });
+    const row = (await h.repos.messages.latest(h.thread.id))!;
+    const calls = messageView(row, []).toolActivity?.calls;
+    expect(calls).toHaveLength(1);
+    expect(calls?.[0]).toMatchObject({ name: "web_search", status: "succeeded" });
+    expect(JSON.parse(calls![0].args!.text)).toEqual(expected);
+    const live = drafts.flatMap(draft => draft.toolActivity?.calls ?? []);
+    expect(live[0]).toMatchObject({ status: "running", args: null });
+    expect(live.at(-1)).toEqual(calls![0]);
+  });
+
   it("stops inference for a browser handoff and resumes the same thread on confirmation", async () => {
     const tabId = crypto.randomUUID();
     const message = "Sign in through the browser and reply when done.";
@@ -49,6 +82,8 @@ describe("website tool activity through real Codex execution and response persis
     expect(h.local.methods).toContain("thread/resume");
     const context = JSON.stringify(h.local.requests.at(-1)?.payload.input);
     expect(context).toContain("The last turn stopped to give the user control");
+    expect(context).toContain("reopen the original read-only account page");
+    expect(context).toContain("Never replay an authentication callback");
     expect(context).not.toContain("cHJpdmF0ZQ==");
     expect((await h.repos.messages.latest(h.thread.id))?.text_plain).toEqual("Done");
   });
@@ -267,6 +302,7 @@ async function setup(calls: Array<{ name: string; arguments: Record<string, unkn
   const logger = createLogger(config);
   const local = await localCodex((_, n) => {
     const call = calls[n - 1];
+    if (call?.name === "web_search") return { item: { type: "web_search_call", id: "ws_" + n, action: call.arguments } };
     if (call?.name === "browser_request_user_action") return { item: {
       type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_" + n, call_id: "call_" + n,
       input: "text(await tools.browser_use__browser_request_user_action(" + JSON.stringify(call.arguments) + "))",

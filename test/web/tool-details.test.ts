@@ -59,6 +59,18 @@ it("falls back for old or invalid records and renders malformed payload text wit
   expect(html).toContain("Показан сокращённый результат");
 });
 
+it("shows unavailable arguments for old search placeholders without discarding other inputs", () => {
+  const calls = [{ query: "" }, { query: "", queries: ["rainfall"] }].map(args => ({
+    ...call, name: "web_search", status: "succeeded", args: { ...call.args, text: JSON.stringify(args) },
+  }));
+  const view = messageView(row({ toolActivity: { version: 1, calls, reasoning: [], omittedCalls: 0 } }), []);
+  const [old, detailed] = view.toolActivity!.calls;
+  expect(old.args).toBeNull();
+  expect(detailed.args?.text).toContain("rainfall");
+  const html = renderToStaticMarkup(createElement(ToolPayloadView, { payload: old.args, name: old.name, section: "args", language: "en" }));
+  expect(html).toContain("No details recorded");
+});
+
 it("names tools in plain language and keeps identifiers out of the summary", () => {
   expect(toolLabel("mcp.custom_lookup", "en")).toBe("Mcp custom lookup");
   expect(toolLabel("constructor", "en")).toBe("Constructor");

@@ -21,7 +21,9 @@ export function responseEvents(reply: ResponseItem, n: number) {
     frames.push(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   }
   send("response.created", { response: { id: "resp_" + n, status: "in_progress", output: [] } });
-  send("response.output_item.added", { item: { ...item, ...(item.type === "message" ? { content: [] } : {}), status: "in_progress" }, output_index: 0 });
+  // Search actions and message contents may arrive only with the completed item.
+  const initial = item.type === "web_search_call" ? { action: undefined } : item.type === "message" ? { content: [] } : {};
+  send("response.output_item.added", { item: { ...item, ...initial, status: "in_progress" }, output_index: 0 });
   if (typeof reply === "string") send("response.output_text.delta", { item_id: item.id, delta: reply, output_index: 0, content_index: 0 });
   send("response.output_item.done", { item: { ...item, status: "completed" }, output_index: 0 });
   send("response.completed", { response: { id: "resp_" + n, status: "completed", output: [], usage: {
