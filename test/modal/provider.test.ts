@@ -156,6 +156,18 @@ it("reuses a VM with matching limits without requiring start permission", async 
   machine.detach();
 });
 
+it("looks up the named VM again if it expires before the tag read", async () => {
+  const { provider, user, find, create } = await setup();
+  const expired = running();
+  vi.spyOn(expired.handle, "getTags").mockRejectedValueOnce(Object.assign(new Error("gone"), { name: "ClientError", code: 5 }));
+  find.mockResolvedValueOnce(expired.handle);
+  const { machine, created } = await provider.connect(user, true, 500);
+  expect(expired.detach).toHaveBeenCalledOnce();
+  expect(created).toBe(true);
+  expect(create).toHaveBeenCalledOnce();
+  machine.detach();
+});
+
 it("joins the race winner and writes command input in bounded binary chunks", async () => {
   const { provider, user, find, sdk } = await setup();
   const winner = running();

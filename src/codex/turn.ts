@@ -51,6 +51,18 @@ const nativeTools: Record<string, string> = {
   mcpToolCall: "mcp",
 };
 
+// Web activity is visible in live drafts and persisted. Keep signed URL
+// parameters, userinfo and fragments out of both, including in free text.
+function activityUrl(value: string) {
+  const url = URL.parse(value);
+  return url && (url.protocol === "https:" || url.protocol === "http:")
+    ? url.origin + url.pathname : "[redacted-url]";
+}
+
+function searchText(value: string) {
+  return value.replace(/https?:\/\/[^\s"'<>]+/gi, activityUrl);
+}
+
 // Native searches can start with an empty query and action "other". Only
 // project the completed action's inputs, never the raw provider response.
 function webSearchArgs(item: Params) {
@@ -58,11 +70,11 @@ function webSearchArgs(item: Params) {
   if (action?.type === "openPage" || action?.type === "findInPage") {
     const url = stringField(action, "url");
     const pattern = stringField(action, "pattern");
-    if (url) return { action: action.type, url, ...(pattern && { pattern }) };
+    return { action: action.type, ...(url && { url: activityUrl(url) }), ...(pattern && { pattern: searchText(pattern) }) };
   }
   const queries = stringArrayField(action, "queries");
   const query = stringField(action, "query") ?? stringField(item, "query") ?? queries[0];
-  if (query) return queries.length > 1 ? { query, queries } : { query };
+  if (query) return { query: searchText(query), ...(queries.length > 1 && { queries: queries.map(searchText) }) };
 }
 
 async function attachImage(rpc: CodexRpc, bridge: ThreadBridge, item: Params, signal: AbortSignal) {

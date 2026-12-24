@@ -111,7 +111,8 @@ export interface SandboxActivityLease {
 
 export interface CommandRuntime {
   withCodex?<T>(
-    scope: { userId: number; threadId: string; signal?: AbortSignal },
+    // A queued chat turn can keep waiting until its cancellation or deadline.
+    scope: { userId: number; threadId: string; signal?: AbortSignal; retryStartup?: boolean },
     operation: (rpc: import("../codex/rpc.js").CodexRpc) => Promise<T>,
   ): Promise<T>;
   acquireActivityLease?(userId: number, threadId: string): SandboxActivityLease;

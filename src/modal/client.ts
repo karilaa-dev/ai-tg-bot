@@ -1,4 +1,7 @@
-import { AlreadyExistsError, ModalClient, NotFoundError, type Sandbox, type SandboxCreateParams } from "modal";
+import {
+  AlreadyExistsError, InternalFailure, ModalClient, NotFoundError, ResourceExhaustedError, TimeoutError,
+  type Sandbox, type SandboxCreateParams,
+} from "modal";
 import type { AppConfig } from "../config.js";
 import type { ModalWorkspacesRepo, UserVolume } from "../db/repos/modalWorkspaces.js";
 import { SandboxConsentRequired } from "../files/source.js";
@@ -51,6 +54,17 @@ export function sandboxGoneAtExecStart(error: unknown): boolean {
     && error.path === "/modal.task_command_router.TaskCommandRouter/TaskExecStart"
     && error.code === 5 // gRPC NOT_FOUND
     && error.message.includes("Sandbox has already shut down");
+}
+
+// Only used while acquiring a named sandbox. Never retry an ambiguous exec
+// or commit based on a transport error.
+export function temporaryConnectionFailure(error: unknown): boolean {
+  if (error instanceof AlreadyExistsError || error instanceof TimeoutError
+    || error instanceof ResourceExhaustedError || error instanceof InternalFailure) return true;
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  if (typeof error.code === "string") return ["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ECONNREFUSED"].includes(error.code);
+  // gRPC deadline exceeded, resource exhausted, aborted, internal, unavailable.
+  return error.name === "ClientError" && typeof error.code === "number" && [4, 8, 10, 13, 14].includes(error.code);
 }
 
 export async function syncVolume(machine: Machine): Promise<void> {
@@ -156,7 +170,15 @@ export class ModalProvider implements Provider {
     for (let attempt = 0; attempt < 3; attempt++) {
       const existing = await this.lookup(row);
       if (existing) {
-        const tags = await existing.getTags();
+        let tags;
+        try { tags = await existing.getTags(); }
+        catch (error) {
+          existing.detach();
+          // The idle timer can fire between the name lookup and the tag read.
+          if (error instanceof NotFoundError || (error instanceof Error && error.name === "ClientError"
+            && "code" in error && error.code === 5)) continue;
+          throw error;
+        }
         const startedAt = Number(tags.started);
         if (tags.volume !== volume.volumeId || !Number.isSafeInteger(startedAt) || startedAt <= 0) {
           existing.detach();
@@ -187,7 +209,7 @@ export class ModalProvider implements Provider {
         if (!(error instanceof AlreadyExistsError)) throw error;
       }
     }
-    throw new Error("Failed to acquire the named Modal VM.");
+    throw new AlreadyExistsError("The named Modal VM changed during acquisition.");
   }
 
   close() { this.client.close(); }

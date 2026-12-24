@@ -226,7 +226,52 @@ it("reconnects once when an idle VM disappears between poll and Codex launch", a
   expect(run.mock.calls.map(([args]) => args)).toEqual([["sync", "/workspace"]]);
 });
 
-it("bounds expired sandbox recovery and reports a startup failure", async () => {
+it("keeps a queued request through repeated expiry and a temporary reconnect failure", async () => {
+  const { runtime, request, connect, machines, run } = await setup();
+  await runtime.execute(request);
+  run.mockClear();
+  const { launch, rpc } = mockCodexLaunch();
+  launch.mockRejectedValueOnce(expiredSandbox()).mockRejectedValueOnce(expiredSandbox());
+  connect.mockRejectedValueOnce(Object.assign(new Error("unavailable"), { name: "ClientError", code: 14 }));
+  const operation = vi.fn(async () => "original answer");
+  await expect(runtime.withCodex({ ...request, retryStartup: true }, operation)).resolves.toBe("original answer");
+  expect(connect).toHaveBeenCalledTimes(4);
+  expect(launch).toHaveBeenCalledTimes(3);
+  expect(machines[0].detach).toHaveBeenCalledOnce();
+  expect(machines[1].detach).toHaveBeenCalledOnce();
+  expect(rpc.initialize).toHaveBeenCalledOnce();
+  expect(operation).toHaveBeenCalledOnce();
+  expect(rpc.close).toHaveBeenCalledOnce();
+  expect(run.mock.calls.map(([args]) => args)).toEqual([["sync", "/workspace"]]);
+});
+
+it("stops retrying promptly when the user cancels during backoff", async () => {
+  const { runtime, request, connect } = await setup();
+  const { launch } = mockCodexLaunch();
+  launch.mockRejectedValue(expiredSandbox());
+  const controller = new AbortController();
+  const operation = vi.fn();
+  const pending = runtime.withCodex({ ...request, retryStartup: true, signal: controller.signal }, operation);
+  await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(operation).not.toHaveBeenCalled();
+});
+
+it("does not retry a permanent volume binding failure after expiry", async () => {
+  const { runtime, request, connect } = await setup();
+  await runtime.execute(request);
+  const { launch } = mockCodexLaunch();
+  launch.mockRejectedValueOnce(expiredSandbox());
+  connect.mockRejectedValueOnce(new Error("Unexpected Modal volume ID."));
+  const operation = vi.fn();
+  await expect(runtime.withCodex({ ...request, retryStartup: true }, operation)).rejects.toThrow(SandboxStartupError);
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(operation).not.toHaveBeenCalled();
+});
+
+it("bounds expired sandbox recovery for background work", async () => {
   const { runtime, request, connect } = await setup();
   const { launch } = mockCodexLaunch();
   launch.mockRejectedValue(expiredSandbox());
@@ -235,6 +280,34 @@ it("bounds expired sandbox recovery and reports a startup failure", async () => 
   expect(connect).toHaveBeenCalledTimes(2);
   expect(launch).toHaveBeenCalledTimes(2);
   expect(operation).not.toHaveBeenCalled();
+});
+
+it("recovers an expired VM before initializing a new chat without repeating a commit", async () => {
+  const { runtime, request, run, connect } = await setup();
+  const { launch } = mockCodexLaunch();
+  run.mockRejectedValueOnce(expiredSandbox());
+  const operation = vi.fn(async () => "done");
+  await expect(runtime.withCodex({ ...request, retryStartup: true }, operation)).resolves.toBe("done");
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(launch).toHaveBeenCalledOnce();
+  expect(operation).toHaveBeenCalledOnce();
+  expect(run.mock.calls.filter(([args]) => args[0] === "sync")).toHaveLength(2);
+});
+
+it("skips the Codex launch when cancelled during workspace setup", async () => {
+  const { runtime, request, run } = await setup();
+  const { launch } = mockCodexLaunch();
+  const controller = new AbortController();
+  run.mockImplementationOnce(async () => {
+    controller.abort(new Error("cancelled during setup"));
+    return ok();
+  });
+  const operation = vi.fn();
+  await expect(runtime.withCodex({ ...request, retryStartup: true, signal: controller.signal }, operation))
+    .rejects.toThrow("cancelled during setup");
+  expect(launch).not.toHaveBeenCalled();
+  expect(operation).not.toHaveBeenCalled();
+  expect(run.mock.calls.filter(([args]) => args[0] === "sync")).toHaveLength(1);
 });
 
 it("does not reconnect a cancelled launch", async () => {
@@ -254,12 +327,12 @@ it("never retries ambiguous launches, active turns or failed commits", async () 
   const { launch } = mockCodexLaunch();
   const operation = vi.fn(async () => "answer");
   launch.mockRejectedValueOnce(new Error("connection lost"));
-  await expect(runtime.withCodex(request, operation)).rejects.toThrow("connection lost");
+  await expect(runtime.withCodex({ ...request, retryStartup: true }, operation)).rejects.toThrow("connection lost");
   expect(operation).not.toHaveBeenCalled();
   operation.mockRejectedValueOnce(expiredSandbox());
-  await expect(runtime.withCodex(request, operation)).rejects.toThrow(/already shut down/);
+  await expect(runtime.withCodex({ ...request, retryStartup: true }, operation)).rejects.toThrow(/already shut down/);
   run.mockRejectedValueOnce(expiredSandbox());
-  await expect(runtime.withCodex(request, operation)).rejects.toThrow(/already shut down/);
+  await expect(runtime.withCodex({ ...request, retryStartup: true }, operation)).rejects.toThrow(/already shut down/);
   expect(operation).toHaveBeenCalledTimes(2);
   expect(launch).toHaveBeenCalledTimes(3);
   expect(connect).toHaveBeenCalledOnce();

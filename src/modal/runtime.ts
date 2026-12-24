@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { SandboxStartupError } from "../application/errors.js";
 import type { ChatWorkspace, WorkspaceScope } from "../db/repos/modalWorkspaces.js";
 import { raceWithAbort, throwIfAborted } from "../files/cancel.js";
@@ -11,14 +12,18 @@ import type {
   CommandRuntime, SandboxActivityLease, SandboxCommandRequest, SandboxFileMaterializeRequest, SandboxFileReadRequest,
   SandboxFileWriteRequest, SandboxSourceFileReadRequest, SandboxThreadFile, SandboxThreadFileSyncResult,
 } from "../sandbox/types.js";
-import { checked, IDLE_MS, MAX_LIFETIME_MS, ModalProvider, sandboxGoneAtExecStart, syncVolume, type Machine, type Provider } from "./client.js";
+import {
+  checked, IDLE_MS, MAX_LIFETIME_MS, ModalProvider, sandboxGoneAtExecStart, syncVolume,
+  temporaryConnectionFailure, type Machine, type Provider,
+} from "./client.js";
 import { ModalWorkspace } from "./workspace.js";
 
 const MAX_COMMAND_MS = 45 * 60_000;
 const ROTATION_GUARD_MS = 5 * 60_000;
 const emptyFiles = (): SandboxThreadFileSyncResult => ({ directory: SANDBOX_TELEGRAM_FILES, available: 0, files: [] });
 
-type Scope = { userId: number; threadId: string; signal?: AbortSignal };
+type Scope = { userId: number; threadId: string; signal?: AbortSignal; retryStartup?: boolean };
+class RetryableConnectionError extends Error {}
 type Lease = { threadId: string; used: boolean };
 interface UserState {
   lifecycle: Promise<void>;
@@ -46,7 +51,8 @@ export class ModalRuntime implements CommandRuntime {
   private readonly users = new Map<number, UserState>();
   private readonly provider: Provider;
   private readonly materializer: ReturnType<typeof fileMaterializer>;
-  private closing = false;
+  private readonly shutdown = new AbortController();
+  private get closing() { return this.shutdown.signal.aborted; }
 
   constructor(private readonly input: RuntimeInput & { provider?: Provider }) {
     this.provider = input.provider ?? new ModalProvider(input.config, input.repos.modalWorkspaces);
@@ -143,7 +149,12 @@ export class ModalRuntime implements CommandRuntime {
       }
       if (!machine) {
         const start = Date.now();
-        const opened = await this.provider.connect(scope.userId, allowStart, requiredMs);
+        const opened = await this.provider.connect(scope.userId, allowStart, requiredMs).catch(error => {
+          if (scope.retryStartup && temporaryConnectionFailure(error)) {
+            throw new RetryableConnectionError("Temporary Modal connection failure.", { cause: error });
+          }
+          throw error;
+        });
         created = opened.created;
         state.machine = machine = opened.machine;
         state.retrievalOnly = opened.created && policy?.stopAfterRead ? machine : undefined;
@@ -215,7 +226,12 @@ export class ModalRuntime implements CommandRuntime {
         try {
           throwIfAborted(signal);
           if (!initialized) {
-            await workspace.initialize();
+            // A new chat may inherit a VM that expired while idle in another chat.
+            await workspace.initialize().catch(async error => {
+              if (!streaming || !sandboxGoneAtExecStart(error)) throw error;
+              await this.forgetExpiredMachine(state, machine);
+              throw new RetryableConnectionError("Sandbox expired before workspace setup.", { cause: error });
+            });
             await syncVolume(machine);
             await repos.modalWorkspaces.initialized(row);
             initialized = true;
@@ -266,43 +282,54 @@ export class ModalRuntime implements CommandRuntime {
     return raceWithAbort(result, signal);
   }
 
+  private forgetExpiredMachine(state: UserState, machine: Machine) {
+    return locked(state, async () => {
+      if (state.machine !== machine) return;
+      machine.detach();
+      state.machine = undefined;
+    });
+  }
+
   private async launchCodex(
     state: UserState, scope: Scope, family: string,
     open: () => Promise<{ workspace: ModalWorkspace; release: () => Promise<void> }>,
   ) {
-    // The idle timeout can race the poll in acquire(). Retry only an explicit
-    // refusal to start the process, before any RPC or model work is possible.
-    const launch = async () => {
-      const { workspace, release } = await open();
+    // Keep the same queued turn until Modal accepts the launch. A workspace
+    // has no model input until the caller invokes operation.run outside this loop.
+    const signal = scope.signal ? AbortSignal.any([scope.signal, this.shutdown.signal]) : this.shutdown.signal;
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      if (attempt) {
+        // Replace the first expired handle immediately. Give a retiring VM
+        // time to release its name on subsequent attempts, outside the lock.
+        if (attempt > 1 && !scope.retryStartup) throw new SandboxStartupError("Replacement sandbox expired before Codex launch.");
+        const retryMs = attempt === 1 ? 0 : Math.min(30_000, 500 * 2 ** (attempt - 2));
+        this.input.logger?.warn("Reconnecting before Codex launch", { threadId: scope.threadId, attempt, retryMs });
+        if (retryMs) await delay(retryMs, undefined, { signal });
+      }
+      let opened;
+      try { opened = await open(); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof RetryableConnectionError) continue;
+        if (attempt) throw new SandboxStartupError("Failed to reconnect to the workspace.", { cause: error });
+        throw error;
+      }
+      const { workspace, release } = opened;
       const { machine } = workspace;
       try {
+        signal.throwIfAborted();
         const remaining = machine.startedAt + MAX_LIFETIME_MS - Date.now() - ROTATION_GUARD_MS;
         const rpc = await workspace.codex(family, remaining);
         return { rpc, machine, release };
       } catch (error) {
         await release();
+        // Only an explicit rejection is safe. A transport error here could
+        // mean that a process already started.
         if (!sandboxGoneAtExecStart(error)) throw error;
-        await locked(state, async () => {
-          if (state.machine !== machine) return;
-          machine.detach();
-          state.machine = undefined;
-        });
-        throwIfAborted(scope.signal);
-        if (this.closing) throw error;
-        return undefined;
+        await this.forgetExpiredMachine(state, machine);
       }
-    };
-    const started = await launch();
-    if (started) return started;
-    this.input.logger?.warn("Modal sandbox expired before Codex launch, reconnecting", { threadId: scope.threadId });
-    try {
-      const replacement = await launch();
-      if (replacement) return replacement;
-    } catch (error) {
-      throwIfAborted(scope.signal);
-      throw new SandboxStartupError("Failed to reconnect to the workspace.", { cause: error });
     }
-    throw new SandboxStartupError("Replacement sandbox expired before Codex launch.");
   }
 
   async withCodex<T>(scope: Scope, operation: (rpc: CodexRpc) => Promise<T>): Promise<T> {
@@ -351,7 +378,7 @@ export class ModalRuntime implements CommandRuntime {
   }
 
   async dispose() {
-    this.closing = true;
+    this.shutdown.abort(new Error("Modal runtime is shutting down."));
     for (const state of this.users.values()) {
       await Promise.all(state.queues.values());
       await state.lifecycle;

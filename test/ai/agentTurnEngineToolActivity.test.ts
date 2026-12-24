@@ -26,7 +26,7 @@ const openui = 'root = Stack([Text("Private response program")])';
 const inspect = { name: "inspect_media", arguments: { path: "/sample.ogg" } };
 
 describe("website tool activity through real Codex execution and response persistence", () => {
-  it("explains an exhausted workspace reconnect without leaking provider diagnostics", async () => {
+  it("explains a permanent workspace reconnect failure without leaking provider diagnostics", async () => {
     const h = await setup([], true);
     vi.spyOn(h.codex, "runtime").mockRejectedValueOnce(new SandboxStartupError("internal diagnostic"));
     const failure = vi.fn();
@@ -40,9 +40,12 @@ describe("website tool activity through real Codex execution and response persis
   it.each([
     { action: { type: "search", query: "lake levels", queries: ["lake levels", "rainfall"] },
       expected: { query: "lake levels", queries: ["lake levels", "rainfall"] } },
-    { action: { type: "open_page", url: "https://example.org/paper" },
+    { action: { type: "search", query: "Read https://example.org/paper?X-Amz-Signature=private-signature",
+        queries: ["https://example.org/paper?X-Amz-Signature=private-signature", "rainfall"] },
+      expected: { query: "Read https://example.org/paper", queries: ["https://example.org/paper", "rainfall"] } },
+    { action: { type: "open_page", url: "https://user:private-password@example.org/paper?X-Amz-Signature=private-signature#private-fragment" },
       expected: { action: "openPage", url: "https://example.org/paper" } },
-    { action: { type: "find_in_page", url: "https://example.org/paper", pattern: "level" },
+    { action: { type: "find_in_page", url: "https://example.org/paper?X-Amz-Signature=private-signature", pattern: "level" },
       expected: { action: "findInPage", url: "https://example.org/paper", pattern: "level" } },
   ])("saves the completed native web search arguments for $action.type", async ({ action, expected }) => {
     const h = await setup([{ name: "web_search", arguments: action }], true);
@@ -56,6 +59,7 @@ describe("website tool activity through real Codex execution and response persis
     const live = drafts.flatMap(draft => draft.toolActivity?.calls ?? []);
     expect(live[0]).toMatchObject({ status: "running", args: null });
     expect(live.at(-1)).toEqual(calls![0]);
+    expect(JSON.stringify(drafts) + row.content_json).not.toMatch(/private-(signature|password|fragment)|X-Amz-Signature/);
   });
 
   it("stops inference for a browser handoff and resumes the same thread on confirmation", async () => {
