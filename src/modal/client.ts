@@ -56,15 +56,24 @@ export function sandboxGoneAtExecStart(error: unknown): boolean {
     && error.message.includes("Sandbox has already shut down");
 }
 
-// Only used while acquiring a named sandbox. Never retry an ambiguous exec
-// or commit based on a transport error.
-export function temporaryConnectionFailure(error: unknown): boolean {
+export class TemporaryAcquisitionError extends Error {}
+
+function temporaryConnectionFailure(error: unknown): boolean {
   if (error instanceof AlreadyExistsError || error instanceof TimeoutError
     || error instanceof ResourceExhaustedError || error instanceof InternalFailure) return true;
   if (!(error instanceof Error) || !("code" in error)) return false;
   if (typeof error.code === "string") return ["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ECONNREFUSED"].includes(error.code);
   // gRPC deadline exceeded, resource exhausted, aborted, internal, unavailable.
   return error.name === "ClientError" && typeof error.code === "number" && [4, 8, 10, 13, 14].includes(error.code);
+}
+
+// Only mark named resource lookups and provisioning. connect() also runs
+// sync and terminate, whose outcomes are unknown after a transport error.
+function acquisitionFailure(error: unknown): never {
+  if (temporaryConnectionFailure(error)) {
+    throw new TemporaryAcquisitionError("Temporary Modal connection failure.", { cause: error });
+  }
+  throw error;
 }
 
 export async function syncVolume(machine: Machine): Promise<void> {
@@ -154,7 +163,7 @@ export class ModalProvider implements Provider {
     if (!row || row.app_name !== app) throw new Error("Unexpected Modal app.");
     const volume = await this.client.volumes.fromName(row.volume_name, {
       createIfMissing: row.volume_id === null && create, version: 2,
-    });
+    }).catch(acquisitionFailure);
     await this.workspaces.bindVolume(row, volume.volumeId);
     return { row, volume };
   }
@@ -168,7 +177,7 @@ export class ModalProvider implements Provider {
     const imageId = this.config.MODAL_IMAGE_ID;
     const { row, volume } = await this.volume(userId, allowStart);
     for (let attempt = 0; attempt < 3; attempt++) {
-      const existing = await this.lookup(row);
+      const existing = await this.lookup(row).catch(acquisitionFailure);
       if (existing) {
         let tags;
         try { tags = await existing.getTags(); }
@@ -177,7 +186,7 @@ export class ModalProvider implements Provider {
           // The idle timer can fire between the name lookup and the tag read.
           if (error instanceof NotFoundError || (error instanceof Error && error.name === "ClientError"
             && "code" in error && error.code === 5)) continue;
-          throw error;
+          acquisitionFailure(error);
         }
         const startedAt = Number(tags.started);
         if (tags.volume !== volume.volumeId || !Number.isSafeInteger(startedAt) || startedAt <= 0) {
@@ -196,7 +205,7 @@ export class ModalProvider implements Provider {
         await machine.stop();
       }
       if (!allowStart) throw new SandboxConsentRequired();
-      const [app, image] = await this.checkDestination();
+      const [app, image] = await this.checkDestination().catch(acquisitionFailure);
       const startedAt = Date.now();
       try {
         const sandbox = await this.client.sandboxes.create(app, image, {
@@ -206,10 +215,10 @@ export class ModalProvider implements Provider {
         return { machine: new SdkMachine(sandbox, startedAt), created: true };
       } catch (error) {
         // Another worker can win the unique name between lookup and create.
-        if (!(error instanceof AlreadyExistsError)) throw error;
+        if (!(error instanceof AlreadyExistsError)) acquisitionFailure(error);
       }
     }
-    throw new AlreadyExistsError("The named Modal VM changed during acquisition.");
+    throw new TemporaryAcquisitionError("The named Modal VM changed during acquisition.");
   }
 
   close() { this.client.close(); }

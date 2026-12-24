@@ -7,7 +7,7 @@ import { createRepos } from "../../src/db/repos/index.js";
 import { sha256Hex } from "../../src/files/hash.js";
 import { SandboxConsentRequired } from "../../src/files/source.js";
 import { createLogger } from "../../src/logger.js";
-import { MAX_LIFETIME_MS, type Machine, type RemoteResult, RUNNER } from "../../src/modal/client.js";
+import { MAX_LIFETIME_MS, type Machine, type RemoteResult, RUNNER, TemporaryAcquisitionError } from "../../src/modal/client.js";
 import { ModalWorkspace } from "../../src/modal/workspace.js";
 import { ModalRuntime } from "../../src/modal/runtime.js";
 import { ThreadBridge } from "../../src/codex/threadBridge.js";
@@ -232,7 +232,7 @@ it("keeps a queued request through repeated expiry and a temporary reconnect fai
   run.mockClear();
   const { launch, rpc } = mockCodexLaunch();
   launch.mockRejectedValueOnce(expiredSandbox()).mockRejectedValueOnce(expiredSandbox());
-  connect.mockRejectedValueOnce(Object.assign(new Error("unavailable"), { name: "ClientError", code: 14 }));
+  connect.mockRejectedValueOnce(new TemporaryAcquisitionError("unavailable"));
   const operation = vi.fn(async () => "original answer");
   await expect(runtime.withCodex({ ...request, retryStartup: true }, operation)).resolves.toBe("original answer");
   expect(connect).toHaveBeenCalledTimes(4);

@@ -14,7 +14,7 @@ import type {
 } from "../sandbox/types.js";
 import {
   checked, IDLE_MS, MAX_LIFETIME_MS, ModalProvider, sandboxGoneAtExecStart, syncVolume,
-  temporaryConnectionFailure, type Machine, type Provider,
+  TemporaryAcquisitionError, type Machine, type Provider,
 } from "./client.js";
 import { ModalWorkspace } from "./workspace.js";
 
@@ -23,7 +23,7 @@ const ROTATION_GUARD_MS = 5 * 60_000;
 const emptyFiles = (): SandboxThreadFileSyncResult => ({ directory: SANDBOX_TELEGRAM_FILES, available: 0, files: [] });
 
 type Scope = { userId: number; threadId: string; signal?: AbortSignal; retryStartup?: boolean };
-class RetryableConnectionError extends Error {}
+class ExpiredDuringSetupError extends Error {}
 type Lease = { threadId: string; used: boolean };
 interface UserState {
   lifecycle: Promise<void>;
@@ -149,12 +149,7 @@ export class ModalRuntime implements CommandRuntime {
       }
       if (!machine) {
         const start = Date.now();
-        const opened = await this.provider.connect(scope.userId, allowStart, requiredMs).catch(error => {
-          if (scope.retryStartup && temporaryConnectionFailure(error)) {
-            throw new RetryableConnectionError("Temporary Modal connection failure.", { cause: error });
-          }
-          throw error;
-        });
+        const opened = await this.provider.connect(scope.userId, allowStart, requiredMs);
         created = opened.created;
         state.machine = machine = opened.machine;
         state.retrievalOnly = opened.created && policy?.stopAfterRead ? machine : undefined;
@@ -230,7 +225,7 @@ export class ModalRuntime implements CommandRuntime {
             await workspace.initialize().catch(async error => {
               if (!streaming || !sandboxGoneAtExecStart(error)) throw error;
               await this.forgetExpiredMachine(state, machine);
-              throw new RetryableConnectionError("Sandbox expired before workspace setup.", { cause: error });
+              throw new ExpiredDuringSetupError("Sandbox expired before workspace setup.", { cause: error });
             });
             await syncVolume(machine);
             await repos.modalWorkspaces.initialized(row);
@@ -311,7 +306,7 @@ export class ModalRuntime implements CommandRuntime {
       try { opened = await open(); }
       catch (error) {
         signal.throwIfAborted();
-        if (error instanceof RetryableConnectionError) continue;
+        if (error instanceof ExpiredDuringSetupError || (scope.retryStartup && error instanceof TemporaryAcquisitionError)) continue;
         if (attempt) throw new SandboxStartupError("Failed to reconnect to the workspace.", { cause: error });
         throw error;
       }
