@@ -107,7 +107,8 @@ export async function additionalContext(
     const handoff = previous && savedBrowserHandoff(previous);
     if (previous && handoff) {
       context.browser = { kind: "application", value:
-        "The last turn stopped to give the user control of the browser. The current message is their reply. On confirmation, check browser_list_tabs and take a fresh snapshot before continuing the original task." };
+        "The last turn stopped to give the user control of the browser. The current message is their reply. On confirmation, check browser_list_tabs and take a fresh snapshot before continuing the original task."
+        + (handoff.signIn ? " A landing page or sign-in button can be stale after sign-in. If allowed, reopen the original read-only account page in the same session and check for signed-in content. Never replay an authentication callback. If still signed out and authorized to retry, use the site's sign-in control once, check for a popup or redirect and verify the account page again. Request another handoff only if personal input is needed. Respect instructions to only observe." : "") };
       context.browserRequest = { kind: "untrusted", value: JSON.stringify({
         request: previous.text_plain, tab_id: handoff.tabId, site: new URL(handoff.url).origin,
       }) };

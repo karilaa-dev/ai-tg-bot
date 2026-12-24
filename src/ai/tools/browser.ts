@@ -99,7 +99,7 @@ export function createBrowserTools(input: ToolBuildInput): BotToolRegistry {
       },
       toModelOutput: ({ output }) => browserImageOutput(
         interactive && typeof output.snapshot === "string" && signInControl.test(output.snapshot)
-          ? { ...output, browser_guidance: "If the task needs this user's account and they are signed out, open sign-in and use browser_request_user_action now. Leave the tab open. Offer a public link only as a fallback." }
+          ? { ...output, browser_guidance: "A sign-in button alone does not establish login status. After a handoff, verify the requested account page first if allowed. If personal input is needed, open sign-in and use browser_request_user_action. Leave the tab open. Offer a public link only as a fallback." }
           : output, "Browser snapshot"),
       toToolDetails: ({ output }) => withoutImageData(output),
     }),

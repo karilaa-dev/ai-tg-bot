@@ -5,7 +5,7 @@ import { TurnCancelledError } from "../ai/turnFinalizer.js";
 import { raceWithAbort } from "../files/cancel.js";
 import { detectImageMediaType } from "../files/mediaType.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
-import { asRecord, numberField, stringField } from "../util/records.js";
+import { asRecord, numberField, stringArrayField, stringField } from "../util/records.js";
 import { Interactions } from "./interactions.js";
 import { RpcError, type CodexRpc, type Params } from "./rpc.js";
 import type { ThreadBridge } from "./threadBridge.js";
@@ -50,6 +50,32 @@ const nativeTools: Record<string, string> = {
   imageView: "view_image", imageGeneration: "generate_image", contextCompaction: "compact",
   mcpToolCall: "mcp",
 };
+
+// Web activity is visible in live drafts and persisted. Keep signed URL
+// parameters, userinfo and fragments out of both, including in free text.
+function activityUrl(value: string) {
+  const url = URL.parse(value);
+  return url && (url.protocol === "https:" || url.protocol === "http:")
+    ? url.origin + url.pathname : "[redacted-url]";
+}
+
+function searchText(value: string) {
+  return value.replace(/https?:\/\/[^\s"'<>]+/gi, activityUrl);
+}
+
+// Native searches can start with an empty query and action "other". Only
+// project the completed action's inputs, never the raw provider response.
+function webSearchArgs(item: Params) {
+  const action = asRecord(item.action);
+  if (action?.type === "openPage" || action?.type === "findInPage") {
+    const url = stringField(action, "url");
+    const pattern = stringField(action, "pattern");
+    return { action: action.type, ...(url && { url: activityUrl(url) }), ...(pattern && { pattern: searchText(pattern) }) };
+  }
+  const queries = stringArrayField(action, "queries");
+  const query = stringField(action, "query") ?? stringField(item, "query") ?? queries[0];
+  if (query) return { query: searchText(query), ...(queries.length > 1 && { queries: queries.map(searchText) }) };
+}
 
 async function attachImage(rpc: CodexRpc, bridge: ThreadBridge, item: Params, signal: AbortSignal) {
   if (item.failure || item.status !== "completed") return;
@@ -230,13 +256,14 @@ export async function executeTurn(options: {
     const common = { toolName, toolCallId: id };
     if (starting) {
       const args = kind === "commandExecution" ? { command: item.command, cwd: item.cwd }
-        : kind === "webSearch" ? { query: item.query } : kind === "imageView" ? { path: item.path } : {};
+        : kind === "webSearch" ? webSearchArgs(item) : kind === "imageView" ? { path: item.path } : {};
       emit?.({ ...common, type: "tool_execution_start", args });
     } else {
       const isError = !!item.failure || item.status === "failed" || item.status === "declined";
       const details = kind === "commandExecution" ? { exit_code: item.exitCode, stdout: item.aggregatedOutput }
         : { status: item.status ?? "completed" };
-      emit?.({ ...common, type: "tool_execution_end", isError, result: { details } });
+      emit?.({ ...common, type: "tool_execution_end", isError, result: { details },
+        ...(kind === "webSearch" && { args: webSearchArgs(item) }) });
     }
   };
 

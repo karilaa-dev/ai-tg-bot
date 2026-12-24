@@ -5,6 +5,7 @@ import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { SandboxConsentRequired } from "../../src/files/source.js";
 import { IDLE_MS, ModalProvider } from "../../src/modal/client.js";
+import { ModalRuntime } from "../../src/modal/runtime.js";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -143,6 +144,28 @@ it("keeps the old VM running if its workspace cannot be synced before a resource
   expect(create).not.toHaveBeenCalled();
 });
 
+it("retries a temporary name lookup failure but never replays an ambiguous rotation sync", async () => {
+  const { provider, user, find, create, repos, config } = await setup();
+  const runtime = new ModalRuntime({ config, repos, provider });
+  cleanup.push(() => runtime.dispose());
+  const thread = await repos.threads.activeForUserTopic(user, null);
+  const old = running("im-old");
+  const unavailable = () => Object.assign(new Error("unavailable"), { name: "ClientError", code: 14 });
+  find.mockRejectedValueOnce(unavailable()).mockResolvedValueOnce(old.handle)
+    .mockRejectedValue(new Error("Unexpected retry after sync"));
+  const failure = unavailable();
+  old.exec.mockRejectedValueOnce(failure);
+  const operation = vi.fn();
+  await expect(runtime.withCodex({ userId: user, threadId: thread.id, retryStartup: true }, operation))
+    .rejects.toMatchObject({ cause: failure });
+  expect(find).toHaveBeenCalledTimes(2);
+  expect(old.exec).toHaveBeenCalledExactlyOnceWith(["sync", "/workspace"], expect.anything());
+  expect(old.detach).toHaveBeenCalledOnce();
+  expect(old.terminate).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+  expect(operation).not.toHaveBeenCalled();
+});
+
 it("reuses a VM with matching limits without requiring start permission", async () => {
   const { provider, user, find, create } = await setup();
   await provider.volume(user, true);
@@ -153,6 +176,18 @@ it("reuses a VM with matching limits without requiring start permission", async 
   expect(machine.id).toBe(live.sandboxId);
   expect(live.terminate).not.toHaveBeenCalled();
   expect(create).not.toHaveBeenCalled();
+  machine.detach();
+});
+
+it("looks up the named VM again if it expires before the tag read", async () => {
+  const { provider, user, find, create } = await setup();
+  const expired = running();
+  vi.spyOn(expired.handle, "getTags").mockRejectedValueOnce(Object.assign(new Error("gone"), { name: "ClientError", code: 5 }));
+  find.mockResolvedValueOnce(expired.handle);
+  const { machine, created } = await provider.connect(user, true, 500);
+  expect(expired.detach).toHaveBeenCalledOnce();
+  expect(created).toBe(true);
+  expect(create).toHaveBeenCalledOnce();
   machine.detach();
 });
 

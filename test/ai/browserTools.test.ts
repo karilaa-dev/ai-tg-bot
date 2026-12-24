@@ -58,6 +58,7 @@ describe("Browser Use Codex tools", () => {
     runtime.snapshot.mockResolvedValue(snapshot);
     const read = await tools.find(tool => tool.name === "browser_snapshot")!.execute("read", { tab_id });
     expect(JSON.stringify(read.content)).toContain(name);
+    expect(JSON.stringify(read.content)).toContain("verify the requested account page first");
     expect(read.details).toEqual(snapshot);
     expect(JSON.stringify((await offline.find(tool => tool.name === "browser_snapshot")!.execute("read", { tab_id })).content)).not.toContain(name);
 

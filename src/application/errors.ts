@@ -1,3 +1,5 @@
+export class SandboxStartupError extends Error {}
+
 export class MissingCodexContext extends Error {}
 
 export class ConversationError extends Error {

@@ -126,7 +126,10 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     };
   }
 
-  private async connect<T>(thread: ThreadRow, external: AbortSignal, operation: (connection: Connection) => Promise<T>) {
+  private async connect<T>(
+    thread: ThreadRow, external: AbortSignal, operation: (connection: Connection) => Promise<T>,
+    options: { retryStartup?: boolean } = {},
+  ) {
     const { config, commandRuntime, logger } = this.deps;
     if (!commandRuntime?.withCodex) throw new Error("Codex requires the Modal app-server runtime.");
     const signal = AbortSignal.any([external, this.shutdown.signal]);
@@ -140,7 +143,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
       apiOnly = error instanceof NoChatGPTLogin;
       return undefined;
     });
-    const scope = { userId: thread.user_id, threadId: thread.id, signal };
+    const scope = { userId: thread.user_id, threadId: thread.id, signal, retryStartup: options.retryStartup };
     const run = (login: Login) => commandRuntime.withCodex!(scope, async rpc => {
       let current = login;
       let refreshing: Promise<typeof current> | undefined;
@@ -253,7 +256,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
             await repos.threads.setCodexMemoryRevision(current.id, memory.revision);
           }
           return { turnId, text, model, provider, idleCompactionExpiresAt };
-        });
+        }, { retryStartup: true });
       } finally {
         this.active.delete(thread.id);
       }
