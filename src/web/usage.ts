@@ -1,7 +1,9 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { valueList, type SqlExecutor } from "../db/sql.js";
 import { CODEX_CACHE_MS } from "../codex/cache-policy.js";
 import type { InferenceUsageCall } from "../codex/usage.js";
+import type { SandboxCosts } from "../modal/costs.js";
+import { ModalUsage } from "./usage-modal.js";
 import { estimateCodexCache } from "./usage-cache.js";
 import { estimateCallCost, usagePricing, type PricingCatalog, type UsagePricing } from "./usage-pricing.js";
 import type { WebMessageUsage, WebModelUsage, WebUsageReport, WebUsageTotals } from "./types.js";
@@ -53,9 +55,9 @@ function parseCall(raw: unknown): InferenceUsageCall | null {
   return parsed;
 }
 
-function parseUsage(row: Pick<UsageRow, "usage" | "provider" | "model">) {
+function readUsage(usage: string | null) {
   let value: Record<string, unknown> | undefined;
-  try { value = record(JSON.parse(row.usage ?? "null")); } catch { return null; }
+  try { value = record(JSON.parse(usage ?? "null")); } catch { return null; }
   // Idle compaction is a system action with its own usage, outside any chat turn.
   if (value?.action) value = record(value.usage);
   if (!value || !tokenKeys.every(key => validCount(value[key]))) return null;
@@ -63,6 +65,13 @@ function parseUsage(row: Pick<UsageRow, "usage" | "provider" | "model">) {
   const vm = rawVm && validCount(rawVm.starts) && validCount(rawVm.operations) && validCount(rawVm.activeMs)
     && rawVm.starts <= rawVm.operations && (rawVm.operations > 0 || rawVm.activeMs === 0)
     ? { starts: rawVm.starts, operations: rawVm.operations, activeMs: rawVm.activeMs } : undefined;
+  return { value, vm };
+}
+
+function parseUsage(row: Pick<UsageRow, "usage" | "provider" | "model">) {
+  const usage = readUsage(row.usage);
+  if (!usage) return null;
+  const { value, vm } = usage;
   const totals = value as unknown as InferenceUsageCall;
   const rawCalls = value.calls;
   if (Array.isArray(rawCalls)) {
@@ -150,9 +159,10 @@ export function summarizeUsage(row: UsageInput, catalog: PricingCatalog): WebMes
 // Use the same adjacent records for a single reply, a page and a period
 // boundary. Older calls only have turn timestamps, so require both whole
 // turns to fit inside the cache window. Never count the neighbors themselves.
-function usageContext(now: number) {
+function usageContext(now: number, vmOnly = false) {
   const start = sql`coalesce(r.started_at, r.accepted_at)`;
   const end = sql`coalesce(r.finished_at, r.started_at, r.accepted_at)`;
+  if (vmOnly) return sql`${start} as "startedAt", ${end} as timestamp`;
   const adjacent = sql`p.thread_id = r.thread_id and p.user_id = r.user_id
     and p.status <> 'queued' and p.steer_into_id is null`;
   return sql`${start} as "startedAt", ${end} as timestamp,
@@ -162,8 +172,50 @@ function usageContext(now: number) {
       then p.usage_json end from turn_runs p where ${adjacent} and p.id > r.id order by p.id asc limit 1) as "nextUsage"`;
 }
 
+async function* usagePages(db: SqlExecutor, now: number, filter: SQL, signal?: AbortSignal, vmOnly = false) {
+  // Page each source by primary key and use the same eligibility rules for VM allocation.
+  for (const source of ["turns", "messages"] as const) {
+    let cursor = 0;
+    while (true) {
+      signal?.throwIfAborted();
+      const selection = source === "turns" ? sql`
+        select r.id as "rowId", t.id, t.user_id as "userId", t.title, t.archived,
+          r.result_message_id as "messageId", r.provider, r.model, r.usage_json as usage,
+          ${usageContext(now, vmOnly)}
+        from turn_runs r join threads t on r.thread_id = t.id and r.user_id = t.user_id
+        where r.id > ${cursor} and r.status <> 'queued' and r.steer_into_id is null
+      ` : sql`
+        select m.id as "rowId", t.id, t.user_id as "userId", t.title, t.archived,
+          m.id as "messageId", null as provider, null as model,
+          case when m.kind = 'idle_compaction' then m.content_json end as usage,
+          m.created_at as "startedAt", m.created_at as timestamp
+        from messages m join threads t on m.thread_id = t.id
+        where m.id > ${cursor} and (m.role = 'assistant' or (m.role = 'system' and m.kind = 'idle_compaction'))
+          and not exists (select 1 from turn_runs r where r.result_message_id = m.id)
+      `;
+      const rows = await db.query<UsageRow>(sql`
+        select * from (${selection}) usage_rows
+        where ${filter}
+          and timestamp <= ${now}
+        order by "rowId" asc limit 500
+      `);
+      signal?.throwIfAborted();
+      yield rows;
+      // Yield to socket events between pages. SQLite queries can otherwise
+      // remain in the microtask queue and delay observing a disconnected client.
+      if (signal) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        signal.throwIfAborted();
+      }
+      if (rows.length < 500) break;
+      cursor = rows.at(-1)!.rowId;
+    }
+  }
+}
+
 export class UsageRepository {
-  constructor(private readonly db: SqlExecutor, private readonly botUserId?: number, private readonly pricing: UsagePricing = usagePricing) {}
+  constructor(private readonly db: SqlExecutor, private readonly botUserId?: number,
+    private readonly pricing: UsagePricing = usagePricing, private readonly sandboxCosts?: SandboxCosts) {}
 
   async messages(messageIds: number[]): Promise<Map<number, WebMessageUsage>> {
     const result = new Map<number, WebMessageUsage>();
@@ -191,20 +243,23 @@ export class UsageRepository {
   }
 
   async report(scope: UsageScope, now = Date.now(), signal?: AbortSignal): Promise<WebUsageReport> {
-    // Load external data before opening a snapshot, especially because SQLite
+    // Keep both external calls outside the snapshot, especially because SQLite
     // serializes transactions with other work on its shared connection.
     signal?.throwIfAborted();
     const pricing = await this.pricing.load();
     signal?.throwIfAborted();
-    return this.db.transaction(async tx => {
+    const modal = new ModalUsage(scope, this.sandboxCosts);
+    const report = await this.db.transaction(async tx => {
       signal?.throwIfAborted();
       if (tx.dialect === "postgres") await tx.execute(sql`set transaction isolation level repeatable read read only`);
-      return this.reportSnapshot(tx, scope, now, pricing, signal);
+      return this.reportSnapshot(tx, scope, now, pricing, modal, signal);
     });
+    await modal.apply(report, signal);
+    return report;
   }
 
   private async reportSnapshot(db: SqlExecutor, scope: UsageScope, now: number,
-    pricing: Awaited<ReturnType<UsagePricing["load"]>>, signal?: AbortSignal): Promise<WebUsageReport> {
+    pricing: Awaited<ReturnType<UsagePricing["load"]>>, modal: ModalUsage, signal?: AbortSignal): Promise<WebUsageReport> {
     const today = Math.floor(now / 86_400_000) * 86_400_000;
     const since = scope.days ? today - (scope.days - 1) * 86_400_000 : null;
     const totals = emptyUsage();
@@ -212,67 +267,55 @@ export class UsageRepository {
     const threads = new Map<string, WebUsageReport["threads"][number]>();
     const models = new Map<string, WebModelUsage>();
     let firstDay = today, lastDay = scope.threadId !== undefined && since === null ? -Infinity : today;
-    // Page each source by its primary key. Never retain historical usage JSON or
-    // one model summary per turn after it has been folded into the totals.
-    for (const source of ["turns", "messages"] as const) {
-      let cursor = 0;
-      while (true) {
-        signal?.throwIfAborted();
-        const selection = source === "turns" ? sql`
-          select r.id as "rowId", t.id, t.user_id as "userId", t.title, t.archived,
-            r.result_message_id as "messageId", r.provider, r.model, r.usage_json as usage,
-            ${usageContext(now)}
-          from turn_runs r join threads t on r.thread_id = t.id and r.user_id = t.user_id
-          where r.id > ${cursor} and r.status <> 'queued' and r.steer_into_id is null
-        ` : sql`
-          select m.id as "rowId", t.id, t.user_id as "userId", t.title, t.archived,
-            m.id as "messageId", null as provider, null as model,
-            case when m.kind = 'idle_compaction' then m.content_json end as usage, m.created_at as timestamp
-          from messages m join threads t on m.thread_id = t.id
-          where m.id > ${cursor} and (m.role = 'assistant' or (m.role = 'system' and m.kind = 'idle_compaction'))
-            and not exists (select 1 from turn_runs r where r.result_message_id = m.id)
-        `;
-        const rows = await db.query<UsageRow>(sql`
-          select * from (${selection}) usage_rows
-          where ${this.botUserId === undefined ? sql`true` : sql`"userId" <> ${this.botUserId}`}
-            ${scope.userId === undefined ? sql`` : sql`and "userId" = ${scope.userId}`}
-            ${scope.threadId === undefined ? sql`` : sql`and id = ${scope.threadId}`}
-            ${since === null ? sql`` : sql`and timestamp >= ${since}`}
-            and timestamp <= ${now}
-          order by "rowId" asc limit 500
-        `);
-        signal?.throwIfAborted();
+    function addDay(day: number, usage: WebUsageTotals) {
+      firstDay = Math.min(firstDay, day);
+      // All-time totals remain complete. Keep at most a year for the graph.
+      const earliest = Math.max(lastDay, day) - 364 * 86_400_000;
+      if (day < earliest) return;
+      if (day > lastDay) {
+        lastDay = day;
+        const cutoff = new Date(earliest).toISOString().slice(0, 10);
+        for (const date of days.keys()) if (date < cutoff) days.delete(date);
+      }
+      const date = new Date(day).toISOString().slice(0, 10);
+      const bucket = days.get(date) ?? { ...emptyUsage(), date };
+      addUsage(bucket, usage);
+      days.set(date, bucket);
+    }
+    const filter = sql`${this.botUserId === undefined ? sql`true` : sql`"userId" <> ${this.botUserId}`}
+      ${scope.userId === undefined ? sql`` : sql`and "userId" = ${scope.userId}`}
+      ${scope.threadId === undefined ? sql`` : sql`and id = ${scope.threadId}`}
+      ${since === null ? sql`` : sql`and timestamp >= ${since}`}`;
+    for await (const rows of usagePages(db, now, filter, signal)) {
+      for (const row of rows) {
+        const summary = summarizeUsage(row, pricing.catalog);
+        const day = Math.floor(row.timestamp / 86_400_000) * 86_400_000;
+        // Delivery can finish a day later. Use the inference start as the
+        // single timestamp for the turn's aggregate VM counters.
+        const vmDay = Math.floor((row.startedAt ?? row.timestamp) / 86_400_000) * 86_400_000;
+        if (since !== null && vmDay < since) delete summary.vm;
+        if (summary.vm) modal.record(vmDay, row.userId, row.id, summary.vm.activeMs);
+        addUsage(totals, summary);
+        if (summary.vm && vmDay !== day) {
+          addDay(vmDay, { ...emptyUsage(), vm: summary.vm });
+          addDay(day, { ...summary, vm: undefined });
+        } else {
+          addDay(day, summary);
+        }
+        const thread = threads.get(row.id) ?? { ...emptyUsage(), id: row.id, userId: row.userId, title: row.title, archived: Boolean(row.archived) };
+        addUsage(thread, summary);
+        threads.set(row.id, thread);
+        for (const model of summary.models) mergeModel(models, model);
+      }
+    }
+    await modal.readVolumes(db, this.botUserId);
+    firstDay = Math.min(firstDay, modal.earliestDay);
+    for (const siblings of modal.siblingFilters()) {
+      for await (const rows of usagePages(db, now, siblings, signal, true)) {
         for (const row of rows) {
-          const summary = summarizeUsage(row, pricing.catalog);
-          addUsage(totals, summary);
-          const day = Math.floor(row.timestamp / 86_400_000) * 86_400_000;
-          firstDay = Math.min(firstDay, day);
-          const previousLastDay = lastDay;
-          lastDay = Math.max(lastDay, day);
-          // All-time totals remain complete; the daily graph covers at most a year.
-          const earliest = new Date(lastDay - 364 * 86_400_000).toISOString().slice(0, 10);
-          if (lastDay !== previousLastDay) {
-            for (const date of days.keys()) if (date < earliest) days.delete(date);
-          }
-          const date = new Date(day).toISOString().slice(0, 10);
-          if (date >= earliest) {
-            const bucket = days.get(date) ?? { ...emptyUsage(), date };
-            addUsage(bucket, summary);
-            days.set(date, bucket);
-          }
-          const thread = threads.get(row.id) ?? { ...emptyUsage(), id: row.id, userId: row.userId, title: row.title, archived: Boolean(row.archived) };
-          addUsage(thread, summary);
-          threads.set(row.id, thread);
-          for (const model of summary.models) mergeModel(models, model);
+          const vm = readUsage(row.usage)?.vm;
+          if (vm) modal.addSiblingTime(row.startedAt ?? row.timestamp, row.userId, vm.activeMs);
         }
-        // Yield to socket events between pages. SQLite queries can otherwise
-        // remain in the microtask queue and delay observing a disconnected client.
-        if (signal) {
-          await new Promise<void>(resolve => setTimeout(resolve, 0));
-          signal.throwIfAborted();
-        }
-        if (rows.length < 500) break;
-        cursor = rows.at(-1)!.rowId;
       }
     }
     const end = Number.isFinite(lastDay) ? lastDay : today;

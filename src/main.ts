@@ -16,6 +16,8 @@ import { createDatabase } from "./db/index.js";
 import { createRepos } from "./db/repos/index.js";
 import { createLogger, type Logger } from "./logger.js";
 import { CodexRuntimeManager } from "./codex/runtime.js";
+import { createModalClient } from "./modal/client.js";
+import { ModalCosts } from "./modal/costs.js";
 import { createCommandRuntime } from "./sandbox/runtime.js";
 import type { CommandRuntime } from "./sandbox/types.js";
 import type { ThreadTurnCoordinator } from "./ai/threadTurnCoordinator.js";
@@ -32,6 +34,7 @@ let web: Awaited<ReturnType<typeof startWebServer>>;
 let codex: CodexRuntimeManager | undefined;
 let codexLogin: CodexLoginManager | undefined;
 let sandboxRuntime: CommandRuntime | undefined;
+let costClient: ReturnType<typeof createModalClient> | undefined;
 let scheduler: ChatScheduler | undefined;
 let uploadRecovery: UploadRecovery | undefined;
 let turnCoordinator: ThreadTurnCoordinator | undefined;
@@ -92,7 +95,11 @@ try {
   await bot.init();
   scheduler = new ChatScheduler({ schedules: repos.schedules, access, logger, wake: id => services.turnCoordinator.wake(id) });
   scheduler.start();
-  const repository = new ConversationRepository(db.db, repos, bot.botInfo.id);
+  const costs = new ModalCosts(config, () => {
+    costClient ??= createModalClient(config);
+    return costClient.apps.fromName(config.MODAL_APP_NAME);
+  }, logger);
+  const repository = new ConversationRepository(db.db, repos, bot.botInfo.id, undefined, costs);
   web = await startWebServer({
     db: db.db,
     browserRuntime: codexRuntime.browserRuntime,
@@ -128,6 +135,7 @@ try {
   await scheduler?.stop();
   await uploadRecovery?.stop().catch((err) => logger.warn("upload recovery shutdown failed", { err: String(err) }));
   await web?.stop().catch((err) => logger.warn("website shutdown failed", { err: String(err) }));
+  costClient?.close();
   await codexLogin?.stop().catch(() => logger.warn("Codex login shutdown failed"));
   await turnCoordinator?.shutdown().catch((err) => logger.warn("turn coordinator shutdown failed", { err: String(err) }));
   await botServices?.routerState.intake.waitForIdle();

@@ -14,6 +14,7 @@ import type { ChatThread } from "./chat-types.js";
 import { attachmentDeliveryTurnId, messageView, type SavedAttachment, type SavedTranscript } from "./message-view.js";
 import { UsageRepository, type UsageScope } from "./usage.js";
 import { usagePricing } from "./usage-pricing.js";
+import type { SandboxCosts } from "../modal/costs.js";
 import { refreshPostgresUserSearch } from "../db/userSearch.js";
 import { readUserMemories } from "../memory/view.js";
 import type { WebMemories } from "./types.js";
@@ -47,8 +48,9 @@ export function attachmentRowsQuery(messageIds: number[], scopes: MessageSearchS
 
 export class ConversationRepository {
   private readonly usage: UsageRepository;
-  constructor(private readonly db: SqlExecutor, private readonly repos: Repos, private readonly botUserId?: number, private readonly pricing = usagePricing) {
-    this.usage = new UsageRepository(db, botUserId, pricing);
+  constructor(private readonly db: SqlExecutor, private readonly repos: Repos, private readonly botUserId?: number,
+    private readonly pricing = usagePricing, sandboxCosts?: SandboxCosts) {
+    this.usage = new UsageRepository(db, botUserId, pricing, sandboxCosts);
   }
 
   refreshPrices() { return this.pricing.refresh(); }

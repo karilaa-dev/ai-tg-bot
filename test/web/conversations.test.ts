@@ -252,6 +252,123 @@ describe("conversation browser", () => {
     expect((await repository.usageReport({ threadId: first.id, days: 0 })).totals.vm).toEqual(message?.usage?.vm);
   });
 
+  it("splits each user's Modal cost by UTC day and keeps sibling activity out of chat reports", async () => {
+    const first = await thread(), second = await thread(1, "Archived sibling"), other = await thread(2), bot = await thread(99);
+    await repos.threads.archive(second.id);
+    const deploymentId = config.SANDBOX_DEPLOYMENT_ID, appName = config.MODAL_APP_NAME;
+    for (const id of [1, 2, 99]) {
+      const volume = await repos.modalWorkspaces.reserveVolume(deploymentId, id, appName);
+      await repos.modalWorkspaces.bindVolume(volume, `vo-hidden-${id}`);
+    }
+    const today = Date.UTC(2026, 10, 18), yesterday = today - 86_400_000;
+    const vm = (activeMs: number) => JSON.stringify({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0,
+      vm: { starts: 0, operations: 2, activeMs } });
+    await usageTurn(first.id, { timestamp: yesterday, usage: vm(10_000) });
+    await usageTurn(first.id, { timestamp: today, usage: vm(30_000) });
+    await usageTurn(second.id, { timestamp: today + 1234, usage: vm(10_000), status: "failed", result: false });
+    await usageTurn(second.id, { timestamp: today + 2000, usage: vm(90_000), status: "queued", result: false });
+    await usageTurn(second.id, { timestamp: today + 9000, usage: vm(90_000) });
+    await usageTurn(other.id, { timestamp: today, usage: vm(5_000) });
+    await usageTurn(bot.id, { timestamp: today, usage: vm(1_000) });
+    const load = vi.fn(async (days: number[]) => new Map(days.map(day => [day, new Map([
+      ["vo-hidden-1", day === today ? 0.04 : 0.01], ["vo-hidden-2", day === today ? 0.10 : 0.02],
+      ["vo-hidden-99", 40], ["vo-hidden-unrelated", 80],
+    ])])));
+    const costs = new UsageRepository(database.db, 99, new UsagePricing(fetchPrices), { appName, deploymentId, load });
+    const now = today + 5000;
+    const all = await costs.report({ days: 2 }, now);
+    expect(all.totals.modalCost?.basis).toBe("reported");
+    expect(all.totals.modalCost?.usd).toBeCloseTo(0.17, 9);
+    expect(all.unassignedModalCostUsd).toBe(0.02);
+    expect(all.daily[0]?.modalCost?.usd).toBeCloseTo(0.03, 9);
+    expect(all.daily[1]?.modalCost?.usd).toBeCloseTo(0.14, 9);
+    expect(all.models[0]?.modalCost).toBeUndefined();
+    expect(all.totals.estimatedCostUsd).toBeCloseTo(4 * 0.00007, 9);
+    expect(JSON.stringify(all)).not.toContain("vo-hidden");
+    const user = await costs.report({ userId: 1, days: 0 }, now);
+    expect(user.totals.modalCost).toEqual({ usd: 0.05, basis: "reported" });
+    expect(user.unassignedModalCostUsd).toBeUndefined();
+    const share = user.threads.find(t => t.id === first.id)!.modalCost;
+    expect(share).toEqual({ usd: 0.04, basis: "allocated" });
+    expect(user.threads.find(t => t.id === second.id)?.modalCost?.usd).toBe(0.01);
+    const chat = await costs.report({ threadId: first.id }, now);
+    expect(chat.totals.modalCost).toEqual(share);
+    expect(chat.threads).toHaveLength(1);
+    expect(chat.totals.recordedTurns).toBe(2);
+    expect(chat.totals.vm?.activeMs).toBe(40_000);
+    expect(chat.daily.map(day => day.modalCost?.usd)).toEqual([0.01, 0.03]);
+    expect(JSON.stringify(chat)).not.toContain("Archived sibling");
+    const filtered = await costs.report({ threadId: second.id, days: 1 }, now);
+    expect(filtered.totals.modalCost?.usd).toBe(0.01);
+    expect(load.mock.calls.at(-1)?.[0]).toEqual([today]);
+    const quiet = await costs.report({ userId: 2, days: 2 }, now);
+    expect(quiet.unassignedModalCostUsd).toBe(0.02);
+    expect(quiet.totals.modalCost?.usd).toBeCloseTo(0.12, 9);
+    expect(quiet.threads[0]?.modalCost?.usd).toBe(0.10);
+  });
+
+  it("keeps VM shares on the inference day when delivery finishes after midnight", async () => {
+    const a = await thread(), b = await thread(1, "Sibling");
+    const deploymentId = config.SANDBOX_DEPLOYMENT_ID, appName = config.MODAL_APP_NAME;
+    await repos.modalWorkspaces.bindVolume(await repos.modalWorkspaces.reserveVolume(deploymentId, 1, appName), "vo-1");
+    const midnight = Date.UTC(2026, 11, 24);
+    const usage = JSON.stringify({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0,
+      vm: { starts: 0, operations: 1, activeMs: 1000 } });
+    await usageTurn(a.id, { timestamp: midnight - 20_000, usage });
+    await usageTurn(b.id, { timestamp: midnight - 10_000, usage });
+    await database.db.execute(sql`update turn_runs set finished_at = ${midnight + 1000} where thread_id = ${b.id}`);
+    const costs = new UsageRepository(database.db, 99, new UsagePricing(fetchPrices), { appName, deploymentId,
+      load: async days => new Map(days.map(day => [day, new Map(day < midnight ? [["vo-1", 0.08]] : [])])) });
+    const now = midnight + 2000;
+    for (const threadId of [a.id, b.id]) {
+      const chat = await costs.report({ threadId }, now);
+      expect(chat.totals.modalCost).toEqual({ usd: 0.04, basis: "allocated" });
+      expect(chat.daily[0]?.modalCost).toEqual(chat.totals.modalCost);
+    }
+    const user = await costs.report({ userId: 1 }, now);
+    expect(user.totals.modalCost).toEqual({ usd: 0.08, basis: "reported" });
+    expect(user.daily[0]?.vm?.activeMs).toBe(2000);
+    const today = await costs.report({ threadId: b.id, days: 1 }, now);
+    expect(today.totals.modalCost).toBeUndefined();
+    expect(today.totals.vm).toBeUndefined();
+    expect(today.totals.totalTokens).toBe(15);
+  });
+
+  it("includes sandbox charges before workspace verification in all-time reports", async () => {
+    const chat = await thread();
+    const deploymentId = config.SANDBOX_DEPLOYMENT_ID, appName = config.MODAL_APP_NAME;
+    const started = Date.UTC(2026, 11, 22);
+    await database.db.execute(sql`update threads set created_at = ${started + 5000} where id = ${chat.id}`);
+    await repos.modalWorkspaces.bindVolume(await repos.modalWorkspaces.reserveVolume(deploymentId, 1, appName), "vo-1");
+    await repos.modalWorkspaces.reserve({ deploymentId, userId: 1, threadId: chat.id });
+    const costs = new UsageRepository(database.db, 99, new UsagePricing(fetchPrices), { appName, deploymentId,
+      load: async days => new Map(days.map(day => [day, new Map(day === started ? [["vo-1", 0.02]] : [])])) });
+    for (const scope of [{ days: 7 }, { days: 0 }, { userId: 1 }]) {
+      const report = await costs.report(scope, started + 2 * 86_400_000);
+      expect(report.totals.modalCost).toEqual({ usd: 0.02, basis: "reported" });
+      expect(report.unassignedModalCostUsd).toBe(0.02);
+    }
+  });
+
+  it("uses the sandbox request rate once for active time with missing costs, preserving unknown history", async () => {
+    const first = await thread(), old = await thread(1, "No telemetry");
+    const deploymentId = config.SANDBOX_DEPLOYMENT_ID, appName = config.MODAL_APP_NAME;
+    const volume = await repos.modalWorkspaces.reserveVolume(deploymentId, 1, appName);
+    await repos.modalWorkspaces.bindVolume(volume, "vo-1");
+    const activity = { starts: 1, operations: 4, activeMs: 3_600_000 };
+    const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, calls: [], vm: activity };
+    await usageTurn(first.id, { usage: JSON.stringify(usage) });
+    await usageTurn(old.id);
+    const report = await new ConversationRepository(database.db, repos, 99, new UsagePricing(fetchPrices),
+      { appName, deploymentId, load: async () => new Map() }).usageReport({ userId: 1, days: 7 });
+    expect(report.modalCostsIncomplete).toBe(true);
+    expect(report.totals.modalCost?.basis).toBe("estimated");
+    expect(report.totals.modalCost?.usd).toBeCloseTo(0.0207405, 10);
+    expect(report.threads.find(t => t.id === first.id)?.modalCost).toEqual(report.totals.modalCost);
+    expect(report.threads.find(t => t.id === old.id)?.modalCost).toBeUndefined();
+    expect(report.threads.find(t => t.id === first.id)?.estimatedCostUsd).toBe(0);
+  });
+
   it("aggregates usage by UTC day, model and thread, including archived and failed work", async () => {
     const first = await thread();
     const second = await thread(2, "Archived");

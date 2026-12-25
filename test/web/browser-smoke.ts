@@ -118,6 +118,8 @@ try {
   await main.getByRole("button", { name: "Profile" }).click();
   await main.getByRole("heading", { name: "Account", exact: true }).waitFor();
   await main.getByText("VM starts", { exact: true }).waitFor();
+  await main.getByText("Modal sandboxes", { exact: true }).waitFor();
+  await main.getByText("$0.014", { exact: true }).waitFor();
   await main.getByText("56s active").waitFor();
   await main.getByRole("button", { name: "Memories" }).click();
   await main.getByText("Oldest first").waitFor();
@@ -128,6 +130,8 @@ try {
   await main.getByRole("button", { name: /Planning the autumn trip/ }).waitFor();
   await main.getByRole("button", { name: "Usage" }).click();
   await main.getByRole("button", { name: "All usage" }).waitFor();
+  await main.locator(".usage-stats").getByText("$0.014", { exact: true }).waitFor();
+  await main.locator(".usage-modal-mobile").filter({ hasText: "Modal $0.014 est." }).waitFor();
   const period = main.getByRole("combobox", { name: "Period" });
   await period.click();
   const filteredUsage = page.waitForResponse(response => {
@@ -204,6 +208,7 @@ try {
   assert.doesNotMatch(await usageDetails.innerText(), /reported|estimated|cache|tier|Fast mode/i);
   const summary = main.locator(".thread-usage-summary");
   await summary.getByText("1 VM start · 56s").waitFor();
+  await summary.getByText("$0.014 est.", { exact: true }).waitFor();
   await summary.click();
   const threadModels = main.getByRole("region", { name: "Thread models" });
   await threadModels.getByText("gpt-6-astra · Fast", { exact: true }).waitFor();
@@ -302,6 +307,9 @@ try {
   await resizeAdmin(1440);
   await navigation.getByRole("button", { name: "Usage", exact: true }).click();
   await page.getByRole("img", { name: "Daily token counts", exact: false }).waitFor();
+  await main.locator(".usage-stats").getByText("$0.014", { exact: true }).waitFor();
+  await main.locator("td.usage-modal-column").filter({ hasText: "$0.014 est." }).waitFor();
+  await main.locator(".usage-day-detail").getByText(/Modal \$0\.002/).waitFor();
   assert.deepEqual(await main.locator(".model-table th").allTextContents(), ["Model", "Tokens", "Cost"]);
   assert.equal(await main.locator(".model-table tbody tr").count(), 2);
   for (const width of [320, 390, 768, 1440]) {
