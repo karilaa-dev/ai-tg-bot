@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=/opt/bloodshot
+export PATH="$root/native/bin:$PATH"
+export LD_LIBRARY_PATH="$root/native/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export BLOODSHOT_PROJECT_RENDER="$root/native/bin/project_render"
+export BLOODSHOT_PROJECT_VARISPEED="$root/native/bin/project_varispeed"
+export FONTCONFIG_FILE="$root/scripts/fonts-linux.conf"
+export LP_NUM_THREADS=4
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${TMPDIR:-/tmp}/.cache}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}/bloodshot-$UID}"
+mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+
+if [[ ${1:-} != run ]]; then
+  exec "$root/native/bin/bloodshot" "$@"
+fi
+if [[ $# -lt 2 || $2 != *.blood || ! -f $2 ]]; then
+  echo "Usage: bloodshot run FILM.blood [--lint | --still PNG | --render MP4 | ...]" >&2
+  exit 2
+fi
+
+# The engine discovers films in its own package. Stage a private, writable
+# checkout in this chat's /tmp and reuse the compiler's incremental cache.
+build=${TMPDIR:-/tmp}/bloodshot-build-$UID
+mkdir -p -m 700 "$build"
+film=$(mktemp -d "$build/run.XXXXXXXX")
+trap 'rm -rf "$film"' EXIT
+(
+  flock 9
+  if [[ ! -e "$build/workspace.blood" ]]; then
+    # Codex mounts /tmp/.git. Give Blood a project root separate from its cache.
+    git init -q "$build"
+    cp -R "$root"/{src,pkg,tools,workspace.blood} "$build/"
+  fi
+  source_file="$build/src/examples/flagship/film.blood"
+  if [[ ! -x "$build/render" ]] || ! cmp -s -- "$2" "$source_file"; then
+    rm -f "$build/render"
+    cp -f -- "$2" "$source_file"
+    (cd "$build" && BLOOD_CC="$root/native/cc" blood build --opt 0 bloodshot.film.main -o "$film/new") >&2
+    mv "$film/new" "$build/render"
+  fi
+  # Pin this binary even if another invocation builds a different film.
+  ln "$build/render" "$film/render"
+) 9>"$build/.lock"
+shift 2
+"$film/render" "$@"

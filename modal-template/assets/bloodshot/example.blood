@@ -1,0 +1,48 @@
+/// A three-second loop. Coordinates are pixels at 1x scale.
+namespace bloodshot.film
+
+@derive(Copy)
+pub struct Motion { pub travel: f32 }
+
+impl bloodshot.Painter for Motion {
+    fn draw(r: Motion, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let half = bloodshot.ms(1500)
+        let x = 30.0 + r.travel * (bloodshot.ease_window(t, 0u64, half) - bloodshot.ease_window(t, half, half))
+        let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(19u8, 36u8, 55u8, 1.0)) })
+        v.stack("root", ui.Box { style: bg, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            bloodshot.draw_text_spec(mut v, mut stage, "title", "Motion study", bloodshot.TextSpec {
+                x: 30.0, y: 55.0, size_pt: 19.0, face: ui.FACE_MEDIUM, ink: ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+            })
+            let _ = bloodshot.draw_panel_spec(mut v, "rail", ui.Rect.new(30.0, 109.0, 260.0, 2.0),
+                bloodshot.PanelSpec { fill: ui.Color.srgb(82u8, 100u8, 119u8, 1.0) })
+            let _ = bloodshot.draw_panel_spec(mut v, "dot", ui.Rect.new(x - 10.0, 100.0, 20.0, 20.0),
+                bloodshot.PanelSpec { radius: 10.0, fill: ui.Color.srgb(255u8, 188u8, 90u8, 1.0) })
+        }
+    }
+}
+
+priv fn scene() -> bloodshot.Scene<Motion> fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Start")
+    seq.seek(bloodshot.ms(1500))
+    let _ = seq.beat("Turn")
+    seq.seek(bloodshot.ms(3000))
+    bloodshot.Scene<Motion> {
+        title: "Motion study", duration_ns: seq.duration_ns(), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec {
+            width_px: bloodshot.EvenPx(320u32), height_px: bloodshot.EvenPx(180u32)
+            fps: bloodshot.Fps(30u32), scale: bloodshot.BackingScale.OneX
+            ..bloodshot.CanvasSpec.hd1080p60()
+        }
+        rig: Motion { travel: 260.0 }, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(scene()?) } catch {
+            e => { std.sys.Stdio.eprintln(e.detail); 1u8 }
+        }
+    }
+}

@@ -110,7 +110,7 @@ export function renderDeliveryPrompt(input: {
 }): string {
   const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
-    "Unless the user requests another format, export and attach finished videos, including FFrames animations, as MP4 (.mp4, video/mp4) with H.264 video, yuv420p and AAC if there is audio.",
+    "Unless the user requests another format, export and attach finished videos, including Bloodshot animations, as MP4 (.mp4, video/mp4) with H.264 video, yuv420p and AAC if there is audio.",
     site
       ? `When asked where to chat online, give a clickable link to ${site} (New chat). Signing in with the same Telegram account shows the shared history. Never substitute a provider's website.`
         + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only when asked to reopen this chat.` : "")

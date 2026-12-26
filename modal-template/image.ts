@@ -12,7 +12,7 @@ export const MODAL_BASE = "node:24-bookworm-slim";
 const require = createRequire(import.meta.url);
 const codexVersion: string = require("@openai/codex/package.json").version;
 const bunVersion: string = require("../package.json").packageManager.split("@")[1];
-export const CODEX_SKILLS = ["baku", "docx-cli", "fframes-video", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
+export const CODEX_SKILLS = ["baku", "blood", "bloodshot-video", "docx-cli", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
 const assets = new URL("./assets/", import.meta.url);
 const share = "/usr/local/share/ai-tg-bot";
 
@@ -48,12 +48,15 @@ export async function modalImageLayers(): Promise<string[][]> {
     "office_uno.py", "package-lock.json", "package.json", "pptx-helpers.cjs", "pptxgenjs-run", "requirements.txt",
   ];
   const tools = {
-    "/usr/local/bin/fframes-run": new URL("fframes/fframes-run", assets),
-    [`${share}/fframes/example.rs`]: new URL("fframes/example.rs", assets),
     "/usr/local/bin/openscad": new URL("openscad", assets),
     "/usr/local/bin/openscad-build": new URL("openscad-build", assets),
     "/usr/local/libexec/openscad-pov-render.mjs": new URL("openscad-pov-render.mjs", assets),
   };
+  const bloodshotPackages = [
+    "clang-19", "rsync", "glslc", "libwayland-dev", "libxcb1-dev", "libxcb-randr0-dev", "libxkbcommon-dev",
+    "libharfbuzz-dev", "libfribidi-dev", "libicu-dev", "libglu1-mesa-dev", "libcairo2-dev", "libexif-dev",
+    "mesa-vulkan-drivers", "libvulkan1", "fonts-noto-core", "fonts-liberation",
+  ];
   return [
     [
       "USER root", "WORKDIR /",
@@ -62,8 +65,7 @@ export async function modalImageLayers(): Promise<string[][]> {
     ],
     [bash(installImageMagickCommand())],
     [
-      ...await installAssets({ [`${share}/fframes/install.sh`]: new URL("fframes/install.sh", assets) }),
-      `RUN bash ${share}/fframes/install.sh`,
+      `RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${bloodshotPackages.join(" ")} && rm -rf /var/lib/apt/lists/*`,
     ],
     [...await installAssets(tools), bash(installOpenScadCommand()), bash(installPdfInspectorCommand())],
     [
@@ -78,12 +80,21 @@ export async function modalImageLayers(): Promise<string[][]> {
       `RUN bash ${share}/baku/install.sh`,
     ],
     [
+      ...await installAssets(Object.fromEntries(["install.sh", "blood", "cc"].map(name =>
+        [`${share}/bloodshot/${name}`, new URL(`bloodshot/${name}`, assets)]))),
+      `RUN bash ${share}/bloodshot/install.sh`,
+    ],
+    [
       ...await installAssets({
+        [`${share}/bloodshot/bloodshot`]: new URL("bloodshot/bloodshot", assets),
+        [`${share}/bloodshot/example.json`]: new URL("bloodshot/example.json", assets),
+        [`${share}/bloodshot/example.blood`]: new URL("bloodshot/example.blood", assets),
         [`${share}/baku/example.js`]: new URL("baku/example.js", assets),
         [`${share}/python/requirements.txt`]: new URL("python/requirements.txt", assets),
         [`${share}/python/contract.py`]: new URL("python/contract.py", assets),
         "/usr/local/bin/tool-contract.sh": new URL("tool-contract.sh", assets),
       }),
+      `RUN if [ "$(uname -m)" = x86_64 ]; then install -m0755 ${share}/bloodshot/bloodshot /usr/local/bin/bloodshot; fi`,
       `RUN /usr/bin/python3 -m venv /opt/toolbox && /opt/toolbox/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: -r ${share}/python/requirements.txt && /opt/toolbox/bin/pip check`,
       "ENV PATH=/opt/toolbox/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
       // Debian's /etc/profile resets PATH in the login shells used by Codex.

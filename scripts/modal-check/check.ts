@@ -171,7 +171,14 @@ TOML`);
       if test -w /etc/codex/requirements.toml; then exit 49; fi
       for dir in /proc/1 /proc/2; do if ls "$dir" >/dev/null 2>&1; then exit 45; fi; done
       for db in ~/.codex/*.sqlite; do if test -r "$db"; then exit 46; fi; done
-      for comm in /proc/[0-9]*/comm; do if grep -qx codex "$comm" 2>/dev/null; then exit 47; fi; done
+      # The command's own PID 1 can have comm "codex". Only allow the
+      # Linux sandbox helper in this PID namespace, never the App Server.
+      for proc in /proc/[0-9]*; do
+        grep -qx codex "$proc/comm" 2>/dev/null || continue
+        IFS= read -r -d '' argv0 < "$proc/cmdline" || exit 47
+        [[ "$argv0" == codex-linux-sandbox && "$proc/ns/pid" -ef /proc/self/ns/pid ]] || exit 47
+        grep -Eq '^NSpid:[[:space:]]+[0-9]+[[:space:]]+1$' "$proc/status" || exit 47
+      done
       node -e 'require("fs").writeFileSync("node-check","yes")'
       bun --version
       if command -v playwright-core; then exit 50; fi

@@ -168,7 +168,7 @@ it("refreshes media defaults on a legacy resume without repeating them every tur
     const context = JSON.stringify(payload.input);
     expect(context).toContain("Prefer originals.");
     expect(context.match(/assemble existing images locally by default/g)).toHaveLength(1);
-    expect(context.match(/FFrames animations, as MP4/g)).toHaveLength(1);
+    expect(context.match(/Bloodshot animations, as MP4/g)).toHaveLength(1);
     expect(context).toContain("continue the requested assembly with existing images without asking again");
   }
 }, 25_000);
