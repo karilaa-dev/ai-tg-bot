@@ -1,6 +1,15 @@
-import { Highlight, type PrismTheme } from "prism-react-renderer";
+import { Highlight, Prism, type PrismTheme } from "prism-react-renderer";
 import { sharedStrings, useUiLanguage, type UiLanguage } from "../../i18n.js";
 import { CopyButton } from "./copy-button.js";
+
+Prism.languages.blood = {
+  comment: /\/\/.*/,
+  string: { pattern: /r#"[^]*?"#|"(?:\\.|[^"\\])*"/, greedy: true },
+  keyword: /\b(?:assert|break|bundle|catch|const|continue|default|defer|else|ensures|enum|errdefer|extern|fail|fails|fn|for|from|if|impl|in|is|layer|let|loop|match|move|mut|namespace|needs|priv|provide|pub|requires|return|service|struct|test|trait|try|type|view|where|while)\b/,
+  builtin: { pattern: /\b(?:bool|str|[iu](?:8|16|32|64)|f(?:32|64))\b/, alias: "keyword" },
+  boolean: /\b(?:true|false)\b/,
+  number: /\b(?:0x[\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:[iuf](?:8|16|32|64))?\b/,
+};
 
 const theme: PrismTheme = {
   plain: { color: "var(--foreground)", backgroundColor: "transparent" },

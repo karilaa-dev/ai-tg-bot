@@ -97,11 +97,12 @@ describe("renderSystemPrompt", () => {
 
   it("keeps video creation instructions independent of per-turn video analysis", async () => {
     const prompt = await renderSystemPrompt();
-    expect(prompt).toContain("fframes-video skill");
-    expect(prompt).toContain("default to fframes-run");
+    const delivery = renderDeliveryPrompt({});
+    expect(delivery).toContain("read the bloodshot-video skill and default to Bloodshot");
+    expect(delivery).toContain("standalone .blood programs, read the blood skill");
     expect(prompt).toContain("Check the final export with ffprobe");
     expect(prompt).toContain("FFmpeg for simple conversions");
-    expect(prompt).not.toMatch(/video-understanding|video_view|get_metadata/);
+    expect(prompt + delivery).not.toMatch(/video-understanding|video_view|get_metadata/);
   });
 
   it("uses configured elastic limits without probing the guest for general hardware questions", async () => {
@@ -145,7 +146,7 @@ describe("renderSystemPrompt", () => {
     const prompt = renderDeliveryPrompt({ thread: { ...thread, origin }, config });
     expect(prompt).toContain("clickable link to https://bot.example/ (New chat)");
     expect(prompt).toContain("Unless the user requests another format");
-    expect(prompt).toContain("FFrames animations, as MP4 (.mp4, video/mp4) with H.264 video, yuv420p and AAC");
+    expect(prompt).toContain("finished videos as MP4 (.mp4, video/mp4) with H.264 video, yuv420p and AAC");
     expect(prompt).toContain(`https://bot.example/?thread=${thread.id}`);
     expect(prompt).not.toContain("private-login-secret");
     expect(prompt).toContain("standalone HTML file");

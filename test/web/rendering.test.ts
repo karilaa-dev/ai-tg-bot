@@ -142,6 +142,15 @@ it.each(["image", "audio"] as const)("shows a %s caption unless it is already in
   }
 });
 
+it("highlights Blood fences and keeps embedded markup inert", () => {
+  const text = '```blood\nnamespace demo\npub fn main() -> u8 { 0u8 } // <script>\n```';
+  const html = renderToStaticMarkup(createElement(RichText, { text }));
+  expect(html).toMatch(/token keyword[^>]*>namespace</);
+  expect(html).toMatch(/token number[^>]*>0u8</);
+  expect(html).toContain("// &lt;script&gt;");
+  expect(html).not.toContain("<script>");
+});
+
 it("renders unknown fenced-code languages as escaped plain text using the real code block", () => {
   for (const language of ["mermaid", "unknown-language", "text"]) {
     const html = renderToStaticMarkup(createElement(CodeBlock, { code: '<script>example</script>\ngraph TD; A --> B;', language }));
