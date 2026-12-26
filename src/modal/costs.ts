@@ -18,9 +18,9 @@ export interface SandboxCosts {
 export class ModalCosts implements SandboxCosts {
   readonly appName: string;
   readonly deploymentId: string;
-  private readonly cache = new Map<number, { costs: VolumeCosts; refreshAt: number }>();
+  private readonly cache = new Map<number, { costs?: VolumeCosts; refreshAt: number }>();
   private readonly pending = new Map<number, Promise<void>>();
-  private retryAt = 0;
+  private lookupRetryAt = 0;
   private app?: Promise<Pick<App, "sandboxes">>;
 
   constructor(
@@ -36,15 +36,16 @@ export class ModalCosts implements SandboxCosts {
     signal?.throwIfAborted();
     const now = Date.now();
     const missing = days.filter(day => (this.cache.get(day)?.refreshAt ?? 0) <= now).sort((a, b) => b - a);
-    if (missing.length && now >= this.retryAt) {
+    if (missing.length && now >= this.lookupRetryAt) {
       // Bound the latency of a cold all-time report. The dashboard's next
       // poll picks up completed reads and continues back through history.
       const timeout = AbortSignal.timeout(2_000);
       const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
       let index = 0;
       const worker = async () => {
-        while (!stop.aborted && index < missing.length && Date.now() >= this.retryAt) {
+        while (!stop.aborted && index < missing.length && Date.now() >= this.lookupRetryAt) {
           const day = missing[index++]!;
+          if ((this.cache.get(day)?.refreshAt ?? 0) > Date.now()) continue;
           let task = this.pending.get(day);
           if (!task) {
             task = this.fetchDay(day).finally(() => this.pending.delete(day));
@@ -61,14 +62,22 @@ export class ModalCosts implements SandboxCosts {
     const result = new Map<number, VolumeCosts>();
     for (const day of days) {
       const entry = this.cache.get(day);
-      if (entry) result.set(day, entry.costs);
+      if (entry?.costs) result.set(day, entry.costs);
     }
     return result;
   }
 
   private async fetchDay(day: number) {
+    let app: Pick<App, "sandboxes">;
     try {
-      const app = await (this.app ??= this.lookup());
+      app = await (this.app ??= this.lookup());
+    } catch {
+      this.app = undefined;
+      if (Date.now() >= this.lookupRetryAt) this.logger?.warn("Modal app lookup failed. Retrying in five minutes.");
+      this.lookupRetryAt = Date.now() + 300_000;
+      return;
+    }
+    try {
       const costs = new Map<string, number>();
       const until = day + DAY <= Date.now() ? new Date(day + DAY) : undefined;
       // https://modal.com/docs/guide/sandbox-resources#cost-attribution
@@ -84,9 +93,9 @@ export class ModalCosts implements SandboxCosts {
       const ttl = !until ? 60_000 : day + 2 * DAY > now ? 15 * 60_000 : DAY;
       this.cache.set(day, { costs, refreshAt: now + ttl });
     } catch {
-      this.app = undefined;
-      if (Date.now() >= this.retryAt) this.logger?.warn("Modal sandbox costs unavailable. Retrying in five minutes.");
-      this.retryAt = Date.now() + 300_000;
+      // Keep the last complete result for this day and continue other dates.
+      this.cache.set(day, { costs: this.cache.get(day)?.costs, refreshAt: Date.now() + 300_000 });
+      this.logger?.warn("Modal sandbox costs unavailable for one day. Retrying in five minutes.", { day });
     }
   }
 }

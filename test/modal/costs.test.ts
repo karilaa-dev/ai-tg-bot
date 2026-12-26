@@ -58,6 +58,28 @@ it("keeps incomplete stats pages out of reports and retries after backoff", asyn
   expect((await costs.load([today])).get(today)).toEqual(new Map([["vo-1", 0.012345]]));
 });
 
+it("backs off only the failed day while other dates continue to refresh", async () => {
+  const { costs, request, lookup } = setup();
+  const older = today - 10 * day;
+  request.mockRejectedValueOnce(new Error("historical stats unavailable"));
+  expect(await costs.load([older])).toEqual(new Map());
+  const report = await costs.load([older, today]);
+  expect(report.has(older)).toBe(false);
+  expect(report.get(today)?.get("vo-1")).toBe(0.012345);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(lookup).toHaveBeenCalledTimes(1);
+});
+
+it("shares the retry delay when the app lookup itself fails", async () => {
+  const { costs, lookup } = setup();
+  lookup.mockRejectedValueOnce(new Error("app unavailable"));
+  expect(await costs.load([today - day])).toEqual(new Map());
+  expect(await costs.load([today])).toEqual(new Map());
+  expect(lookup).toHaveBeenCalledTimes(1);
+  vi.mocked(Date.now).mockReturnValue(today + 400_000);
+  expect((await costs.load([today])).get(today)?.get("vo-1")).toBe(0.012345);
+});
+
 it("lets one reader disconnect without cancelling shared stats", async () => {
   const { costs, request } = setup();
   const controller = new AbortController();
