@@ -55,10 +55,13 @@ await repos.messages.insert({ threadId: thread.id, role: "user", textPlain: "Can
 const response = await repos.messages.insert({ threadId: thread.id, role: "assistant", thinking: "Tool calls: 3 · Reasoning blocks: 1\n\n" + "Organize the list by weather, walking, and travel essentials.\n\n".repeat(30) + "- 📖 Reading file: 2\n- 💻 Running bash: 1", textPlain: "Here's a starting point for a week away.\n\n- Waterproof jacket and warm layers\n- Comfortable walking shoes\n- Water bottle and a small daypack\n- Travel documents and a first-aid kit\n\nI've attached the list so you can add your own items.\n\n```json\n{\n  \"destination\": \"mountains\",\n  \"duration\": \"7 days\"\n}\n```", content: {} });
 // Synthetic usage makes the local preview and HTTP smoke exercise analytics too.
 const savedMessages = await repos.messages.listThread(thread.id);
+const now = Date.now();
+const billingDays = new Set<number>();
 for (let i = 1; i < savedMessages.length; i += 2) {
   const userMessage = savedMessages[i - 1]!;
   const assistant = savedMessages[i]!;
-  const timestamp = Date.now() - Math.floor((savedMessages.length - i) / 8) * 86_400_000;
+  const timestamp = now - Math.floor((savedMessages.length - i) / 8) * 86_400_000;
+  billingDays.add(Math.floor(timestamp / 86_400_000) * 86_400_000);
   const call = { provider: "openai-codex", model: "gpt-6-astra", inputTokens: 1200 + i * 30, outputTokens: 400 + i * 20,
     cacheReadTokens: i * 22_000, cacheWriteTokens: i % 3 === 1 ? 2_129 : 0, reasoningTokens: i * 10,
     ...(i > 9 ? { fastMode: i % 3 === 0, requestedServiceTier: i % 3 === 0 ? "priority" : "default",
@@ -127,7 +130,11 @@ const consent = preview ? telegram.serveAuthorizePage(ADMIN_ID, (): URL => new U
 const access = new AccessControl(db.db);
 await access.initialize();
 const chat = signInOnlyChat("archive_test_bot");
-const repository = new ConversationRepository(db.db, repos, 999, pricing);
+const deploymentId = config.SANDBOX_DEPLOYMENT_ID, appName = config.MODAL_APP_NAME;
+await repos.modalWorkspaces.bindVolume(await repos.modalWorkspaces.reserveVolume(deploymentId, user.tg_id, appName), "vo-test");
+const repository = new ConversationRepository(db.db, repos, 999, pricing, {
+  deploymentId, appName, load: async days => new Map(days.map(day => [day, new Map(billingDays.has(day) ? [["vo-test", 0.002]] : [])])),
+});
 chat.service.avatar = async () => null;
 chat.service.settings = async () => ({ language: "en", timeZone: "UTC", timezoneOffsetMinutes: 0, streaming: true, memoryEnabled: true });
 chat.service.threads = async () => ({ items: [], nextOffset: null });
@@ -163,6 +170,7 @@ if (preview) {
     const usage = await (await authenticatedFetch(new URL(`/api/usage?thread=${thread.id}&days=0`, web.url))).json();
     assert.equal(usage.totals.recordedTurns, 28);
     assert.ok(usage.totals.estimatedCostUsd > 0);
+    assert.deepEqual(usage.totals.modalCost, { usd: 0.014, basis: "allocated" });
     assert.equal((await authenticatedFetch(new URL(`/api/threads/${thread.id}/files/${large.id}?mode=auto`, web.url))).status, 413);
     assert.equal((await authenticatedFetch(new URL(`/api/threads/${thread.id}/files/${large.id}?mode=download`, web.url))).status, 200);
     assert.equal((await authenticatedFetch(new URL("/.env", web.url))).status, 404);

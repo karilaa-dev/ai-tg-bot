@@ -42,7 +42,28 @@ function modelName(model: WebModelUsage) {
 }
 
 function hasUsage(usage: WebUsageTotals) {
-  return usage.totalTokens > 0 || !!usage.estimatedCostUsd || !!usage.vm?.operations;
+  return usage.totalTokens > 0 || !!usage.estimatedCostUsd || !!usage.vm?.operations || !!usage.modalCost?.usd;
+}
+
+const modalBasis = {
+  reported: "Modal costs are shown before credits and reservations.",
+  allocated: "Thread estimates split each user’s daily Modal cost by active VM time (UTC).",
+  estimated: "For missing charges, estimates use active time at base rates and exclude idle time and bursts.",
+};
+
+function modalMoney(cost: NonNullable<WebUsageTotals["modalCost"]>) {
+  return money(cost.usd) + (cost.basis === "reported" ? "" : " est.");
+}
+
+function ModalNote({ report }: { report: WebUsageReport }) {
+  const cost = report.totals.modalCost;
+  if (!cost && !report.modalCostsIncomplete) return null;
+  return <p className="usage-modal-note">
+    {report.modalCostsIncomplete && "Some days of Modal billing data are unavailable. "}
+    {cost && modalBasis.reported} {cost?.basis === "estimated" && modalBasis.estimated}{" "}
+    {report.threads.some(thread => thread.modalCost) && modalBasis.allocated}{" "}
+    {!!report.unassignedModalCostUsd && `The total includes ${money(report.unassignedModalCostUsd)} from days without recorded thread activity.`}
+  </p>;
 }
 
 function Tokens({ usage }: { usage: WebUsageTotals }) {
@@ -84,19 +105,21 @@ export function ThreadUsage({ threadId, initiallyOpen = false }: { threadId: str
   const metrics = <>
     <span className="thread-usage-label"><IconChartBar size={16} aria-hidden="true" />Thread usage</span>
     {totals.totalTokens > 0 && <span className="thread-usage-metric"><strong><Tokens usage={totals} /></strong> tokens</span>}
-    {totals.estimatedCostUsd !== null && <span className="thread-usage-metric"><strong>{money(totals.estimatedCostUsd)}</strong></span>}
+    {totals.estimatedCostUsd !== null && <span className="thread-usage-metric">Models <strong>{money(totals.estimatedCostUsd)}</strong></span>}
+    {totals.modalCost && <span className="thread-usage-metric" title={modalBasis[totals.modalCost.basis]}>Modal <strong>{modalMoney(totals.modalCost)}</strong></span>}
     {totals.vm && <span className="thread-usage-metric thread-usage-vm"><IconCpu size={16} aria-hidden="true" /><strong>{vmSummary(totals.vm)}</strong></span>}
   </>;
   return <div className="thread-usage">
     {error && <div className="failure" role="alert">{error}<Button onClick={retry}>Retry</Button></div>}
     <Collapsible.Root open={open} onOpenChange={setOpen}>
-      {models.some(hasUsage) ? <>
+      {models.some(hasUsage) || totals.modalCost ? <>
         <Collapsible.Trigger className="thread-usage-summary">
           {metrics}
           <span className="thread-usage-toggle">{open ? "Less" : "Details"}<IconChevronDown size={16} aria-hidden="true" /></span>
         </Collapsible.Trigger>
         <Collapsible.Panel><div className="detail-scroll" tabIndex={0} role="region" aria-label="Thread models">
-          <ModelTable models={models} />
+          {models.some(hasUsage) && <ModelTable models={models} />}
+          {totals.modalCost && <p className="usage-modal-note">{modalBasis.allocated} {totals.modalCost.basis === "estimated" && modalBasis.estimated}</p>}
         </div></Collapsible.Panel>
       </> : <div className="thread-usage-summary">{metrics}</div>}
     </Collapsible.Root>
@@ -109,7 +132,9 @@ export function ProfileUsage({ userId }: { userId: number }) {
   const { totals } = report;
   return <>
     <div><dt>Tokens</dt><dd><Tokens usage={totals} /></dd></div>
-    {totals.estimatedCostUsd !== null && <div><dt>Cost</dt><dd>{money(totals.estimatedCostUsd)}</dd></div>}
+    {totals.estimatedCostUsd !== null && <div><dt>Model cost</dt><dd>{money(totals.estimatedCostUsd)}</dd></div>}
+    {totals.modalCost && <div title={modalBasis[totals.modalCost.basis]}><dt>Modal sandboxes</dt><dd>{money(totals.modalCost.usd)}</dd>
+      <p>{totals.modalCost.basis === "estimated" ? "Estimated" : report.modalCostsIncomplete ? "Partial" : "Before credits"}</p></div>}
     {totals.vm && <div><dt>VM starts</dt><dd>{number(totals.vm.starts)}</dd>
       {!!totals.vm.operations && <p>{duration(totals.vm.activeMs)} active</p>}</div>}
   </>;
@@ -187,24 +212,30 @@ export function UsageDashboard({ userId, title, back, all, openThread }: {
       {error && <div role="alert" className="failure">{error}<Button onClick={retry}>Retry</Button></div>}
       {!report && busy && <p className="loading" role="status">Loading usage…</p>}
       {report && <>
-        {!hasUsage(report.totals) ? <div className="notice">No usage in this period</div> : <>
+        {!hasUsage(report.totals) ? <div className="notice">{report.modalCostsIncomplete ? "Modal costs unavailable. No other usage recorded." : "No usage in this period"}</div> : <>
           <div className="usage-stats">
             <div><span>Tokens</span><strong><Tokens usage={report.totals} /></strong></div>
-            <div><span>Cost</span><strong>{money(report.totals.estimatedCostUsd)}</strong></div>
+            <div><span>Model cost</span><strong>{money(report.totals.estimatedCostUsd)}</strong></div>
+            {(report.totals.modalCost || report.totals.vm) && <div>
+              <span>Modal sandboxes</span>
+              <strong>{report.totals.modalCost ? modalMoney(report.totals.modalCost) : "—"}</strong>
+              {report.totals.vm && <span>{report.totals.vm.operations ? `${vmSummary(report.totals.vm)} active` : "No recorded VM activity"}</span>}
+            </div>}
             <div><span>Threads</span><strong>{number(threads.length)}</strong></div>
-            {report.totals.vm && <div><span>VM starts</span><strong>{number(report.totals.vm.starts)}</strong>
-              {!!report.totals.vm.operations && <span>{duration(report.totals.vm.activeMs)} active</span>}</div>}
           </div>
+          <ModalNote report={report} />
           {report.models.some(hasUsage) && <section className="usage-section"><h3>By model</h3><ModelTable models={report.models} /></section>}
           <UsageGraphs daily={report.daily} />
           {threads.length > 0 && <section className="usage-section"><h3>By thread</h3>
             <div className="usage-table-scroll"><table className="usage-table">
-              <thead><tr><th>Thread</th><th>Tokens</th><th>Cost</th></tr></thead>
+              <thead><tr><th>Thread</th><th>Tokens</th><th>Models</th>{report.totals.modalCost && <th className="usage-modal-column">Modal</th>}</tr></thead>
               <tbody>{threads.map(thread => <tr key={thread.id}>
                 <td><button className="usage-thread-link" onClick={() => openThread(thread.userId, thread.id, true)}>{thread.title}</button>
                   <small>{thread.archived ? "Archived · " : ""}<button onClick={() => openThread(thread.userId, thread.id, false)}>Messages <IconArrowUpRight aria-hidden="true" size={11} /></button>
-                    {!!thread.vm?.operations && ` · ${vmSummary(thread.vm)}`}</small></td>
+                    {!!thread.vm?.operations && ` · ${vmSummary(thread.vm)}`}</small>
+                  {thread.modalCost && <small className="usage-modal-mobile">Modal {modalMoney(thread.modalCost)}</small>}</td>
                 <td><Tokens usage={thread} /></td><td>{money(thread.estimatedCostUsd)}</td>
+                {report.totals.modalCost && <td className="usage-modal-column">{thread.modalCost ? modalMoney(thread.modalCost) : "—"}</td>}
               </tr>)}</tbody>
             </table></div></section>}
         </>}
@@ -246,7 +277,8 @@ export function UsageGraphs({ daily }: { daily: WebUsageReport["daily"] }) {
   });
   const dateLabel = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
   const axes = (max: number, cost: boolean) => <>{[0, 0.5, 1].map(fraction => <g key={fraction}><line x1={left} x2={width - right} y1={y(fraction * max, max)} y2={y(fraction * max, max)} className="usage-grid-line" /><text x={left - 8} y={y(fraction * max, max) + 4} textAnchor="end">{cost ? `$${Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 2 }).format(fraction * max)}` : compact(fraction * max)}</text></g>)}<text x={left} y={height - 5}>{dateLabel(daily[0]!.date)}</text><text x={width - right} y={height - 5} textAnchor="end">{dateLabel(daily.at(-1)!.date)}</text></>;
-  const targets = daily.map((d, i) => <rect key={d.date} x={left + step * i} y={top} width={step} height={plotHeight} fill="transparent" onMouseEnter={() => setSelected(i)} onClick={() => setSelected(i)}><title>{d.date}: {number(d.totalTokens)} tokens; {money(d.estimatedCostUsd)}</title></rect>);
+  const details = (d: WebUsageReport["daily"][number]) => `${number(d.totalTokens)} tokens · Models ${money(d.estimatedCostUsd)}${d.modalCost ? ` · Modal ${modalMoney(d.modalCost)}` : ""}`;
+  const targets = daily.map((d, i) => <rect key={d.date} x={left + step * i} y={top} width={step} height={plotHeight} fill="transparent" onMouseEnter={() => setSelected(i)} onClick={() => setSelected(i)}><title>{d.date} · {details(d)}</title></rect>);
   return <section className="usage-graphs" aria-label="Daily usage graphs">
     <div className="usage-chart"><h3>Tokens per day</h3>
       <svg ref={chart} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Daily token counts">{axes(maxTokens, false)}
@@ -255,7 +287,7 @@ export function UsageGraphs({ daily }: { daily: WebUsageReport["daily"] }) {
         <line className="usage-cursor" x1={x(index)} x2={x(index)} y1={top} y2={height - bottom} />{targets}
       </svg>
     </div>
-    <div className="usage-chart"><h3>Cost per day</h3><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Daily cost in US dollars">{axes(maxCost, true)}<path d={costSegments.join(" ")} fill="none" stroke="var(--primary)" strokeWidth={2} />{daily.map((d, i) => d.estimatedCostUsd !== null ? <circle key={d.date} cx={x(i)} cy={y(d.estimatedCostUsd, maxCost)} r={daily.length < 100 ? 3 : 1} fill="var(--primary)" /> : null)}<line className="usage-cursor" x1={x(index)} x2={x(index)} y1={top} y2={height - bottom} />{targets}</svg></div>
-    <div className="usage-day-detail"><label htmlFor={id}>Inspect day <strong>{day.date}</strong></label><input id={id} type="range" min={0} max={daily.length - 1} value={index} onChange={e => setSelected(Number(e.target.value))} aria-valuetext={day.date} /><p>{number(day.totalTokens)} tokens · {money(day.estimatedCostUsd)}</p></div>
+    <div className="usage-chart"><h3>{daily.some(d => d.modalCost) ? "Model cost per day" : "Cost per day"}</h3><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Daily model cost in US dollars">{axes(maxCost, true)}<path d={costSegments.join(" ")} fill="none" stroke="var(--primary)" strokeWidth={2} />{daily.map((d, i) => d.estimatedCostUsd !== null ? <circle key={d.date} cx={x(i)} cy={y(d.estimatedCostUsd, maxCost)} r={daily.length < 100 ? 3 : 1} fill="var(--primary)" /> : null)}<line className="usage-cursor" x1={x(index)} x2={x(index)} y1={top} y2={height - bottom} />{targets}</svg></div>
+    <div className="usage-day-detail"><label htmlFor={id}>Inspect day <strong>{day.date}</strong></label><input id={id} type="range" min={0} max={daily.length - 1} value={index} onChange={e => setSelected(Number(e.target.value))} aria-valuetext={day.date} /><p>{details(day)}</p></div>
   </section>;
 }

@@ -104,6 +104,8 @@ export interface WebMessage {
 
 export interface WebUsageTotals {
   vm?: VmUsage;
+  /** Separate from model costs. Estimates include days priced at the active-time base rate. */
+  modalCost?: { usd: number; basis: "reported" | "allocated" | "estimated" };
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -143,6 +145,8 @@ export interface WebMessageUsage extends WebUsageTotals {
 export interface WebUsageReport {
   user?: Pick<WebUser, "id" | "name" | "username"> | null;
   totals: WebUsageTotals;
+  unassignedModalCostUsd?: number;
+  modalCostsIncomplete?: boolean;
   dailyTruncated: boolean;
   daily: (WebUsageTotals & { date: string })[];
   models: WebModelUsage[];
