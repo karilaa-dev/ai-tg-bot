@@ -67,12 +67,10 @@ export async function loadThreadSessionContext(input: SessionInput) {
     };
   });
   const older = ids.length > recent.length
-    ? await input.repos.files.olderMedia(ids.slice(0, -MAX_SYSTEM_PROMPT_FILES), scope.messageScopes) : [];
-  const videos = [...older, ...files].filter(file => file.type === "other" && isVideoFile(file.name, file.mime_type))
-    .map(({ id, name }) => ({ id, name }));
+    ? await input.repos.files.scopedFileNames(ids.slice(0, -MAX_SYSTEM_PROMPT_FILES), scope.messageScopes) : [];
   return {
     text: renderSessionContext({ ...input, files: promptFiles, omittedFileCount: ids.length - recent.length }),
-    videos,
+    files: [...older, ...promptFiles],
   };
 }
 
@@ -99,7 +97,7 @@ export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_A
     `The user's chats share a sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Answer general hardware questions from these limits without running commands. For measurements, distinguish current guest readings from limits. The model runs separately.`,
     "Use schedule_chat for requested reminders or future checks. Use the user's time zone and clarify ambiguous times. Each chat supports one schedule. Repeats are at least an hour apart and can shift with daylight saving. Confirm the saved time only after success.",
     config && !config.OPENROUTER_API_KEY
-      ? "Fish speech synthesis and new transcripts are unavailable. You can listen to recordings directly and read saved transcripts." : "",
+      ? "Fish speech synthesis and the transcription provider are unavailable. You can listen to recordings, use local tools and read saved transcripts." : "",
   ].filter(Boolean).join("\n\n");
 }
 

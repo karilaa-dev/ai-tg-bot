@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -79,6 +79,16 @@ it.each(["native", "off", undefined] as const)("rejects stale Images API tools b
 });
 
 describe("inspect_media", () => {
+  function audioRuntime() {
+    const runtime = workspaceRuntime();
+    const run = runtime.execute.getMockImplementation()!;
+    runtime.execute.mockImplementation(async request => {
+      if (request.command === "ffmpeg") runtime.put(request.args.at(-1)!, audioFixture("mp3"));
+      return run(request);
+    });
+    return runtime;
+  }
+
   it.each(["native", "off", "api"] as const)("rejects inherited local video calls before reading media (%s)", async imageGeneration => {
     input.imageGeneration = imageGeneration;
     const runtime = workspaceRuntime();
@@ -92,9 +102,6 @@ describe("inspect_media", () => {
       expect(result.success).toBe(false);
     }
     expect(emit).not.toHaveBeenCalled();
-    await expect(createInspectMediaTool(input).execute({ path: "/clip.mp4" })).resolves.toMatchObject({
-      error: expect.stringContaining("Only standalone recordings"),
-    });
     expect(runtime.readWorkspaceFile).not.toHaveBeenCalled();
     expect(input.resolveFile).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -120,13 +127,15 @@ describe("inspect_media", () => {
     const video = Buffer.concat([bytes, Buffer.from("V_VP9")]);
     expect(classifyFile("sound.webm", "", bytes)).toBe("audio");
     expect(classifyFile("movie.webm", "video/webm", video)).toBe("other");
-    const runtime = workspaceRuntime();
+    const runtime = audioRuntime();
     input.commandRuntime = runtime;
     runtime.put("/sound.webm", bytes);
     runtime.put("/movie.webm", video);
     const tool = createInspectMediaTool(input);
     await expect(tool.execute({ path: "/sound.webm" })).resolves.toMatchObject({ mediaType: "audio/webm" });
-    await expect(tool.execute({ path: "/movie.webm" })).resolves.toMatchObject({ error: expect.stringContaining("Only standalone recordings") });
+    expect(runtime.execute).not.toHaveBeenCalled();
+    await expect(tool.execute({ path: "/movie.webm" })).resolves.toMatchObject({ mediaType: "audio/mpeg" });
+    expect(runtime.execute.mock.calls[0]![0].args).toContain("/home/user/workspace/movie.webm");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -144,36 +153,54 @@ describe("inspect_media", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("rejects chat videos before downloading them even if an API key exists in the environment", async () => {
-    vi.stubEnv("OPENAI_API_KEY", "unused-key");
-    try {
-      const message = await input.repos.messages.insert({ threadId: input.thread.id, role: "user", kind: "file", content: {}, textPlain: "Video" });
-      const video = await input.repos.files.insertFile({
-        userId: input.user.tg_id, threadId: input.thread.id, messageId: message.id, type: "other", mimeType: "video/mp4",
-        extractionStatus: "source_only", name: "movie.mp4", size: mp4.length, isInline: false,
-      });
-      await input.repos.files.rememberTelegramObservation(video.id, telegramFileSource({ fileId: "test-video" }), {
-        direction: "inbound", mediaKind: "document", telegramMessageId: 7, refs: [{ fileId: "test-video", primary: true }],
-      });
-      await expect(createInspectMediaTool(input).execute({ file_id: video.id })).resolves.toMatchObject({
-        error: expect.stringContaining("Only standalone recordings"),
-      });
-      expect(input.resolveFile).not.toHaveBeenCalled();
-      expect(fetchMock).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllEnvs();
-    }
+  it("listens to an uploaded video without a transcription service or a native connector", async () => {
+    const video = await input.repos.files.insertFile({
+      userId: input.user.tg_id, threadId: input.thread.id, messageId: (await input.repos.files.get(fileId))!.message_id!,
+      type: "other", mimeType: "video/mp4", extractionStatus: "source_only", name: "movie.mp4", size: mp4.length, isInline: false,
+    });
+    await input.repos.files.rememberTelegramObservation(video.id, telegramFileSource({ fileId: "test-video" }), {
+      direction: "inbound", mediaKind: "document", telegramMessageId: 7, refs: [{ fileId: "test-video", primary: true }],
+    });
+    const runtime = audioRuntime();
+    const original = "/home/user/telegram-files/movie.mp4";
+    input.commandRuntime = { ...runtime, materializeFiles: async () => ({
+      directory: "/home/user/telegram-files", available: 1, files: [{
+        fileId: video.id, originalName: video.name, mimeType: video.mime_type, status: "available", path: original,
+      }],
+    }) };
+    input.config.OPENROUTER_API_KEY = undefined;
+    const result = await adapter("inspect_media").execute("listen", { file_id: video.id });
+    expect(result.content).toMatchObject([{ type: "inputAudio", audioUrl: expect.stringContaining("data:audio/mpeg;base64,") }]);
+    expect(result.details).toEqual({ mediaType: "audio/mpeg" });
+    expect(runtime.execute.mock.calls[0]![0].args).toContain(original);
+    expect(input.resolveFile).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("rejects known videos before workspace access and disguised MP4s before any analysis request", async () => {
+  it.each(["/converted.mp4", "/mislabelled.mp3", "/unknown"])("extracts a real workspace soundtrack from %s", async name => {
     const runtime = workspaceRuntime();
+    const dir = input.config.FILE_STORAGE_PATH;
+    const source = path.join(dir, "clip.mp4");
+    const target = path.join(dir, "output.mp3");
+    const make = Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=32x32",
+      "-f", "lavfi", "-i", "sine=frequency=450", "-t", "1", "-c:v", "mpeg4", "-c:a", "aac", source]);
+    expect(make.exitCode).toBe(0);
+    runtime.put(name, await readFile(source));
+    const base = runtime.execute.getMockImplementation()!;
+    runtime.execute.mockImplementation(async request => {
+      if (request.command === "ffmpeg") {
+        const output = request.args.at(-1)!;
+        const inputPath = "/home/user/workspace" + name;
+        expect(request.args).toContain(inputPath);
+        const args = request.args.map(arg => arg === inputPath ? source : arg === output ? target : arg);
+        expect(Bun.spawnSync(["ffmpeg", ...args]).exitCode).toBe(0);
+        runtime.put(output, await readFile(target));
+      }
+      return base(request);
+    });
     input.commandRuntime = runtime;
-    const tool = createInspectMediaTool(input);
-    const unavailable = { error: expect.stringContaining("Only standalone recordings") };
-    await expect(tool.execute({ path: "/clip.mp4" })).resolves.toMatchObject(unavailable);
-    expect(runtime.readWorkspaceFile).not.toHaveBeenCalled();
-    runtime.put("/clip.mp3", mp4);
-    await expect(tool.execute({ path: "/clip.mp3" })).resolves.toMatchObject(unavailable);
+    await expect(createInspectMediaTool(input).execute({ path: name })).resolves.toMatchObject({ mediaType: "audio/mpeg" });
+    expect(runtime.execute.mock.calls.map(([request]) => request.command)).toEqual(["ffmpeg", "rm"]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

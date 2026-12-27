@@ -41,7 +41,7 @@ export async function nativeAudio(bytes: Buffer, signal?: AbortSignal, expected?
     if (code !== 0 || !sound.byteLength) throw new InvalidAudioError("Unable to decode this recording.");
     const duration = Number([...report.matchAll(/^out_time_us=(\d+)$/gm)].at(-1)?.[1]);
     if (!Number.isFinite(duration) || duration > 1_200_000_000 || !fitsNativeAudio(sound.byteLength)) {
-      throw new InvalidAudioError("Provide a clip at most 20 minutes long.");
+      throw new InvalidAudioError("Split the existing recording in the workspace into clips at most 20 minutes long.");
     }
     bytes = Buffer.from(sound);
     format = "ogg";

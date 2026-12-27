@@ -25,6 +25,7 @@ export interface ToolBuildInput {
   imageGeneration?: ImageGeneration;
   maxMessageId?: number;
   currentScope?: () => Promise<ThreadScope>;
+  stageWorkspaceFile?: (path: string, signal?: AbortSignal) => Promise<string>;
   outgoingFiles?: OutgoingFiles;
   officeValidation?: OfficeValidation;
   responseDraft?: {

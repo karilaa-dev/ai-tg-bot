@@ -95,6 +95,7 @@ export class Interactions {
     if (!cleaned.length) return;
     const question = !notice && interactiveQuestion(cleaned, asynchronous);
     const text = questionText(question ? question.items : cleaned);
+    if (this.bridge.withholdFileRequest(text)) return;
     const { input } = this;
     const content = { text, ...(question && { question }), ...(notice && { notice }) };
     const message = await input.repos.messages.insert({

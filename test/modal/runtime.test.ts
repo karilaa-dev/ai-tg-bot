@@ -14,7 +14,7 @@ import { ThreadBridge } from "../../src/codex/threadBridge.js";
 import { InferenceUsageCollector } from "../../src/codex/usage.js";
 import { testTools } from "../helpers/codexTools.js";
 import { createCommandRuntime } from "../../src/sandbox/runtime.js";
-import { SANDBOX_FILE_SOURCES, SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
+import { SANDBOX_FILE_SOURCES, SANDBOX_TELEGRAM_FILES, SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
 import { deferred } from "../helpers/async.js";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -90,6 +90,51 @@ it("opens previously transferred workspaces only when the original binding is ve
   await db.db.execute(sql`update thread_sandboxes set sandbox_id = 'original'`);
   await db.db.execute(sql`update modal_workspaces set verified_at = null`);
   await expect(ready()).rejects.toThrow("Incomplete Modal workspace transfer");
+});
+
+it("stages a private read-only tool input without attaching it and revokes it when the turn ends", async () => {
+  const { runtime, config, db, repos, user, thread, second, run } = await setup();
+  const original = SANDBOX_WORKSPACE + "/converted clip.mp4";
+  run.mockImplementation(async argv => argv[RUNNER.length] === "read-workspace"
+    ? { ...ok("video bytes"), stderr: JSON.stringify(original) } : ok());
+  const makeBridge = async (chat: typeof thread) => {
+    const bridge = new ThreadBridge({ config, db, repos, user, thread: chat, logger: createLogger(config), commandRuntime: runtime });
+    await bridge.beginTurn({ api: {} as never, chatId: 1, resolveFile: async () => { throw new Error("unexpected"); } });
+    return bridge;
+  };
+  const bridge = await makeBridge(thread);
+  const other = await makeBridge(second);
+  const stage = testTools(bridge).find(t => t.name === "materialize_chat_files")!;
+  const result = await stage.execute("copy", { workspace_path: original });
+  const { path } = result.details as { path: string };
+  expect(path).toMatch(/^\/home\/user\/telegram-files\/\.tool-[a-f0-9-]+\.mp4$/);
+  expect(bridge.attachments).toHaveLength(0);
+  expect(bridge.canUseReadOnlyPath(original)).toBe(false);
+  expect(bridge.canUseReadOnlyPath(path)).toBe(true);
+  expect(bridge.canUseReadOnlyPath(path + "/../something")).toBe(false);
+  expect(other.canUseReadOnlyPath(path)).toBe(false);
+  expect(run.mock.calls.some(([argv]) => argv.includes("chmod") && argv.includes("0444") && argv.at(-1) === path)).toBe(true);
+  await bridge.endTurn();
+  expect(bridge.canUseReadOnlyPath(path)).toBe(false);
+  expect(run.mock.calls.some(([argv]) => argv.includes("rm") && argv.at(-1) === path)).toBe(true);
+  await other.endTurn();
+});
+
+it("makes files visible to connectors by chat scope, independent of the stored file type", async () => {
+  const { runtime, config, db, repos, user, thread } = await setup();
+  const bridge = new ThreadBridge({ config, db, repos, user, thread, logger: createLogger(config), commandRuntime: runtime });
+  const first = await repos.messages.insert({ threadId: thread.id, role: "user", content: {}, textPlain: "Start" });
+  const next = await repos.messages.insert({ threadId: thread.id, role: "assistant", content: {}, textPlain: "Result" });
+  const file = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, messageId: next.id,
+    name: "output.bin", type: "other", size: 3, contentMd: "abc", isInline: true });
+  const path = SANDBOX_TELEGRAM_FILES + "/" + file.id + "--output.bin";
+  await bridge.beginTurn({ api: {} as never, chatId: 1, userMessageId: first.id, resolveFile: async () => { throw new Error("unexpected"); } });
+  expect(bridge.canUseReadOnlyPath(path)).toBe(false);
+  await bridge.applySteering(next.id, "telegram");
+  expect(bridge.canUseReadOnlyPath(path)).toBe(true);
+  expect(bridge.canUseReadOnlyPath(path.replace("output.bin", "wrong.mp4"))).toBe(false);
+  await bridge.endTurn();
+  expect(bridge.canUseReadOnlyPath(path)).toBe(false);
 });
 
 it("prepares host-side delivery without starting a second sandbox operation", async () => {

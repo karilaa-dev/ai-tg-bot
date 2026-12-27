@@ -11,11 +11,17 @@ const MAX_FILES_PER_CALL = 5;
 export function createMaterializeChatFilesTool(input: ToolBuildInput) {
   return defineBotTool({
     description:
-      "Restore selected chat attachments in the sandbox before running sandbox commands on them. Use IDs from chat-file markers, session context or load_message. Check each status and use the exact returned read-only path. Retry only unavailable files when recovery is possible.",
+      "Restore chat attachments by file_ids for sandbox use. Alternatively, give one workspace_path to make a temporary read-only copy for tools such as Video Understanding. This does not send the file to the user. Use the exact returned path.",
     inputSchema: z.object({
-      file_ids: z.array(z.string().uuid()).min(1).max(MAX_FILES_PER_CALL),
-    }),
-    execute: async ({ file_ids }, signal) => {
+      file_ids: z.array(z.string().uuid()).min(1).max(MAX_FILES_PER_CALL).optional(),
+      workspace_path: z.string().startsWith("/").max(4096).optional(),
+    }).refine(value => !!value.file_ids !== !!value.workspace_path, "Supply file_ids or workspace_path."),
+    execute: async ({ file_ids, workspace_path }, signal) => {
+      if (workspace_path) {
+        if (!input.stageWorkspaceFile) return { error: "Read-only staging unavailable. Use the original workspace path locally." };
+        const path = await input.stageWorkspaceFile(workspace_path, signal);
+        return { path, files: [], available: 1 };
+      }
       const startedAt = Date.now();
       if (!input.commandRuntime) return { error: "Sandbox command runtime is unavailable." };
       const requestedIds = [...new Set(file_ids)];
@@ -71,7 +77,7 @@ export function createMaterializeChatFilesTool(input: ToolBuildInput) {
 
 function recommendedTools(file: FileRow): string[] {
   const media = mediaGuidance(file);
-  if (media) return file.type === "audio" ? [media.hint] : [];
+  if (media) return [media.hint];
   if (file.type === "pdf") {
     return [
       "pdf-inspector detect <path> --json",

@@ -54,11 +54,11 @@ async function hasSoundSkill(rpc: CodexRpc, signal: AbortSignal) {
   }
 }
 
-export async function appAccess(rpc: CodexRpc, signal: AbortSignal, videos: Parameters<typeof videoAccess>[0]) {
+export async function appAccess(rpc: CodexRpc, signal: AbortSignal, canUseReadOnlyPath: Parameters<typeof videoAccess>[0]) {
   if (!await hasAppIsolation(rpc, signal)) return;
-  const video = videoAccess(videos);
+  const video = videoAccess(canUseReadOnlyPath);
   const sound = await hasSoundSkill(rpc, signal) ? soundAccess() : undefined;
-  if (video || sound) return { video, sound };
+  return { video, sound };
 }
 
 export type AppAccess = Awaited<ReturnType<typeof appAccess>>;

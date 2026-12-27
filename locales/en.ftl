@@ -52,6 +52,7 @@ thinking-done = ✅ Done.
 thinking-incomplete = ⚠️ Stopped before completion.
 answer-incomplete = ⚠️ The response was interrupted. The text below may be incomplete.
 files-withheld = ⚠️ Some attachments were withheld because the work was incomplete.
+file-reuse-blocked = I couldn't finish the task with the available files. You don't need to send them again.
 image-delivery-failed = I couldn't send the generated image. Please try again.
 file-delivery-failed = I couldn't send the created file. Please try again.
 thinking-summary-generating-image = 🎨 Generating image...

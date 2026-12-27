@@ -32,7 +32,7 @@ export function createInspectOfficeFileTool(input: ToolBuildInput) {
         let source: string;
         if (file_id) {
           const result = await createMaterializeChatFilesTool(input).execute({ file_ids: [file_id] }, signal);
-          if (!("files" in result)) return result;
+          if (!result.files) return result;
           const restored = result.files[0];
           if (!restored?.path || restored.status !== "available")
             return { error: restored?.error_code ?? result.error ?? "Office source could not be restored." };

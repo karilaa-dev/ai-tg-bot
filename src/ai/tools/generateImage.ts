@@ -23,7 +23,7 @@ async function generate(input: ToolBuildInput, key: string, { prompt, references
     body.append("prompt", prompt);
     let total = 0;
     for (const [i, ref] of references.entries()) {
-      const bytes = await readMediaSource(input, ref, "image", signal);
+      const bytes = await readMediaSource(input, ref, signal);
       const mime = detectImageMediaType(bytes);
       if (!mime) throw new Error("Use a PNG, JPEG or WebP reference.");
       total += bytes.length;

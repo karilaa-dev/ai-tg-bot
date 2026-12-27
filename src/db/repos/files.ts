@@ -172,16 +172,18 @@ export class FilesRepo {
     return scopes ? this.scopedNames(files, scopes) : files;
   }
 
-  // Permission checks for older uploads need their scoped display names,
-  // never the extracted text or summaries from all previous attachments.
-  async olderMedia(fileIds: string[], scopes: MessageSearchScope[]) {
-    const media: FileMetadata[] = [];
+  // File discovery needs scoped display names, never extracted text, private
+  // summaries or the original uploader's identity.
+  async scopedFileNames(fileIds: string[], scopes: MessageSearchScope[]) {
+    const files = [];
     for (let i = 0; i < fileIds.length; i += 500) {
       const rows = await this.db.query<FileMetadata>(sql`select id, name, type, thread_id, message_id, mime_type, null as summary
-        from files where type = 'other' and id in (${valueList(fileIds.slice(i, i + 500))})`);
-      media.push(...await this.scopedNames(rows, scopes));
+        from files where id in (${valueList(fileIds.slice(i, i + 500))}) order by created_at, id`);
+      for (const { id, name, type, mime_type } of await this.scopedNames(rows, scopes)) {
+        files.push({ id, name, type, mime_type });
+      }
     }
-    return media;
+    return files;
   }
 
   private scopedNames<T extends FileMetadata>(files: T[], scopes: MessageSearchScope[]): Promise<T[]> {
