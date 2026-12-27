@@ -605,6 +605,8 @@ it.each([
   { files: ["speech.wav"], request: "Please send the audio back for MP3 conversion." },
   { files: ["speech.wav"], request: "Please send the audio back before I start the MP3 conversion." },
   { files: ["speech.wav"], request: "Please resend the audio track in WAV format.", withOtherAudio: true },
+  { files: ["speech.wav"], request: "Please resend the audio track (in WAV format).", withOtherAudio: true },
+  { files: ["speech.wav"], request: "Please send the audio back in WAV format for transcription.", withOtherAudio: true },
 ])("continues unfinished work after withholding '$request'", async ({ files, request, withOtherAudio }) => {
   const h = await fixture((_, n) => n <= files.length
     ? { name: "create_file", arguments: { path: "/" + files[n - 1] } }

@@ -42,18 +42,17 @@ function matchesMedia(kind: Record<string, string>, file: AvailableFile) {
   return video || isAudio(file);
 }
 
-// A format can name the source directly ("the WAV") or qualify its media
-// noun ("audio track in WAV format"). Leave later actions out of the match.
-const mediaDescriptor = /^(?:file|track|clip|recording|stream|файл|дорожк[ау]|доріжк[ау])(?=\s|[:(])/iu;
-const formatQualifier = /^(?:in(?: the)?(?: format)?|as(?: an?)?|в формате|[ву] форматі|[ву])\s+/iu;
+// Only skip words that can connect the media noun to its format. In
+// "audio track back (in WAV) for MP3 conversion", "for" ends the description.
+const mediaModifier = /^(?:file|track|clip|recording|stream|back|again|in|as|a|an|the|format|файл|дорожк[ау]|доріжк[ау]|обратно|назад|[ву]|формат[еі])$/iu;
 
 function requestedFormat(noun: RegExpExecArray) {
   const formats = noun.groups?.audio ? audioFormat : noun.groups?.video ? videoFormat : undefined;
   if (!formats) return;
   if (formats.test(noun[0])) return noun[0].toLowerCase();
-  const after = noun.input.slice(noun.index + noun[0].length).trimStart()
-    .replace(mediaDescriptor, "").trimStart().replace(formatQualifier, "");
-  const token = /^(?:[:(]\s*)?\.?([a-z0-9]+)\b/i.exec(after)?.[1];
+  const after = noun.input.slice(noun.index + noun[0].length);
+  const word = after.split(/[\s:(]+/u).find(part => part && !mediaModifier.test(part));
+  const token = /^\.?([a-z0-9]+)\b/i.exec(word ?? "")?.[1];
   if (token && formats.test(token)) return token.toLowerCase();
 }
 
