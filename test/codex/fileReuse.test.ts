@@ -51,3 +51,27 @@ it.each([
 ])("allows unrelated replies and genuinely missing inputs: %s", text => {
   expect(requestsExistingFile(text, files)).toBe(false);
 });
+
+it.each([
+  "Please upload the video so I can inspect the frames.",
+  "Please resend the video file.",
+  "Please upload the video so I can sync it with interview.mp3.",
+  "Upload the MP4 so I can extract the audio.",
+  "Пришли видео ещё раз.",
+  "Завантаж відео знову.",
+])("allows a missing video even when audio is available: %s", text => {
+  expect(requestsExistingFile(text, [{ name: "interview.mp3", type: "audio" }])).toBe(false);
+  expect(requestsExistingFile(text, [{ name: "interview.webm", type: "audio" }])).toBe(false);
+  expect(requestsExistingFile(text, [{ name: "audio.webm", type: "other", mime_type: "audio/webm" }])).toBe(false);
+  expect(requestsExistingFile(text, [{ name: "interview.avi", type: "other" }])).toBe(true);
+});
+
+it.each(["PDF", "photo", "MP3", "video"])("does not treat a generic resend verb as proof of a missing %s", kind => {
+  expect(requestsExistingFile("Please resend the " + kind + " file.", [{ name: "notes.txt", type: "text" }])).toBe(false);
+});
+
+it("requires a matching recording for an audio request", () => {
+  const request = "Please send the MP3 back to me.";
+  expect(requestsExistingFile(request, [{ name: "poster.png", type: "image" }])).toBe(false);
+  expect(requestsExistingFile(request, [{ name: "interview.mp3", type: "audio" }])).toBe(true);
+});

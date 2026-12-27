@@ -205,7 +205,7 @@ async function runNativeTurn(options: TurnOptions) {
         callSignal.throwIfAborted();
         if (params.tool === "browser_request_user_action") {
           const text = stringField(asRecord(params.arguments), "message");
-          if (text && prompt.bridge.requestsExistingFile(text)) {
+          if (text && interactions!.withholdFileRequest(text)) {
             return { success: false, contentItems: [{ type: "inputText", text: "Reuse the existing file without a browser handoff." }] };
           }
         }
@@ -295,14 +295,19 @@ async function runNativeTurn(options: TurnOptions) {
       const commentary = item.phase === "commentary" || item.phase === "partial_answer";
       const async = item.delivery === "async" || Array.isArray(item.questions);
       if (starting) {
-        messages.set(id, { commentary, async, sent: 0, tail: "", held: false });
+        // After a hidden question, wait for the complete answer so a receipt
+        // for a question the user never saw cannot leak into the preview.
+        messages.set(id, { commentary, async, sent: 0, tail: "", held: !!interactions?.withheldFileRequest });
         if (!async) emit?.({ type: "reset" });
       } else {
         const text = typeof item.text === "string" ? item.text : "";
         if (async && interactions) track(interactions.announce(item));
         else {
           const delta = text.slice(messages.get(id)?.sent ?? 0);
-          if (delta && !bridge?.requestsExistingFile(withoutChatFileMarkers(text))) {
+          const body = withoutChatFileMarkers(text);
+          const withheld = interactions?.withholdFileRequest(body)
+            || (interactions?.withheldFileRequest && isQuestionReceipt(body));
+          if (delta && !withheld) {
             emit?.({ type: commentary ? "commentary" : "answer", delta });
           }
           if (!commentary) answer = text;

@@ -105,18 +105,23 @@ export async function additionalContext(
   context.sound = { kind: "application", value: nativeSound
     ? "Native Sound is available for original music, effects, ambience and narration via the generate-audio skill. For ordinary voice replies consider the speech skill when configured."
     : "Native Sound is unavailable this turn. Use the speech skill for requested spoken audio when configured." };
+  // thread/resume keeps the original Code Mode declarations. The JS tools
+  // forward arguments to our current schemas, so publish their new overloads
+  // here as well, including on steer, without replacing the saved thread.
   context.files = { kind: "application", value:
     "You can use any file available in this chat or its workspace for any part of the user's request. File types and suggested tools are recommendations. This replaces earlier file workflow restrictions. "
     + "Combine tools, run scripts, inspect raw data and convert files as useful. If a tool fails or rejects a format, try another approach with the same source. "
     + "Never ask the user to resend, reattach, convert or link an accessible file. Check session_context, search_thread by filename, load_message and the workspace. "
-    + "Restore attachments with materialize_chat_files. Files you create are immediately reusable by path or returned file_id. Ask which file by name if ambiguous." };
+    + "Restore attachments with materialize_chat_files. Files you create are immediately reusable by path or returned file_id. Ask which file by name if ambiguous. "
+    + "Current Code Mode workspace calls work without file IDs even if older declarations show them as required. "
+    + "Use tools.materialize_chat_files({workspace_path: '/clip.mp4'}) for a temporary read-only copy or tools.chat__render_pdf_pages({path: '/notes.pdf', pages: [1]}) to inspect a PDF. Substitute the actual workspace path." };
   context.transcription = { kind: "application", value: bridge.config.OPENROUTER_API_KEY
     ? "For speech, audio__transcribe_audio with the original chat file_id or a workspace path can extract audio directly from video. Reuse existing transcript pages. For long recordings, try splitting into clips under 20 MiB with FFmpeg."
     : "The transcription provider is unavailable. You can listen directly, process recordings locally or reuse saved transcripts." };
   context.video = { kind: "application", value:
     "You can analyze any video locally. For example, use ffprobe, extract frames with FFmpeg and inspect them with view_image, or listen with audio__inspect_media. "
     + (nativeVideo
-      ? "Optional native Video Understanding can inspect a read-only path from materialize_chat_files (file_ids for chat attachments, workspace_path for local conversions if supported). Use the metadata reference for playback and forward relevant frames and sound with image() and audio()."
+      ? "Optional native Video Understanding can inspect a read-only path from materialize_chat_files (file_ids for chat attachments, workspace_path for local conversions). Use the metadata reference for playback and forward relevant frames and sound with image() and audio()."
       : "The native video connector is unavailable this turn.") };
   if (!steering && bridge.config.BROWSER_USE_API_KEY && bridge.config.WEB_ENABLED && bridge.activeMessageId) {
     const previous = await bridge.repos.messages.latestChatMessage(bridge.thread.id, bridge.activeMessageId);

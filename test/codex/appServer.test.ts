@@ -5,6 +5,7 @@ import { telegramFileSource } from "../../src/files/telegramSource.js";
 import { deferred } from "../helpers/async.js";
 import { TEST_PNG, codexMedia } from "../helpers/codexMedia.js";
 import { audioFixture } from "../helpers/audio.js";
+import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
 
 import { SANDBOX_TELEGRAM_FILES } from "../../src/sandbox/paths.js";
 import path from "node:path";
@@ -180,6 +181,50 @@ it("refreshes media defaults on a legacy resume without repeating them every tur
     expect(context).toContain("audio__transcribe_audio with the original chat file_id");
   }
 }, 25_000);
+
+it("exposes working workspace calls when resuming a thread with attachment-only schemas", async () => {
+  const h = await fixture((_, n) => {
+    if (n === 2) return { item: {
+      type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_files", call_id: "call_files",
+      input: "text(await tools.materialize_chat_files({workspace_path: '/clip.mp4'}));"
+        + "text(await tools.chat__render_pdf_pages({path: '/notes.pdf', pages: [1]}))",
+    } };
+    return "Done";
+  }, TEST_PNG);
+  const original = CodexRpc.prototype.request;
+  const seed = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, params, ...rest) {
+    if (method === "thread/start" && params) {
+      const specs = params.dynamicTools as Params[];
+      for (const spec of specs.flatMap(entry => entry.type === "namespace" ? entry.tools as Params[] : [entry])) {
+        if (spec.name !== "materialize_chat_files" && spec.name !== "render_pdf_pages") continue;
+        const schema = spec.inputSchema as Params;
+        const props = schema.properties as Params;
+        delete props.workspace_path;
+        delete props.path;
+        schema.required = [spec.name === "materialize_chat_files" ? "file_ids" : "file_id"];
+        spec.description = "Legacy attachment lookup";
+      }
+    }
+    if (method === "turn/start") params = { ...params, additionalContext: {} };
+    return original.call(this, method, params, ...rest);
+  });
+  await h.run("Remember Pine").finally(() => seed.mockRestore());
+  const dispose = vi.fn(async () => {});
+  h.commandRuntime.stageWorkspaceFile = vi.fn(async () => ({ path: SANDBOX_TELEGRAM_FILES + "/.tool-clip.mp4", dispose }));
+  h.commandRuntime.execute = workspaceRuntime().execute;
+  await h.run("Inspect the local conversion and PDF");
+  const resumed = JSON.stringify(h.requests[1]!.payload.input);
+  expect(resumed).toContain("Remember Pine");
+  expect(resumed).toContain("Legacy attachment lookup");
+  expect(h.methods).toContain("thread/resume");
+  expect(h.commandRuntime.stageWorkspaceFile).toHaveBeenCalledWith(expect.objectContaining({ virtualPath: "/clip.mp4" }));
+  expect(h.commandRuntime.execute).toHaveBeenCalledWith(expect.objectContaining({ args: expect.arrayContaining(["/home/user/workspace/notes.pdf"]) }));
+  expect(JSON.stringify(h.requests.at(-1)!.payload.input)).toContain("Rendered PDF, pages 1");
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(h.methods.filter(m => m === "thread/start")).toHaveLength(1);
+  expect(resumed).toContain("tools.materialize_chat_files({workspace_path: '/clip.mp4'})");
+  expect(resumed).toContain("tools.chat__render_pdf_pages({path: '/notes.pdf', pages: [1]})");
+}, 20_000);
 
 it("updates delivery instructions, language and links across native resumes and forks", async () => {
   const h = await fixture(() => "Done");
@@ -466,6 +511,37 @@ it("uses the prepared answer fallback only after checking it for a file request"
   const result = await h.run("Use this photo", h.thread.id, {}, "standard");
   expect(result.text).toBe("I used the original.");
   expect(h.methods.filter(method => method === "turn/start")).toHaveLength(2);
+}, 20_000);
+
+it.each([
+  ["commentary", "Waiting for your reply", 2],
+  ["partial_answer", "Waiting for your reply", 2],
+  ["partial_answer", "Used the original", 1],
+] as const)("handles a withheld %s followed by '%s'", async (phase, answer, turns) => {
+  const h = await fixture((_, n) => n === 1 ? answer : "Used the original");
+  const original = CodexRpc.prototype.request;
+  let sent = false;
+  const inject = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, params, ...rest) {
+    if (method === "turn/start" && !sent) {
+      const notify = this.onNotification!;
+      this.onNotification = (event, data) => {
+        if (!sent && event === "item/started" && (data.item as Params).type === "agentMessage") {
+          sent = true;
+          const item = { type: "agentMessage", id: "early", phase, text: "Please resend the file." };
+          notify("item/started", { ...data, item: { ...item, text: "" } });
+          notify("item/agentMessage/delta", { ...data, itemId: item.id, delta: item.text });
+          notify("item/completed", { ...data, item });
+        }
+        notify(event, data);
+      };
+    }
+    return original.call(this, method, params, ...rest);
+  });
+  const result = await h.run("Use my attachment", h.thread.id, {}, "standard").finally(() => inject.mockRestore());
+  expect(sent).toBe(true);
+  expect(result.text).toBe("Used the original");
+  expect(JSON.stringify(result.events)).not.toMatch(/Please resend|Waiting for your reply/);
+  expect(h.methods.filter(method => method === "turn/start")).toHaveLength(turns);
 }, 20_000);
 
 it("withholds a resend question before Telegram or web publication", async () => {

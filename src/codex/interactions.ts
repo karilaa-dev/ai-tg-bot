@@ -55,6 +55,12 @@ export class Interactions {
   readonly failed = new AbortController();
   withheldFileRequest = false;
 
+  withholdFileRequest(text: string) {
+    if (!this.bridge.requestsExistingFile(text)) return false;
+    this.withheldFileRequest = true;
+    return true;
+  }
+
   constructor(
     private readonly rpc: CodexRpc,
     private readonly threadId: string,
@@ -96,10 +102,7 @@ export class Interactions {
     if (!cleaned.length) return;
     const question = !notice && interactiveQuestion(cleaned, asynchronous);
     const text = questionText(question ? question.items : cleaned);
-    if (this.bridge.requestsExistingFile(text)) {
-      this.withheldFileRequest = true;
-      return;
-    }
+    if (this.withholdFileRequest(text)) return;
     const { input } = this;
     const content = { text, ...(question && { question }), ...(notice && { notice }) };
     const message = await input.repos.messages.insert({
@@ -296,6 +299,7 @@ export class Interactions {
     const { input, bridge } = this;
     await input.steering!.applied(run.id, this.turnId);
     // A real answer or correction starts a new response within the same turn.
+    this.withheldFileRequest = false;
     input.asyncQuestionId = undefined;
     input.asyncNoticeId = undefined;
     input.replyOrigin = run.origin;
