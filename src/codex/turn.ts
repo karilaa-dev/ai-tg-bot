@@ -205,7 +205,7 @@ async function runNativeTurn(options: TurnOptions) {
         callSignal.throwIfAborted();
         if (params.tool === "browser_request_user_action") {
           const text = stringField(asRecord(params.arguments), "message");
-          if (text && interactions!.withholdFileRequest(text)) {
+          if (text && prompt.bridge.withholdFileRequest(text)) {
             return { success: false, contentItems: [{ type: "inputText", text: "Reuse the existing file without a browser handoff." }] };
           }
         }
@@ -297,7 +297,7 @@ async function runNativeTurn(options: TurnOptions) {
       if (starting) {
         // After a hidden question, wait for the complete answer so a receipt
         // for a question the user never saw cannot leak into the preview.
-        messages.set(id, { commentary, async, sent: 0, tail: "", held: !!interactions?.withheldFileRequest });
+        messages.set(id, { commentary, async, sent: 0, tail: "", held: !!bridge?.withheldFileRequest });
         if (!async) emit?.({ type: "reset" });
       } else {
         const text = typeof item.text === "string" ? item.text : "";
@@ -305,8 +305,8 @@ async function runNativeTurn(options: TurnOptions) {
         else {
           const delta = text.slice(messages.get(id)?.sent ?? 0);
           const body = withoutChatFileMarkers(text);
-          const withheld = interactions?.withholdFileRequest(body)
-            || (interactions?.withheldFileRequest && isQuestionReceipt(body));
+          const withheld = bridge?.withholdFileRequest(body)
+            || (bridge?.withheldFileRequest && isQuestionReceipt(body));
           if (delta && !withheld) {
             emit?.({ type: commentary ? "commentary" : "answer", delta });
           }
@@ -382,12 +382,12 @@ async function runNativeTurn(options: TurnOptions) {
     if (!options.start && !compacted) throw new Error("Codex did not confirm compaction.");
     if (bridge) for (const item of images.values()) await attachImage(rpc, bridge, item, waiting);
     const text = withoutChatFileMarkers(answer) || withoutChatFileMarkers(bridge?.responseDraft.text ?? "");
-    // A receipt can belong to a later, visible question. An empty answer
-    // can also be complete when the turn delivers its result separately.
+    // Only an actual question can explain a waiting receipt. A progress
+    // notice alone cannot complete the task.
     const hasVisibleOutcome = prompt?.input.asyncQuestionId
-      || (!text.trim() && (prompt?.input.asyncNoticeId || bridge?.attachments.length || bridge?.responseDraft.openui));
+      || (!text.trim() && (bridge?.hasFileAnswer || bridge?.responseDraft.openui));
     const needsFileCorrection = bridge?.checkFileRequests(text)
-      || (interactions?.withheldFileRequest && !hasVisibleOutcome && isQuestionReceipt(text));
+      || (bridge?.withheldFileRequest && !hasVisibleOutcome && isQuestionReceipt(text));
     return { turnId, text: answer, compacted, needsFileCorrection, idleCompactionExpiresAt: compacted ? undefined : idleCompactionExpiresAt };
   } catch (error) {
     if (options.allowRetry && !seenWork && !activeTurnId && error instanceof RpcError && unavailable(error.data?.codexErrorInfo)) {

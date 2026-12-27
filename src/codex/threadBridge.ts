@@ -53,6 +53,8 @@ export class ThreadBridge {
     visibility: ThreadScope;
     sessionContext: Awaited<ReturnType<typeof loadThreadSessionContext>>;
     fileCache: Map<string, ResolvedChatFile>;
+    // Shared by the original response and its one allowed continuation.
+    withheldFileRequest?: { requestedOutputIds: Set<string> };
   };
   private readonly staged = new Map<string, () => Promise<void>>();
   private readonly browserRuntime?: BrowserUseRuntimeManager;
@@ -125,6 +127,7 @@ export class ThreadBridge {
   async applySteering(messageId: number, origin: ThreadRow["origin"], reset = true): Promise<void> {
     const turn = this.turn;
     if (!turn) throw new Error("Steering requires an active turn.");
+    turn.withheldFileRequest = undefined;
     const { visibility, sessionContext } = await this.fileContext(messageId);
     turn.transport.userMessageId = messageId;
     turn.visibility = visibility;
@@ -181,12 +184,30 @@ export class ThreadBridge {
       || requestsExistingFile(text, this.attachments);
   }
 
+  get withheldFileRequest() { return !!this.turn?.withheldFileRequest; }
+
+  withholdFileRequest(text: string) {
+    if (!this.turn || !this.requestsExistingFile(text)) return false;
+    const request = this.turn.withheldFileRequest ??= { requestedOutputIds: new Set<string>() };
+    // A file the assistant is asking to get back is still input to the task.
+    // Match against the queue now so later deliverables remain valid answers.
+    for (const file of this.attachments) {
+      if (requestsExistingFile(text, [file])) request.requestedOutputIds.add(file.fileId);
+    }
+    return true;
+  }
+
+  get hasFileAnswer() {
+    const request = this.turn?.withheldFileRequest;
+    return this.attachments.some(file => !request?.requestedOutputIds.has(file.fileId));
+  }
+
   // Captions and UI text can appear alongside an otherwise valid answer.
   checkFileRequests(answer: string) {
     if (!this.hasFiles) return false;
-    let blocked = this.requestsExistingFile(answer);
+    let blocked = this.withholdFileRequest(answer);
     for (const file of this.attachments) {
-      if (file.caption && this.requestsExistingFile(file.caption)) {
+      if (file.caption && this.withholdFileRequest(file.caption)) {
         file.caption = null;
         blocked = true;
       }
@@ -194,7 +215,7 @@ export class ThreadBridge {
     // Validated OpenUI contains only static components and JSON strings.
     if (this.responseDraft.openui) {
       for (const [literal] of this.responseDraft.openui.matchAll(/"(?:[^"\\]|\\.)*"/gu)) {
-        if (this.requestsExistingFile(JSON.parse(literal))) return true;
+        if (this.withholdFileRequest(JSON.parse(literal))) return true;
       }
     }
     return blocked;

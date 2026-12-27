@@ -444,12 +444,16 @@ async function questionFixture(respond: Parameters<typeof localCodex>[0]) {
   return h;
 }
 
-it.each(["path", "file_id"])("continues a withheld resend request and reuses the queued MP3 by %s without a second user message", async source => {
+it.each([
+  ["path", "final_answer"],
+  ["file_id", "final_answer"],
+  ["file_id", "partial_answer"],
+] as const)("reuses the queued MP3 by %s after a withheld %s without a second user message", async (source, phase) => {
   const audio = audioFixture("mp3");
   const resend = "Готово! Отправь мне этот MP3 обратно, и я сделаю расшифровку.";
   const h = await fixture((request, n) => {
     if (n === 1) return { name: "create_file", arguments: { path: "/speech.mp3" } };
-    if (n === 2) return resend;
+    if (n === 2) return phase === "partial_answer" ? "" : resend;
     if (n === 3) {
       const created = (request.input as Params[]).find(item => item.type === "function_call_output" && item.call_id === "call_1");
       const args = source === "file_id" ? { file_id: JSON.parse(String(created?.output)).file_id } : { path: "/speech.mp3" };
@@ -466,7 +470,9 @@ it.each(["path", "file_id"])("continues a withheld resend request and reuses the
   });
   const api = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ text: "Synthetic transcript" }));
   try {
-    const result = await h.run("Extract the audio and transcribe it");
+    const task = "Extract the audio and transcribe it";
+    const run = () => h.run(task);
+    const result = phase === "partial_answer" ? await runWithHiddenRequest(phase, run, resend) : await run();
     expect(result.text).toBe("Transcript ready");
     expect(result.attachments).toHaveLength(1);
     expect(read).toHaveBeenCalledTimes(source === "file_id" ? 1 : 2);
@@ -513,29 +519,32 @@ it("uses the prepared answer fallback only after checking it for a file request"
   expect(h.methods.filter(method => method === "turn/start")).toHaveLength(2);
 }, 20_000);
 
-async function runWithHiddenRequest(h: Awaited<ReturnType<typeof fixture>>, phase: string, overrides: Partial<TurnInput> = {}) {
+async function runWithHiddenRequest<T extends { events: TurnEvent[] }>(
+  phase: string, run: () => Promise<T>, beforeCompletion?: string,
+) {
   const original = CodexRpc.prototype.request;
   let sent = false;
   const inject = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, params, ...rest) {
     if (method === "turn/start" && !sent) {
       const notify = this.onNotification!;
       this.onNotification = (event, data) => {
-        notify(event, data);
-        if (!sent && event === "turn/started") {
+        if (!beforeCompletion) notify(event, data);
+        if (!sent && event === (beforeCompletion ? "turn/completed" : "turn/started")) {
           sent = true;
           const turn = { threadId: data.threadId, turnId: (data.turn as Params).id };
-          const item = { type: "agentMessage", id: "early", phase, text: "Please resend the file." };
+          const item = { type: "agentMessage", id: "withheld", phase, text: beforeCompletion ?? "Please resend the file." };
           notify("item/started", { ...turn, item: { ...item, text: "" } });
           notify("item/agentMessage/delta", { ...turn, itemId: item.id, delta: item.text });
           notify("item/completed", { ...turn, item });
         }
+        if (beforeCompletion) notify(event, data);
       };
     }
     return original.call(this, method, params, ...rest);
   });
-  const result = await h.run("Use my attachment", h.thread.id, overrides, "standard").finally(() => inject.mockRestore());
+  const result = await run().finally(() => inject.mockRestore());
   expect(sent).toBe(true);
-  expect(JSON.stringify(result.events)).not.toContain("Please resend");
+  expect(JSON.stringify(result.events)).not.toContain(beforeCompletion ?? "Please resend");
   return result;
 }
 
@@ -546,7 +555,7 @@ it.each([
   ["partial_answer", "Used the original", 1],
 ] as const)("handles a withheld %s followed by '%s'", async (phase, answer, turns) => {
   const h = await fixture((_, n) => n === 1 ? answer : "Used the original");
-  const result = await runWithHiddenRequest(h, phase);
+  const result = await runWithHiddenRequest(phase, () => h.run("Use my attachment", h.thread.id, {}, "standard"));
   expect(result.text).toBe("Used the original");
   expect(JSON.stringify(result.events)).not.toContain("Waiting for your reply");
   expect(h.methods.filter(method => method === "turn/start")).toHaveLength(turns);
@@ -557,9 +566,9 @@ it("keeps a visible async question after a hidden resend request", async () => {
     arguments: { questions: [{ title: "Which size?", options: ["A3", "A4"] }] } }
     : n === 2 ? "Waiting for your reply" : "Unwanted retry");
   const sendMessage = vi.fn(async () => ({ message_id: 31 }));
-  const result = await runWithHiddenRequest(h, "commentary", {
+  const result = await runWithHiddenRequest("commentary", () => h.run("Print it", h.thread.id, {
     origin: "telegram", api: { sendMessage } as unknown as TurnInput["api"],
-  });
+  }, "standard"));
   expect(sendMessage).toHaveBeenCalledOnce();
   expect(await h.repos.messages.latestQuestion(h.thread.id)).toMatchObject({ tg_message_id: 31 });
   expect(h.methods.filter(method => method === "turn/start")).toHaveLength(1);
@@ -572,10 +581,22 @@ it("preserves a file-only reply after a hidden resend request", async () => {
   const workspace = workspaceRuntime();
   workspace.put("/sound.ogg", audioFixture());
   h.commandRuntime.readWorkspaceFile = workspace.readWorkspaceFile;
-  const result = await runWithHiddenRequest(h, "partial_answer");
+  const result = await runWithHiddenRequest("partial_answer", () => h.run("Export the audio", h.thread.id, {}, "standard"));
   expect(result.attachments).toMatchObject([{ name: "sound.ogg" }]);
   expect(h.methods.filter(method => method === "turn/start")).toHaveLength(1);
   expect(result.text).toBe("");
+}, 20_000);
+
+it.each(["Transcript ready", ""])("continues after a progress notice and a hidden request (result '%s')", async answer => {
+  const notice = "I'm preparing your transcript.";
+  const h = await fixture((_, n) => n === 1
+    ? { name: "send_message_to_user_async", arguments: { message: notice } }
+    : n === 2 ? "" : answer);
+  const run = () => h.run("Transcribe this", h.thread.id, { origin: "web" }, "standard");
+  const result = await runWithHiddenRequest("commentary", run, "Please resend the file.");
+  expect((await h.repos.messages.latest(h.thread.id))?.text_plain).toBe(notice);
+  expect(h.methods.filter(m => m === "turn/start")).toHaveLength(2);
+  expect(result.text).toBe(answer || "file-reuse-blocked");
 }, 20_000);
 
 it("withholds a resend question before Telegram or web publication", async () => {
