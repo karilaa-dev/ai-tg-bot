@@ -103,6 +103,12 @@ async function check() {
   assert.equal(starts - before, 1);
   assert.equal(await timed("Warm command", () => bash(first.threadId, "cat shared.txt")), "first");
   assert.equal(await bash(second.threadId, "cat shared.txt"), "second");
+  // Exercise the trusted receiver and its per-command staging path without a signed URL.
+  const receiver = await runtime.execute({
+    ...first, command: "/usr/bin/python3", args: ["-I", "/usr/local/libexec/save-sound.py"], env: {},
+    stdin: "[]", workingDir: SANDBOX_WORKSPACE, timeoutMs: 30_000, maxOutputChars: 1000,
+  });
+  assert.equal(receiver.exitCode, 0, receiver.stderr || receiver.error);
   await bash(first.threadId, `mkdir -p .codex && cat > .codex/config.toml <<'TOML'
 model = "workspace-override"
 [features]

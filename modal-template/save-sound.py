@@ -5,13 +5,12 @@ import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 from urllib.parse import urlsplit
 
 OUTPUT = Path("/home/user/sound")
 
 
-def save(link):
+def save(link, staging):
     if link["type"] != "resource_link" or not link["uri"].startswith("sediment://"):
         raise ValueError()
     name, size = link["name"], link["size"]
@@ -36,30 +35,28 @@ def save(link):
     connection = HTTPSConnection(url.netloc, timeout=60)
     try:
         connection.request("GET", url.path + ("?" + url.query if url.query else ""))
-        with connection.getresponse() as response, tempfile.NamedTemporaryFile(dir=OUTPUT, delete=False) as tmp:
-            try:
-                if response.status != 200:
+        with connection.getresponse() as response, staging.open("xb") as tmp:
+            if response.status != 200:
+                raise ValueError()
+            while chunk := response.read(min(65536, size + 1)):
+                size -= len(chunk)
+                if size < 0:
                     raise ValueError()
-                while chunk := response.read(min(65536, size + 1)):
-                    size -= len(chunk)
-                    if size < 0:
-                        raise ValueError()
-                    tmp.write(chunk)
-                if size:
-                    raise ValueError()
-                tmp.close()
-                os.replace(tmp.name, target)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
+                tmp.write(chunk)
+            if size:
+                raise ValueError()
+        os.replace(staging, target)
     finally:
+        staging.unlink(missing_ok=True)
         connection.close()
 
 
 if __name__ == "__main__":
+    staging = OUTPUT / sys.argv[1]
     failed = False
     for resource in json.load(sys.stdin):
         try:
-            save(resource)
+            save(resource, staging)
         except Exception:
             # Provider diagnostics can include the signed URL. Preserve any
             # usable WAV even if its continuation could not be retrieved.
