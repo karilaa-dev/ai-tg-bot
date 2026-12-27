@@ -225,7 +225,7 @@ it.skipIf(!Bun.which("ffmpeg")).each([
   expect(await result.json()).toEqual({ text: "Speech" });
   expect(provider).toHaveBeenCalledOnce();
   const body = JSON.parse(String(provider.mock.calls[0]![1].body));
-  expect(body).toMatchObject({ model: "microsoft/mai-transcribe-2", input_audio: { format: "mp3" } });
+  expect(body).toMatchObject({ model: "microsoft/mai-transcribe-2.5", input_audio: { format: "mp3" } });
   await expect(detectAudioType(Buffer.from(body.input_audio.data, "base64"))).resolves.toMatchObject({ format: "mp3" });
   expect(chat.createThread).not.toHaveBeenCalled();
   expect(chat.send).not.toHaveBeenCalled();

@@ -1,5 +1,7 @@
 # Modal toolbox image
 
+The image starts from the official `ubuntu:26.10` registry image on both Modal and Docker. [The runtime installer](assets/install-runtimes.sh) verifies Node.js 24, the headless Chrome build used by Playwright and the standalone FFmpeg 9.1 tools. The sandbox user retains UID and GID 1000.
+
 From the project root, install dependencies with `bun install --frozen-lockfile`. Set `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` on the host. Keep `MODAL_ENVIRONMENT` and `MODAL_APP_NAME` consistent with the worker. The build includes only the assets listed in [image.ts](image.ts) and the [workspace runner](workspace.py).
 
 ```sh
@@ -26,7 +28,7 @@ Codex persists dynamic tool definitions at thread creation. All turns hide the f
 
 ChatGPT turns use native imagegen. A chat retry through the API has no image generation tool. Only threads started without a ChatGPT login can register the separately billed Images API tool. The worker also checks the current authentication mode before dispatching a saved tool or reading any reference images.
 
-The worker opens a private binary exec stream and runs `codex app-server --strict-config --stdio` inside the chat namespace. A temporary Codex home holds local indexes and locks. The runtime mounts the fork family's persistent sessions and only this chat's generated images. The chat profile gives model commands write access to the workspace and temporary files. It blocks the sessions mount, the Codex databases and the private init and server processes in /proc. The worker sends a short-lived ChatGPT access token or an OpenAI API key to the server over stdio for ephemeral sign-in. OAuth refresh credentials remain on the worker. No provider key is baked into the image. Install reviewed skills under `/etc/codex/skills` via the allowlist in [image.ts](image.ts).
+The worker opens a private binary exec stream and runs `codex app-server --strict-config --stdio` inside the chat namespace. A temporary Codex home holds local indexes and locks. The runtime mounts the fork family's persistent sessions and only this chat's generated images. The chat profile gives model commands write access to the workspace and temporary files. It blocks the sessions mount and the Codex databases. Codex normally mounts a private `/proc`. When the kernel blocks a nested mount, the runner masks the outer init and App Server processes. Before login the worker checks for a private PID namespace view or both masks and stops if neither is present. The worker sends a short-lived ChatGPT access token or an OpenAI API key to the server over stdio for ephemeral sign-in. OAuth refresh credentials remain on the worker. No provider key is baked into the image. Install reviewed skills under `/etc/codex/skills` via the allowlist in [image.ts](image.ts).
 
 The check starts a real server, verifies skill discovery and exercises command permissions while another bot operation uses the workspace. It also runs the full toolbox contract through App Server under the chat permission profile. It uses a dummy login with no inference. The separate `bun run live:codex-tools-check` command uses the configured credentials and consumes paid resources for native inference, compaction, cold resume and fork recall.
 
@@ -48,7 +50,7 @@ The Docker `--codex` check runs the application, App Server, dynamic tools, comm
 
 The [installer](assets/bloodshot/install.sh) verifies the Bloodshot 0.1.1 source archive and uses its pinned installer for Blood 0.0.23 and the matching standard library. The `blood` command supports standalone programs on Linux x86-64 and ARM64. Run `blood guide` for offline help.
 
-On x86-64 the image compiles Bloodshot and its project helpers on Bookworm with Clang 19. It uses Mesa software Vulkan, wgpu-native 29 and a private FFmpeg 8.1 build. Other toolbox commands still use Debian's FFmpeg. Local ARM builds skip the renderer. No GPU or additional API credentials are required.
+On x86-64 the image compiles Bloodshot and its project helpers on Ubuntu with Clang 19. It uses Mesa software Vulkan, wgpu-native 29 and a private FFmpeg 8.1.4 build. The shared libraries stay inside Bloodshot so other commands use FFmpeg 9.1. Local ARM builds skip the renderer. No GPU or additional API credentials are required.
 
 Run these examples in a fresh workspace directory.
 
@@ -66,7 +68,7 @@ The [runner](assets/bloodshot/bloodshot) adds `run` for single-file films with `
 
 ## Baku
 
-The [installer](assets/baku/install.sh) verifies the pinned Baku 0.7.5 Linux x86-64 archive and installs it with Blender 5.3 under `/opt/baku`. Local ARM builds skip Baku because the release has no Linux ARM binary. The [CLI wrapper](assets/baku/ba) disables GPU use and puts session state in the chat's private `/tmp`. Keep scripts, saved scenes and exports in the persistent workspace.
+The [installer](assets/baku/install.sh) verifies the pinned Baku 0.7.5 Linux x86-64 archive and installs it with its patched Blender 5.3.0 library under `/opt/baku`. Local ARM builds skip Baku because the release has no Linux ARM binary. The [CLI wrapper](assets/baku/ba) disables GPU use and puts session state in the chat's private `/tmp`. Keep scripts, saved scenes and exports in the persistent workspace.
 
 Run the [example](assets/baku/example.js) from a fresh workspace directory inside the image.
 
@@ -80,7 +82,7 @@ The [toolbox check](assets/tool-contract.sh) runs this example as the sandbox us
 
 ## Office toolbox
 
-The installed `office-python` environment includes python-docx, docxcompose, python-pptx, openpyxl, XlsxWriter and pypdf. The `office_uno` module loads Debian's matching LibreOffice Python bindings for advanced edits in a detached document. Use `docx` for Word locators, redlines and comments. Use `pptxgenjs-run` for new decks. The runnable [report](assets/office/example-report.py) and [presentation](assets/office/example-deck.cjs) examples exercise native text, tables, charts, notes and proportional image placement.
+The installed `office-python` environment includes python-docx, docxcompose, python-pptx, openpyxl, XlsxWriter and pypdf. The `office_uno` module loads Ubuntu's matching LibreOffice Python bindings for advanced edits in a detached document. Use `docx` for Word locators, redlines and comments. Use `pptxgenjs-run` for new decks. The runnable [report](assets/office/example-report.py) and [presentation](assets/office/example-deck.cjs) examples exercise native text, tables, charts, notes and proportional image placement.
 
 ```sh
 office-files inspect brief.docx --query "Revenue"
@@ -97,15 +99,15 @@ The replace command accepts an array of `{part, paragraph, find, replace}` objec
 
 `office-files validate <file> <scratch-directory>` checks and renders a prepared copy. The report contains the draft hash in `input_sha256` and the delivery hash in `source_sha256`. The file `delivery.<extension>` exists when a rewrite was necessary. Only the host can grant visual approval. All slides including hidden ones are rendered for review. A regular PDF export respects hidden slides. Generated PDFs omit producer, creator and XMP metadata. Arbitrary uploaded PDFs are never rewritten by this command.
 
-The installer runs `office-contract` against actual files and the installed renderer. It checks the generated packages, embedded metadata, selective edits, preserved content, imports, hidden slides, cropping, hyperlinks, formulas, corrupt archives and missing tools. To rerun these local checks in an already provisioned sandbox, execute `office-contract`. Rebuild the image after changing any [skill](../skills/README.md) and use the App Server check to verify discovery.
+The image build runs `office-contract` as the sandbox user against actual files and the installed renderer. It checks the generated packages, embedded metadata, selective edits, preserved content, imports, hidden slides, cropping, hyperlinks, formulas, corrupt archives and missing tools. To rerun these local checks in an already provisioned sandbox, execute `office-contract`. Rebuild the image after changing any [skill](../skills/README.md) and use the App Server check to verify discovery.
 
 ## Python dependency locks
 
-Run these commands from the repository root to refresh both Python 3.11 environments.
+Run these commands from the repository root to refresh both Python 3.14 environments.
 
 ```sh
-uv pip compile --upgrade --python-version 3.11 --generate-hashes --output-file modal-template/assets/python/requirements.txt modal-template/assets/python/requirements.in
-uv pip compile --upgrade --python-version 3.11 --generate-hashes --output-file modal-template/assets/office/requirements.txt modal-template/assets/office/requirements.in
+uv pip compile --upgrade --python-version 3.14 --generate-hashes --output-file modal-template/assets/python/requirements.txt modal-template/assets/python/requirements.in
+uv pip compile --upgrade --python-version 3.14 --generate-hashes --output-file modal-template/assets/office/requirements.txt modal-template/assets/office/requirements.in
 ```
 
 The [toolbox recipe](toolbox.ts) and [toolbox contract](assets/tool-contract.sh) list installed tools and executable checks. [Office dependencies](assets/office) use a separate environment.

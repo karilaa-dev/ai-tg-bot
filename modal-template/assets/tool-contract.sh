@@ -219,7 +219,7 @@ g++ "${tmp_dir}/contract.cpp" -o "${tmp_dir}/contract-cpp"
 "${tmp_dir}/contract-cpp"
 
 source /etc/os-release
-[[ "${ID}" == debian ]]
+[[ "${ID}" == ubuntu && "${VERSION_ID}" == 26.10 ]]
 [[ "$(id -u)" == 1000 ]]
 [[ "$(id -g)" == 1000 ]]
 [[ "$(id -un)" == user ]]

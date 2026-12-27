@@ -178,7 +178,9 @@ TOML`);
       if touch ~/.codex/config.toml 2>/dev/null; then exit 44; fi
       if ls ~/.codex/cache >/dev/null 2>&1; then exit 48; fi
       if test -w /etc/codex/requirements.toml; then exit 49; fi
-      for dir in /proc/1 /proc/2; do if ls "$dir" >/dev/null 2>&1; then exit 45; fi; done
+      if [[ ! /proc/1/ns/pid -ef /proc/self/ns/pid ]]; then
+        for dir in /proc/1 /proc/2; do if ls "$dir" >/dev/null 2>&1; then exit 45; fi; done
+      fi
       for db in ~/.codex/*.sqlite; do if test -r "$db"; then exit 46; fi; done
       # The command's own PID 1 can have comm "codex". Only allow the
       # Linux sandbox helper in this PID namespace, never the App Server.

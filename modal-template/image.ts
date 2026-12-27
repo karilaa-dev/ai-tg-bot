@@ -7,7 +7,7 @@ import {
 } from "./toolbox.js";
 import { quoteShellToken } from "../src/util/shell.js";
 
-export const MODAL_BASE = "node:24-bookworm-slim";
+export const MODAL_BASE = "ubuntu:26.10";
 // Use the identical CLI (and app-server protocol) on the host and Modal.
 const require = createRequire(import.meta.url);
 const codexVersion: string = require("@openai/codex/package.json").version;
@@ -61,12 +61,13 @@ export async function modalImageLayers(): Promise<string[][]> {
     [
       "USER root", "WORKDIR /",
       `RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap util-linux ${TOOLBOX_APT_PACKAGES.join(" ")} && rm -rf /var/lib/apt/lists/*`,
-      "RUN usermod -l user -md /home/user node && groupmod -n user node && install -d -o user -g user -m 700 /home/user/workspace && ln -s /usr/bin/fdfind /usr/local/bin/fd",
+      "RUN usermod -l user -md /home/user ubuntu && groupmod -n user ubuntu && install -d -o user -g user -m 700 /home/user/workspace && ln -s /usr/bin/fdfind /usr/local/bin/fd",
     ],
     [bash(installImageMagickCommand())],
     [
       `RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${bloodshotPackages.join(" ")} && rm -rf /var/lib/apt/lists/*`,
     ],
+    [bash(await readFile(new URL("install-runtimes.sh", assets), "utf8"))],
     [...await installAssets(tools), bash(installOpenScadCommand()), bash(installPdfInspectorCommand())],
     [
       ...await installAssets(Object.fromEntries(office.map(name => [`${share}/office/${name}`, new URL(`office/${name}`, assets)]))),
@@ -97,7 +98,7 @@ export async function modalImageLayers(): Promise<string[][]> {
       `RUN if [ "$(uname -m)" = x86_64 ]; then install -m0755 ${share}/bloodshot/bloodshot /usr/local/bin/bloodshot; fi`,
       `RUN /usr/bin/python3 -m venv /opt/toolbox && /opt/toolbox/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: -r ${share}/python/requirements.txt && /opt/toolbox/bin/pip check`,
       "ENV PATH=/opt/toolbox/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
-      // Debian's /etc/profile resets PATH in the login shells used by Codex.
+      // Ubuntu's /etc/profile resets PATH in the login shells used by Codex.
       `RUN printf '%s\\n' 'export PATH="/opt/toolbox/bin:$PATH"' > /etc/profile.d/toolbox.sh`,
       "RUN cd /home/user/workspace && runuser -u user -- /usr/local/bin/tool-contract.sh",
     ],
@@ -106,7 +107,6 @@ export async function modalImageLayers(): Promise<string[][]> {
     ],
     [
       `RUN npm install --global --no-audit --no-fund bun@${bunVersion} && bun --version && npm cache clean --force`,
-      "RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium-headless-shell fonts-noto-color-emoji && rm -rf /var/lib/apt/lists/*",
     ],
     [
       ...await installAssets({

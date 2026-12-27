@@ -74,7 +74,7 @@ describe("Telegram audio prompts", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, request] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
-    expect(JSON.parse(request.body)).toMatchObject({ model: "microsoft/mai-transcribe-2", input_audio: { format: "mp3" } });
+    expect(JSON.parse(request.body)).toMatchObject({ model: "microsoft/mai-transcribe-2.5", input_audio: { format: "mp3" } });
     expect(download).toHaveBeenCalledOnce();
     expect(env.bot.getApiCalls()).toHaveLength(apiCalls);
     expect(await env.repos.messages.listThread(thread.id)).toEqual(messages);

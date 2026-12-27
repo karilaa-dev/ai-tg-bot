@@ -1,14 +1,15 @@
 import { detectAudioType, InvalidAudioError, transcribeAudio, type AudioFormat } from "./transcription.js";
 import { FileTooLargeError, MAX_TRANSCRIPTION_BYTES } from "../files/limits.js";
 
-// MAI rejects MediaRecorder WebM, Ogg/Opus and MP4 even when OpenRouter accepts
-// the format field. Keep both the original and the speech-only MP3 in memory.
+// Normalize browser and Telegram recordings for both MAI versions. Keep the
+// original and the speech-only MP3 in memory.
+const maiModels = new Set(["microsoft/mai-transcribe-2", "microsoft/mai-transcribe-2.5"]);
 const demuxers: Partial<Record<AudioFormat, string>> = { webm: "matroska", ogg: "ogg", m4a: "mov" };
 
 export const transcribeRecording: typeof transcribeAudio = async (config, input) => {
   const { bytes, format } = input;
   const demuxer = demuxers[format];
-  if (!demuxer || config.OPENROUTER_TRANSCRIPTION_MODEL !== "microsoft/mai-transcribe-2") {
+  if (!demuxer || !maiModels.has(config.OPENROUTER_TRANSCRIPTION_MODEL)) {
     return transcribeAudio(config, input);
   }
 

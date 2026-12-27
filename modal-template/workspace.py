@@ -100,7 +100,7 @@ def isolated(root, cwd, argv, env=None, control=False, codex=None):
         dest = HOME / ".codex"
         args.extend(["--bind", home, dest, "--bind", sessions, dest / "sessions",
                      "--bind", images, dest / "generated_images",
-                     "--ro-bind", "/usr/local/share/ai-tg-bot/codex.toml", dest / "config.toml"])
+                     "--ro-bind", Path(home) / "config.toml", dest / "config.toml"])
     # root operations only handle the sealed attachment area. User-supplied
     # environment and arguments reach env(1) after irrevocably dropping privileges.
     settings = {
@@ -204,6 +204,21 @@ def write_file(path, size, digest):
             staging.unlink(missing_ok=True)
 
 
+def codex_config(root):
+    config = Path("/usr/local/share/ai-tg-bot/codex.toml").read_text()
+    # Test the nested proc mount as the sandbox user. Codex 0.180 rejects
+    # outer PID rules on a fresh procfs, but needs them on its fallback path.
+    probe = isolated(root, WORK, [
+        "/usr/bin/bwrap", "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/",
+        "--proc", "/proc", "--", "/usr/bin/true",
+    ])
+    if subprocess.run(probe, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        section = "[permissions.chat.filesystem]"
+        check(config.count(section) == 1, "Missing chat filesystem policy")
+        config = config.replace(section, section + '\n"/proc/1" = "deny"\n"/proc/2" = "deny"')
+    return config
+
+
 def codex_server(root, family, token):
     # Only Codex sees rollout storage. Paginated forks reference the parent
     # rollout. The native chat permission profile denies tools this directory.
@@ -221,6 +236,7 @@ def codex_server(root, family, token):
         # SQLite indexes, configuration, locks and transient state are local.
         # Never share them across processes or put SQLite WAL on a Volume.
         with tempfile.TemporaryDirectory(dir=JOBS) as home:
+            (Path(home) / "config.toml").write_text(codex_config(root))
             os.chown(home, 1000, 1000)
             args = isolated(root, WORK, ["/usr/local/bin/codex", "app-server", "--strict-config", "--stdio"],
                             {"CODEX_HOME": str(HOME / ".codex"), "XDG_CACHE_HOME": "/tmp/.cache",

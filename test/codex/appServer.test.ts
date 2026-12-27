@@ -1121,10 +1121,11 @@ it.each(["generate", "edit", "unscoped"])("uses the official Images API only for
     if (mode === "edit") {
       expect(url).toBe("https://api.openai.com/v1/images/edits");
       expect(body).toBeInstanceOf(FormData);
+      expect((body as FormData).get("model")).toBe("gpt-image-2.6-sunburst");
       expect((body as FormData).get("image[]")).toMatchObject({ type: "image/png", size: TEST_PNG.length });
     } else {
       expect(url).toBe("https://api.openai.com/v1/images/generations");
-      expect(JSON.parse(String(body))).toEqual({ prompt: args.prompt, model: h.config.OPENAI_IMAGE_MODEL });
+      expect(JSON.parse(String(body))).toEqual({ prompt: args.prompt, model: "gpt-image-2.6-sunburst" });
     }
     expect(result.files[0]?.content_sha256).toBe(sha256Hex(TEST_PNG));
     expect(result.attachments).toHaveLength(1);
