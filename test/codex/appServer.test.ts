@@ -513,35 +513,69 @@ it("uses the prepared answer fallback only after checking it for a file request"
   expect(h.methods.filter(method => method === "turn/start")).toHaveLength(2);
 }, 20_000);
 
-it.each([
-  ["commentary", "Waiting for your reply", 2],
-  ["partial_answer", "Waiting for your reply", 2],
-  ["partial_answer", "Used the original", 1],
-] as const)("handles a withheld %s followed by '%s'", async (phase, answer, turns) => {
-  const h = await fixture((_, n) => n === 1 ? answer : "Used the original");
+async function runWithHiddenRequest(h: Awaited<ReturnType<typeof fixture>>, phase: string, overrides: Partial<TurnInput> = {}) {
   const original = CodexRpc.prototype.request;
   let sent = false;
   const inject = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, params, ...rest) {
     if (method === "turn/start" && !sent) {
       const notify = this.onNotification!;
       this.onNotification = (event, data) => {
-        if (!sent && event === "item/started" && (data.item as Params).type === "agentMessage") {
-          sent = true;
-          const item = { type: "agentMessage", id: "early", phase, text: "Please resend the file." };
-          notify("item/started", { ...data, item: { ...item, text: "" } });
-          notify("item/agentMessage/delta", { ...data, itemId: item.id, delta: item.text });
-          notify("item/completed", { ...data, item });
-        }
         notify(event, data);
+        if (!sent && event === "turn/started") {
+          sent = true;
+          const turn = { threadId: data.threadId, turnId: (data.turn as Params).id };
+          const item = { type: "agentMessage", id: "early", phase, text: "Please resend the file." };
+          notify("item/started", { ...turn, item: { ...item, text: "" } });
+          notify("item/agentMessage/delta", { ...turn, itemId: item.id, delta: item.text });
+          notify("item/completed", { ...turn, item });
+        }
       };
     }
     return original.call(this, method, params, ...rest);
   });
-  const result = await h.run("Use my attachment", h.thread.id, {}, "standard").finally(() => inject.mockRestore());
+  const result = await h.run("Use my attachment", h.thread.id, overrides, "standard").finally(() => inject.mockRestore());
   expect(sent).toBe(true);
+  expect(JSON.stringify(result.events)).not.toContain("Please resend");
+  return result;
+}
+
+it.each([
+  ["commentary", "Waiting for your reply", 2],
+  ["partial_answer", "Waiting for your reply", 2],
+  ["partial_answer", "", 2],
+  ["partial_answer", "Used the original", 1],
+] as const)("handles a withheld %s followed by '%s'", async (phase, answer, turns) => {
+  const h = await fixture((_, n) => n === 1 ? answer : "Used the original");
+  const result = await runWithHiddenRequest(h, phase);
   expect(result.text).toBe("Used the original");
-  expect(JSON.stringify(result.events)).not.toMatch(/Please resend|Waiting for your reply/);
+  expect(JSON.stringify(result.events)).not.toContain("Waiting for your reply");
   expect(h.methods.filter(method => method === "turn/start")).toHaveLength(turns);
+}, 20_000);
+
+it("keeps a visible async question after a hidden resend request", async () => {
+  const h = await questionFixture((_, n) => n === 1 ? { name: "request_user_input_async",
+    arguments: { questions: [{ title: "Which size?", options: ["A3", "A4"] }] } }
+    : n === 2 ? "Waiting for your reply" : "Unwanted retry");
+  const sendMessage = vi.fn(async () => ({ message_id: 31 }));
+  const result = await runWithHiddenRequest(h, "commentary", {
+    origin: "telegram", api: { sendMessage } as unknown as TurnInput["api"],
+  });
+  expect(sendMessage).toHaveBeenCalledOnce();
+  expect(await h.repos.messages.latestQuestion(h.thread.id)).toMatchObject({ tg_message_id: 31 });
+  expect(h.methods.filter(method => method === "turn/start")).toHaveLength(1);
+  expect(result.text).toBe("Waiting for your reply");
+}, 20_000);
+
+it("preserves a file-only reply after a hidden resend request", async () => {
+  const h = await fixture((_, n) => n === 1 ? { name: "create_file", arguments: { path: "/sound.ogg" } }
+    : n === 2 ? "" : "Unwanted retry");
+  const workspace = workspaceRuntime();
+  workspace.put("/sound.ogg", audioFixture());
+  h.commandRuntime.readWorkspaceFile = workspace.readWorkspaceFile;
+  const result = await runWithHiddenRequest(h, "partial_answer");
+  expect(result.attachments).toMatchObject([{ name: "sound.ogg" }]);
+  expect(h.methods.filter(method => method === "turn/start")).toHaveLength(1);
+  expect(result.text).toBe("");
 }, 20_000);
 
 it("withholds a resend question before Telegram or web publication", async () => {

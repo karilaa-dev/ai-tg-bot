@@ -382,8 +382,12 @@ async function runNativeTurn(options: TurnOptions) {
     if (!options.start && !compacted) throw new Error("Codex did not confirm compaction.");
     if (bridge) for (const item of images.values()) await attachImage(rpc, bridge, item, waiting);
     const text = withoutChatFileMarkers(answer) || withoutChatFileMarkers(bridge?.responseDraft.text ?? "");
+    // A receipt can belong to a later, visible question. An empty answer
+    // can also be complete when the turn delivers its result separately.
+    const hasVisibleOutcome = prompt?.input.asyncQuestionId
+      || (!text.trim() && (prompt?.input.asyncNoticeId || bridge?.attachments.length || bridge?.responseDraft.openui));
     const needsFileCorrection = bridge?.checkFileRequests(text)
-      || (interactions?.withheldFileRequest && isQuestionReceipt(text));
+      || (interactions?.withheldFileRequest && !hasVisibleOutcome && isQuestionReceipt(text));
     return { turnId, text: answer, compacted, needsFileCorrection, idleCompactionExpiresAt: compacted ? undefined : idleCompactionExpiresAt };
   } catch (error) {
     if (options.allowRetry && !seenWork && !activeTurnId && error instanceof RpcError && unavailable(error.data?.codexErrorInfo)) {
