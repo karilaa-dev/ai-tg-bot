@@ -600,6 +600,22 @@ it("keeps a queued video preview when a hidden request refers to an existing MP3
   expect(result.text).toBe("");
 }, 20_000);
 
+it.each([
+  { files: ["part-one.mp3", "part-two.mp3"], request: "Please resend part-one.mp3. Please resend part-two.mp3." },
+  { files: ["speech.wav"], request: "Please send the audio back for MP3 conversion." },
+])("continues unfinished work after withholding '$request'", async ({ files, request }) => {
+  const h = await fixture((_, n) => n <= files.length
+    ? { name: "create_file", arguments: { path: "/" + files[n - 1] } }
+    : n === files.length + 1 ? "" : "Finished");
+  const workspace = workspaceRuntime();
+  for (const name of files) workspace.put("/" + name, audioFixture(name.endsWith(".wav") ? "wav" : "mp3"));
+  h.commandRuntime.readWorkspaceFile = workspace.readWorkspaceFile;
+  const result = await runWithHiddenRequest("partial_answer", () => h.run("Process the recordings"), request);
+  expect(result.attachments.map(file => file.name)).toEqual(files);
+  expect(h.methods.filter(m => m === "turn/start")).toHaveLength(2);
+  expect(result.text).toBe("Finished");
+}, 20_000);
+
 it.each(["Transcript ready", ""])("continues after a progress notice and a hidden request (result '%s')", async answer => {
   const notice = "I'm preparing your transcript.";
   const h = await fixture((_, n) => n === 1

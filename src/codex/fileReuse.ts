@@ -42,10 +42,15 @@ function matchesMedia(kind: Record<string, string>, file: AvailableFile) {
   return video || isAudio(file);
 }
 
-// Suppress a redundant request even when its target is ambiguous. Only a
-// uniquely identified file can be treated as input instead of a deliverable.
-function uniqueTarget<T>(candidates: readonly T[]) {
-  return { target: candidates.length === 1 ? candidates[0] : undefined };
+// Accept "the MP3" and "audio in MP3 format". A later action such as
+// "for MP3 conversion" describes the result, so leave the source unrestricted.
+function requestedFormat(noun: RegExpExecArray) {
+  const formats = noun.groups?.audio ? audioFormat : noun.groups?.video ? videoFormat : undefined;
+  if (!formats) return;
+  if (formats.test(noun[0])) return noun[0].toLowerCase();
+  const after = noun.input.slice(noun.index + noun[0].length);
+  const qualifier = /^(?:\s+file)?(?:\s+(?:in(?: the)?(?: format)?|as|в формате|[ву] форматі))?\s*[(.:]?\s*([a-z0-9]+)\b/i.exec(after)?.[1];
+  if (qualifier && formats.test(qualifier)) return qualifier.toLowerCase();
 }
 
 function mentionsFile(subject: string, file: AvailableFile) {
@@ -60,13 +65,20 @@ function mentionsFile(subject: string, file: AvailableFile) {
 }
 
 export function requestsExistingFile(text: string, files: readonly AvailableFile[]) {
-  return !!matchFileRequest(text, files);
+  return !!matchFileRequests(text, files);
 }
 
 // A request for a new revision, a quoted example and instructions about
 // uploading elsewhere are all legitimate even in a chat with attachments.
-export function matchFileRequest<T extends AvailableFile>(text: string, files: readonly T[]) {
+export function matchFileRequests<T extends AvailableFile>(text: string, files: readonly T[]) {
   if (!files.length || !possibleFileRequest(text)) return;
+  // An empty set still suppresses a redundant request. Only unambiguous
+  // targets can disqualify queued files from being the answer.
+  let targets: Set<T> | undefined;
+  function record(candidates: readonly T[]) {
+    targets ??= new Set<T>();
+    if (candidates.length === 1) targets.add(candidates[0]!);
+  }
   const plain = text.replace(/```[^]*?(?:```|$)/g, "").replace(/^[ \t]*>.*$/gm, "")
     .replace(/“[^”]*”|«[^»]*»|"[^"\n]*"/gu, quote => possibleFileRequest(quote) ? "" : quote.slice(1, -1)).trim()
     .replace(/[*\x60]/g, "").replace(/[ \t]+/g, " ");
@@ -78,21 +90,34 @@ export function matchFileRequest<T extends AvailableFile>(text: string, files: r
     if (different.test(request) || /\bto (?:the |your )?(?:site|website|portal|server|client|team)\b|на сайт|на сервер/iu.test(request)) continue;
     const subject = request.split(/\bso (?:I|we|that)\b|,?\s+(?:чтобы|щоб)\s/iu, 1)[0]!;
     const lower = subject.toLowerCase();
-    const named = files.filter(file => mentionsFile(lower, file));
-    if (named.length) return uniqueTarget(named);
+    const named = new Map<string, T[]>();
+    for (const file of files) {
+      if (!mentionsFile(lower, file)) continue;
+      const key = file.name.toLowerCase();
+      const group = named.get(key);
+      if (group) group.push(file);
+      else named.set(key, [file]);
+    }
+    if (named.size) {
+      for (const group of named.values()) record(group);
+      continue;
+    }
     // A specific filename is stronger evidence than a matching extension.
     // Another PDF in the same thread does not mean we have the requested PDF.
     if (/[\p{L}\d_-]+\.[a-z0-9]{2,8}\b/iu.test(subject)) continue;
-    const kind = media.exec(subject)?.groups;
-    if (kind) {
+    const noun = media.exec(subject);
+    if (noun?.groups) {
+      const kind = noun.groups;
       const compatible = files.filter(file => matchesMedia(kind, file));
       if (!compatible.length) continue;
-      const format = kind.audio ? audioFormat.exec(lower) : kind.video ? videoFormat.exec(lower) : null;
-      if (format) return uniqueTarget(compatible.filter(file => file.name.toLowerCase().endsWith("." + format[0])));
-      return uniqueTarget(kind.audio ? compatible.filter(isAudio) : compatible);
+      const format = requestedFormat(noun);
+      if (format) record(compatible.filter(file => file.name.toLowerCase().endsWith("." + format)));
+      else record(kind.audio ? compatible.filter(isAudio) : compatible);
+      continue;
     }
     if (repeat.test(request) && (fileNoun.test(request)
-      || /\b(?:it|them|this|that)\b|(?<!\p{L})(?:его|е[её]|их|это|його|її|їх)(?!\p{L})/iu.test(request))) return uniqueTarget(files);
-    if (/\b(?:the|this|that|original) (?:files?|attachments?|documents?)\b|(?<!\p{L})файл(?:ы|и)?(?!\p{L})/iu.test(request)) return uniqueTarget(files);
+      || /\b(?:it|them|this|that)\b|(?<!\p{L})(?:его|е[её]|их|это|його|її|їх)(?!\p{L})/iu.test(request))) record(files);
+    else if (/\b(?:the|this|that|original) (?:files?|attachments?|documents?)\b|(?<!\p{L})файл(?:ы|и)?(?!\p{L})/iu.test(request)) record(files);
   }
+  return targets;
 }

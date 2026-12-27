@@ -21,7 +21,7 @@ import { raceWithAbort } from "../files/cancel.js";
 import { maxStoredFileBytes } from "../files/limits.js";
 import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
 import { sandboxThreadFileName } from "../sandbox/telegramFileMaterializer.js";
-import { matchFileRequest, possibleFileRequest, requestsExistingFile } from "./fileReuse.js";
+import { matchFileRequests, possibleFileRequest, requestsExistingFile } from "./fileReuse.js";
 
 interface TurnTransport {
   fileResolver?: FileResolver;
@@ -190,10 +190,12 @@ export class ThreadBridge {
     if (!this.turn || !possibleFileRequest(text)) return false;
     // Match against the full inventory before deciding which queued file,
     // if any, the model still needs as input.
-    const match = matchFileRequest(text, [...this.turn.sessionContext.files, ...this.attachments]);
-    if (!match) return false;
+    const targets = matchFileRequests(text, [...this.turn.sessionContext.files, ...this.attachments]);
+    if (!targets) return false;
     const request = this.turn.withheldFileRequest ??= { requestedOutputIds: new Set<string>() };
-    if (match.target && "fileId" in match.target) request.requestedOutputIds.add(match.target.fileId);
+    for (const file of targets) {
+      if ("fileId" in file) request.requestedOutputIds.add(file.fileId);
+    }
     return true;
   }
 
@@ -215,7 +217,7 @@ export class ThreadBridge {
     // Validated OpenUI contains only static components and JSON strings.
     if (this.responseDraft.openui) {
       for (const [literal] of this.responseDraft.openui.matchAll(/"(?:[^"\\]|\\.)*"/gu)) {
-        if (this.withholdFileRequest(JSON.parse(literal))) return true;
+        if (this.withholdFileRequest(JSON.parse(literal))) blocked = true;
       }
     }
     return blocked;

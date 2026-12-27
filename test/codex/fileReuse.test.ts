@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { matchFileRequest, requestsExistingFile } from "../../src/codex/fileReuse.js";
+import { matchFileRequests, requestsExistingFile } from "../../src/codex/fileReuse.js";
 
 const files = [
   { name: "talk.avi", type: "video" },
@@ -81,19 +81,40 @@ it("identifies the requested recording independently of other usable audio sourc
   const preview = { name: "preview.mp4", type: "video" };
   const mix = { name: "mix.wav", type: "audio" };
   const request = "Please send the MP3 back to me.";
-  expect(matchFileRequest(request, [preview, mix, speech])?.target).toBe(speech);
-  expect(matchFileRequest("Пришли аудио в формате MP3 снова.", [speech, preview, mix])?.target).toBe(speech);
-  expect(matchFileRequest("Please resend the audio.", [preview, speech])?.target).toBe(speech);
-  expect(matchFileRequest("Please resend the video.", [speech, preview])?.target).toBe(preview);
-  expect(matchFileRequest(request, [preview])).toEqual({ target: undefined });
+  expect(matchFileRequests(request, [preview, mix, speech])).toEqual(new Set([speech]));
+  expect(matchFileRequests("Пришли аудио в формате MP3 снова.", [speech, preview, mix])).toEqual(new Set([speech]));
+  expect(matchFileRequests("Please resend the audio.", [preview, speech])).toEqual(new Set([speech]));
+  expect(matchFileRequests("Please resend the video.", [speech, preview])).toEqual(new Set([preview]));
+  expect(matchFileRequests(request, [preview])).toEqual(new Set());
 });
 
 it("withholds ambiguous requests without treating a specific attachment as input", () => {
   const source = { name: "speech.mp3", type: "audio" };
   const output = { name: "trimmed-speech.mp3", type: "audio" };
   const candidates = [source, output];
-  expect(matchFileRequest("Please resend the file.", candidates)).toEqual({ target: undefined });
-  expect(matchFileRequest("Please resend the MP3.", candidates)).toEqual({ target: undefined });
-  expect(matchFileRequest("Please resend trimmed-speech.mp3.", candidates)?.target).toBe(output);
-  expect(matchFileRequest("Please resend missing-speech.mp3.", candidates)).toBeUndefined();
+  expect(matchFileRequests("Please resend the file.", candidates)).toEqual(new Set());
+  expect(matchFileRequests("Please resend the MP3.", candidates)).toEqual(new Set());
+  expect(matchFileRequests("Please resend trimmed-speech.mp3.", candidates)).toEqual(new Set([output]));
+  expect(matchFileRequests("Please resend missing-speech.mp3.", candidates)).toBeUndefined();
+});
+
+it("collects each unique target while leaving duplicate names ambiguous", () => {
+  const one = { name: "part-one.mp3", type: "audio" };
+  const two = { name: "part-two.mp3", type: "audio" };
+  const files = [one, two];
+  expect(matchFileRequests("Please resend part-one.mp3. Please resend part-two.mp3.", files)).toEqual(new Set(files));
+  expect(matchFileRequests("Please resend part-one.mp3 and part-two.mp3.", files)).toEqual(new Set(files));
+  expect(matchFileRequests("Please resend part-one.mp3 and part-two.mp3.", [...files, { ...one }])).toEqual(new Set([two]));
+  expect(matchFileRequests("Please resend the file. Please resend part-two.mp3.", files)).toEqual(new Set([two]));
+});
+
+it("distinguishes the source format from a later conversion", () => {
+  const wav = { name: "speech.wav", type: "audio" };
+  const mp3 = { name: "clip.mp3", type: "audio" };
+  const request = "Please send the audio back for MP3 conversion.";
+  expect(matchFileRequests(request, [wav])).toEqual(new Set([wav]));
+  expect(matchFileRequests(request, [wav, mp3])).toEqual(new Set());
+  expect(matchFileRequests("Please send the audio in WAV format for MP3 conversion.", [wav, mp3])).toEqual(new Set([wav]));
+  expect(matchFileRequests("Пришли аудио для конвертации в MP3.", [wav])).toEqual(new Set([wav]));
+  expect(matchFileRequests("Надішли аудіо у форматі WAV для конвертації в MP3.", [wav, mp3])).toEqual(new Set([wav]));
 });
