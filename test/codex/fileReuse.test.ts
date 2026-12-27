@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { requestsExistingFile } from "../../src/codex/fileReuse.js";
+import { matchFileRequest, requestsExistingFile } from "../../src/codex/fileReuse.js";
 
 const files = [
   { name: "talk.avi", type: "video" },
@@ -74,4 +74,26 @@ it("requires a matching recording for an audio request", () => {
   const request = "Please send the MP3 back to me.";
   expect(requestsExistingFile(request, [{ name: "poster.png", type: "image" }])).toBe(false);
   expect(requestsExistingFile(request, [{ name: "interview.mp3", type: "audio" }])).toBe(true);
+});
+
+it("identifies the requested recording independently of other usable audio sources", () => {
+  const speech = { name: "speech.mp3", type: "audio" };
+  const preview = { name: "preview.mp4", type: "video" };
+  const mix = { name: "mix.wav", type: "audio" };
+  const request = "Please send the MP3 back to me.";
+  expect(matchFileRequest(request, [preview, mix, speech])?.target).toBe(speech);
+  expect(matchFileRequest("Пришли аудио в формате MP3 снова.", [speech, preview, mix])?.target).toBe(speech);
+  expect(matchFileRequest("Please resend the audio.", [preview, speech])?.target).toBe(speech);
+  expect(matchFileRequest("Please resend the video.", [speech, preview])?.target).toBe(preview);
+  expect(matchFileRequest(request, [preview])).toEqual({ target: undefined });
+});
+
+it("withholds ambiguous requests without treating a specific attachment as input", () => {
+  const source = { name: "speech.mp3", type: "audio" };
+  const output = { name: "trimmed-speech.mp3", type: "audio" };
+  const candidates = [source, output];
+  expect(matchFileRequest("Please resend the file.", candidates)).toEqual({ target: undefined });
+  expect(matchFileRequest("Please resend the MP3.", candidates)).toEqual({ target: undefined });
+  expect(matchFileRequest("Please resend trimmed-speech.mp3.", candidates)?.target).toBe(output);
+  expect(matchFileRequest("Please resend missing-speech.mp3.", candidates)).toBeUndefined();
 });

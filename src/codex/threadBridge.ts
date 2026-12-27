@@ -21,7 +21,7 @@ import { raceWithAbort } from "../files/cancel.js";
 import { maxStoredFileBytes } from "../files/limits.js";
 import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
 import { sandboxThreadFileName } from "../sandbox/telegramFileMaterializer.js";
-import { requestsExistingFile } from "./fileReuse.js";
+import { matchFileRequest, possibleFileRequest, requestsExistingFile } from "./fileReuse.js";
 
 interface TurnTransport {
   fileResolver?: FileResolver;
@@ -187,13 +187,13 @@ export class ThreadBridge {
   get withheldFileRequest() { return !!this.turn?.withheldFileRequest; }
 
   withholdFileRequest(text: string) {
-    if (!this.turn || !this.requestsExistingFile(text)) return false;
+    if (!this.turn || !possibleFileRequest(text)) return false;
+    // Match against the full inventory before deciding which queued file,
+    // if any, the model still needs as input.
+    const match = matchFileRequest(text, [...this.turn.sessionContext.files, ...this.attachments]);
+    if (!match) return false;
     const request = this.turn.withheldFileRequest ??= { requestedOutputIds: new Set<string>() };
-    // A file the assistant is asking to get back is still input to the task.
-    // Match against the queue now so later deliverables remain valid answers.
-    for (const file of this.attachments) {
-      if (requestsExistingFile(text, [file])) request.requestedOutputIds.add(file.fileId);
-    }
+    if (match.target && "fileId" in match.target) request.requestedOutputIds.add(match.target.fileId);
     return true;
   }
 

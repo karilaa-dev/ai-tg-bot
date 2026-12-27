@@ -17,23 +17,56 @@ const repeat = /\b(?:re[- ‐‑]?(?:send|upload|attach|submit)|back|again|once 
 const different = /\b(?:new|different|another|updated|revised|other|second|replacement|edited)\b|(?<!\p{L})(?:нов[уыіа]|друг[уои]|інш|обновл|оновл|исправл|виправл|измен[её]н|змінен|отредактир|відредагов)/iu;
 // Use the first requested kind. In "upload the video to extract the audio",
 // a later mention of audio doesn't make an audio-only upload a match.
-const media = /(?<video>\b(?:videos?|mp4|avi|mov|mkv|webm)\b|видео|відео)|(?<audio>\b(?:audio|soundtrack|mp3|wav|m4a|ogg|flac|opus|aac)\b|аудио|аудіо|звуковую дорожку)|(?<recording>\brecordings?\b|запис)|(?<image>\b(?:photos?|pictures?|images?|screenshots?)\b|фото|изображен|зображен|скриншот|скріншот)|(?<format>\b(?:pdf|docx?|pptx?|xlsx?|csv|zip|png|jpe?g|webp)\b)/iu;
+const videoFormat = /\b(?:mp4|avi|mov|mkv|webm)\b/i;
+const audioFormat = /\b(?:mp3|wav|m4a|ogg|flac|opus|aac)\b/i;
+const media = new RegExp([
+  String.raw`(?<video>\bvideos?\b|${videoFormat.source}|видео|відео)`,
+  String.raw`(?<audio>\b(?:audio|soundtrack)\b|${audioFormat.source}|аудио|аудіо|звуковую дорожку)`,
+  String.raw`(?<recording>\brecordings?\b|запис)`,
+  String.raw`(?<image>\b(?:photos?|pictures?|images?|screenshots?)\b|фото|изображен|зображен|скриншот|скріншот)`,
+  String.raw`(?<format>\b(?:pdf|docx?|pptx?|xlsx?|csv|zip|png|jpe?g|webp)\b)`,
+].join("|"), "iu");
 const fileNoun = /\b(?:files?|attachments?|documents?)\b|файл|вложен|вкладен|документ/iu;
+
+function isAudio(file: AvailableFile) {
+  return file.type === "audio" || (file.mime_type ?? file.mimeType)?.startsWith("audio/")
+    || /\.(mp3|wav|m4a|ogg|oga|flac|opus|aac)$/i.test(file.name);
+}
 
 function matchesMedia(kind: Record<string, string>, file: AvailableFile) {
   if (kind.format) return file.name.toLowerCase().endsWith("." + kind.format.toLowerCase());
   if (kind.image) return file.type === "image";
-  const mime = file.mime_type ?? file.mimeType;
-  const video = file.type === "video" || (file.type !== "audio" && isVideoFile(file.name, mime));
+  const video = file.type === "video" || (file.type !== "audio" && isVideoFile(file.name, file.mime_type ?? file.mimeType));
   if (kind.video) return video;
-  // An existing video can supply its audio track. The reverse isn't true.
-  return video || file.type === "audio" || mime?.startsWith("audio/") || /\.(mp3|wav|m4a|ogg|oga|flac|opus|aac)$/i.test(file.name);
+  // A video can supply audio without being the recording the assistant named.
+  return video || isAudio(file);
+}
+
+// Suppress a redundant request even when its target is ambiguous. Only a
+// uniquely identified file can be treated as input instead of a deliverable.
+function uniqueTarget<T>(candidates: readonly T[]) {
+  return { target: candidates.length === 1 ? candidates[0] : undefined };
+}
+
+function mentionsFile(subject: string, file: AvailableFile) {
+  if (file.name.length <= 2) return false;
+  const name = file.name.toLowerCase();
+  // A suffix such as speech.mp3 in trimmed-speech.mp3 is a different file.
+  for (let at = subject.indexOf(name); at >= 0; at = subject.indexOf(name, at + 1)) {
+    if (/[\p{L}\p{N}_.-]$/u.test(subject.slice(0, at))) continue;
+    if (!/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(subject.slice(at + name.length))) return true;
+  }
+  return false;
+}
+
+export function requestsExistingFile(text: string, files: readonly AvailableFile[]) {
+  return !!matchFileRequest(text, files);
 }
 
 // A request for a new revision, a quoted example and instructions about
 // uploading elsewhere are all legitimate even in a chat with attachments.
-export function requestsExistingFile(text: string, files: readonly AvailableFile[]) {
-  if (!files.length || !possibleFileRequest(text)) return false;
+export function matchFileRequest<T extends AvailableFile>(text: string, files: readonly T[]) {
+  if (!files.length || !possibleFileRequest(text)) return;
   const plain = text.replace(/```[^]*?(?:```|$)/g, "").replace(/^[ \t]*>.*$/gm, "")
     .replace(/“[^”]*”|«[^»]*»|"[^"\n]*"/gu, quote => possibleFileRequest(quote) ? "" : quote.slice(1, -1)).trim()
     .replace(/[*\x60]/g, "").replace(/[ \t]+/g, " ");
@@ -45,19 +78,21 @@ export function requestsExistingFile(text: string, files: readonly AvailableFile
     if (different.test(request) || /\bto (?:the |your )?(?:site|website|portal|server|client|team)\b|на сайт|на сервер/iu.test(request)) continue;
     const subject = request.split(/\bso (?:I|we|that)\b|,?\s+(?:чтобы|щоб)\s/iu, 1)[0]!;
     const lower = subject.toLowerCase();
-    const named = files.some(file => file.name.length > 2 && lower.includes(file.name.toLowerCase()));
-    if (named) return true;
+    const named = files.filter(file => mentionsFile(lower, file));
+    if (named.length) return uniqueTarget(named);
     // A specific filename is stronger evidence than a matching extension.
     // Another PDF in the same thread does not mean we have the requested PDF.
     if (/[\p{L}\d_-]+\.[a-z0-9]{2,8}\b/iu.test(subject)) continue;
     const kind = media.exec(subject)?.groups;
     if (kind) {
-      if (files.some(file => matchesMedia(kind, file))) return true;
-      continue;
+      const compatible = files.filter(file => matchesMedia(kind, file));
+      if (!compatible.length) continue;
+      const format = kind.audio ? audioFormat.exec(lower) : kind.video ? videoFormat.exec(lower) : null;
+      if (format) return uniqueTarget(compatible.filter(file => file.name.toLowerCase().endsWith("." + format[0])));
+      return uniqueTarget(kind.audio ? compatible.filter(isAudio) : compatible);
     }
     if (repeat.test(request) && (fileNoun.test(request)
-      || /\b(?:it|them|this|that)\b|(?<!\p{L})(?:его|е[её]|их|это|його|її|їх)(?!\p{L})/iu.test(request))) return true;
-    if (/\b(?:the|this|that|original) (?:files?|attachments?|documents?)\b|(?<!\p{L})файл(?:ы|и)?(?!\p{L})/iu.test(request)) return true;
+      || /\b(?:it|them|this|that)\b|(?<!\p{L})(?:его|е[её]|их|это|його|її|їх)(?!\p{L})/iu.test(request))) return uniqueTarget(files);
+    if (/\b(?:the|this|that|original) (?:files?|attachments?|documents?)\b|(?<!\p{L})файл(?:ы|и)?(?!\p{L})/iu.test(request)) return uniqueTarget(files);
   }
-  return false;
 }

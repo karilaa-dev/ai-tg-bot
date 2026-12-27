@@ -587,6 +587,19 @@ it("preserves a file-only reply after a hidden resend request", async () => {
   expect(result.text).toBe("");
 }, 20_000);
 
+it("keeps a queued video preview when a hidden request refers to an existing MP3", async () => {
+  const h = await fixture((_, n) => n === 1 ? { name: "create_file", arguments: { path: "/preview.webm" } }
+    : n === 2 ? "" : "Unwanted retry");
+  const workspace = workspaceRuntime();
+  workspace.put("/preview.webm", await fs.readFile("test/fixtures/video/pattern.webm"));
+  h.commandRuntime.readWorkspaceFile = workspace.readWorkspaceFile;
+  const run = () => h.run("Make a video preview", h.thread.id, {}, "more audio");
+  const result = await runWithHiddenRequest("partial_answer", run, "Please send the MP3 back to me.");
+  expect(result.attachments).toMatchObject([{ name: "preview.webm" }]);
+  expect(h.methods.filter(m => m === "turn/start")).toHaveLength(1);
+  expect(result.text).toBe("");
+}, 20_000);
+
 it.each(["Transcript ready", ""])("continues after a progress notice and a hidden request (result '%s')", async answer => {
   const notice = "I'm preparing your transcript.";
   const h = await fixture((_, n) => n === 1
