@@ -1,12 +1,12 @@
 /* One collapsible chain of reasoning and tool calls above an assistant reply. */
-.chain { display: grid; justify-items: start; min-width: 0; max-width: 100%; color: var(--text-color-kumo-subtle); font-size: 14px; line-height: 1.5; }
+.chain { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; min-width: 0; max-width: 100%; color: var(--text-color-kumo-subtle); font-size: 14px; line-height: 1.5; }
 /* Shifted rather than given negative margins, which would shrink the button below its content in the shrink-wrapped chain. */
 .chain-trigger { position: relative; left: -8px; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 30px; padding: 4px 8px; border-radius: 8px; color: inherit; text-align: left; }
 button.chain-trigger:hover { color: var(--text-color-kumo-default); background: var(--color-kumo-tint); }
 button.chain-trigger:focus-visible { outline: 2px solid var(--color-kumo-brand); outline-offset: 0; }
 .chain-label { flex-shrink: 0; font-weight: 500; white-space: nowrap; }
 .chain-time { flex-shrink: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.chain-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chain-preview { min-width: 0; max-width: 44ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chain-time::before, .chain-preview::before { content: "·"; margin-right: 6px; }
 .chain-chevron { flex-shrink: 0; transition: transform .15s ease-out; }
 .chain-trigger[aria-expanded="true"] > .chain-chevron { transform: rotate(90deg); }

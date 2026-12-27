@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { IconDownload, IconFileText, IconMicrophone, IconMovie, IconPhoto, IconPlayerPauseFilled, IconPlayerPlayFilled, IconAdjustmentsHorizontal } from "@tabler/icons-react";
+import { Loader } from "@cloudflare/kumo/components/loader";
+import { IconCloudDownload, IconDownload, IconFileText, IconMicrophone, IconMovie, IconPhoto, IconPlayerPauseFilled, IconPlayerPlayFilled, IconAdjustmentsHorizontal, IconRefresh } from "@tabler/icons-react";
 import type { WebAttachment } from "../types.js";
 import { attachmentKind, attachmentVideoType, isAudioMime, isVideoMime, imageMimeTypes } from "../media.js";
 import { useFirstVisible } from "./authenticated-image.js";
@@ -60,14 +61,19 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
     setShow(true);
     if (!ready) load("open");
   };
-  const downloadIcon = <><IconDownload aria-hidden="true" />{!image && t.download}</>;
+  const documentFile = !image && !audio && !video;
+  const extension = documentFile ? file.name.match(/\.[a-z0-9]{1,10}$/i)?.[0] ?? "" : "";
+  const loadLabel = pending ? t.loading : state?.status === "error" ? t.retry : image ? t.loadImage : audio ? t.loadAudio : video ? t.openVideo : t.loadFile;
+  const downloadIcon = <><IconDownload aria-hidden="true" />{!image && <span className="file-action-label">{t.download}</span>}</>;
   const downloadSize = image ? "icon-sm" : "sm";
   const action = (ready || !oversized && !needsSandbox) && <div className="file-actions">
-    {!downloadOnly && (!ready || !show) && <Button variant="outline" size="sm" disabled={pending} onClick={open}>
-      {pending ? t.loading : state?.status === "error" ? t.retry : image ? t.loadImage : audio ? t.loadAudio : video ? t.openVideo : t.loadFile}
+    {!downloadOnly && (!ready || !show) && <Button variant={documentFile ? "ghost" : "outline"} size="sm" disabled={pending} onClick={open}
+      aria-label={loadLabel} title={documentFile ? loadLabel : undefined}>
+      {documentFile && (pending ? <Loader size={16} /> : state?.status === "error" ? <IconRefresh aria-hidden="true" /> : <IconCloudDownload aria-hidden="true" />)}
+      <span className="file-action-label">{loadLabel}</span>
     </Button>}
     {ready
-      ? <a className={buttonVariants({ variant: "ghost", size: downloadSize })} href={ready.url} download={file.name} aria-label={image ? t.saveImage : t.downloadFile(file.name)} title={image ? t.saveImage : undefined}>{downloadIcon}</a>
+      ? <a className={buttonVariants({ variant: "ghost", size: downloadSize })} href={ready.url} download={file.name} aria-label={image ? t.saveImage : t.downloadFile(file.name)} title={image ? t.saveImage : documentFile ? t.download : undefined}>{downloadIcon}</a>
       : (image || audio || video) && <Button variant="ghost" size={downloadSize} disabled={pending} aria-label={t.downloadFile(file.name)} title={image ? t.download : undefined}
         onClick={() => { setShow(false); load("save"); }}>{downloadIcon}</Button>}
   </div>;
@@ -101,10 +107,13 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
         : <div className="audio-placeholder" role="status" aria-busy={pending}><span className="audio-bars" aria-hidden="true">▂ ▅ ▃ ▇ ▄ ▂ ▆ ▅ ▃ ▇ ▄ ▂</span><span>{placeholder}</span></div>}
       {file.transcription && <details className="media-details audio-transcription" open={chat}><summary>{t.transcription}{file.transcriptionTruncated ? t.savedPreview : ""}</summary><p className="transcription-text">{file.transcription}</p></details>}
     </div>}
-    {!image && !audio && <div className="file-card">
+    {!image && !audio && <div className="file-card" data-kind={video ? "video" : "file"}>
       {video && !downloadOnly && ready && show && <VideoPlayer key={ready.url} url={ready.url} label={file.caption || file.name} onError={() => setBroken(ready.url)} />}
       {video ? <IconMovie aria-hidden="true" /> : <IconFileText aria-hidden="true" />}
-      <div className="file-info"><strong>{file.name}</strong><small>{size}{pending ? t.loadingSuffix : oversized ? t.exceedsLimitShort(fileSize(language, maxBytes)) : ""}</small></div>{action}
+      <div className="file-info">
+        <strong title={file.name}><span>{file.name.slice(0, file.name.length - extension.length)}</span>{extension}</strong>
+        <small>{size}{pending ? t.loadingSuffix : oversized ? t.exceedsLimitShort(fileSize(language, maxBytes)) : ""}</small>
+      </div>{action}
     </div>}
     {recovery}
     {ready?.text !== undefined && !image && !audio && <details className="text-preview" open><summary>{t.textPreview}{file.size !== null && file.size > 65536 ? t.firstKilobytes : ""}</summary><pre>{ready.text}</pre></details>}

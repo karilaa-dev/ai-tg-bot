@@ -1,5 +1,5 @@
 import { locales, nativeLanguageNames } from "../../../locales.js";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Combobox } from "@cloudflare/kumo/components/combobox";
@@ -7,13 +7,14 @@ import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Select } from "@cloudflare/kumo/components/select";
 import { Switch } from "@cloudflare/kumo/components/switch";
-import { IconAlertCircle, IconBolt, IconBookmarks, IconBrain, IconCheck, IconLanguage, IconRefresh, IconWorld } from "@tabler/icons-react";
+import { IconAlertCircle, IconBolt, IconBookmarks, IconBrain, IconCheck, IconFileText, IconLanguage, IconRefresh, IconWorld } from "@tabler/icons-react";
 import type { ChatSettings, ChatSettingsPatch } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { palettes } from "../palettes.js";
 import { selectPalette, usePalette } from "../use-theme.js";
 import { describeError } from "./api.js";
 import type { PasskeyApi } from "../passkeys.js";
+import { defaultWidths, FileWidthContext, minimumWidths } from "./file-widths.js";
 import { PasskeySettings } from "./passkey-settings.js";
 import { usePreferences } from "./preferences.js";
 import { PageHeader, PageTitle } from "./shell-parts.js";
@@ -68,6 +69,7 @@ export function ChatSettingsView({ onOpenMemories, passkeys, onPasskeyAdded, pas
     <div className="chat-page-scroll"><div className="chat-page">
       <PageTitle title={t.settings} description={t.settingsDescription} />
       <ThemeSettings />
+      <FileWidthSettings />
       {result.kind === "failed" && <Banner variant="error" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(result.error, t.saveFailed, language)} />}
       {state.kind === "failed" && <Banner variant="error" icon={<IconAlertCircle aria-hidden="true" />} title={t.settingsUnavailable} description={describeError(state.error, t.settingsFailed, language)}
         action={<Button size="sm" icon={<IconRefresh size={16} aria-hidden="true" />} onClick={reload}>{t.tryAgain}</Button>} />}
@@ -143,6 +145,33 @@ function ZonePicker({ zones, value, disabled, labelledBy, onChange }: {
       </Combobox.Item>}</Combobox.List>
     </Combobox.Content>
   </Combobox>;
+}
+
+function FileWidthSettings() {
+  const t = useChatStrings();
+  const files = useContext(FileWidthContext);
+  if (!files) return null;
+  const { widths, save } = files;
+  return <section className="chat-settings-section" aria-labelledby="settings-file-widths">
+    <div className="file-width-heading">
+      <h2 id="settings-file-widths">{t.fileCardWidths}</h2>
+      <Button size="sm" variant="ghost" onClick={() => save(defaultWidths)}
+        disabled={widths.assistant === defaultWidths.assistant && widths.user === defaultWidths.user}>{t.resetWidths}</Button>
+    </div>
+    <LayerCard className="chat-settings-card file-width-settings">
+      {(["assistant", "user"] as const).map(role => <div key={role} className="file-width-control">
+        <label className="chat-setting-label" htmlFor={`width-${role}`}>{role === "assistant" ? t.assistantFiles : t.yourFiles}</label>
+        <input id={`width-${role}`} type="range" min={minimumWidths[role]} max={100} value={widths[role]}
+          aria-valuetext={`${widths[role]}%`} onChange={event => save({ ...widths, [role]: event.currentTarget.valueAsNumber })} />
+        <output htmlFor={`width-${role}`}>{widths[role]}%</output>
+      </div>)}
+      <div className="file-width-preview" aria-hidden="true">
+        <span><IconFileText size={16} />report.pdf</span>
+        <span><IconFileText size={16} />data.csv</span>
+      </div>
+      <p className="chat-muted">{t.fileWidthHint}</p>
+    </LayerCard>
+  </section>;
 }
 
 function ThemeSettings() {

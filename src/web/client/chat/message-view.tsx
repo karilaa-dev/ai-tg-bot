@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
-import { IconGitFork } from "@tabler/icons-react";
+import { IconChevronDown, IconGitFork, IconPaperclip } from "@tabler/icons-react";
 import { isQuestionReceipt } from "../../../application/question.js";
 import { resolveOpenUiLanguage } from "../../../openui/language.js";
 import { attachmentKind } from "../../media.js";
@@ -10,7 +10,7 @@ import type { ChatHistory } from "../../chat-types.js";
 import { AttachmentLoader, type AttachmentAction, type AttachmentSource, type LoadedAttachment } from "../attachments.js";
 import { FileAttachment, FileThumbnail } from "../file-attachment.js";
 import { PhotoGallery } from "../components/ui/panorama.js";
-import { useUiLanguage, type UiLanguage } from "../i18n.js";
+import { fileSize, useUiLanguage, type UiLanguage } from "../i18n.js";
 import { CopyButton } from "../components/ui/copy-button.js";
 import { GenerativeResponse } from "../openui-response.js";
 import { RichText } from "../rich-text.js";
@@ -30,7 +30,10 @@ interface TranscriptFiles {
   load: (file: WebAttachment, action: AttachmentAction) => void;
 }
 
-function loadsWhenVisible(file: WebAttachment) {
+const groupedUploads = (message: ChatMessage) => message.role === "user" && message.attachments.length > 1;
+
+function loadsWhenVisible(message: ChatMessage, file: WebAttachment) {
+  if (groupedUploads(message)) return true;
   const kind = attachmentKind(file);
   return kind === "image" || kind === "video";
 }
@@ -65,7 +68,7 @@ export function TranscriptBody({ history, threadId, source, live, children, ...a
   const { messages, autoLoadMaxBytes } = history;
   useEffect(() => {
     for (const message of messages) for (const file of message.attachments) {
-      if (loadsWhenVisible(file)) loader.observe(file);
+      if (loadsWhenVisible(message, file)) loader.observe(file);
       else if (autoLoadMaxBytes > 0 && file.size !== null && file.size <= autoLoadMaxBytes) autoLoad(file);
     }
   }, [messages, autoLoadMaxBytes, loader, autoLoad]);
@@ -117,6 +120,7 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
   load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string, reply?: Reply) => void;
 }) {
   const t = useChatStrings();
+  const [uploadsOpen, setUploadsOpen] = useState(false);
   const [renderedImages, setRenderedImages] = useState<{ source: ChatMessage["openui"]; ids: ReadonlySet<string> }>();
   const messageImageSource = useMemo(() => message.openui
     ? { ...imageSource, fileNames: new Map(message.attachments.map(file => [file.id, file.name])) }
@@ -137,7 +141,9 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
   const represented = openui && renderedImages?.source === openui ? renderedImages.ids : null;
   const attachments = represented ? message.attachments.filter(file => !(attachmentKind(file) === "image" && represented.has(file.id))) : message.attachments;
   const photos = attachments.filter(file => attachmentKind(file) === "image");
-  const visibleLoader = (file: WebAttachment) => loadsWhenVisible(file) && autoLoadMaxBytes > 0 && file.size !== null && file.size <= autoLoadMaxBytes ? autoLoad : undefined;
+  const grouped = groupedUploads(message);
+  const totalBytes = grouped && attachments.every(file => file.size !== null) ? attachments.reduce((sum, file) => sum + file.size!, 0) : null;
+  const visibleLoader = (file: WebAttachment) => loadsWhenVisible(message, file) && autoLoadMaxBytes > 0 && file.size !== null && file.size <= autoLoadMaxBytes ? autoLoad : undefined;
   const renderFile = (file: WebAttachment, photoPosition?: string) => <FileAttachment chat key={file.id} file={file} photoPosition={photoPosition} messageText={message.text} messageAttachments={message.attachments}
     state={files?.get(file.id)} maxBytes={maxBytes} autoLoad={visibleLoader(file)} load={action => load(file, action)} />;
   const stopped = assistant && !hasContent && Boolean(message.toolActivity?.calls.some(call => call.status === "cancelled"));
@@ -158,7 +164,12 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
       : message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
     {!message.browserSignIn && browser}
     {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}
-    {attachments.length > 0 && <div className="chat-attachments">{attachments.map(file => {
+    {grouped && <button type="button" className="chat-upload-toggle" aria-expanded={uploadsOpen} onClick={() => setUploadsOpen(open => !open)}>
+      <IconPaperclip size={17} aria-hidden="true" />{t.fileCount(attachments.length)}
+      {totalBytes !== null && <span>{fileSize(language, totalBytes)}</span>}
+      <IconChevronDown size={16} aria-hidden="true" />
+    </button>}
+    {attachments.length > 0 && (!grouped || uploadsOpen) && <div className="chat-attachments">{attachments.map(file => {
       if (photos.length < 2 || attachmentKind(file) !== "image") return renderFile(file);
       if (file !== photos[0]) return null;
       return <PhotoGallery key="photos" thumbnails language={language} slides={photos.map((photo, i) => ({

@@ -402,7 +402,14 @@ try {
   assert.equal(await page.locator(".chat-composer-problem").count(), 0);
   await composer.fill("Проверь эти файлы");
   await page.getByRole("button", { name: "Отправить сообщение", exact: true }).click();
-  for (const upload of uploads) await page.locator('article[data-role="user"] .file-card').filter({ hasText: upload.name }).first().waitFor();
+  const uploadMessage = page.locator('article[data-role="user"]').filter({ hasText: "Проверь эти файлы" });
+  const uploadToggle = uploadMessage.getByRole("button", { name: /5 файлов/ });
+  assert.equal(await uploadToggle.getAttribute("aria-expanded"), "false");
+  assert.equal(await uploadMessage.locator(".file-card").count(), 0);
+  await uploadToggle.click();
+  for (const upload of uploads) await uploadMessage.locator(".file-card").filter({ hasText: upload.name }).waitFor();
+  await uploadToggle.click();
+  assert.equal(await uploadMessage.locator(".file-card").count(), 0);
   const live = page.locator('article[data-live="true"]');
   const liveTrigger = live.locator("button.chain-trigger");
   await liveTrigger.waitFor({ timeout: 6_000 });
