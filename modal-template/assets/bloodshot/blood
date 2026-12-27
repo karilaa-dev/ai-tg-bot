@@ -1,0 +1,6 @@
+#!/bin/sh
+# Codex can write /tmp but not $HOME. Blood's cache must be outside the project.
+export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-${TMPDIR:-/tmp}/blood-cache-$(id -u)}"
+export BLOOD_CC="${BLOOD_CC:-/usr/bin/clang-19}"
+export BLOOD_STD_STORE=/opt/blood/bin/std-store
+exec /opt/blood/bin/blood "$@"

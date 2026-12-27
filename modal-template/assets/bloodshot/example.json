@@ -1,0 +1,20 @@
+{
+  "version": 1, "size": [320, 180], "rate": "30",
+  "media": {
+    "background": {"type": "solid", "color": "#132437"},
+    "label": {"type": "text", "text": "Motion study", "size": 19, "align": "left", "color": "#ffffff"},
+    "line": {"type": "solid", "color": "#526477"},
+    "gold": {"type": "solid", "color": "#ffbc5a", "radius": 10}
+  },
+  "clips": [
+    {"id": "bg", "track": 0, "src": "background", "at": 0, "in": 0, "duration": 90},
+    {"id": "title", "track": 1, "src": "label", "at": 0, "in": 0, "duration": 90, "rect": [30, 54, 260, 28]},
+    {"id": "track", "track": 2, "src": "line", "at": 0, "in": 0, "duration": 90, "rect": [30, 110, 260, 2]},
+    {"id": "ball", "track": 3, "src": "gold", "at": 0, "in": 0, "duration": 90, "rect": [20, 100, 20, 20],
+      "transform": {"tx": [
+        {"at": 0, "value": 0, "ease": "smooth"},
+        {"at": 45, "value": 260, "ease": "smooth"},
+        {"at": 90, "value": 0}
+      ]}}
+  ]
+}

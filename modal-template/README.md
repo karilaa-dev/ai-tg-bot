@@ -42,6 +42,26 @@ bun run modal:check --docker ai-tg-modal-tools:test --codex
 
 The Docker `--codex` check runs the application, App Server, dynamic tools, command execution and Volume persistence together. A loopback server in the disposable container supplies synthetic Responses events, including a compaction checkpoint. The test verifies that the initial turn includes a real Ogg recording and PNG as native inputs. The fixture only returns the expected facts if the checkpoint reappears after VM replacement and in the fork. The image and production configuration are unchanged.
 
+## Blood and Bloodshot
+
+The [installer](assets/bloodshot/install.sh) verifies the Bloodshot 0.1.1 source archive and uses its pinned installer for Blood 0.0.23 and the matching standard library. The `blood` command supports standalone programs on Linux x86-64 and ARM64. Run `blood guide` for offline help.
+
+On x86-64 the image compiles Bloodshot and its project helpers on Bookworm with Clang 19. It uses Mesa software Vulkan, wgpu-native 29 and a private FFmpeg 8.1 build. Other toolbox commands still use Debian's FFmpeg. Local ARM builds skip the renderer. No GPU or additional API credentials are required.
+
+Run these examples in a fresh workspace directory.
+
+```sh
+examples=/usr/local/share/ai-tg-bot/bloodshot
+cp "$examples/example.json" scene.json
+bloodshot project validate scene.json --preflight
+bloodshot project render scene.json --engine vulkan --codec h264 -o motion.mp4
+bloodshot sheet --in motion.mp4 --count 4 --out review.png
+cp "$examples/example.blood" scene.blood
+bloodshot run scene.blood --render film.mp4
+```
+
+The [runner](assets/bloodshot/bloodshot) adds `run` for single-file films with `namespace bloodshot.film`. It stages the source in the chat's private `/tmp` and runs the compiled film from the caller's directory. Keep source, media and outputs in the persistent workspace. For most edits, use JSON projects to avoid compiling a film. The [toolbox check](assets/tool-contract.sh) exercises both examples and a standalone Blood program as the sandbox user.
+
 ## Baku
 
 The [installer](assets/baku/install.sh) verifies the pinned Baku 0.7.5 Linux x86-64 archive and installs it with Blender 5.3 under `/opt/baku`. Local ARM builds skip Baku because the release has no Linux ARM binary. The [CLI wrapper](assets/baku/ba) disables GPU use and puts session state in the chat's private `/tmp`. Keep scripts, saved scenes and exports in the persistent workspace.

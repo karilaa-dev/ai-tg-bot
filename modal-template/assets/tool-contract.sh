@@ -5,7 +5,7 @@ required_commands=(
   bash sh tail ls cp mv rm mkdir find grep sed awk cat cmp cut id mktemp
   tar gzip bzip2 xz zip unzip zstd curl wget git ssh jq rg fd file tree less
   sqlite3 ps ip patch dig gcc g++ make gpg magick python python3 pip3 node npm
-  fframes-run ffmpeg ffprobe
+  blood ffmpeg ffprobe
   docx office-python pptxgenjs-run office-files libreoffice pdf-inspector pdfinfo pdftoppm openscad openscad-build povray
 )
 
@@ -45,21 +45,42 @@ magick "${tmp_dir}/image.png" -resize 1x1 -strip "${tmp_dir}/image.jpg"
 [[ "$(magick identify -format '%wx%h' "${tmp_dir}/image.jpg")" == "1x1" ]]
 
 (
+  export TMPDIR="$tmp_dir"
   cd "$tmp_dir"
-  cp /usr/local/share/ai-tg-bot/fframes/example.rs "motion study.rs"
-  fframes-run "motion study.rs" strip -n 4 --width 160 -o strip.png
+  blood new hello
+  cd hello
+  # Inside Codex, /tmp/.git would put the temporary cache in the checkout.
+  git init -q
+  blood check
+  blood test
+  blood run
+)
+
+(
+  [[ "$(uname -m)" == x86_64 ]] || exit 0
+  export TMPDIR="$tmp_dir" XDG_CACHE_HOME="$tmp_dir/.cache"
+  cd "$tmp_dir"
+  examples=/usr/local/share/ai-tg-bot/bloodshot
+  cp "$examples/example.json" "motion study.json"
+  bloodshot project validate "motion study.json" --preflight
+  bloodshot project render "motion study.json" --engine vulkan --codec h264 -o motion.mp4
+  bloodshot sheet --in motion.mp4 --count 4 --tile-w 160 --out strip.png
   [[ "$(magick identify -format '%m' strip.png)" == PNG ]]
-  fframes-run "motion study.rs" render --scale 0.25 -o motion.mp4
-  ffprobe -v error -select_streams v:0 -show_streams -of json motion.mp4 |
-    jq -e '.streams[0] | .codec_name == "h264" and .pix_fmt == "yuv420p" and
-      .width == 320 and .height == 180 and .nb_frames == "90"' >/dev/null
-  # The gold dot moves from the left edge of its track to the right at 1.5 s.
-  ffmpeg -nostdin -v error -xerror -i motion.mp4 -vf 'crop=320:2:0:110,format=gray' -f rawvideo - |
-    python3 -c 'import sys
+  cp "$examples/example.blood" "motion study.blood"
+  bloodshot run "motion study.blood" --lint --json | jq -e '.clean and .frames == 90' >/dev/null
+  bloodshot run "motion study.blood" --render film.mp4
+  for movie in motion.mp4 film.mp4; do
+    ffprobe -v error -select_streams v:0 -show_streams -of json "$movie" |
+      jq -e '.streams[0] | .codec_name == "h264" and .pix_fmt == "yuv420p" and
+        .width == 320 and .height == 180 and .nb_frames == "90"' >/dev/null
+    # The gold dot moves from the left edge of its track to the right at 1.5 s.
+    ffmpeg -nostdin -v error -xerror -i "$movie" -vf 'crop=320:2:0:110,format=gray' -f rawvideo - |
+      python3 -c 'import sys
 frames = sys.stdin.buffer.read()
 assert len(frames) == 90 * 640
 assert frames[30] > 140 > frames[290]
 assert frames[45 * 640 + 30] < 140 < frames[45 * 640 + 290]'
+  done
 )
 
 (

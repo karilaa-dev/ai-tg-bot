@@ -152,8 +152,9 @@ it("delivers pending OptMem compression instructions even when wake exits nonzer
 it("refreshes media defaults on a legacy resume without repeating them every turn", async () => {
   const h = await fixture(() => "Done");
   const request = CodexRpc.prototype.request;
+  const oldRenderer = "For 2D motion graphics, read the fframes-video skill and default to fframes-run.";
   const legacy = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, params, ...args) {
-    if (method === "thread/start") params = { ...params, developerInstructions: "Prefer originals." };
+    if (method === "thread/start") params = { ...params, developerInstructions: "Prefer originals. " + oldRenderer };
     if (method === "turn/start") params = { ...params, additionalContext: {} };
     return request.call(this, method, params, ...args);
   });
@@ -168,7 +169,12 @@ it("refreshes media defaults on a legacy resume without repeating them every tur
     const context = JSON.stringify(payload.input);
     expect(context).toContain("Prefer originals.");
     expect(context.match(/assemble existing images locally by default/g)).toHaveLength(1);
-    expect(context.match(/FFrames animations, as MP4/g)).toHaveLength(1);
+    expect(context).toContain(oldRenderer);
+    const currentRenderer = "read the bloodshot-video skill and default to Bloodshot";
+    expect(context.indexOf(currentRenderer)).toBeGreaterThan(context.indexOf(oldRenderer));
+    expect(context.split(currentRenderer)).toHaveLength(2);
+    expect(context).toContain("standalone .blood programs, read the blood skill");
+    expect(context.match(/export and attach finished videos as MP4/g)).toHaveLength(1);
     expect(context).toContain("continue the requested assembly with existing images without asking again");
   }
 }, 25_000);

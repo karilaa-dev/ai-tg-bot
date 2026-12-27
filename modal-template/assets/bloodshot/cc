@@ -1,0 +1,7 @@
+#!/bin/sh
+# Blood clears compiler search paths. Keep this FFmpeg ABI private to Bloodshot.
+native=/opt/bloodshot/native
+case " $* " in
+  *" -c "*) exec clang-19 -I"$native/include" "$@" ;;
+  *) exec clang-19 "$@" -L"$native/lib" -Wl,-rpath,"$native/lib" ;;
+esac

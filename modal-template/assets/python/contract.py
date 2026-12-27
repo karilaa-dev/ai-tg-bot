@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from PIL import Image
+from rlottie_python import LottieAnimation
 
 
 def main():
@@ -33,6 +34,12 @@ def main():
             assert image.format == "PNG"
             assert image.size == (2, 2)
             assert image.getpixel((0, 0)) == (12, 34, 56)
+
+        lottie = {"v": "5.5.0", "fr": 30, "ip": 0, "op": 2, "w": 16, "h": 16, "layers": [
+            {"ty": 1, "sw": 16, "sh": 16, "sc": "#ff0000", "ks": {"o": {"k": 100}}, "ip": 0, "op": 2, "st": 0}
+        ]}
+        with LottieAnimation.from_data(data=json.dumps(lottie)) as animation:
+            assert animation.render_pillow_frame(0).getpixel((8, 8)) == (255, 0, 0, 255)
 
         values = np.array([1, 2, 3])
         assert np.dot(values, values) == 14
