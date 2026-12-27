@@ -21,7 +21,7 @@ Write `scene.json`. Use an even canvas size and a frame rate appropriate to the 
 
 - Choose a clear focal point, consistent typography and legible contrast. Preserve real values and labels in charts. Give viewers time to read. For physical movement, consider perspective, weight, contacts and occlusion. Animate the moving parts instead of stretching a still image.
 - Use separate text clips for timed captions. The Linux automatic caption planner lacks Unicode line breaking. For existing SRT or ASS files, FFmpeg's subtitles filter can burn them into a copy. Inspect glyphs and line breaks.
-- For narration, follow the speech skill with `delivery: "workspace"`. Time the cut against the actual track. To edit footage, inspect its dimensions and rate with ffprobe, then adapt `bloodshot project init clip.mp4 --size 1280x720 --rate 30 -o edit.json`. Omitting the size defaults to 1920×1080. Use FFmpeg for a separate audio mix as needed.
+- Follow this turn’s sound instructions for music, effects and narration. For Fish narration, use the speech skill with `delivery: "workspace"`. Time the cut against the actual track. To edit footage, inspect its dimensions and rate with ffprobe, then adapt `bloodshot project init clip.mp4 --size 1280x720 --rate 30 -o edit.json`. Omitting the size defaults to 1920×1080. Use FFmpeg for a separate audio mix as needed.
 - For Lottie, use Python's `rlottie_python.LottieAnimation.from_file("input.json")` or `.from_tgs("input.tgs")`. Render frames with `render_pillow_frame(i)` at the source frame rate. Verify the rendered assets before compositing or encoding.
 
 ## Custom Blood films

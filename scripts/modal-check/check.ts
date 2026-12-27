@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import { loadConfig, loadTestConfig } from "../../src/config.js";
-import { hasVideoIsolation } from "../../src/codex/video.js";
+import { hasAppIsolation } from "../../src/codex/apps.js";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { sha256Hex } from "../../src/files/hash.js";
@@ -122,10 +122,11 @@ enabled = true
 TOML`);
   await timed("App Server transport, skills and isolation", () => runtime.withCodex(first, async rpc => {
     const cwd = SANDBOX_WORKSPACE;
-    assert(await hasVideoIsolation(rpc, rpc.signal), "Missing managed Codex app isolation policy.");
+    assert(await hasAppIsolation(rpc, rpc.signal), "Missing managed Codex app isolation policy.");
     const catalog = await rpc.request("skills/list", { cwds: [cwd], forceReload: true });
-    const skills = (catalog.data as Array<{ skills: Array<{ name: string; enabled: boolean }> }>)[0]?.skills;
+    const skills = (catalog.data as Array<{ skills: Array<{ name: string; enabled: boolean; path: string }> }>)[0]?.skills;
     for (const name of CODEX_SKILLS) assert(skills?.some(skill => skill.name === name && skill.enabled), name);
+    assert.equal(skills?.find(skill => skill.name === "generate-audio")?.path, "/etc/codex/skills/generate-audio/SKILL.md");
     assert(!skills?.some(skill => skill.name === "video-understanding" && skill.enabled));
     // Exercise the normal credential channel using a dummy value. Never infer here.
     await rpc.request("account/login/start", { type: "apiKey", apiKey: "sk-local-fixture" });
@@ -160,6 +161,8 @@ TOML`);
     const command = await rpc.request("command/exec", { cwd, permissionProfile: "chat", command: ["bash", "-lec", `
       test "$(id -u)" = 1000
       test ! -e /workspace
+      test -d /home/user/sound
+      test ! -w /home/user/sound
       test ! -e ~/.codex/auth.json
       test -z "$OPENAI_API_KEY$OPENROUTER_API_KEY$MODAL_TOKEN_SECRET$TELEGRAM_BOT_TOKEN"
       test "$(cat shared.txt)" = first

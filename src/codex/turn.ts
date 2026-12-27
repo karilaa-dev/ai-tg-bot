@@ -12,7 +12,9 @@ import type { ThreadBridge } from "./threadBridge.js";
 import { callTool } from "./tools.js";
 import { recordInferenceUsage } from "./usage.js";
 import { codexCacheModel } from "./cache-policy.js";
-import { videoActivity, type videoAccess } from "./video.js";
+import type { AppAccess } from "./apps.js";
+import { soundActivity, saveSoundFiles } from "./sound.js";
+import { videoActivity } from "./video.js";
 
 export type TurnEvent = ToolEvent | { type: "reset" } | { type: "answer" | "commentary"; delta: string };
 export type Emit = (event: TurnEvent) => void;
@@ -97,7 +99,7 @@ export async function executeTurn(options: {
   rpc: CodexRpc; threadId: string; signal: AbortSignal; model: string; provider: CodexProvider; fastMode: boolean;
   prompt?: Prompt; start?: Params; allowRetry: boolean; onStarted?: () => Promise<void>;
   onCompacted?: () => Promise<void>;
-  imageGeneration: ImageGeneration; video?: ReturnType<typeof videoAccess>;
+  imageGeneration: ImageGeneration; apps?: AppAccess;
   recordAuth?: (accepted: boolean) => void;
   refreshFailed: () => boolean;
 }) {
@@ -120,7 +122,9 @@ export async function executeTurn(options: {
   let handOver!: () => void;
   const handoff = new Promise<void>(resolve => { handOver = resolve; });
 
-  const interactions = prompt && new Interactions(rpc, threadId, prompt.input, prompt.bridge, { model, imageGeneration, nativeVideo: !!options.video }, () => {
+  const interactions = prompt && new Interactions(rpc, threadId, prompt.input, prompt.bridge, {
+    model, imageGeneration, nativeVideo: !!options.apps?.video, nativeSound: !!options.apps?.sound,
+  }, () => {
     seenWork = true;
     answer = "";
     images.clear();
@@ -143,7 +147,8 @@ export async function executeTurn(options: {
     const current = params.threadId === threadId && !!activeTurnId && params.turnId === activeTurnId;
     if (method === "mcpServer/elicitation/request") {
       const allowed = current
-        && !active.aborted && !cancelled.aborted && options.video?.allow(params);
+        && !active.aborted && !cancelled.aborted && (options.apps?.video?.allow(params) || options.apps?.sound?.allow(params));
+      if (allowed) seenWork = true;
       return { action: allowed ? "accept" : "decline", content: allowed ? {} : null, _meta: null };
     }
     if (!prompt || !current) return;
@@ -215,7 +220,11 @@ export async function executeTurn(options: {
     const id = String(item.id), kind = String(item.type);
     const starting = method === "item/started";
     if (starting && (kind === "reasoning" || kind === "agentMessage")) responseStartedAt ??= Date.now();
-    if (kind === "mcpToolCall" && !starting) options.video?.completed(item);
+    if (kind === "mcpToolCall" && !starting && activeTurnId && params.turnId === activeTurnId) {
+      options.apps?.video?.completed(item);
+      const files = options.apps?.sound?.completed(item);
+      if (files?.length && bridge) track(saveSoundFiles(bridge, files, active));
+    }
     // Codex announces compaction before the provider checks authentication.
     // Only a completed compaction changes the checkpoint.
     if (kind === "contextCompaction") {
@@ -252,7 +261,7 @@ export async function executeTurn(options: {
     }
     if (kind === "imageGeneration" && imageGeneration === "native" && !starting) images.set(id, item);
     if (!Object.hasOwn(nativeTools, kind)) return;
-    const toolName = kind === "mcpToolCall" ? videoActivity(item) ?? nativeTools[kind] : nativeTools[kind];
+    const toolName = kind === "mcpToolCall" ? videoActivity(item) ?? soundActivity(item) ?? nativeTools[kind] : nativeTools[kind];
     const common = { toolName, toolCallId: id };
     if (starting) {
       const args = kind === "commandExecution" ? { command: item.command, cwd: item.cwd }

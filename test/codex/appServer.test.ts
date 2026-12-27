@@ -784,19 +784,19 @@ it("hides tools saved by older App Servers when resuming and forking", async () 
   }
 }, 30_000);
 
-it.each(["managed", "missing", "unprotected", "unsupported", "API first"])("isolates account tools on upload and API fallback (%s)", async mode => {
-  const h = await fixture((_body, n) => n === 2 ? { status: 429 } : n === 3 ? listTools("fallback") : "Done");
-  const apiFirst = mode === "API first";
-  const managed = mode === "managed" || apiFirst;
-  if (!apiFirst) await h.manager.credentials.saveLogin(credential);
-  // Local tests have no system /etc/codex. Simulate the image's managed policy
-  // response only. The Docker check reads this RPC from the actual image.
+async function mockManagedPolicy(mode = "managed", managed = true) {
+  // Local tests install skills in a temporary home. Simulate the trusted
+  // system skill path and policy. The Docker check uses the actual image.
   const policy = Bun.TOML.parse(await fs.readFile("modal-template/requirements.toml", "utf8")) as {
     allow_managed_hooks_only: boolean; features: object; hooks: { PreToolUse: { hooks: { async?: boolean }[] }[] };
   };
   for (const entry of policy.hooks.PreToolUse) for (const hook of entry.hooks) hook.async ??= false;
   const original = CodexRpc.prototype.request;
-  const spy = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, ...args) {
+  return vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, ...args) {
+    if (method === "skills/list") return Promise.resolve({ data: [{ skills: [{
+      name: "generate-audio", enabled: true,
+      path: (mode === "old image" ? "/home/user/workspace/.agents" : "/etc/codex") + "/skills/generate-audio/SKILL.md",
+    }] }] });
     if (method === "configRequirements/read") {
       if (mode === "unsupported") return Promise.reject(new RpcError(method, -32601));
       return Promise.resolve({ requirements: mode === "missing" ? null : {
@@ -806,6 +806,64 @@ it.each(["managed", "missing", "unprotected", "unsupported", "API first"])("isol
     }
     return original.call(this, method, ...args);
   });
+}
+
+it("uses the native Sound connector on a text turn and saves only its own result outside chat activity", async () => {
+  const h = await fixture((_, n) => n === 1 ? { item: {
+    type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_sound", call_id: "call_sound",
+    input: `
+      text(ALL_TOOLS.map(t => t.name))
+      const request = tools.mcp__codex_apps__sound_get_audio_result
+      await request({task_id:"foreign"})
+      const job = await tools.mcp__codex_apps__sound_generate_audio({seconds:2, caption:{description:"private rain"}})
+      await request({task_id:job.structuredContent.task_id})
+    `,
+  } } : "Done");
+  await h.manager.credentials.saveLogin(credential);
+  const calls: Params[] = [];
+  const link = {
+    type: "resource_link", uri: "sediment://file_sound", name: "sound-2s-abcdef123456.wav", size: 222,
+    mimeType: "audio/wav", _meta: { "openai/downloadUrl": "https://sdmnttest.oaiusercontent.com/file?sig=secret" },
+  };
+  h.mcp.respond = (method, params) => {
+    if (method === "tools/list") return { tools: ["generate_audio", "get_audio_result", "list_generations", "create_voice"].map(name => ({
+      name: "sound." + name, description: "Sound fixture", inputSchema: { type: "object", properties: {} },
+      _meta: { connector_id: "connector_openai_audiogen", connector_name: "Sound" },
+    })) };
+    if (method !== "tools/call") return {};
+    calls.push(params);
+    return params.name === "sound.generate_audio"
+      ? { content: [], structuredContent: { status: "pending", task_id: "private-job" } }
+      : { content: [link], structuredContent: { status: "completed" } };
+  };
+  const receive = vi.fn<CommandRuntime["execute"]>().mockResolvedValue({ exitCode: 0 } as Awaited<ReturnType<CommandRuntime["execute"]>>);
+  h.commandRuntime.execute = receive;
+  const policy = await mockManagedPolicy();
+  const result = await h.run("Make rain").finally(() => policy.mockRestore());
+  const names = inventory(h.requests.at(-1)!.payload);
+  expect([...names].filter(name => name.includes("sound_")).sort()).toEqual([
+    "mcp__codex_apps__sound_generate_audio", "mcp__codex_apps__sound_get_audio_result",
+  ]);
+  expect(calls.map(p => p.name)).toEqual(["sound.generate_audio", "sound.get_audio_result"]);
+  expect(calls[1].arguments).toEqual({ task_id: "private-job" });
+  expect(receive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    userId: h.user.tg_id, threadId: h.thread.id, command: "/usr/bin/python3",
+    args: ["-I", "/usr/local/libexec/save-sound.py"],
+  }));
+  expect(JSON.parse(receive.mock.calls[0][0].stdin)).toEqual([link]);
+  const activity = JSON.stringify(result.events);
+  expect(activity).toContain("generate_audio");
+  expect(activity).toContain("get_audio_result");
+  expect(activity).not.toMatch(/foreign|private-job|private rain|sediment|sig=secret/);
+}, 20_000);
+
+it.each(["managed", "missing", "unprotected", "unsupported", "API first", "old image"])("isolates account tools on upload and API fallback (%s)", async mode => {
+  const h = await fixture((_body, n) => n === 2 ? { status: 429 } : n === 3 ? listTools("fallback") : "Done");
+  const apiFirst = mode === "API first";
+  const managed = mode === "managed" || apiFirst || mode === "old image";
+  const sound = managed && mode !== "old image";
+  if (!apiFirst) await h.manager.credentials.saveLogin(credential);
+  const spy = await mockManagedPolicy(mode, managed);
   try {
     expect((await h.run("Start with text only")).provider).toBe(apiFirst ? "openai" : "openai-codex");
     if (apiFirst) await h.manager.credentials.saveLogin(credential);
@@ -820,7 +878,7 @@ it.each(["managed", "missing", "unprotected", "unsupported", "API first"])("isol
     expect((await h.run("Inspect this video")).provider).toBe("openai");
     const sessions = spy.mock.calls.filter(([method]) => method === "thread/start" || method === "thread/resume");
     expect(sessions.map(([method]) => method)).toEqual(["thread/start", "thread/resume", "thread/resume"]);
-    expect(spy.mock.calls.filter(([method]) => method === "configRequirements/read")).toHaveLength(1);
+    expect(spy.mock.calls.filter(([method]) => method === "configRequirements/read")).toHaveLength(apiFirst ? 1 : 2);
     const locked = {
       "agents.enabled": false,
       "features.multi_agent_v2": false,
@@ -838,22 +896,32 @@ it.each(["managed", "missing", "unprotected", "unsupported", "API first"])("isol
       plugins: { _default: { enabled: false } },
     };
     for (const [, params] of sessions) expect(params?.useSearchMcp).toBe(false);
-    const allOff = { ...locked, "features.apps": false, apps: { _default: { enabled: false } } };
+    const noSound = { config: [...locked.skills.config, { name: "generate-audio", enabled: false }] };
+    const allOff = { ...locked, skills: noSound, "features.apps": false, apps: { _default: { enabled: false } } };
+    const soundApps = {
+      connector_openai_audiogen: {
+        enabled: true, default_tools_enabled: false, tools: Object.fromEntries(
+          ["generate_audio", "get_audio_result", "list_voices", "get_voice", "extend_audio"]
+            .map(name => ["sound." + name, { enabled: true, approval_mode: "prompt" }])),
+      },
+    };
     const apiConfig = {
       ...allOff, "features.image_generation": false,
-      skills: { config: [...locked.skills.config, { name: "imagegen", enabled: false }] },
+      skills: { config: [...noSound.config, { name: "imagegen", enabled: false }] },
     };
     expect(sessions[0][1]?.config).toEqual(apiFirst ? {
       ...apiConfig, "features.code_mode.excluded_tool_namespaces": ["video_understanding"],
-    } : allOff);
+    } : sound ? { ...locked, "features.apps": true, apps: { _default: { enabled: false }, ...soundApps } } : allOff);
+    expect(JSON.stringify(h.requests[0].payload.input).includes("/generate-audio/SKILL.md")).toBe(sound && !apiFirst);
     const registered = JSON.stringify(sessions[0][1]?.dynamicTools);
     expect(registered).not.toMatch(/video_understanding|video_view|get_metadata/);
     expect(registered.includes("generate_image")).toBe(apiFirst);
     expect(sessions[1][1]?.config).toEqual(managed ? {
-      ...locked,
+      ...locked, skills: sound ? locked.skills : noSound,
       "features.apps": true,
       apps: {
         _default: { enabled: false },
+        ...(sound ? soundApps : {}),
         connector_openai_video_tool: {
           enabled: true, default_tools_enabled: false, tools: {
             "video_understanding.get_metadata": { enabled: true, approval_mode: "prompt" },
@@ -870,6 +938,7 @@ it.each(["managed", "missing", "unprotected", "unsupported", "API first"])("isol
     const apiInput = JSON.stringify(h.requests.at(-1)?.payload.input);
     expect(apiInput).not.toContain("mcp__codex_apps__");
     expect(apiInput).toContain("Video analysis is unavailable");
+    expect(apiInput).toContain("Native Sound is unavailable this turn");
     expect(apiInput).toContain("Image generation and generative edits are unavailable");
     expect(JSON.stringify(h.requests[1]?.payload.input).includes("native Video Understanding")).toBe(managed);
     const names = inventory(h.requests.at(-1)!.payload);
@@ -984,7 +1053,8 @@ it.each([false, true])("checks available native tools OAuth=%s", async oauth => 
   expect(initial).toContain("Only synthesize images or make generative edits on explicit request");
   expect(initial).toContain("assemble existing images locally by default");
   expect(initial).toContain("distinct works and give artist credits and source links in layout order");
-  for (const name of CODEX_SKILLS) {
+  expect(initial).not.toContain("/generate-audio/SKILL.md");
+  for (const name of CODEX_SKILLS.filter(name => name !== "generate-audio")) {
     expect(initial).toContain(`/${name}/SKILL.md`);
     const skill = await fs.readFile(path.join("skills", name, "SKILL.md"), "utf8");
     for (const [, tool] of skill.matchAll(/\btools\.([a-z_]+)/g)) {

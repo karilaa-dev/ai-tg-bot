@@ -73,12 +73,12 @@ export async function userInput(bridge: ThreadBridge, message: MessageRow, signa
   return { input, clientUserMessageId: String(message.id) };
 }
 
-export type TurnCapabilities = { model: string; imageGeneration: ImageGeneration; nativeVideo: boolean };
+export type TurnCapabilities = { model: string; imageGeneration: ImageGeneration; nativeVideo: boolean; nativeSound: boolean };
 
 // turn/steer replaces the entire context map. Refresh the file list through the
 // accepted message, keeping application instructions separate from user data.
 export async function additionalContext(
-  bridge: ThreadBridge, { model, imageGeneration, nativeVideo }: TurnCapabilities,
+  bridge: ThreadBridge, { model, imageGeneration, nativeVideo, nativeSound }: TurnCapabilities,
   steering?: { messageId: number; origin: ThreadRow["origin"] },
 ) {
   const context: Record<string, { kind: "untrusted" | "application"; value: string }> = {};
@@ -96,6 +96,9 @@ export async function additionalContext(
     + "Send finished images including collages as photos (delivery=photo) at full available quality, even with a separate credits file. Use document for an image only if the user asks for a file or lossless original. "
     + "Only synthesize images or make generative edits on explicit request. Ambiguity or failed retrieval gives no permission. If the user rules out generation, continue the requested assembly with existing images without asking again. Never switch generation services. "
     + generation };
+  context.sound = { kind: "application", value: nativeSound
+    ? "For original music, effects, ambience and narration, read the generate-audio skill and use native Sound. For ordinary voice replies or an explicit Fish request, use the speech skill when configured. Never switch generators after a refusal or failed submission."
+    : "Native Sound is unavailable this turn. Use the speech skill for requested spoken audio when configured." };
   if (nativeVideo) {
     context.video = { kind: "application", value:
       "Use only native Video Understanding to analyze uploads. If the tools are missing, explain the limitation. Otherwise restore the selected upload with materialize_chat_files, use its read-only path for metadata and the returned reference for playback. Focus on relevant segments to limit context use. Forward frames and sound in order with image() and audio()." };

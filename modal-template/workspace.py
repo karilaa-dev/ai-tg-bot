@@ -87,6 +87,13 @@ def isolated(root, cwd, argv, env=None, control=False, codex=None):
                      "--bind", root / "telegram-files", TELEGRAM])
     else:
         args.extend(["--bind", root / "workspace", WORK, "--ro-bind", root / "telegram-files", TELEGRAM])
+    receiver = argv == [PYTHON, "-I", "/usr/local/libexec/save-sound.py"]
+    if codex or receiver:
+        sound = root / "sound"
+        sound.mkdir(mode=0o700, exist_ok=True)
+        directory(sound)
+        os.chown(sound, 1000, 1000)
+        args.extend(["--bind" if receiver else "--ro-bind", sound, HOME / "sound"])
     if codex:
         home, sessions, images = codex
         dest = HOME / ".codex"

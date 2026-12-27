@@ -20,7 +20,7 @@ import { ThreadBridge } from "./threadBridge.js";
 import { buildThreadTitlePrompt, THREAD_TITLE_SYSTEM_PROMPT, type ThreadTitlePromptInput } from "./threadTitle.js";
 import { dynamicTools } from "./tools.js";
 import { executeTurn, RetryableCodexFailure, unauthorized, unavailable, type Emit } from "./turn.js";
-import { hasVideoIsolation, videoAccess } from "./video.js";
+import { appAccess, type AppAccess } from "./apps.js";
 
 type ThreadRuntime = {
   bridge: ThreadBridge;
@@ -80,14 +80,14 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     }
   }
 
-  private async settings(imageGeneration: ImageGeneration, video?: ReturnType<typeof videoAccess>) {
+  private async settings(imageGeneration: ImageGeneration, apps?: AppAccess) {
     const { config } = this.deps;
     return {
       // Codex rebuilds the developer message from this configuration when compacting.
       developerInstructions: await renderSystemPrompt(config),
       model: config.CODEX_MODEL, cwd: SANDBOX_WORKSPACE,
       permissions: "chat",
-      approvalPolicy: video ? { granular: {
+      approvalPolicy: apps ? { granular: {
         sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true,
       } } : "never",
       // ChatGPT apps and plugin bundles are independent. Apply the full policy
@@ -109,14 +109,15 @@ export class CodexRuntimeManager implements CodexRuntimeService {
         "features.recommended_plugins": false,
         "features.skill_mcp_dependency_install": false,
         plugins: { _default: { enabled: false } },
-        "features.apps": !!video,
-        apps: { _default: { enabled: false }, ...video?.apps },
+        "features.apps": !!apps,
+        apps: { _default: { enabled: false }, ...apps?.video?.apps, ...apps?.sound?.apps },
         // Rollouts can retain the former local video tools. The native
         // connector uses codex_apps and is independent of this namespace.
         "features.code_mode.excluded_tool_namespaces": imageGeneration === "api"
           ? ["video_understanding"] : ["video_understanding", "images"],
         skills: { config: [
           { path: "/etc/codex/skills/video-understanding/SKILL.md", enabled: false },
+          ...(apps?.sound ? [] : [{ name: "generate-audio", enabled: false }]),
           // The bundled skill describes native imagegen and a standalone CLI.
           // Neither is a valid generation path when signed in with an API key.
           ...(imageGeneration === "native" ? [] : [{ name: "imagegen", enabled: false }]),
@@ -224,10 +225,8 @@ export class CodexRuntimeManager implements CodexRuntimeService {
         let memory: Awaited<ReturnType<typeof startupMemory>> | undefined;
         return await this.connect(current, signal, async connection => {
           const { rpc, signal, provider, imageGeneration } = connection;
-          const videos = bridge.currentTurnVideos();
-          const video = provider === "openai-codex" && videos.length && await hasVideoIsolation(rpc, signal)
-            ? videoAccess(videos) : undefined;
-          const settings = await this.settings(imageGeneration, video);
+          const apps = provider === "openai-codex" ? await appAccess(rpc, signal, bridge.currentTurnVideos()) : undefined;
+          const settings = await this.settings(imageGeneration, apps);
           const response = saved
             ? await rpc.request("thread/resume", { ...settings, threadId: saved, excludeTurns: true }, signal)
             : await rpc.request("thread/start", {
@@ -236,11 +235,13 @@ export class CodexRuntimeManager implements CodexRuntimeService {
           const id = threadId(response);
           if (saved && id !== saved) throw new Error("Codex resumed a different thread.");
           const model = stringField(response, "model") ?? config.CODEX_MODEL;
-          const additional = await additionalContext(bridge, { model, imageGeneration, nativeVideo: !!video });
+          const additional = await additionalContext(bridge, {
+            model, imageGeneration, nativeVideo: !!apps?.video, nativeSound: !!apps?.sound,
+          });
           memory = await startupMemory(bridge, signal, memory);
           if (memory.output) additional.memory = { kind: "untrusted", value: "Private memo wake output\n" + memory.output };
           const { turnId, text, compacted, idleCompactionExpiresAt } = await executeTurn({
-            ...connection, threadId: id, model, video, fastMode: config.CODEX_FAST_MODE, prompt: { input, bridge, emit },
+            ...connection, threadId: id, model, apps, fastMode: config.CODEX_FAST_MODE, prompt: { input, bridge, emit },
             start: { ...start, effort: config.CODEX_REASONING_EFFORT, additionalContext: additional },
             onCompacted: () => repos.threads.setCodexMemoryRevision(current.id, null),
             // A new thread has no resumable rollout until Codex accepts a turn.

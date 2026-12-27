@@ -52,7 +52,7 @@ hooks = false
 [plugins._default]
 enabled = false
 
-# Individual video turns supply a scoped policy over the private stdio stream.
+# Eligible ChatGPT turns supply a scoped policy over the private stdio stream.
 [apps._default]
 enabled = false
 

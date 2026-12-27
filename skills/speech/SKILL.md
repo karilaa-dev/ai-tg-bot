@@ -5,7 +5,7 @@ description: Create a playable voice reply, an MP3 download, or narration for an
 
 # Spoken audio
 
-For synthesis, call `text(await tools.audio__generate_speech({text: script, delivery: "voice"}))` in Codex Code Mode. The worker holds the service key. If synthesis is unavailable, say so. Never request credentials or send the text to a substitute service.
+Follow the current turn’s audio instructions when choosing a provider. For Fish speech, call `text(await tools.audio__generate_speech({text: script, delivery: "voice"}))` in Codex Code Mode. The worker holds the service key. If synthesis is unavailable, say so. Never request credentials or send the text to a substitute service.
 
 Use native input audio to understand a voice note. A spoken request alone does not mean the answer should be spoken.
 

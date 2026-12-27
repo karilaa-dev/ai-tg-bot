@@ -28,10 +28,19 @@ export async function localCodex(respond: (request: Params, index: number, url: 
   const requests: Array<{ url: string; payload: Params; key: string | null }> = [];
   const imageRequests: Array<{ url: string; oauth: boolean }> = [];
   const methods: string[] = [];
+  const mcp: { respond?: (method: string, params: Params) => Params } = {};
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 20,
     async fetch(req) {
       const url = new URL(req.url).pathname;
+      if (url === "/backend-api/ps/mcp" && req.method === "POST" && mcp.respond) {
+        const { id, method, params } = await req.json() as { id?: number; method: string; params: Params };
+        if (id === undefined) return new Response(null, { status: 202 });
+        const result = method === "initialize" ? {
+          protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "codex_apps", version: "1" },
+        } : mcp.respond(method, params);
+        return Response.json({ jsonrpc: "2.0", id, result });
+      }
       if (url === "/v1/images/generations" || url === "/v1/images/edits") {
         imageRequests.push({ url, oauth: req.headers.get("authorization") === "Bearer " + accessToken });
         if (!image) return Response.json({ error: { message: "Test image rejection" } }, { status: 403 });
@@ -96,7 +105,7 @@ export async function localCodex(respond: (request: Params, index: number, url: 
       }
     },
   };
-  return { root, cwd, requests, imageRequests, methods, runtime, close: async () => {
+  return { root, cwd, requests, imageRequests, methods, runtime, mcp, close: async () => {
     await server.stop(true);
     await fs.rm(root, { recursive: true, force: true });
   } };

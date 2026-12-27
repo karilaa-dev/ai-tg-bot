@@ -1,45 +1,11 @@
-import { z } from "zod";
 import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
 import { sandboxThreadFileName } from "../sandbox/telegramFileMaterializer.js";
 import { asRecord } from "../util/records.js";
-import { RpcError, type CodexRpc, type Params } from "./rpc.js";
+import type { Params } from "./rpc.js";
 
 const metadata = "video_understanding.get_metadata";
 const view = "video_understanding.video_view";
 const connector = "connector_openai_video_tool";
-
-// Enabling apps also opens the account-wide MCP resource catalog. Require
-// the trusted image's resource guard before exposing even the video connector.
-// Without this guard the connector stays disabled.
-const videoRequirements = z.object({
-  requirements: z.object({
-    allowManagedHooksOnly: z.literal(true),
-    featureRequirements: z.object({
-      hooks: z.literal(true), plugins: z.literal(false), remote_plugin: z.literal(false),
-      recommended_plugins: z.literal(false), skill_mcp_dependency_install: z.literal(false),
-    }),
-    hooks: z.object({
-      PreToolUse: z.tuple([z.object({
-        matcher: z.literal("^(list_mcp_resources|list_mcp_resource_templates|read_mcp_resource)$"),
-        hooks: z.tuple([z.object({
-          type: z.literal("command"), async: z.literal(false), onFailure: z.literal("block"),
-          command: z.literal("echo 'MCP resources are disabled for this chat.' >&2; exit 2"),
-        })]),
-      })]),
-    }),
-  }),
-});
-
-export async function hasVideoIsolation(rpc: CodexRpc, signal: AbortSignal) {
-  try {
-    const policy = await rpc.request("configRequirements/read", {}, signal);
-    return videoRequirements.safeParse(policy).success;
-  } catch (error) {
-    signal.throwIfAborted();
-    if (error instanceof RpcError) return false;
-    throw error;
-  }
-}
 
 // Only surface known activity labels. MCP arguments, references and responses
 // must stay out of chat activity and the Telegram streaming preview.
