@@ -2,6 +2,8 @@ import type { ToolEvent } from "../ai/toolActivity.js";
 import type { TurnInput } from "../ai/types.js";
 import type { CodexProvider, ImageGeneration } from "../ai/tools/types.js";
 import { TurnCancelledError } from "../ai/turnFinalizer.js";
+import { isQuestionReceipt } from "../application/question.js";
+import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import { raceWithAbort } from "../files/cancel.js";
 import { detectImageMediaType } from "../files/mediaType.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
@@ -13,8 +15,9 @@ import { callTool } from "./tools.js";
 import { recordInferenceUsage } from "./usage.js";
 import { codexCacheModel } from "./cache-policy.js";
 import type { AppAccess } from "./apps.js";
-import { soundActivity, saveSoundFiles } from "./sound.js";
-import { videoActivity } from "./video.js";
+import { soundAccess, soundActivity, saveSoundFiles } from "./sound.js";
+import { videoAccess, videoActivity } from "./video.js";
+import { possibleFileRequest } from "./fileReuse.js";
 
 export type TurnEvent = ToolEvent | { type: "reset" } | { type: "answer" | "commentary"; delta: string };
 export type Emit = (event: TurnEvent) => void;
@@ -95,14 +98,56 @@ async function attachImage(rpc: CodexRpc, bridge: ThreadBridge, item: Params, si
   }), signal);
 }
 
-export async function executeTurn(options: {
+type TurnOptions = {
   rpc: CodexRpc; threadId: string; signal: AbortSignal; model: string; provider: CodexProvider; fastMode: boolean;
   prompt?: Prompt; start?: Params; allowRetry: boolean; onStarted?: () => Promise<void>;
   onCompacted?: () => Promise<void>;
   imageGeneration: ImageGeneration; apps?: AppAccess;
   recordAuth?: (accepted: boolean) => void;
   refreshFailed: () => boolean;
-}) {
+};
+
+export async function executeTurn(options: TurnOptions) {
+  const initial = await runNativeTurn(options);
+  const { prompt } = options;
+  if (!initial.needsFileCorrection || !prompt) return initial;
+
+  // Continue from the completed turn. Do not replay its input, tool calls or
+  // media, impersonate the user, or reopen the closed steering queue.
+  const { bridge, input, emit } = prompt;
+  input.logger.info("Withheld a file request for review", { threadId: input.thread.id });
+  emit({ type: "reset" });
+  bridge.responseDraft = { text: "" };
+  const continuation = { ...input, steering: undefined };
+  const corrected = await runNativeTurn({
+    ...options, allowRetry: false, onStarted: undefined,
+    apps: options.apps && {
+      ...options.apps,
+      video: videoAccess(path => bridge.canUseReadOnlyPath(path)),
+      sound: options.apps.sound && soundAccess(),
+    },
+    prompt: { ...prompt, input: continuation },
+    start: {
+      input: [], parentTurnId: initial.turnId, turnTrigger: "file_reuse",
+      toolOutput: {
+        name: "check_file_request", namespace: null, kind: "toolResult",
+        output: "The previous request for a file was withheld. Check existing uploads, assistant attachments and workspace files. "
+          + "Continue the original task using those sources. Follow this turn's transcription instructions for speech. "
+          + "Preserve completed work and queued deliverables. Do not repeat external actions. If blocked, explain the precise limitation without requesting the same file.",
+      },
+    },
+  });
+  input.asyncQuestionId = continuation.asyncQuestionId;
+  input.asyncNoticeId = continuation.asyncNoticeId;
+  if (corrected.needsFileCorrection) {
+    bridge.responseDraft = { text: "" };
+    corrected.text = input.t("file-reuse-blocked");
+    await input.onExecutionFailure?.("file_reuse_blocked");
+  }
+  return { ...corrected, compacted: initial.compacted || corrected.compacted };
+}
+
+async function runNativeTurn(options: TurnOptions) {
   const { rpc, threadId, signal, prompt, model, provider, fastMode, imageGeneration } = options;
   const { emit, bridge } = prompt ?? {};
   const controller = new AbortController();
@@ -115,7 +160,7 @@ export async function executeTurn(options: {
   let answer = "";
   let seenWork = false;
   let compacted = false;
-  const messages = new Map<string, { commentary: boolean; async: boolean; streamed: boolean }>();
+  const messages = new Map<string, { commentary: boolean; async: boolean; sent: number; tail: string; held: boolean }>();
   const images = new Map<string, Params>();
   let finish!: (turn: Params) => void;
   const completed = new Promise<Params>(resolve => { finish = resolve; });
@@ -158,6 +203,12 @@ export async function executeTurn(options: {
       const callSignal = AbortSignal.any([active, cancelled]);
       const run = async () => {
         callSignal.throwIfAborted();
+        if (params.tool === "browser_request_user_action") {
+          const text = stringField(asRecord(params.arguments), "message");
+          if (text && prompt.bridge.requestsExistingFile(text)) {
+            return { success: false, contentItems: [{ type: "inputText", text: "Reuse the existing file without a browser handoff." }] };
+          }
+        }
         const result = await callTool(prompt.bridge.buildInput(imageGeneration), params, callSignal, prompt.emit);
         if (result.success && prompt.bridge.responseDraft.browserHandoff) handOver();
         return result;
@@ -208,8 +259,14 @@ export async function executeTurn(options: {
     }
     if (method === "item/agentMessage/delta" && typeof params.delta === "string") {
       const message = messages.get(String(params.itemId));
-      if (message && !message.async) {
-        message.streamed = true;
+      if (message && !message.async && !message.held) {
+        // A verb can span several deltas. Hold the rest of a possible file
+        // request until we can check it against the full message.
+        const fragment = message.tail + params.delta;
+        message.held = !!bridge?.hasFiles && possibleFileRequest(fragment);
+        if (message.held) return;
+        message.tail = fragment.slice(-24);
+        message.sent += params.delta.length;
         emit?.({ type: message.commentary ? "commentary" : "answer", delta: params.delta });
       }
       return;
@@ -238,13 +295,16 @@ export async function executeTurn(options: {
       const commentary = item.phase === "commentary" || item.phase === "partial_answer";
       const async = item.delivery === "async" || Array.isArray(item.questions);
       if (starting) {
-        messages.set(id, { commentary, async, streamed: false });
+        messages.set(id, { commentary, async, sent: 0, tail: "", held: false });
         if (!async) emit?.({ type: "reset" });
       } else {
         const text = typeof item.text === "string" ? item.text : "";
         if (async && interactions) track(interactions.announce(item));
         else {
-          if (!messages.get(id)?.streamed && text) emit?.({ type: commentary ? "commentary" : "answer", delta: text });
+          const delta = text.slice(messages.get(id)?.sent ?? 0);
+          if (delta && !bridge?.requestsExistingFile(withoutChatFileMarkers(text))) {
+            emit?.({ type: commentary ? "commentary" : "answer", delta });
+          }
           if (!commentary) answer = text;
         }
         messages.delete(id);
@@ -254,7 +314,7 @@ export async function executeTurn(options: {
     if (!starting && kind === "reasoning" && Array.isArray(item.summary)) {
       // Never persist raw model reasoning or encrypted protocol data.
       const delta = item.summary.filter(v => typeof v === "string").join("\n");
-      if (delta) {
+      if (delta && !bridge?.requestsExistingFile(delta)) {
         seenWork = true;
         emit?.({ type: "commentary", delta: "\n" + delta });
       }
@@ -316,7 +376,10 @@ export async function executeTurn(options: {
     waiting.throwIfAborted();
     if (!options.start && !compacted) throw new Error("Codex did not confirm compaction.");
     if (bridge) for (const item of images.values()) await attachImage(rpc, bridge, item, waiting);
-    return { turnId, text: answer, compacted, idleCompactionExpiresAt: compacted ? undefined : idleCompactionExpiresAt };
+    const text = withoutChatFileMarkers(answer) || withoutChatFileMarkers(bridge?.responseDraft.text ?? "");
+    const needsFileCorrection = bridge?.checkFileRequests(text)
+      || (interactions?.withheldFileRequest && isQuestionReceipt(text));
+    return { turnId, text: answer, compacted, needsFileCorrection, idleCompactionExpiresAt: compacted ? undefined : idleCompactionExpiresAt };
   } catch (error) {
     if (options.allowRetry && !seenWork && !activeTurnId && error instanceof RpcError && unavailable(error.data?.codexErrorInfo)) {
       if (unauthorized(error.data?.codexErrorInfo)) options.recordAuth?.(false);

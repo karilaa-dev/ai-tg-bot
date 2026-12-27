@@ -53,6 +53,7 @@ export class Interactions {
   private active = false;
   private turnId = "";
   readonly failed = new AbortController();
+  withheldFileRequest = false;
 
   constructor(
     private readonly rpc: CodexRpc,
@@ -95,6 +96,10 @@ export class Interactions {
     if (!cleaned.length) return;
     const question = !notice && interactiveQuestion(cleaned, asynchronous);
     const text = questionText(question ? question.items : cleaned);
+    if (this.bridge.requestsExistingFile(text)) {
+      this.withheldFileRequest = true;
+      return;
+    }
     const { input } = this;
     const content = { text, ...(question && { question }), ...(notice && { notice }) };
     const message = await input.repos.messages.insert({

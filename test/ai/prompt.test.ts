@@ -307,7 +307,7 @@ describe("renderSystemPrompt", () => {
       await repos.files.attachToMessage(message.id, ordered[0], { displayName: "earlier.mov" });
       const load = vi.spyOn(repos.files, "listByIds");
       const session = await loadThreadSessionContext({ repos, user, thread });
-      expect(session.videos).toEqual([{ name: "earlier.mov", id: ordered[0] }]);
+      expect(session.files).toContainEqual(expect.objectContaining({ name: "earlier.mov", id: ordered[0] }));
       expect(session.text).not.toContain("earlier.mov");
       const context = parseSessionContext(session.text) as {
         files: Array<{ id: string; name: string }>; omitted_file_count: number;

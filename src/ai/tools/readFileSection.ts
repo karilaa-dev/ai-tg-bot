@@ -26,9 +26,9 @@ export function createReadFileSectionTool(input: ToolBuildInput) {
         input.logger?.debug("tool read_file_section not found", { threadId: input.thread.id, fileId: file_id });
         return { error: "file not found in this thread" };
       }
-      const media = mediaGuidance(file);
-      if (media) return { error: "media_not_indexed", file_id, message: media.hint };
       if (file.extraction_status === "source_only") {
+        const media = mediaGuidance(file);
+        if (media) return { error: "media_not_indexed", file_id, message: media.hint };
         return {
           error: "sandbox_required",
           file_id,

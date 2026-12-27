@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { ChatWorkspace } from "../db/repos/modalWorkspaces.js";
 import { throwIfAborted } from "../files/cancel.js";
+import { FileTooLargeError } from "../files/limits.js";
 import { sha256Hex } from "../files/hash.js";
-import { SANDBOX_FILE_SOURCES, sandboxWorkspaceFile } from "../sandbox/paths.js";
+import { SANDBOX_FILE_SOURCES, SANDBOX_TELEGRAM_FILES, sandboxWorkspaceFile } from "../sandbox/paths.js";
 import type { SandboxStorage } from "../sandbox/storage.js";
 import type {
   SandboxCommandRequest, SandboxCommandResult, SandboxFileReadRequest, SandboxFileReadResult,
@@ -79,8 +80,11 @@ export class ModalWorkspace implements SandboxStorage {
   async read(request: SandboxFileReadRequest): Promise<SandboxFileReadResult> {
     const file = sandboxWorkspaceFile(request.virtualPath);
     const response = await this.machine.run(this.argv("read-workspace", file, String(request.maxBytes)), this.transferMs);
-    const bytes = checked(response);
     throwIfAborted(request.signal);
+    if (response.exitCode !== 0 && response.stderr.includes("File is larger than the allowed limit")) {
+      throw new FileTooLargeError("File is larger than the allowed limit");
+    }
+    const bytes = checked(response);
     const canonicalPath = JSON.parse(response.stderr) as string;
     if (bytes.length > request.maxBytes || sandboxWorkspaceFile(canonicalPath) !== canonicalPath) {
       throw new Error("Invalid Modal workspace file");
@@ -94,6 +98,23 @@ export class ModalWorkspace implements SandboxStorage {
       sandboxId: this.id, canonicalPath, contentSha256, bytes, size: bytes.length,
       sourceCanonicalPath: preserve ? path.posix.join(SANDBOX_FILE_SOURCES, contentSha256) : null,
     };
+  }
+
+  // The App Server can read its own session files. Never give it a writable
+  // path that could be replaced with a symlink after the approval check.
+  async stageWorkspaceFile(request: SandboxFileReadRequest) {
+    const { bytes } = await this.read(request);
+    const suffix = request.virtualPath.match(/\.[a-z0-9]{1,16}$/i)?.[0] ?? "";
+    const file = SANDBOX_TELEGRAM_FILES + "/.tool-" + randomUUID() + suffix;
+    const dispose = () => this.removeFile(file, "root");
+    try {
+      await this.writeFile(file, bytes, "root", request.signal, this.transferMs);
+      checked(await this.control(["chmod", "0444", "--", file], request.signal));
+      return { path: file, dispose };
+    } catch (error) {
+      await dispose().catch(() => undefined);
+      throw error;
+    }
   }
 
   async write(request: SandboxFileWriteRequest) {

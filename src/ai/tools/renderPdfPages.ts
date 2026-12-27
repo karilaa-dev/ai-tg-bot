@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
-import { resolveThreadFileDescriptors } from "../../sandbox/threadFiles.js";
-import { SANDBOX_WORKSPACE } from "../../sandbox/paths.js";
+import { createMaterializeChatFilesTool } from "./materializeChatFiles.js";
+import { sandboxWorkspaceFile, SANDBOX_WORKSPACE } from "../../sandbox/paths.js";
 import { MAX_FILE_BYTES } from "../../files/limits.js";
-import { getScopedFile } from "./helpers.js";
+import { mediaSource } from "./mediaSource.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
 const MAX_PAGES_PER_CALL = 4;
@@ -15,7 +15,7 @@ const PDF_RENDER_JPEG_QUALITY = 85;
 type RenderedPdfPages =
   | { error: string; error_code?: string }
   | {
-      file_id: string;
+      file_id?: string;
       pages: Array<{
         page: number;
         media_type: "image/jpeg";
@@ -27,38 +27,29 @@ type RenderedPdfPages =
 export function createRenderPdfPagesTool(input: ToolBuildInput) {
   return defineBotTool({
     description:
-      `Inspect up to ${MAX_PAGES_PER_CALL} PDF pages per call as model-only images. Use for scanned, mixed or unreadable pages and to verify tables or layout against extracted text. Pass one-based page numbers. Flag illegible details.`,
+      `Inspect up to ${MAX_PAGES_PER_CALL} PDF pages per call as model-only images from a chat file_id or absolute workspace path, regardless of extension. Use for scanned, mixed or unreadable pages and to verify tables or layout against extracted text. Pass one-based page numbers. Flag illegible details.`,
     inputSchema: z.object({
-      file_id: z.string().uuid(),
+      ...mediaSource,
       pages: z.array(z.number().int().positive()).min(1).max(MAX_PAGES_PER_CALL).default([1]),
-    }),
-    execute: async ({ file_id, pages }, signal): Promise<RenderedPdfPages> => {
+    }).refine(value => !!value.file_id !== !!value.path, "Supply a file_id or workspace path."),
+    execute: async ({ file_id, path: workspacePath, pages }, signal): Promise<RenderedPdfPages> => {
       const startedAt = Date.now();
       if (!input.commandRuntime) return { error: "Sandbox command runtime is unavailable.", error_code: "runtime_unavailable" };
-      const file = await getScopedFile(input, file_id);
-      if (!file) return { error: "PDF was not found in this thread.", error_code: "file_not_found" };
-      if (file.type !== "pdf" && file.mime_type !== "application/pdf") {
-        return { error: "render_pdf_pages accepts PDF attachments only.", error_code: "not_pdf" };
-      }
       const requestedPages = [...new Set(pages)];
       if (requestedPages.length > MAX_PAGES_PER_CALL) {
         return { error: `At most ${MAX_PAGES_PER_CALL} unique pages may be rendered per call.`, error_code: "too_many_pages" };
       }
-      const descriptors = await resolveThreadFileDescriptors(input, signal, [file_id]);
-      const descriptor = descriptors[0];
-      if (!descriptor) return { error: "The PDF has no restorable source.", error_code: "source_unavailable" };
-      const materialized = await input.commandRuntime.materializeFiles({
-        userId: input.user.tg_id,
-        threadId: input.thread.id,
-        files: [descriptor],
-        signal,
-      });
-      const restored = materialized.files.find((entry) => entry.fileId === file_id);
-      if (!restored?.path) {
-        return {
-          error: "The PDF could not be restored in the sandbox.",
-          error_code: restored?.errorCode ?? "restore_failed",
-        };
+      // pdfinfo checks the content. Stored file labels can be wrong.
+      let source: string;
+      if (file_id) {
+        const result = await createMaterializeChatFilesTool(input).execute({ file_ids: [file_id] }, signal);
+        const restored = result.files?.[0];
+        if (!restored?.path || restored.status !== "available") {
+          return { error: "The PDF could not be restored in the sandbox.", error_code: restored?.error_code ?? "restore_failed" };
+        }
+        source = restored.path;
+      } else {
+        source = sandboxWorkspaceFile(workspacePath!);
       }
 
       const outputDir = path.posix.join(SANDBOX_WORKSPACE, `.pdf-pages-${randomUUID()}`);
@@ -68,7 +59,7 @@ export function createRenderPdfPagesTool(input: ToolBuildInput) {
           userId: input.user.tg_id,
           threadId: input.thread.id,
           command: "bash",
-          args: ["-c", script, "bash", restored.path, outputDir, ...requestedPages.map(String)],
+          args: ["-c", script, "bash", source, outputDir, ...requestedPages.map(String)],
           env: { TZ: "UTC" },
           stdin: "",
           workingDir: SANDBOX_WORKSPACE,
@@ -130,7 +121,7 @@ export function createRenderPdfPagesTool(input: ToolBuildInput) {
         value: [
           {
             type: "text",
-            text: `Rendered PDF file #${output.file_id}, pages ${output.pages.map((page) => page.page).join(", ")} for visual inspection.`,
+            text: `Rendered PDF${output.file_id ? " #" + output.file_id : ""}, pages ${output.pages.map((page) => page.page).join(", ")} for visual inspection.`,
           },
           ...output.pages.map((page) => ({
             type: "image-data",

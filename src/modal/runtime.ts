@@ -366,6 +366,10 @@ export class ModalRuntime implements CommandRuntime {
     return this.enqueue(request, request.files, async (_, files) => requestedFileSyncResult(files, request.files));
   }
 
+  stageWorkspaceFile(request: SandboxFileReadRequest) {
+    return this.enqueue(request, [], workspace => workspace.stageWorkspaceFile(request));
+  }
+
   readWorkspaceFile(request: SandboxFileReadRequest) {
     return this.enqueue(request, request.threadFiles ?? [], workspace => workspace.read(request), { writes: !!request.preserveSource });
   }

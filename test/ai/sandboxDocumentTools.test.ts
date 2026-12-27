@@ -167,15 +167,16 @@ describe("sandbox document tools", () => {
       expect(hints[0]).toContain("inspect_media");
       expect(hints[0]).toContain(large ? "FFmpeg" : file.id);
     } else {
-      expect(hints).toEqual([]);
+      expect(hints[0]).toContain("FFmpeg");
+      expect(hints[0]).toContain("inspect_media");
     }
     for (const result of [
       await tools.read_file_section!.execute({ ...args, chunk_index: 0 }),
       await tools.search_in_file!.execute({ ...args, query: "word" }),
     ]) {
       expect(result).toMatchObject({ error: "media_not_indexed", message: expect.stringContaining(tool) });
-      expect(result.message).not.toMatch(/video_view|get_metadata|transcribe_audio/);
-      if (type !== "audio") expect(result.message).not.toContain("FFmpeg");
+      expect(result.message).not.toMatch(/video_view|get_metadata/);
+      if (type !== "audio") expect(result.message).toContain("FFmpeg");
     }
   });
 
@@ -222,9 +223,24 @@ describe("sandbox document tools", () => {
     expect(await repos.files.chunkMetadata([chunk.id], [pdf.id])).toEqual([]);
   });
 
-  it("searches and reads inline text without claiming that it has a stored chunk ID", async () => {
+  it("finds assistant attachments by their visible filename even when the message omits the name", async () => {
+    const earlier = await repos.messages.insert({ threadId: thread.id, role: "assistant", content: {}, textPlain: "Done" });
+    const file = await repos.files.insertFile({
+      userId: user.tg_id, threadId: thread.id, messageId: earlier.id, type: "txt", name: "internal.txt",
+      size: 8, contentMd: "original", isInline: true,
+    });
+    await repos.files.attachToMessage(earlier.id, file.id, { displayName: "My Notes.txt" });
+    const input = buildInput(fakeRuntime(pdf.id));
+    const search = (query: string, maxMessageId?: number) =>
+      buildToolRegistry({ ...input, maxMessageId }).search_thread!.execute({ query, limit: 8 });
+    expect(await search("NOTES.txt")).toMatchObject({ files: [{ file_id: file.id, name: "My Notes.txt", type: "txt" }] });
+    expect(await search("internal.txt")).not.toHaveProperty("files");
+    expect(await search("notes.txt", pdf.message_id!)).not.toHaveProperty("files");
+  });
+
+  it.each([["txt", "inline.txt"], ["other", "mislabelled.mp4"]] as const)("uses available text regardless of file type (%s)", async (type, name) => {
     const content = "A short report about Obsidian.";
-    const file = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, type: "txt", name: "inline.txt",
+    const file = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, type, name,
       size: content.length, contentMd: content, isInline: true });
     const input = buildInput(fakeRuntime(pdf.id));
     const search = createSearchInFileTool(input);
@@ -291,6 +307,19 @@ describe("sandbox document tools", () => {
       type: "content",
       value: expect.arrayContaining([expect.objectContaining({ type: "image-data", mediaType: "image/jpeg" })]),
     });
+  });
+
+  it("renders workspace PDFs by content without queuing them for delivery", async () => {
+    const runtime = fakeRuntime(pdf.id);
+    const tool = createRenderPdfPagesTool(buildInput(runtime));
+    expect(tool.inputSchema.safeParse({ path: "/drawing", file_id: pdf.id })).toMatchObject({ success: false });
+    expect(tool.inputSchema.safeParse({})).toMatchObject({ success: false });
+    const result = await tool.execute({ path: "/drawing", pages: [1] });
+    expect(result).toMatchObject({ pages: [{ page: 1 }] });
+    expect(runtime.materializeFiles).not.toHaveBeenCalled();
+    expect(runtime.execute).toHaveBeenCalledWith(expect.objectContaining({
+      command: "bash", args: expect.arrayContaining(["/home/user/workspace/drawing"]),
+    }));
   });
 
   it("routes source-only PDF lexical search to the sandbox", async () => {

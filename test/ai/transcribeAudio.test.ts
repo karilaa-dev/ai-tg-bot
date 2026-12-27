@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { MAX_TRANSCRIPTION_BYTES } from "../../src/files/limits.js";
+import { SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
 import { createTranscribeAudioTool } from "../../src/ai/tools/transcribeAudio.js";
 import { createLoadMessageTool } from "../../src/ai/tools/loadMessage.js";
 import { loadTestConfig } from "../../src/config.js";
@@ -7,6 +12,7 @@ import { createRepos } from "../../src/db/repos/index.js";
 import type { ToolBuildInput } from "../../src/ai/tools/types.js";
 import { telegramFileSource } from "../../src/files/telegramSource.js";
 import { audioFixture } from "../helpers/audio.js";
+import { FileTooLargeError } from "../../src/files/limits.js";
 import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
 import { testTools } from "../helpers/codexTools.js";
 import type { TranscriptPage } from "../../src/audio/transcripts.js";
@@ -57,6 +63,137 @@ describe("transcribe_audio", () => {
     expect(result).toMatchObject({ text: "Words from the recording.", model: "microsoft/mai-transcribe-2.5" });
     expect(input.resolveFile).toHaveBeenCalledWith(expect.objectContaining({ id: fileId }), undefined);
     expect(JSON.parse(fetchMock.mock.calls[0]![1].body).input_audio.format).toBe("mp3");
+  });
+
+  async function videoInput() {
+    const video = await input.repos.files.insertFile({
+      userId: input.user.tg_id, threadId: input.thread.id, messageId, type: "other", mimeType: "video/avi",
+      extractionStatus: "source_only", name: "Пример 1.avi", size: 160 * 1024 * 1024, isInline: false,
+    });
+    await input.repos.files.rememberSource(video.id, {
+      transport: "local", connectionKey: "default", remoteKey: video.id, locator: {},
+    });
+    const runtime = workspaceRuntime();
+    const source = "/home/user/telegram-files/" + video.name;
+    const materializeFiles = vi.fn(async () => ({
+      directory: "/home/user/telegram-files", available: 1,
+      files: [{ fileId: video.id, originalName: video.name, mimeType: video.mime_type, status: "available" as const, path: source }],
+    }));
+    input.commandRuntime = { ...runtime, materializeFiles };
+    return { video, runtime, source, materializeFiles };
+  }
+
+  it("transcribes a large AVI by original ID, sending only its sandbox MP3 and saving pages on the source message", async () => {
+    const { video, runtime, source } = await videoInput();
+    const dir = await mkdtemp(path.join(tmpdir(), "speech-track-"));
+    try {
+      const avi = path.join(dir, video.name);
+      const generated = Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=32x32",
+        "-f", "lavfi", "-i", "sine=frequency=450", "-t", "1", "-c:v", "mpeg4", "-c:a", "libmp3lame", avi]);
+      expect(generated.exitCode).toBe(0);
+      const execute = runtime.execute.getMockImplementation()!;
+      runtime.execute.mockImplementation(async request => {
+        const base = await execute(request);
+        if (request.command !== "ffmpeg") return base;
+        const output = request.args.at(-1)!;
+        expect(request.args).toContain(source);
+        expect(output).toMatch(/^\/home\/user\/workspace\/\.speech-[\da-f-]+\.mp3$/);
+        const target = path.join(dir, path.basename(output));
+        const args = request.args.map(arg => arg === source ? avi : arg === output ? target : arg);
+        const run = Bun.spawnSync(["ffmpeg", ...args]);
+        expect(run.exitCode).toBe(0);
+        runtime.put(output, await readFile(target));
+        // Exercise the same cap on a short fixture. Buffered FFmpeg writes
+        // can otherwise overshoot by more than the workspace read allowance.
+        const capped = path.join(dir, "capped.mp3");
+        expect(args[args.indexOf("-fs") + 1]).toBe(String(MAX_TRANSCRIPTION_BYTES + 1));
+        args[args.indexOf("-fs") + 1] = "2049";
+        args[args.length - 1] = capped;
+        expect(Bun.spawnSync(["ffmpeg", ...args]).exitCode).toBe(0);
+        const size = (await readFile(capped)).length;
+        expect(size).toBeGreaterThan(2048);
+        expect(size).toBeLessThan(2560);
+        return { ...base, stderr: "recoverable frame error" };
+      });
+      fetchMock.mockResolvedValueOnce(Response.json({ text: "Transcript ".repeat(1000) }));
+      const tool = createTranscribeAudioTool(input);
+      const page = await tool.execute({ file_id: video.id, language: "ru" }) as TranscriptPage;
+      expect(page).toMatchObject({ truncated: true, warning: expect.stringContaining("gaps") });
+      const saved = await input.repos.audioTranscripts.get(page.transcript_id);
+      expect(saved).toMatchObject({ source_file_id: video.id, source_message_id: messageId });
+      expect(await tool.execute({ transcript_id: page.transcript_id, offset: page.next_offset! })).toMatchObject({ truncated: false });
+      expect(input.resolveFile).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      const body = JSON.parse(fetchMock.mock.calls[0]![1].body);
+      expect(body).toMatchObject({ language: "ru", input_audio: { format: "mp3" } });
+      expect(Buffer.from(body.input_audio.data, "base64").length).toBeLessThan(10_000);
+      const [extract, cleanup] = runtime.execute.mock.calls;
+      expect(extract![0].workingDir).toBe(SANDBOX_WORKSPACE);
+      expect(cleanup![0]).toMatchObject({ command: "rm", args: ["-f", "--", extract![0].args.at(-1)] });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["converted video.mp4", "oversized.wav"])("transcribes %s without attaching it or looking for a second upload", async name => {
+    const runtime = workspaceRuntime();
+    if (name.endsWith(".wav")) runtime.readWorkspaceFile.mockRejectedValueOnce(new FileTooLargeError());
+    const execute = runtime.execute.getMockImplementation()!;
+    runtime.execute.mockImplementation(async request => {
+      if (request.command === "ffmpeg") {
+        expect(request.args).toContain(SANDBOX_WORKSPACE + "/" + name);
+        runtime.put(request.args.at(-1)!, audioFixture("mp3"));
+      }
+      return execute(request);
+    });
+    const tool = createTranscribeAudioTool({ ...input, commandRuntime: runtime });
+    expect(await tool.execute({ path: "/" + name })).toMatchObject({ text: "Words from the recording." });
+    expect(runtime.materializeFiles).not.toHaveBeenCalled();
+    expect(input.resolveFile).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body).input_audio.format).toBe("mp3");
+    expect(runtime.execute.mock.calls.map(([r]) => r.command)).toEqual(["ffmpeg", "rm"]);
+  });
+
+  it("rejects foreign videos and unavailable transcription before materialization", async () => {
+    const { video, materializeFiles } = await videoInput();
+    const thread = await input.repos.threads.create({ userId: input.user.tg_id, topicId: 345, title: "Other" });
+    expect(await createTranscribeAudioTool({ ...input, thread }).execute({ file_id: video.id }))
+      .toEqual({ error: "File not found in this thread." });
+    const config = loadTestConfig({ OPENROUTER_API_KEY: undefined });
+    expect(await createTranscribeAudioTool({ ...input, config }).execute({ file_id: video.id }))
+      .toMatchObject({ error: expect.stringContaining("unavailable") });
+    expect(materializeFiles).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("cleans up and requests workspace splitting instead of submitting a partial oversized track", async () => {
+    const { video, runtime } = await videoInput();
+    const execute = runtime.execute.getMockImplementation()!;
+    runtime.execute.mockImplementation(async request => {
+      if (request.command === "ffmpeg") runtime.put(request.args.at(-1)!, Buffer.alloc(MAX_TRANSCRIPTION_BYTES + 1));
+      return execute(request);
+    });
+    expect(await createTranscribeAudioTool(input).execute({ file_id: video.id }))
+      .toMatchObject({ error: expect.stringContaining("split the existing recording") });
+    expect(runtime.execute.mock.calls.map(([r]) => r.command)).toEqual(["ffmpeg", "rm"]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("cleans up the extracted track on cancellation without starting transcription", async () => {
+    const { video, runtime } = await videoInput();
+    const controller = new AbortController();
+    const execute = runtime.execute.getMockImplementation()!;
+    runtime.execute.mockImplementationOnce(async request => {
+      const result = await execute(request);
+      controller.abort();
+      return result;
+    });
+    await expect(createTranscribeAudioTool(input).execute({ file_id: video.id }, controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(runtime.execute.mock.calls.map(([r]) => r.command)).toEqual(["ffmpeg", "rm"]);
+    expect(runtime.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("asks for speaker labels and timestamps by default and lets the model turn them off", async () => {

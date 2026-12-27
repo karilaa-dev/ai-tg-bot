@@ -225,7 +225,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
         let memory: Awaited<ReturnType<typeof startupMemory>> | undefined;
         return await this.connect(current, signal, async connection => {
           const { rpc, signal, provider, imageGeneration } = connection;
-          const apps = provider === "openai-codex" ? await appAccess(rpc, signal, bridge.currentTurnVideos()) : undefined;
+          const apps = provider === "openai-codex" ? await appAccess(rpc, signal, path => bridge.canUseReadOnlyPath(path)) : undefined;
           const settings = await this.settings(imageGeneration, apps);
           const response = saved
             ? await rpc.request("thread/resume", { ...settings, threadId: saved, excludeTurns: true }, signal)

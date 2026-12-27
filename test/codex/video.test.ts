@@ -13,11 +13,13 @@ const request = (name: string, args: Record<string, unknown>) => ({
   },
 });
 
-it("keeps apps off without videos and allows only metadata for exact, visible, read-only chat paths", () => {
-  expect(videoAccess([])).toBeUndefined();
-  const access = videoAccess([video])!;
+it("allows metadata for exact, visible, read-only chat paths irrespective of extension", () => {
+  expect(videoAccess(() => false).allow(request("get_metadata", { path }))).toBe(false);
+  const access = videoAccess(candidate => candidate === path);
   const ok = request("get_metadata", { path });
   expect(access.allow(ok)).toBe(true);
+  const staged = SANDBOX_TELEGRAM_FILES + "/.tool-example.bin";
+  expect(videoAccess(candidate => candidate === staged).allow(request("get_metadata", { path: staged }))).toBe(true);
   expect(access.allow({ ...ok, mode: "url" })).toBe(false);
   expect(access.allow({ ...ok, serverName: "other" })).toBe(false);
   expect(access.allow({ ...ok, _meta: { ...ok._meta, connector_id: "other" } })).toBe(false);
@@ -29,7 +31,7 @@ it("keeps apps off without videos and allows only metadata for exact, visible, r
 });
 
 it("requires a successful native upload in this turn before a video reference can be read", () => {
-  const access = videoAccess([video])!;
+  const access = videoAccess(candidate => candidate === path);
   const page = request("video_view", { source_ref: reference, modalities: ["audio", "frames"], cursor: "page" });
   const item = {
     server: "codex_apps", tool: "video_understanding.get_metadata", status: "completed", arguments: { path },
@@ -44,7 +46,7 @@ it("requires a successful native upload in this turn before a video reference ca
   expect(access.allow(page)).toBe(true);
   expect(access.allow(request("video_view", { source_ref: reference, path: "/other" }))).toBe(false);
   expect(access.allow(request("video_view", { source_ref: "sediment://file_other" }))).toBe(false);
-  expect(videoAccess([video])!.allow(page)).toBe(false);
+  expect(videoAccess(candidate => candidate === path).allow(page)).toBe(false);
 });
 
 it("recognizes both native video activity names without showing other MCP tool identifiers", () => {

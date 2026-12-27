@@ -176,6 +176,8 @@ it("refreshes media defaults on a legacy resume without repeating them every tur
     expect(context).toContain("standalone .blood programs, read the blood skill");
     expect(context.match(/export and attach finished videos as MP4/g)).toHaveLength(1);
     expect(context).toContain("continue the requested assembly with existing images without asking again");
+    expect(context.match(/Never ask the user to resend/g)).toHaveLength(1);
+    expect(context).toContain("audio__transcribe_audio with the original chat file_id");
   }
 }, 25_000);
 
@@ -396,6 +398,85 @@ async function questionFixture(respond: Parameters<typeof localCodex>[0]) {
   h.config.CODEX_QUESTIONS_ENABLED = true;
   return h;
 }
+
+it.each(["path", "file_id"])("continues a withheld resend request and reuses the queued MP3 by %s without a second user message", async source => {
+  const audio = audioFixture("mp3");
+  const resend = "Готово! Отправь мне этот MP3 обратно, и я сделаю расшифровку.";
+  const h = await fixture((request, n) => {
+    if (n === 1) return { name: "create_file", arguments: { path: "/speech.mp3" } };
+    if (n === 2) return resend;
+    if (n === 3) {
+      const created = (request.input as Params[]).find(item => item.type === "function_call_output" && item.call_id === "call_1");
+      const args = source === "file_id" ? { file_id: JSON.parse(String(created?.output)).file_id } : { path: "/speech.mp3" };
+      return { item: {
+        type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_speech", call_id: "call_speech",
+        input: "text(await tools.audio__transcribe_audio(" + JSON.stringify(args) + "))",
+      } };
+    }
+    return "Transcript ready";
+  }, audio);
+  const read = vi.spyOn(h.commandRuntime, "readWorkspaceFile").mockResolvedValue({
+    bytes: audio, size: audio.length, sandboxId: "test", canonicalPath: "/home/user/workspace/speech.mp3",
+    contentSha256: sha256Hex(audio), sourceCanonicalPath: "/home/user/.ai-tg-bot/file-sources/" + sha256Hex(audio),
+  });
+  const api = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ text: "Synthetic transcript" }));
+  try {
+    const result = await h.run("Extract the audio and transcribe it");
+    expect(result.text).toBe("Transcript ready");
+    expect(result.attachments).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(source === "file_id" ? 1 : 2);
+    expect(api).toHaveBeenCalledOnce();
+    expect(JSON.stringify(result.events)).not.toContain(resend);
+    expect(result.usage.calls).toHaveLength(4);
+    const history = h.requests.at(-1)!.payload.input as Params[];
+    const original = h.requests[0]!.payload.input as Params[];
+    expect(history.filter(item => item.role === "user")).toEqual(original.filter(item => item.role === "user"));
+    expect(history.some(item => item.name === "check_file_request")).toBe(true);
+    expect(JSON.stringify(history)).toContain("Synthetic transcript");
+    expect(h.methods).not.toContain("thread/revert");
+    expect(h.methods.filter(method => method === "turn/start")).toHaveLength(2);
+    expect((await h.repos.messages.latest(h.thread.id))?.codex_turn_id).toBe(result.turnId);
+  } finally { api.mockRestore(); }
+}, 20_000);
+
+it("limits corrections to one and keeps rejected replies out of previews on a resumed chat", async () => {
+  const h = await fixture((_, n) => n === 1 ? "Saved" : "Could you upload the photo again?");
+  await h.run("First", h.thread.id, {}, "standard");
+  const onExecutionFailure = vi.fn();
+  const result = await h.run("Use that picture", h.thread.id, { onExecutionFailure });
+  expect(result.text).toBe("file-reuse-blocked");
+  expect(onExecutionFailure).toHaveBeenCalledWith("file_reuse_blocked");
+  expect(h.requests).toHaveLength(3);
+  expect(JSON.stringify(result.events)).not.toContain("upload the photo");
+}, 20_000);
+
+it("keeps a legitimate request for a missing revision and its preview intact", async () => {
+  const request = "Please upload the revised photo.";
+  const h = await fixture(() => request);
+  const result = await h.run("Compare my edits", h.thread.id, {}, "standard");
+  expect(result.text).toBe(request);
+  expect(result.events).toContainEqual({ type: "answer", delta: request });
+  expect(h.requests).toHaveLength(1);
+}, 20_000);
+
+it("uses the prepared answer fallback only after checking it for a file request", async () => {
+  const h = await fixture((_, n) => n === 1
+    ? { name: "prepare_response", arguments: { text: "Please re-upload the photo." } }
+    : n === 2 ? "" : "I used the original.");
+  const result = await h.run("Use this photo", h.thread.id, {}, "standard");
+  expect(result.text).toBe("I used the original.");
+  expect(h.methods.filter(method => method === "turn/start")).toHaveLength(2);
+}, 20_000);
+
+it("withholds a resend question before Telegram or web publication", async () => {
+  const h = await questionFixture((_, n) => n === 1 ? { name: "request_user_input_async",
+    arguments: { questions: [{ title: "Please resend the file." }] } } : n === 2 ? "Waiting for your reply" : "Used the original");
+  const sendMessage = vi.fn();
+  const result = await h.run("Read it", h.thread.id, { origin: "web", api: { sendMessage } as unknown as TurnInput["api"] }, "standard");
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect((await h.repos.messages.latest(h.thread.id))?.role).toBe("user");
+  expect(result.text).toBe("Used the original");
+}, 20_000);
 
 it("presents a native question and sends the numbered answer back on the original request", async () => {
   const h = await questionFixture((_, n) => n === 1 ? {
@@ -667,6 +748,17 @@ it.each(["audio", "image"] as const)("keeps a failed %s correction queued withou
   expect(h.methods).not.toContain("turn/steer");
 }, 10_000);
 
+it("keeps the original file IDs usable when inline media cannot be staged", async () => {
+  const h = await fixture(() => "Continuing with the originals");
+  vi.spyOn(h.commandRuntime, "materializeFiles").mockRejectedValue(new Error("offline"));
+  const result = await h.run("Use these attachments", h.thread.id, {}, "standard");
+  expect(result.text).toBe("Continuing with the originals");
+  const payload = JSON.stringify(h.requests[0].payload.input);
+  expect(payload).toContain("Image preview unavailable. Try load_message");
+  expect(payload).toContain("Audio preview unavailable. Try inspect_media");
+  expect(h.methods.filter(method => method === "turn/start")).toHaveLength(1);
+}, 10_000);
+
 it("recovers unstaged audio as native data URLs", async () => {
   const h = await fixture(() => "Heard");
   vi.spyOn(h.commandRuntime, "materializeFiles").mockRejectedValue(new Error("offline"));
@@ -909,14 +1001,7 @@ it.each(["managed", "missing", "unprotected", "unsupported", "API first", "old i
       ...allOff, "features.image_generation": false,
       skills: { config: [...noSound.config, { name: "imagegen", enabled: false }] },
     };
-    expect(sessions[0][1]?.config).toEqual(apiFirst ? {
-      ...apiConfig, "features.code_mode.excluded_tool_namespaces": ["video_understanding"],
-    } : sound ? { ...locked, "features.apps": true, apps: { _default: { enabled: false }, ...soundApps } } : allOff);
-    expect(JSON.stringify(h.requests[0].payload.input).includes("/generate-audio/SKILL.md")).toBe(sound && !apiFirst);
-    const registered = JSON.stringify(sessions[0][1]?.dynamicTools);
-    expect(registered).not.toMatch(/video_understanding|video_view|get_metadata/);
-    expect(registered.includes("generate_image")).toBe(apiFirst);
-    expect(sessions[1][1]?.config).toEqual(managed ? {
+    const managedConfig = managed ? {
       ...locked, skills: sound ? locked.skills : noSound,
       "features.apps": true,
       apps: {
@@ -929,7 +1014,15 @@ it.each(["managed", "missing", "unprotected", "unsupported", "API first", "old i
           },
         },
       },
-    } : allOff);
+    } : allOff;
+    expect(sessions[0][1]?.config).toEqual(apiFirst ? {
+      ...apiConfig, "features.code_mode.excluded_tool_namespaces": ["video_understanding"],
+    } : managedConfig);
+    expect(JSON.stringify(h.requests[0].payload.input).includes("/generate-audio/SKILL.md")).toBe(sound && !apiFirst);
+    const registered = JSON.stringify(sessions[0][1]?.dynamicTools);
+    expect(registered).not.toMatch(/video_understanding|video_view|get_metadata/);
+    expect(registered.includes("generate_image")).toBe(apiFirst);
+    expect(sessions[1][1]?.config).toEqual(managedConfig);
     if (managed) expect(sessions[1][1]?.approvalPolicy).toMatchObject({ granular: { mcp_elicitations: true, sandbox_approval: false } });
     else expect(sessions[1][1]?.approvalPolicy).toBe("never");
     expect(sessions[2][1]?.config).toEqual(apiConfig);
@@ -937,7 +1030,14 @@ it.each(["managed", "missing", "unprotected", "unsupported", "API first", "old i
     expect(sessions[2][1]?.approvalPolicy).toBe("never");
     const apiInput = JSON.stringify(h.requests.at(-1)?.payload.input);
     expect(apiInput).not.toContain("mcp__codex_apps__");
-    expect(apiInput).toContain("Video analysis is unavailable");
+    expect(apiInput).toContain("native video connector is unavailable");
+    expect(apiInput).toContain("extract frames with FFmpeg");
+    for (const { payload } of h.requests) {
+      const context = JSON.stringify(payload.input);
+      expect(context).toContain("File types and suggested tools are recommendations");
+      expect(context).toContain("You can analyze any video locally");
+      expect(context).not.toMatch(/Use only native Video|Do not extract frames|Video analysis is unavailable/);
+    }
     expect(apiInput).toContain("Native Sound is unavailable this turn");
     expect(apiInput).toContain("Image generation and generative edits are unavailable");
     expect(JSON.stringify(h.requests[1]?.payload.input).includes("native Video Understanding")).toBe(managed);
@@ -954,14 +1054,14 @@ it("restores only native imagegen on the same thread after an API fallback ends"
   await h.manager.credentials.saveLogin(credential);
   const currentTools = () => [...inventory(h.requests.at(-1)!.payload)].join(" ");
   const instructions = () => JSON.stringify(h.requests.at(-1)?.payload.input)
-    .match(/Use only native Codex imagegen|Image generation and generative edits are unavailable/g)?.at(-1);
+    .match(/Native Codex imagegen is available|Image generation and generative edits are unavailable/g)?.at(-1);
   expect((await h.run("Start")).provider).toBe("openai-codex");
-  expect(instructions()).toBe("Use only native Codex imagegen");
+  expect(instructions()).toBe("Native Codex imagegen is available");
   expect((await h.run("List during fallback")).provider).toBe("openai");
   expect(instructions()).toBe("Image generation and generative edits are unavailable");
   expect(currentTools()).not.toMatch(/video_understanding|images__generate_image|image_gen__imagegen/);
   expect((await h.run("List after recovery")).provider).toBe("openai-codex");
-  expect(instructions()).toBe("Use only native Codex imagegen");
+  expect(instructions()).toBe("Native Codex imagegen is available");
   expect(currentTools()).toContain("image_gen__imagegen");
   expect(currentTools()).not.toMatch(/video_understanding|images__generate_image/);
   expect(h.methods.filter(method => method === "thread/start")).toHaveLength(1);
@@ -1066,7 +1166,7 @@ it.each([false, true])("checks available native tools OAuth=%s", async oauth => 
   expect(initial).not.toMatch(/video_understanding|video-understanding|video_view|get_metadata|video_read/);
   expect(tools.includes("image_gen__imagegen")).toBe(oauth);
   expect(tools.includes("images__generate_image")).toBe(!oauth);
-  expect(initial.includes("Use only native Codex imagegen")).toBe(oauth);
+  expect(initial.includes("Native Codex imagegen is available")).toBe(oauth);
   expect(initial.includes("images__generate_image")).toBe(!oauth);
 }, 20_000);
 

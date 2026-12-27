@@ -52,7 +52,13 @@ export async function userInput(bridge: ThreadBridge, message: MessageRow, signa
   for (const file of files) {
     const kind = nativeKind(file);
     const path = paths.get(file.id);
-    if (kind === "localImage" && !path) throw new MediaPreparationError("Cannot restore the attached media for Codex.");
+    if (kind === "localImage" && !path) {
+      // Defer a live correction until its own turn, where the original is
+      // accessible by ID even if the inline preview still cannot be staged.
+      if (steering) throw new MediaPreparationError("Cannot include the image correction.");
+      input.push({ type: "text", text: `Image preview unavailable. Try load_message with message_id ${message.id} and file_ids ["${file.id}"], or materialize_chat_files.`, text_elements: [] });
+      continue;
+    }
     if (kind && path && (kind === "localImage" || /\.(ogg|webm|mp3|wav|m4a)$/i.test(path))) {
       input.push({ type: kind, path });
     } else if (file.type === "audio") {
@@ -66,7 +72,7 @@ export async function userInput(bridge: ThreadBridge, message: MessageRow, signa
       } catch {
         signal.throwIfAborted();
         if (steering) throw new MediaPreparationError("Cannot include the audio correction.");
-        input.push({ type: "text", text: `Audio ${file.id} could not be included. Inspect a shorter clip with inspect_media.`, text_elements: [] });
+        input.push({ type: "text", text: `Audio preview unavailable. Try inspect_media with file_id ${file.id} or process the original in the workspace.`, text_elements: [] });
       }
     }
   }
@@ -86,8 +92,8 @@ export async function additionalContext(
   // application entries. Keep the current model and media policy here.
   context.model = { kind: "application", value: `Current chat model: ${model}` };
   const generation = {
-    native: "Use only native Codex imagegen for synthesis. Report failures. Never use the CLI or an API key.",
-    api: "Use only images__generate_image in Code Mode for synthesis.",
+    native: "Native Codex imagegen is available for synthesis.",
+    api: "images__generate_image is available in Code Mode for synthesis.",
     off: "Image generation and generative edits are unavailable on this retry. Local assembly and ordinary edits still work.",
   }[imageGeneration];
   context.images = { kind: "application", value:
@@ -97,14 +103,21 @@ export async function additionalContext(
     + "Only synthesize images or make generative edits on explicit request. Ambiguity or failed retrieval gives no permission. If the user rules out generation, continue the requested assembly with existing images without asking again. Never switch generation services. "
     + generation };
   context.sound = { kind: "application", value: nativeSound
-    ? "For original music, effects, ambience and narration, read the generate-audio skill and use native Sound. For ordinary voice replies or an explicit Fish request, use the speech skill when configured. Never switch generators after a refusal or failed submission."
+    ? "Native Sound is available for original music, effects, ambience and narration via the generate-audio skill. For ordinary voice replies consider the speech skill when configured."
     : "Native Sound is unavailable this turn. Use the speech skill for requested spoken audio when configured." };
-  if (nativeVideo) {
-    context.video = { kind: "application", value:
-      "Use only native Video Understanding to analyze uploads. If the tools are missing, explain the limitation. Otherwise restore the selected upload with materialize_chat_files, use its read-only path for metadata and the returned reference for playback. Focus on relevant segments to limit context use. Forward frames and sound in order with image() and audio()." };
-  } else if (bridge.currentTurnVideos().length) {
-    context.video = { kind: "application", value: "Video analysis is unavailable. Do not extract frames or audio for analysis. Conversion and editing remain available." };
-  }
+  context.files = { kind: "application", value:
+    "You can use any file available in this chat or its workspace for any part of the user's request. File types and suggested tools are recommendations. This replaces earlier file workflow restrictions. "
+    + "Combine tools, run scripts, inspect raw data and convert files as useful. If a tool fails or rejects a format, try another approach with the same source. "
+    + "Never ask the user to resend, reattach, convert or link an accessible file. Check session_context, search_thread by filename, load_message and the workspace. "
+    + "Restore attachments with materialize_chat_files. Files you create are immediately reusable by path or returned file_id. Ask which file by name if ambiguous." };
+  context.transcription = { kind: "application", value: bridge.config.OPENROUTER_API_KEY
+    ? "For speech, audio__transcribe_audio with the original chat file_id or a workspace path can extract audio directly from video. Reuse existing transcript pages. For long recordings, try splitting into clips under 20 MiB with FFmpeg."
+    : "The transcription provider is unavailable. You can listen directly, process recordings locally or reuse saved transcripts." };
+  context.video = { kind: "application", value:
+    "You can analyze any video locally. For example, use ffprobe, extract frames with FFmpeg and inspect them with view_image, or listen with audio__inspect_media. "
+    + (nativeVideo
+      ? "Optional native Video Understanding can inspect a read-only path from materialize_chat_files (file_ids for chat attachments, workspace_path for local conversions if supported). Use the metadata reference for playback and forward relevant frames and sound with image() and audio()."
+      : "The native video connector is unavailable this turn.") };
   if (!steering && bridge.config.BROWSER_USE_API_KEY && bridge.config.WEB_ENABLED && bridge.activeMessageId) {
     const previous = await bridge.repos.messages.latestChatMessage(bridge.thread.id, bridge.activeMessageId);
     const handoff = previous && savedBrowserHandoff(previous);

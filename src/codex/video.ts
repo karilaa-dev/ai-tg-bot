@@ -1,5 +1,3 @@
-import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
-import { sandboxThreadFileName } from "../sandbox/telegramFileMaterializer.js";
 import { asRecord } from "../util/records.js";
 import type { Params } from "./rpc.js";
 
@@ -17,11 +15,9 @@ export function videoActivity(item: Params) {
 
 // One ChatGPT account can serve unrelated chats. Neither a path suggested by
 // the model nor a reference pasted by a user is permission to read a video.
-export function videoAccess(videos: Array<{ id: string; name: string }>) {
-  if (!videos.length) return;
-  const files = new Set(videos.map(file => SANDBOX_TELEGRAM_FILES + "/" + sandboxThreadFileName(file.id, file.name)));
+export function videoAccess(canUseReadOnlyPath: (path: string) => boolean) {
   const references = new Set<string>();
-  const selected = (args?: Params) => typeof args?.path === "string" && files.has(args.path) && Object.keys(args).length === 1;
+  const selected = (args?: Params) => typeof args?.path === "string" && canUseReadOnlyPath(args.path) && Object.keys(args).length === 1;
   return {
     apps: {
       [connector]: {
@@ -42,7 +38,8 @@ export function videoAccess(videos: Array<{ id: string; name: string }>) {
         && Object.keys(args).every(key => ["source_ref", "start", "end", "cursor", "resolution", "fps", "modalities"].includes(key));
     },
     completed(item: Params) {
-      if (videoActivity(item) !== "get_metadata" || item.status !== "completed" || !selected(asRecord(item.arguments))) return;
+      if (videoActivity(item) !== "get_metadata" || item.status !== "completed" || item.error || asRecord(item.result)?.isError
+        || !selected(asRecord(item.arguments))) return;
       const ref = asRecord(asRecord(item.result)?.structuredContent)?.source_ref;
       if (typeof ref === "string" && ref.startsWith("sediment://")) references.add(ref);
     },

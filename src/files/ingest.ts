@@ -402,7 +402,7 @@ export function sourceFileSummary(type: AcceptedFileType, reason: SourceOnlyReas
   if (type === "txt" || type === "csv") return "File exceeds automatic indexing limits; inspect the original in the sandbox.";
   if (type === "other") return "Original file available through materialize_chat_files in the sandbox.";
   if (type === "image") return "Use materialize_chat_files, then resize the original in the workspace and inspect it with view_image.";
-  if (type === "audio") return "Listen directly. Use transcribe_audio only for an explicit transcript or unsupported format.";
+  if (type === "audio") return "You can listen directly, transcribe speech or process the original in the workspace.";
   return type === "pdf"
     ? "Original PDF available for PDF Inspector or model vision in the sandbox."
     : "Original DOCX available for docx-cli in the sandbox.";
