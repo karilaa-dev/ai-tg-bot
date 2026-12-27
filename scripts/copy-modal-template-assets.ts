@@ -4,6 +4,7 @@ import { CODEX_SKILLS, modalImageLayers } from "../modal-template/image.js";
 const destination = "dist/modal-template/assets";
 await fs.rm(destination, { recursive: true, force: true });
 await fs.cp("modal-template/assets", destination, { recursive: true });
+await fs.copyFile("modal-template/save-sound.py", "dist/modal-template/save-sound.py");
 await fs.copyFile("modal-template/workspace.py", "dist/modal-template/workspace.py");
 
 await fs.copyFile("modal-template/codex.toml", "dist/modal-template/codex.toml");

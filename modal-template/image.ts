@@ -12,7 +12,7 @@ export const MODAL_BASE = "node:24-bookworm-slim";
 const require = createRequire(import.meta.url);
 const codexVersion: string = require("@openai/codex/package.json").version;
 const bunVersion: string = require("../package.json").packageManager.split("@")[1];
-export const CODEX_SKILLS = ["baku", "blood", "bloodshot-video", "docx-cli", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
+export const CODEX_SKILLS = ["baku", "blood", "bloodshot-video", "docx-cli", "generate-audio", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
 const assets = new URL("./assets/", import.meta.url);
 const share = "/usr/local/share/ai-tg-bot";
 
@@ -110,6 +110,7 @@ export async function modalImageLayers(): Promise<string[][]> {
     ],
     [
       ...await installAssets({
+        "/usr/local/libexec/save-sound.py": new URL("save-sound.py", import.meta.url),
         "/usr/local/libexec/workspace.py": new URL("workspace.py", import.meta.url),
         [`${share}/codex.toml`]: new URL("codex.toml", import.meta.url),
         "/etc/codex/requirements.toml": new URL("requirements.toml", import.meta.url),
@@ -118,7 +119,7 @@ export async function modalImageLayers(): Promise<string[][]> {
         ])),
         "/etc/codex/skills/docx-cli/LICENSE": new URL("../skills/docx-cli/LICENSE", import.meta.url),
       }),
-      "RUN /usr/bin/python3 -I -m py_compile /usr/local/libexec/workspace.py && bwrap --version",
+      "RUN /usr/bin/python3 -I -m py_compile /usr/local/libexec/workspace.py /usr/local/libexec/save-sound.py && bwrap --version",
     ],
   ];
 }

@@ -236,7 +236,7 @@ it.each(["text", "video"])("queues an incoming video behind a live %s turn and r
   await h.wait();
   expect(h.runner).toHaveBeenCalledTimes(2);
   expect(h.local.methods).not.toContain("turn/steer");
-  expect(h.local.methods.filter(method => method === "configRequirements/read")).toHaveLength(first === "text" ? 1 : 2);
+  expect(h.local.methods.filter(method => method === "configRequirements/read")).toHaveLength(2);
   expect(JSON.stringify(h.local.requests[1]!.payload.input)).not.toContain("later.mp4");
   expect(JSON.stringify(h.local.requests[2]!.payload.input)).toContain("later.mp4");
   const prompt = (await h.repos.messages.listThread(h.thread.id)).find(message => message.kind === "question");

@@ -239,6 +239,16 @@ function toolLabel(name: string): string {
       return "🎧 Analyzing audio";
     case "video_view":
       return "🎬 Viewing video";
+    case "generate_audio":
+      return "🎵 Generating audio";
+    case "extend_audio":
+      return "🎵 Rendering audio";
+    case "get_audio_result":
+      return "🎧 Checking audio";
+    case "list_voices":
+      return "🎙️ Finding voices";
+    case "get_voice":
+      return "🎙️ Previewing voice";
     case "generate_speech":
       return "🎙️ Generating speech";
     case "prepare_response":

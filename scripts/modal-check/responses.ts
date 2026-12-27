@@ -46,6 +46,7 @@ function next(items: Params[]): ResponseItem {
     if (/collaboration|spawn_agent|list_agent_models|update_plan|create_goal|update_goal|get_goal/.test(direct)) {
       return "Agent, goal or planning tools exposed";
     }
+    if (/generate-audio\/SKILL\.md|mcp__codex_apps__sound_/.test(input)) return "Sound exposed in API mode";
     if (/video-understanding\/SKILL\.md|video_understanding|video_view|video_read/.test(input)) return "Video tools exposed in API mode";
     if (!input.includes('"input_audio"') || !input.includes("data:audio/ogg;base64,")
       || !input.includes('"input_image"') || !input.includes("data:image/")) return "Missing native photo or recording";
@@ -54,7 +55,7 @@ function next(items: Params[]): ResponseItem {
   if (!input.includes("command_fixture")) return { item: {
     type: "custom_tool_call", name: "exec", namespace: "functions", id: "shell_fixture", call_id: "command_fixture",
     input: `
-      if (ALL_TOOLS.some(tool => /video_understanding|collaboration|spawn_agent|list_agent_models|update_plan|goals__/.test(tool.name))) throw Error("Disabled tools exposed")
+      if (ALL_TOOLS.some(tool => /video_understanding|mcp__codex_apps__sound_|collaboration|spawn_agent|list_agent_models|update_plan|goals__/.test(tool.name))) throw Error("Disabled tools exposed")
       for (const name of ["list_mcp_resources", "list_mcp_resource_templates"]) {
         if (!tools[name]) continue
         try {

@@ -21,6 +21,7 @@ SOURCES = HOME / ".ai-tg-bot/file-sources"
 CONTROL = Path("/tmp/ai-tg-bot-control")
 JOBS = Path("/run/ai-tg-bot")
 PYTHON = "/usr/bin/python3"
+SOUND_RECEIVER = [PYTHON, "-I", "/usr/local/libexec/save-sound.py"]
 
 
 def check(value, message):
@@ -87,6 +88,13 @@ def isolated(root, cwd, argv, env=None, control=False, codex=None):
                      "--bind", root / "telegram-files", TELEGRAM])
     else:
         args.extend(["--bind", root / "workspace", WORK, "--ro-bind", root / "telegram-files", TELEGRAM])
+    receiver = argv == SOUND_RECEIVER
+    if codex or receiver:
+        sound = root / "sound"
+        sound.mkdir(mode=0o700, exist_ok=True)
+        directory(sound)
+        os.chown(sound, 1000, 1000)
+        args.extend(["--bind" if receiver else "--ro-bind", sound, HOME / "sound"])
     if codex:
         home, sessions, images = codex
         dest = HOME / ".codex"
@@ -120,12 +128,17 @@ def command(root, token, timeout_ms, limit, cwd, env, argv, has_stdin):
     out = [bytearray(), bytearray()]
     data = sys.stdin.buffer.read() if has_stdin else b""
     timed_out = False
+    staging = None
     try:
         check(not cancel.exists(), "Cancelled")
         with tempfile.TemporaryFile() as stdin, selectors.DefaultSelector() as streams:
             stdin.write(data)
             stdin.seek(0)
-            proc = subprocess.Popen(isolated(root, cwd, argv, env), stdin=stdin,
+            args = isolated(root, cwd, argv, env)
+            if argv == SOUND_RECEIVER:
+                staging = root / "sound" / (".partial-" + token)
+                args.append(staging.name)
+            proc = subprocess.Popen(args, stdin=stdin,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 streams.register(proc.stdout, selectors.EVENT_READ, 0)
@@ -152,6 +165,9 @@ def command(root, token, timeout_ms, limit, cwd, env, argv, has_stdin):
                 proc.stderr.close()
     finally:
         cancel.unlink(missing_ok=True)
+        # The receiver cannot run its own cleanup after a namespace kill.
+        if staging is not None:
+            staging.unlink(missing_ok=True)
     print(json.dumps({
         "exitCode": None if timed_out else proc.returncode, "timedOut": timed_out,
         "stdout": base64.b64encode(out[0]).decode(), "stderr": base64.b64encode(out[1]).decode(),
