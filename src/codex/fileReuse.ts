@@ -44,20 +44,27 @@ function matchesMedia(kind: Record<string, string>, file: AvailableFile) {
 
 // Only skip words that can connect the media noun to its format. In
 // "audio track back (in WAV) for MP3 conversion", "for" ends the description.
-const mediaModifier = /^(?:file|track|clip|recording|stream|back|again|in|as|a|an|the|format|файл|дорожк[ау]|доріжк[ау]|обратно|назад|[ву]|формат[еі])$/iu;
+const mediaModifier = /^(?:file|track|clip|recording|stream|back|again|файл|дорожк[ау]|доріжк[ау]|обратно|назад)$/iu;
+const formatPreposition = /^(?:in|as|[ву])$/iu;
 
 function requestedFormat(noun: RegExpExecArray) {
   const formats = noun.groups?.audio ? audioFormat : noun.groups?.video ? videoFormat : undefined;
   if (!formats) return;
   if (formats.test(noun[0])) return noun[0].toLowerCase();
   const after = noun.input.slice(noun.index + noun[0].length);
+  let qualified = false;
   for (const word of after.matchAll(/[^\s:(]+/gu)) {
-    if (mediaModifier.test(word[0])) continue;
+    if (/^(?:a|an|the|format|формат[еі])$/iu.test(word[0])) continue;
+    const preposition = formatPreposition.test(word[0]);
+    if (preposition || mediaModifier.test(word[0])) {
+      qualified = preposition;
+      continue;
+    }
     const token = /^\.?([a-z0-9]+)\b/i.exec(word[0]);
     if (!token || !formats.test(token[1]!)) return;
-    // After punctuation, require a format label ("audio: WAV" or
-    // "back (in WAV format)") to avoid picking up "MP3 conversion ...".
-    if (/[:(\n]/u.test(after.slice(0, word.index))) {
+    // "In WAV" identifies the source regardless of what follows. A bare
+    // label after punctuation could start a new clause ("MP3 conversion").
+    if (!qualified && /[:(\n]/u.test(after.slice(0, word.index))) {
       const rest = after.slice(word.index + token[0].length).trimStart();
       if (rest && !/^(?:[.,!?)]|(?:format|file|for|to|please)\b)/iu.test(rest)) return;
     }
