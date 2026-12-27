@@ -51,9 +51,18 @@ function requestedFormat(noun: RegExpExecArray) {
   if (!formats) return;
   if (formats.test(noun[0])) return noun[0].toLowerCase();
   const after = noun.input.slice(noun.index + noun[0].length);
-  const word = after.split(/[\s:(]+/u).find(part => part && !mediaModifier.test(part));
-  const token = /^\.?([a-z0-9]+)\b/i.exec(word ?? "")?.[1];
-  if (token && formats.test(token)) return token.toLowerCase();
+  for (const word of after.matchAll(/[^\s:(]+/gu)) {
+    if (mediaModifier.test(word[0])) continue;
+    const token = /^\.?([a-z0-9]+)\b/i.exec(word[0]);
+    if (!token || !formats.test(token[1]!)) return;
+    // After punctuation, require a format label ("audio: WAV" or
+    // "back (in WAV format)") to avoid picking up "MP3 conversion ...".
+    if (/[:(\n]/u.test(after.slice(0, word.index))) {
+      const rest = after.slice(word.index + token[0].length).trimStart();
+      if (rest && !/^(?:[.,!?)]|(?:format|file|for|to|please)\b)/iu.test(rest)) return;
+    }
+    return token[1]!.toLowerCase();
+  }
 }
 
 function mentionsFile(subject: string, file: AvailableFile) {
