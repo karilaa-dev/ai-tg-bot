@@ -48,6 +48,14 @@
 .chat-send-failed > span { flex: 1 1 12rem; text-align: right; }
 .chat-attachments { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; width: 100%; }
 .chat-message[data-role="user"] .chat-attachments { justify-items: end; }
+.chat-upload-toggle {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 14px;
+  border-radius: 20px; background: var(--chat-bubble); font-weight: 500;
+}
+.chat-upload-toggle :is(span, svg) { color: var(--chat-subtle); }
+.chat-upload-toggle span { font-size: var(--chat-meta-size); font-weight: 400; }
+.chat-upload-toggle:hover { box-shadow: inset 0 0 0 1px var(--color-kumo-line); }
+.chat-upload-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
 .chat-openui { width: 100%; min-width: 0; }
 .chat-system { align-self: center; max-width: 36rem; padding: 6px 12px; border-radius: 10px; color: var(--chat-subtle); background: var(--color-kumo-elevated); text-align: center; font-size: 14px; }
 .chat-thread-action { width: 100%; padding: 12px 0; color: var(--chat-subtle); font-size: 14px; }

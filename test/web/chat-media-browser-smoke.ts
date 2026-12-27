@@ -345,6 +345,75 @@ if (process.argv.includes("--preview")) {
     assert.equal(await manualPreview.locator("a[download]").getAttribute("download"), "restaurant-168.png");
     await albumPage.close();
 
+    // The same document should look distinct on either side of a conversation.
+    const filesContext = await browser.newContext();
+    const filesPage = await filesContext.newPage();
+    const thinking = "Checking the uploaded model and its materials before exporting the final scene. ".repeat(4).trim();
+    const documentFile = { ...attachment(180), kind: "file" as const, mimeType: "model/gltf-binary", name: "a-long-file-name-for-testing-the-compact-card.glb" };
+    await filesPage.route("**/messages*", route => {
+      const data = history(fixtureUuid(157));
+      data.autoLoadMaxBytes = 0;
+      data.messages = [
+        { ...message(319, ""), attachments: [documentFile] },
+        { ...message(320, "Check this file"), role: "user", attachments: [{ ...documentFile, id: fixtureUuid(181) }] },
+      ];
+      data.draft = { text: "", thinking };
+      return route.fulfill({ json: data });
+    });
+    await filesPage.goto(`${server.url}?thread=${fixtureUuid(157)}`);
+    const preview = filesPage.locator(".chain-preview");
+    await preview.waitFor();
+    for (const width of [1280, 320]) {
+      await filesPage.setViewportSize({ width, height: 800 });
+      const upload = filesPage.locator('[data-role="user"] .file-card');
+      assert(await upload.getByRole("button", { name: "Load file" }).isVisible());
+      assert(await upload.locator(".file-action-label").isHidden());
+      assert(await upload.locator("strong").evaluate(name => {
+        const base = name.querySelector("span")!;
+        return base.scrollWidth > base.clientWidth && name.lastChild?.textContent === ".glb" &&
+          name.clientHeight <= parseFloat(getComputedStyle(name).lineHeight) + 1;
+      }), "Only the basename is truncated on a compact file card");
+      assert(await filesPage.evaluate(() => {
+        const user = document.querySelector('[data-role="user"] .file-card')!;
+        const bubble = document.querySelector(".chat-bubble")!;
+        const reply = document.querySelector('[data-role="assistant"] .file-card')!;
+        const column = reply.closest("article")!.getBoundingClientRect();
+        return user.getBoundingClientRect().right === bubble.getBoundingClientRect().right &&
+          getComputedStyle(user).backgroundColor === getComputedStyle(bubble).backgroundColor &&
+          reply.getBoundingClientRect().left === column.left &&
+          user.clientWidth < reply.clientWidth && reply.getBoundingClientRect().width <= column.width &&
+          [user, reply].every(card => card.scrollWidth <= card.clientWidth);
+      }), `File cards fit and align with their sender at ${width}px`);
+      assert(await preview.evaluate(node => {
+        const article = node.closest("article")!;
+        return node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === "ellipsis" &&
+          article.querySelector(".chain-chevron")!.getBoundingClientRect().right <= article.getBoundingClientRect().right;
+      }), `Long thinking preview leaves the expand control in the message at ${width}px`);
+    }
+    await filesPage.locator(".chain-trigger").click();
+    assert.equal(await filesPage.locator(".chain-reasoning").innerText(), thinking);
+    await filesPage.setViewportSize({ width: 1280, height: 800 });
+    const settingsPage = await filesContext.newPage();
+    await settingsPage.goto(`${server.url}?view=settings`);
+    const aiWidth = settingsPage.getByRole("slider", { name: "AI files" });
+    const userWidth = settingsPage.getByRole("slider", { name: "Your files" });
+    assert.equal(await aiWidth.inputValue(), "60");
+    assert.equal(await userWidth.inputValue(), "40");
+    await aiWidth.fill("75");
+    await userWidth.fill("50");
+    await settingsPage.reload();
+    assert.equal(await aiWidth.inputValue(), "75");
+    assert.equal(await userWidth.inputValue(), "50");
+    const checkWidths = (assistant: number, user: number) => filesPage.waitForFunction(expected =>
+      Object.entries(expected).every(([role, percent]) => {
+        const card = document.querySelector(`[data-role="${role}"] .file-card`)!;
+        return Math.abs(card.getBoundingClientRect().width - card.closest("article")!.clientWidth * percent / 100) < 1;
+      }), { assistant, user });
+    await checkWidths(75, 50);
+    await settingsPage.getByRole("button", { name: "Reset widths" }).click();
+    await checkWidths(60, 40);
+    await filesContext.close();
+
     const recoveries: RecoveryScenario[] = [
       { name: "ordinary retry", view: "ordinary", failure: "temporary", trigger: "attachment" },
       { name: "ordinary consent", view: "ordinary", failure: "sandbox", trigger: "attachment" },
