@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from office_package import prepare_package
 
-# The UNO extension and LibreOffice must come from the same Debian install.
+# The UNO extension and LibreOffice must come from the same system install.
 # Keep the system modules out of the dedicated venv until this API is requested.
 sys.path.append('/usr/lib/python3/dist-packages')
 import uno

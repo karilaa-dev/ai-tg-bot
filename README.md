@@ -35,13 +35,13 @@ Accepted messages receive a 👀 reaction until their response finishes, fails, 
 
 Telegram and web uploads resolve to scoped files in the chat. The worker supplies supported images and recordings to Codex as `localImage` and `localAudio` alongside the user's text. A Telegram voice message can be the entire prompt. OGA and Opus use the native audio data URL input to preserve the recording when the CLI cannot recognize the extension. The worker converts FLAC, AAC and recordings too large to inline to Ogg Opus locally, with a 20-minute limit for conversion. Listening does not require an OpenRouter key.
 
-- When the first user message in a new Telegram conversation is a voice note, the bot also requests a transcript for the title and history. It retains the original recording if recognition fails or credentials are missing. Later voice notes go straight to Codex. Website dictation uses the same OpenRouter model (`microsoft/mai-transcribe-2` by default) before sending. `inspect_media` plays earlier recordings and `transcribe_audio` requests a transcript on demand.
+- When the first user message in a new Telegram conversation is a voice note, the bot also requests a transcript for the title and history. It retains the original recording if recognition fails or credentials are missing. Later voice notes go straight to Codex. Website dictation uses the same OpenRouter model (`microsoft/mai-transcribe-2.5` by default) before sending. `inspect_media` plays earlier recordings and `transcribe_audio` requests a transcript on demand.
 - With ChatGPT sign-in, OpenAI’s Video Understanding connector can analyze recent video uploads. Only `video_understanding.get_metadata` and `video_understanding.video_view` are allowed. Codex uploads the selected read-only chat file on use. The worker checks its path and allows only references issued in the current turn.
 - When the connector is unavailable, including on API-key turns, the bot offers no video analysis tool. Uploads, playback, creation and conversion still work. There is no FFmpeg analysis fallback or extra video skill.
 - The assistant assembles collages and collections locally from supplied images or public originals by default. It checks for distinct works and lists credits and sources in layout order. Image synthesis and generative edits require an explicit request.
 - Finished images normally go to Telegram as photos, even alongside a credits file. The bot uploads the original bytes without resizing. Telegram controls compression and its [Bot API](https://core.telegram.org/bots/api#sendphoto) has no HD setting. Ask for a document to preserve the exact file. Oversized images and photos rejected by Telegram can also arrive as documents.
 - ChatGPT sign-in uses native Codex imagegen for generation and edits. If imagegen fails, generation stops. If chat retries with the API key, that retry has **no image generation tool**. Local edits and assembly still work.
-- Only an API-only installation with no ChatGPT login registers the [OpenAI Images API](https://developers.openai.com/api/docs/guides/image-generation) tool. A malformed login or a token refresh failure keeps this tool disabled. It accepts workspace images and visible chat file IDs. Both generation methods queue completed images for delivery.
+- Only an API-only installation with no ChatGPT login registers the [OpenAI Images API](https://developers.openai.com/api/docs/guides/image-generation) tool. It defaults to `gpt-image-2.6-sunburst` for generation and edits. A malformed login or a token refresh failure keeps this tool disabled. It accepts workspace images and visible chat file IDs. Both generation methods queue completed images for delivery.
 - With ChatGPT sign-in, the [Sound skill](skills/generate-audio/SKILL.md) can generate original instrumental music, effects, ambience and narration with public VoiceCaster voices. It can also continue saved clips from this chat. Ask for a standalone recording or a soundtrack for a video. The bot cannot browse the shared account’s history, use private voices or save new voices. Sound requires the updated [Modal image](modal-template/README.md#codex-app-server) and access to Sound on the connected account.
 - `generate_speech` uses [Fish Audio S3 Pro on OpenRouter](https://openrouter.ai/fish-audio/s3-pro:free) for requested speech. It accepts up to 4,000 characters per call, inline directions such as `[whispering]`, and an optional Fish voice ID. By default the MP3 is queued for a Telegram voice reply and plays in the web chat. Use `delivery: "document"` to queue a file or `delivery: "workspace"` for an intermediate asset. Set `OPENROUTER_SPEECH_MODEL` to override the Fish model and `SPEECH_TIMEOUT_MS` to change the two-minute timeout.
 
@@ -63,7 +63,7 @@ The [Blood skill](skills/blood/SKILL.md) supports writing, checking, testing and
 
 ## Requirements
 
-- Bun 1.4.5
+- Bun 1.5.0
 - A Telegram BotFather token
 - Modal service credentials and a toolbox image built from this checkout
 - A ChatGPT sign-in for Codex, an OpenAI API key, or both
@@ -73,7 +73,7 @@ The [Blood skill](skills/blood/SKILL.md) supports writing, checking, testing and
 
 ## Local setup
 
-Install [Bun 1.4.5](https://bun.com/docs/installation). The application and its scripts run on Bun. SQLite uses Bun's built-in `node:sqlite` API, including Unicode name search; existing database files need no conversion.
+Install [Bun 1.5.0](https://bun.com/docs/installation). The application and its scripts run on Bun. SQLite uses Bun's built-in `node:sqlite` API, including Unicode name search; existing database files need no conversion.
 
 Bun loads `.env` automatically. Environment variables supplied by your deployment take precedence. Configuration still passes through the same validation at startup.
 
@@ -109,7 +109,7 @@ External bookmarks using old numeric thread or file IDs need to be refreshed.
 
 ## Dokploy
 
-Dokploy can deploy this repository with Railpack auto-detection. The `packageManager` field pins Bun 1.4.5, and `bun.lock` fixes dependency versions. Railpack runs `bun run build` and starts the bot with `bun run start`.
+Dokploy can deploy this repository with Railpack auto-detection. The `packageManager` field pins Bun 1.5.0, and `bun.lock` fixes dependency versions. Railpack runs `bun run build` and starts the bot with `bun run start`.
 
 Mount persistent storage at `/app/data`. SQLite remains the default; leave `DB_URL` unset or set it to `sqlite:/app/data/bot.db`, and set `CODEX_AUTH_DIR=/app/data/codex` and `FILE_STORAGE_PATH=/app/data/files`. To use PostgreSQL, set `DB_URL` to an explicit `postgres://` or `postgresql://` URL.
 
@@ -321,7 +321,7 @@ Every authenticated chat request, including downloads and logout, requires `X-Ch
 
 Web uploads have a durable storage budget of 5 GiB per user by default. Existing uploads and concurrent reservations count toward this limit, including after restarts. `WEB_UPLOAD_USER_MAX_BYTES` configures the per-user budget. `WEB_UPLOAD_MIN_FREE_BYTES` keeps 512 MiB free on temporary and persistent upload volumes by default; uploads fail before writing when space is low. These limits do not automatically delete accepted files. A website upload that dies before its message is accepted, for example when the process is killed, is recorded durably (including its private temporary directory) under a five-minute lease that live requests keep renewing. After the lease expires, startup, a periodic task and later uploads reclaim the invisible file, its bytes and its quota, never touching accepted or shared attachments; removals that fail are kept and retried. Only artifacts that were recorded are removed, by file UUID or generated directory name and only on the storage volume that recorded them (`FILE_STORAGE_PATH` holds an `.upload-instance` marker). Private upload spool directories live under the host's temporary root, so their records are owned by that volume plus the host and temporary root: a process with a different temporary root never touches or forgets them, and records left by a host whose temporary storage no longer exists stay in the database until that root is back. Reclamation also fences what it removes, so a request that was merely paused cannot publish afterwards: a reclaimed stored file is replaced by an empty directory at its UUID path (linking, renaming or writing onto it fails) and a reclaimed spool path by a zero-byte file (neither `mkdir` nor creating files under it succeeds). Fences are permanent, tiny and never in the way because names are random; stranded staging copies of fenced files are swept at startup. Leftovers from before this tracking existed are not guessed at and must be cleaned manually. Attachment downloads allow one outstanding request per user, three active users globally, and at most 24 distinct users waiting in FIFO order. Cancellation and timeouts release waiting and active slots.
 
-Run `bun install --frozen-lockfile`, `bun run build`, then `bun run start`. Both modes use Bun 1.4.5, pinned in `package.json`. The website defaults to disabled and opens no listener in that mode.
+Run `bun install --frozen-lockfile`, `bun run build`, then `bun run start`. Both modes use Bun 1.5.0, pinned in `package.json`. The website defaults to disabled and opens no listener in that mode.
 
 `bun run dev` watches the backend and enables Bun's HTML development server when `WEB_ENABLED=true`. React and Tailwind edits update the browser through HMR, preserving React state without a separate frontend build. Use this mode for local development: Bun serves source maps and development diagnostics. API responses and attachments retain the production privacy and consent checks.
 

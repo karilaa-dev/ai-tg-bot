@@ -6,7 +6,7 @@ import { SandboxConsentRequired, type FileReadPolicy } from "../files/source.js"
 import { beginVmOperation } from "../codex/usage.js";
 import type { CodexRpc } from "../codex/rpc.js";
 import { fileMaterializer, type RuntimeInput } from "../sandbox/files.js";
-import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
+import { SANDBOX_TELEGRAM_FILES, SANDBOX_WORKSPACE } from "../sandbox/paths.js";
 import { requestedFileSyncResult, syncThreadFiles, type ThreadFileSync } from "../sandbox/telegramFileMaterializer.js";
 import type {
   CommandRuntime, SandboxActivityLease, SandboxCommandRequest, SandboxFileMaterializeRequest, SandboxFileReadRequest,
@@ -336,6 +336,13 @@ export class ModalRuntime implements CommandRuntime {
     const run = async (rpc: CodexRpc) => {
       try {
         await rpc.initialize(scope.signal);
+        // Codex can fall back to the parent procfs when a nested mount is
+        // unavailable. Require a private view or both masks before login.
+        const probe = await rpc.request("command/exec", {
+          cwd: SANDBOX_WORKSPACE, permissionProfile: "chat",
+          command: ["/bin/sh", "-c", "test /proc/1/ns/pid -ef /proc/self/ns/pid || { test ! -e /proc/1/comm && test ! -e /proc/2/comm; }"],
+        }, scope.signal);
+        if (probe.exitCode !== 0) throw new Error("Codex could not verify private process isolation.");
         return await operation(rpc);
       } finally {
         // Process teardown is best effort. The enclosing workspace operation

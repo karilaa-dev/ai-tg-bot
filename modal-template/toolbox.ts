@@ -6,9 +6,9 @@ const OPENSCAD_NODE_SHA256 = "c04082eab7e7f504069ffa69fc9c67ea819cdb69bea0de8e8d
 const OPENSCAD_LICENSE_SHA256 = "1805a29c3bccbc0428ce0048a1dfdeb9b1867677410e99c89c3c30932ae8c7d5";
 const POVRAY_VERSION = "3.7.0.10";
 
-const IMAGEMAGICK_VERSION = "7.1.2-32";
-const IMAGEMAGICK_COMMIT = "ad98b244c995d2e3051757fa3b7855f45b550d24";
-const IMAGEMAGICK_SOURCE_SHA256 = "b917080691e66e9f708818edbcf5155f9ed2112dd7b726e8b84a95160da3bdc5";
+const IMAGEMAGICK_VERSION = "7.1.2-39";
+const IMAGEMAGICK_COMMIT = "78c281cbc555634425fc09879061b6529f5201c7";
+const IMAGEMAGICK_SOURCE_SHA256 = "c54333403a451e3c15256a32439d514a1d4ddd2626ef4f022c5791cfaabcabcf";
 
 export const TOOLBOX_APT_PACKAGES = [
   "autoconf",
@@ -21,10 +21,10 @@ export const TOOLBOX_APT_PACKAGES = [
   "curl",
   "dnsutils",
   "fd-find",
-  "ffmpeg",
   "file",
   "findutils",
   "fonts-dejavu-core",
+  "fonts-noto-color-emoji",
   "gawk",
   "git",
   "gnupg",
@@ -32,11 +32,18 @@ export const TOOLBOX_APT_PACKAGES = [
   "iproute2",
   "jq",
   "less",
+  "libasound2t64",
+  "libatk-bridge2.0-0t64",
+  "libgbm1",
+  "libnss3",
+  "libxcomposite1",
+  "libxdamage1",
+  "libxrandr2",
   "libfontconfig1-dev",
   "libfreetype6-dev",
   "libgcc-s1",
   "libheif-dev",
-  "libjpeg62-turbo-dev",
+  "libjpeg-dev",
   "libpng-dev",
   "librsvg2-dev",
   "libstdc++6",
@@ -90,7 +97,7 @@ mkdir "$tmp_dir/src"
 tar -xzf "$tmp_dir/imagemagick.tar.gz" -C "$tmp_dir/src" --strip-components=1
 cd "$tmp_dir/src"
 ./configure --prefix=/usr/local --disable-static --without-perl --with-fontconfig --with-freetype --with-heic --with-jpeg --with-png --with-rsvg --with-tiff --with-webp
-make -j2
+make -j4
 make install
 ldconfig
 magick -version | grep -F 'ImageMagick ${IMAGEMAGICK_VERSION}'`;

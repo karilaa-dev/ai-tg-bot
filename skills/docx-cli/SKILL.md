@@ -5,7 +5,7 @@ description: "Read, create, merge, format and revise Word documents with docx-cl
 
 # Word documents
 
-Use the installed docx-cli 0.26.0. Restore attachments and edit a workspace copy. Keep the original for comparison. Use the existing document structure for targeted edits. For new documents, organize the content around the reader's purpose and omit internal notes unless the user wants them included.
+Use the installed docx-cli 0.29.0. Restore attachments and edit a workspace copy. Keep the original for comparison. Use the existing document structure for targeted edits. For new documents, organize the content around the reader's purpose and omit internal notes unless the user wants them included.
 
 For existing documents start with `tools.office__inspect_office_file` and a chat `file_id` or workspace `path`. Use `query` to locate phrases and follow `next_offset` to continue. Inspect styles, tables, headers, footers, text boxes, comments, revisions and notes. For targeted changes, preserve named styles and the user's template. Use the CLI for tracked changes, comments, precise locators and Markdown. For programmatic layout, repeated sections and data-driven reports, use `office-python` with python-docx 1.2.0. All tools are installed.
 

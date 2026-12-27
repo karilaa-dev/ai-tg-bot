@@ -198,11 +198,25 @@ function expiredSandbox() {
 }
 
 function mockCodexLaunch() {
-  const rpc = { initialize: vi.fn(async () => {}), close: vi.fn(async () => {}) };
+  const rpc = { initialize: vi.fn(async () => {}), request: vi.fn(async () => ({ exitCode: 0 })), close: vi.fn(async () => {}) };
   const launch = vi.spyOn(ModalWorkspace.prototype, "codex").mockResolvedValue(rpc as never);
   cleanup.push(async () => { launch.mockRestore(); });
   return { launch, rpc };
 }
+
+it("refuses a Codex session without a private process view before login", async () => {
+  const { runtime, request } = await setup();
+  const { rpc } = mockCodexLaunch();
+  rpc.request.mockResolvedValueOnce({ exitCode: 1 });
+  const operation = vi.fn();
+  await expect(runtime.withCodex(request, operation)).rejects.toThrow("private process isolation");
+  expect(rpc.request).toHaveBeenCalledWith("command/exec", {
+    cwd: SANDBOX_WORKSPACE, permissionProfile: "chat",
+    command: ["/bin/sh", "-c", expect.stringContaining("/proc/2/comm")],
+  }, undefined);
+  expect(operation).not.toHaveBeenCalled();
+  expect(rpc.close).toHaveBeenCalledOnce();
+});
 
 it("reconnects once when an idle VM disappears between poll and Codex launch", async () => {
   const { runtime, request, connect, machines, run } = await setup();
@@ -341,8 +355,8 @@ it("never retries ambiguous launches, active turns or failed commits", async () 
 it("keeps the operation result across RPC cleanup failures but still requires the volume commit", async () => {
   const { runtime, request, run } = await setup();
   const close = vi.fn(async () => { throw new Error("teardown"); });
-  const mock = vi.spyOn(ModalWorkspace.prototype, "codex").mockResolvedValue({ initialize: async () => {}, close } as never);
-  cleanup.push(async () => { mock.mockRestore(); });
+  const { rpc } = mockCodexLaunch();
+  rpc.close.mockImplementation(close);
   await expect(runtime.withCodex(request, async () => "Done")).resolves.toBe("Done");
   const commits = () => run.mock.calls.filter(([argv]) => argv[0] === "sync" && argv[1] === "/workspace").length;
   const beforeFailure = commits();

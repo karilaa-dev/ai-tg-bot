@@ -9,6 +9,7 @@ check_for_update_on_startup = false
 [projects."/home/user/workspace"]
 trust_level = "untrusted"
 
+# workspace.py masks the outer init and server when a fresh procfs is unavailable.
 [permissions.chat.filesystem]
 ":root" = "read"
 ":workspace_roots" = "write"
@@ -16,10 +17,6 @@ trust_level = "untrusted"
 "/home/user/.codex/sessions" = "deny"
 # The private discovery cache can include tools filtered out of the model.
 "/home/user/.codex/cache" = "deny"
-# workspace.py starts only bwrap (init) and the native server in a private PID
-# namespace. Keep their descriptors private without breaking /proc/self/exe.
-"/proc/1" = "deny"
-"/proc/2" = "deny"
 "/home/user/.codex/*.sqlite*" = "deny"
 
 [permissions.chat.network]

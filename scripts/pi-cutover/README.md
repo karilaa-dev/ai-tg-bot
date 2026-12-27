@@ -4,7 +4,7 @@ These tools target the v2.4.1 SQLite installation with `/app/data/bot-modal-v231
 
 ## Prepare locally
 
-From the repository root with Bun 1.4.5 and installed dependencies, bundle the audit so it can run in either worker without installing packages there.
+From the repository root with Bun 1.5.0 and installed dependencies, bundle the audit so it can run in either worker without installing packages there.
 
 ```sh
 bun --no-env-file build scripts/pi-cutover/audit.ts --target=bun --outfile=dist/pi-audit.js

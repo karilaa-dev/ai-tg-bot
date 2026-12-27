@@ -4,12 +4,13 @@ task_dir=$(mktemp -d)
 trap 'rm -rf "$task_dir"' EXIT
 cd "$task_dir"
 export DOCX_AUTHOR=Reviewer
-docx --version | grep -F '0.26.0'
+docx --version | grep -F '0.29.0'
 office-python - <<'PY'
-import docx, pptx, openpyxl, pypdf
+import docx, pptx, openpyxl, pypdf, xlsxwriter
 from docxcompose.composer import Composer
 assert docx.__version__ == '1.2.0'
-assert pypdf.__version__ == '7.4.0'
+assert pypdf.__version__ == '7.4.2'
+assert xlsxwriter.__version__ == '3.3.7'
 assert pptx.__version__ == '1.0.2'
 assert openpyxl.__version__ == '3.1.5'
 PY

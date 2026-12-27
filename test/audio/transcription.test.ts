@@ -84,9 +84,9 @@ describe("OpenRouter transcription", () => {
     expect(url).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
     expect(request).toMatchObject({ method: "POST", headers: { Authorization: "Bearer test-openrouter" } });
     expect(JSON.parse(request.body)).toEqual({
-      model: "microsoft/mai-transcribe-2", input_audio: { data: bytes.toString("base64"), format: "ogg" },
+      model: "microsoft/mai-transcribe-2.5", input_audio: { data: bytes.toString("base64"), format: "ogg" },
     });
-    expect(result).toEqual({ text: "Please help me plan tomorrow.", model: "microsoft/mai-transcribe-2", usage: { seconds: 4.2, cost: 0.001 } });
+    expect(result).toEqual({ text: "Please help me plan tomorrow.", model: "microsoft/mai-transcribe-2.5", usage: { seconds: 4.2, cost: 0.001 } });
   });
 
   it("honors model overrides and language hints", async () => {
@@ -174,7 +174,7 @@ describe("OpenRouter transcription", () => {
       .mockResolvedValue(Response.json({ text: "Recovered transcript" }));
     vi.stubGlobal("fetch", fetchMock);
     const assertion = expect(transcribeAudio(loadTestConfig(), { bytes: audioFixture(), format: "ogg", language: "en" }))
-      .resolves.toMatchObject({ text: "Recovered transcript", model: "microsoft/mai-transcribe-2" });
+      .resolves.toMatchObject({ text: "Recovered transcript", model: "microsoft/mai-transcribe-2.5" });
     await vi.advanceTimersByTimeAsync(999);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
