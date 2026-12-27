@@ -603,6 +603,7 @@ it("keeps a queued video preview when a hidden request refers to an existing MP3
 it.each([
   { files: ["part-one.mp3", "part-two.mp3"], request: "Please resend part-one.mp3. Please resend part-two.mp3." },
   { files: ["speech.wav"], request: "Please send the audio back for MP3 conversion." },
+  { files: ["speech.wav"], request: "Please send the audio back before I start the MP3 conversion." },
   { files: ["speech.wav"], request: "Please resend the audio track in WAV format.", withOtherAudio: true },
 ])("continues unfinished work after withholding '$request'", async ({ files, request, withOtherAudio }) => {
   const h = await fixture((_, n) => n <= files.length

@@ -42,13 +42,19 @@ function matchesMedia(kind: Record<string, string>, file: AvailableFile) {
   return video || isAudio(file);
 }
 
-// Look for a format anywhere in the source phrase ("audio track in WAV
-// format"), stopping before a later action such as "for MP3 conversion".
+// A format can name the source directly ("the WAV") or qualify its media
+// noun ("audio track in WAV format"). Leave later actions out of the match.
+const mediaDescriptor = /^(?:file|track|clip|recording|stream|файл|дорожк[ау]|доріжк[ау])(?=\s|[:(])/iu;
+const formatQualifier = /^(?:in(?: the)?(?: format)?|as(?: an?)?|в формате|[ву] форматі|[ву])\s+/iu;
+
 function requestedFormat(noun: RegExpExecArray) {
   const formats = noun.groups?.audio ? audioFormat : noun.groups?.video ? videoFormat : undefined;
   if (!formats) return;
-  const source = noun.input.slice(noun.index).split(/[,\n]|\s+(?:for|to|into|and|so|для|чтобы|щоб|и|і|та)\s+/iu, 1)[0]!;
-  return formats.exec(source)?.[0].toLowerCase();
+  if (formats.test(noun[0])) return noun[0].toLowerCase();
+  const after = noun.input.slice(noun.index + noun[0].length).trimStart()
+    .replace(mediaDescriptor, "").trimStart().replace(formatQualifier, "");
+  const token = /^(?:[:(]\s*)?\.?([a-z0-9]+)\b/i.exec(after)?.[1];
+  if (token && formats.test(token)) return token.toLowerCase();
 }
 
 function mentionsFile(subject: string, file: AvailableFile) {
