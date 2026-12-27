@@ -42,15 +42,13 @@ function matchesMedia(kind: Record<string, string>, file: AvailableFile) {
   return video || isAudio(file);
 }
 
-// Accept "the MP3" and "audio in MP3 format". A later action such as
-// "for MP3 conversion" describes the result, so leave the source unrestricted.
+// Look for a format anywhere in the source phrase ("audio track in WAV
+// format"), stopping before a later action such as "for MP3 conversion".
 function requestedFormat(noun: RegExpExecArray) {
   const formats = noun.groups?.audio ? audioFormat : noun.groups?.video ? videoFormat : undefined;
   if (!formats) return;
-  if (formats.test(noun[0])) return noun[0].toLowerCase();
-  const after = noun.input.slice(noun.index + noun[0].length);
-  const qualifier = /^(?:\s+file)?(?:\s+(?:in(?: the)?(?: format)?|as|в формате|[ву] форматі))?\s*[(.:]?\s*([a-z0-9]+)\b/i.exec(after)?.[1];
-  if (qualifier && formats.test(qualifier)) return qualifier.toLowerCase();
+  const source = noun.input.slice(noun.index).split(/[,\n]|\s+(?:for|to|into|and|so|для|чтобы|щоб|и|і|та)\s+/iu, 1)[0]!;
+  return formats.exec(source)?.[0].toLowerCase();
 }
 
 function mentionsFile(subject: string, file: AvailableFile) {

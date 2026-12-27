@@ -115,6 +115,8 @@ it("distinguishes the source format from a later conversion", () => {
   expect(matchFileRequests(request, [wav])).toEqual(new Set([wav]));
   expect(matchFileRequests(request, [wav, mp3])).toEqual(new Set());
   expect(matchFileRequests("Please send the audio in WAV format for MP3 conversion.", [wav, mp3])).toEqual(new Set([wav]));
+  expect(matchFileRequests("Please resend the audio track in WAV format.", [wav, mp3])).toEqual(new Set([wav]));
+  expect(matchFileRequests("Please send the audio track back for MP3 conversion.", [wav, mp3])).toEqual(new Set());
   expect(matchFileRequests("Пришли аудио для конвертации в MP3.", [wav])).toEqual(new Set([wav]));
   expect(matchFileRequests("Надішли аудіо у форматі WAV для конвертації в MP3.", [wav, mp3])).toEqual(new Set([wav]));
 });
