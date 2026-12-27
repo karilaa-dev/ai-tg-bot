@@ -119,6 +119,7 @@ it("distinguishes the source format from a later conversion", () => {
     "Please send the audio back: MP3 conversion is the next step.",
     "Please send the audio back (MP3 conversion is the next step).",
     "Please send the audio back (as MP3 conversion is the next step).",
+    "Please send the audio back (as MP3 encoding is the next step).",
     "Please send the audio as a file: MP3 conversion is the next step.",
   ]) {
     expect(matchFileRequests(request, [wav])).toEqual(new Set([wav]));
@@ -126,6 +127,7 @@ it("distinguishes the source format from a later conversion", () => {
   }
   for (const request of [
     "Please send the audio in WAV format for MP3 conversion.",
+    "Please resend the audio in WAV encoding for transcription.",
     "Please resend the audio track in WAV format.",
     "Please resend the audio track: WAV.",
     "Please send the audio track back (as a WAV) for MP3 conversion.",

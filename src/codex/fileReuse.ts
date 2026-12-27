@@ -52,21 +52,22 @@ function requestedFormat(noun: RegExpExecArray) {
   if (!formats) return;
   if (formats.test(noun[0])) return noun[0].toLowerCase();
   const after = noun.input.slice(noun.index + noun[0].length);
-  let qualified = false;
+  let qualifier: string | undefined;
   for (const word of after.matchAll(/[^\s:(]+/gu)) {
     if (/^(?:a|an|the|format|формат[еі])$/iu.test(word[0])) continue;
     const preposition = formatPreposition.test(word[0]);
     if (preposition || mediaModifier.test(word[0])) {
-      qualified = preposition;
+      qualifier = preposition ? word[0].toLowerCase() : undefined;
       continue;
     }
     const token = /^\.?([a-z0-9]+)\b/i.exec(word[0]);
     if (!token || !formats.test(token[1]!)) return;
-    // In "as MP3 conversion is next", MP3 describes the operation, even
-    // though "as" can also introduce the source format ("as a WAV").
+    // "In WAV encoding" describes the source. Only "as" can also introduce
+    // a reason, as in "as MP3 encoding is next".
+    if (qualifier && qualifier !== "as") return token[1]!.toLowerCase();
     const rest = after.slice(word.index + token[0].length).trimStart();
     if (/^(?:conversion|encoding|transcoding|export)\b/iu.test(rest)) return;
-    if (!qualified && /[:(\n]/u.test(after.slice(0, word.index))) {
+    if (!qualifier && /[:(\n]/u.test(after.slice(0, word.index))) {
       if (rest && !/^(?:[.,!?)]|(?:format|file|for|to|please)\b)/iu.test(rest)) return;
     }
     return token[1]!.toLowerCase();
