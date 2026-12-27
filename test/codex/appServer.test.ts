@@ -605,6 +605,7 @@ it.each([
   { files: ["speech.wav"], request: "Please send the audio back for MP3 conversion." },
   { files: ["speech.wav"], request: "Please send the audio back before I start the MP3 conversion." },
   { files: ["speech.wav"], request: "Please send the audio back: MP3 conversion is the next step." },
+  { files: ["speech.wav"], request: "Please send the audio back (as MP3 conversion is the next step)." },
   { files: ["speech.wav"], request: "Please resend the audio track in WAV format.", withOtherAudio: true },
   { files: ["speech.wav"], request: "Please resend the audio track (in WAV format).", withOtherAudio: true },
   { files: ["speech.wav"], request: "Please send the audio back in WAV format for transcription.", withOtherAudio: true },

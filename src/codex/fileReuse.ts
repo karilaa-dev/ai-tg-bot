@@ -62,10 +62,11 @@ function requestedFormat(noun: RegExpExecArray) {
     }
     const token = /^\.?([a-z0-9]+)\b/i.exec(word[0]);
     if (!token || !formats.test(token[1]!)) return;
-    // "In WAV" identifies the source regardless of what follows. A bare
-    // label after punctuation could start a new clause ("MP3 conversion").
+    // In "as MP3 conversion is next", MP3 describes the operation, even
+    // though "as" can also introduce the source format ("as a WAV").
+    const rest = after.slice(word.index + token[0].length).trimStart();
+    if (/^(?:conversion|encoding|transcoding|export)\b/iu.test(rest)) return;
     if (!qualified && /[:(\n]/u.test(after.slice(0, word.index))) {
-      const rest = after.slice(word.index + token[0].length).trimStart();
       if (rest && !/^(?:[.,!?)]|(?:format|file|for|to|please)\b)/iu.test(rest)) return;
     }
     return token[1]!.toLowerCase();
