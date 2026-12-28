@@ -24,13 +24,14 @@ const MAX_TITLE = 120;
 const MAX_PROMPT = 4_000;
 
 /** Shared by the sidebar, chat header and schedule page; polls slowly because the assistant can add schedules too. */
-export function useSchedules() {
+export function useSchedules(enabled = true) {
   const [items, setItems] = useState<ChatSchedule[]>([]);
   const [poll, setPoll] = useState<PollState>({ kind: "loading" });
   const status = poll.kind;
   const error = "error" in poll ? poll.error : null;
   const [revision, setRevision] = useState(0);
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let busy = false;
@@ -54,7 +55,7 @@ export function useSchedules() {
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("focus", visible);
     return () => { controller.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", visible); window.removeEventListener("focus", visible); };
-  }, [revision]);
+  }, [enabled, revision]);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   /** Shows a saved or deleted schedule at once; the next poll confirms it. */
   const put = useCallback((schedule: ChatSchedule) => setItems(list => [...list.filter(item => item.id !== schedule.id && item.threadId !== schedule.threadId), schedule]), []);

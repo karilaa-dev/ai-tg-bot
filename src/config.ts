@@ -47,6 +47,11 @@ const ConfigSchema = z.object({
   CODEX_PROMPT_CACHE_TTL_MS: z.coerce.number().int().gt(IDLE_COMPACTION_LEAD_MS).default(CODEX_CACHE_MS),
   LEGACY_TURN_RECOVERY_GRACE_MS: z.coerce.number().int().positive().default(960_000),
   THREAD_TITLE_TIMEOUT_MS: z.coerce.number().int().min(0).default(30_000),
+  KASHKA_BASE_URL: z.preprocess(normalizeOptionalString, z.url({ protocol: /^https?$/ }).refine(value => {
+    const url = new URL(value);
+    return !url.username && !url.password && !url.search && !url.hash;
+  }, "Use the Kashka API base URL without credentials, query or fragment.").optional()),
+  KASHKA_API_KEY: OptionalStringSchema,
   OPENAI_API_KEY: OptionalStringSchema,
   OPENAI_IMAGE_MODEL: z.string().trim().min(1).default("gpt-image-2.6-sunburst"),
   OPENROUTER_TRANSCRIPTION_MODEL: z.string().trim().min(1).default("microsoft/mai-transcribe-2.5"),

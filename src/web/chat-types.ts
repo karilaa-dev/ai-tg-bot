@@ -6,6 +6,16 @@ import type { TurnDraft } from "../ai/types.js";
 import type { ChatSchedule, ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
 export type { ChatSchedule, ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
 
+export interface ToyThread {
+  id: string;
+  title: string;
+  preview: string;
+  lastActivity: number;
+}
+
+export interface ToyMessage { role: "user" | "assistant"; content: string; requestId?: string }
+export interface ToyHistory extends ToyThread { messages: ToyMessage[]; revision: number }
+
 export interface ChatProfile {
   id: number;
   name: string | null;

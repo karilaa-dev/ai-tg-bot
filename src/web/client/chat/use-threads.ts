@@ -4,7 +4,7 @@ import type { ChatThread } from "../../chat-types.js";
 import { chatApi, type ChatReadResult } from "./api.js";
 
 /** Polls every loaded page together so ordering stays consistent as threads move to the top. */
-export function useThreads() {
+export function useThreads(enabled = true) {
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [poll, setPoll] = useState<PollState>({ kind: "loading" });
@@ -16,6 +16,7 @@ export function useThreads() {
   const readGeneration = useRef(0);
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     let busy = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -47,7 +48,7 @@ export function useThreads() {
     const visible = () => { if (!document.hidden) void load(); };
     document.addEventListener("visibilitychange", visible);
     return () => { controller.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
-  }, [revision]);
+  }, [enabled, revision]);
 
   const refresh = useCallback(() => setRevision(v => v + 1), []);
   const more = useCallback(() => { pages.current++; setRevision(v => v + 1); }, []);
