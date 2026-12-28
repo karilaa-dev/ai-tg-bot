@@ -335,7 +335,10 @@ export class ModalRuntime implements CommandRuntime {
     const [root] = await this.input.repos.threads.chain(thread);
     const run = async (rpc: CodexRpc) => {
       try {
-        await rpc.initialize(scope.signal);
+        await rpc.initialize(scope.signal).catch(error => {
+          scope.signal?.throwIfAborted();
+          throw new SandboxStartupError("Codex app-server failed to initialize.", { cause: error });
+        });
         // Codex can fall back to the parent procfs when a nested mount is
         // unavailable. Require a private view or both masks before login.
         const probe = await rpc.request("command/exec", {

@@ -249,6 +249,21 @@ function mockCodexLaunch() {
   return { launch, rpc };
 }
 
+it("reports a disconnect during initialization as a workspace startup failure without replay", async () => {
+  const { runtime, request } = await setup();
+  const { launch, rpc } = mockCodexLaunch();
+  const error = new Error("Codex app-server closed the connection.");
+  rpc.initialize.mockRejectedValueOnce(error);
+  const operation = vi.fn();
+  const result = runtime.withCodex({ ...request, retryStartup: true }, operation);
+  await expect(result).rejects.toBeInstanceOf(SandboxStartupError);
+  await expect(result).rejects.toMatchObject({ cause: error });
+  expect(rpc.request).not.toHaveBeenCalled();
+  expect(operation).not.toHaveBeenCalled();
+  expect(launch).toHaveBeenCalledOnce();
+  expect(rpc.close).toHaveBeenCalledOnce();
+});
+
 it("refuses a Codex session without a private process view before login", async () => {
   const { runtime, request } = await setup();
   const { rpc } = mockCodexLaunch();
