@@ -36,11 +36,13 @@ type Route =
   | { view: "kashka"; threadId?: string; saved?: ToyHistory; instance?: string }
   | { view: "settings" | "memories" | "schedules" };
 
+const newKashkaRoute = () => ({ view: "kashka" as const, instance: newRequestId() });
+
 function readRoute(): Route {
   const params = new URLSearchParams(location.search);
   const thread = params.get("thread");
   const view = params.get("view");
-  if (view === "kashka") return { view, threadId: isUuid(thread) ? thread : undefined };
+  if (view === "kashka") return isUuid(thread) ? { view, threadId: thread } : newKashkaRoute();
   if (thread !== null && isUuid(thread)) return { view: "thread", threadId: thread };
   return view === "settings" || view === "memories" || view === "schedules" ? { view } : { view: "home" };
 }
@@ -104,11 +106,11 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const newChat = () => {
     if (!inToy) return navigate({ view: "home" });
     // Starting over during the first send must unmount the pending conversation even at the same URL.
-    if (!route.threadId && (speech.phase !== "idle" || session.drafts.pending(newKashkaDraft).length)) {
+    if (!route.threadId && session.drafts.pending(newKashkaDraft).length) {
       session.drafts.write(newKashkaDraft, emptyDraft);
       session.drafts.writeTextQueue(newKashkaDraft, []);
     }
-    navigate({ view: "kashka", instance: newRequestId() });
+    navigate(newKashkaRoute());
   };
   const openThread = useCallback((thread: ChatThread) => {
     if (!session.drafts.active) return;
@@ -146,7 +148,8 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
       throw error;
     }
   }, [session.drafts]);
-  const kashkaKey = inToy ? route.instance ?? route.threadId ?? "new" : undefined;
+  // Promotion keeps this mounted composer. Back to an unsaved URL creates a fresh instance.
+  const kashkaKey = inToy ? route.instance ?? route.threadId : undefined;
   const maxFileBytes = session.maxFileBytes ?? MAX_FILE_BYTES;
   return <>
     <Sidebar className="chat-sidebar">
@@ -200,7 +203,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     <ToyboxDialog open={toyboxOpen} onOpenChange={setToyboxOpen} onKashka={() => {
       regularRoute.current = route.view === "thread" ? route : { view: "home" };
       setToyboxOpen(false);
-      navigate({ view: "kashka" });
+      navigate(newKashkaRoute());
     }} />
     <ChatSearch open={searchOpen} onOpenChange={setSearchOpen} recent={threads.threads} onOpen={openThread} />
   </>;

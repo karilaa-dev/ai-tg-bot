@@ -11,10 +11,10 @@ import type { WebPage } from "./types.js";
 
 export const KashkaInput = z.object({
   threadId: z.uuid().optional(),
-  requestId: ChatSendSchema.shape.requestId.optional(),
+  requestId: ChatSendSchema.shape.requestId,
   revision: z.number().int().nonnegative(),
   text: z.string().trim().min(1).max(32_000).refine(text => !text.includes("\0")),
-}).strict().refine(input => !!input.threadId !== !!input.requestId);
+}).strict().refine(input => !!input.threadId === (input.revision > 0));
 
 const pageSize = 50;
 const summary = sql`id, title, preview, updated_at as "lastActivity"`;
@@ -23,7 +23,9 @@ const short = (text: string) => Array.from(text.replace(/\s+/g, " ")).slice(0, 1
 
 // Keep the full transcript on the website. Fit the most recent complete exchanges
 // into Kashka's 64 KiB JSON request limit, including UTF-8 and JSON escaping.
-function completionBody(messages: ToyMessage[]) {
+function completionBody(history: ToyMessage[]) {
+  // Request IDs belong to the website. Only model-visible text counts towards the byte limit.
+  const messages = history.map(({ role, content }) => ({ role, content }));
   const body = { model: "kashka", stream: false as const, max_tokens: 40, messages: messages.slice(-1) };
   let remaining = 64 * 1024 - Buffer.byteLength(JSON.stringify(body));
   if (remaining < 0) throw new WebHttpError(413, "Message is too long.");
@@ -77,6 +79,14 @@ export class KashkaChat {
   async send(userId: number, input: z.infer<typeof KashkaInput>, signal: AbortSignal): Promise<ToyHistory> {
     const { threadId, requestId, text, revision } = input;
     const current = threadId ? await this.history(userId, threadId) : undefined;
+    // IDs are stored in the same atomic update as the messages. A retry can arrive
+    // with either the original revision or a fresh revision after reopening the tab.
+    const acknowledged = (history: ToyHistory) => {
+      const prior = history.messages.find(message => message.role === "user" && message.requestId === requestId);
+      if (prior && prior.content !== text) throw conflict();
+      return !!prior;
+    };
+    if (current && acknowledged(current)) return current;
     if ((current?.revision ?? 0) !== revision) throw conflict();
     const recoverStart = async () => {
       const saved = await this.find(userId, sql`start_request_id = ${requestId}`);
@@ -89,7 +99,7 @@ export class KashkaChat {
     }
     const { KASHKA_BASE_URL: baseURL, KASHKA_API_KEY: apiKey } = this.config;
     if (!baseURL || !apiKey) throw new WebHttpError(503, "Kashka is unavailable.");
-    const messages: ToyMessage[] = [...(current?.messages ?? []), { role: "user", content: text }];
+    const messages: ToyMessage[] = [...(current?.messages ?? []), { role: "user", content: text, requestId }];
     const body = completionBody(messages);
     const client = new OpenAI({ baseURL, apiKey, organization: null, project: null, maxRetries: 0, timeout: 90_000, logLevel: "off" });
     let answer: string | undefined | null;
@@ -113,7 +123,11 @@ export class KashkaChat {
       const saved = await queryOne(this.db, sql`update toybox_threads set preview = ${preview}, updated_at = ${lastActivity},
         messages = ${JSON.stringify(messages)}, revision = revision + 1
         where id = ${id} and user_id = ${userId} and toy = 'kashka' and revision = ${revision} returning id`);
-      if (!saved) throw conflict();
+      if (!saved) {
+        const latest = await this.history(userId, id);
+        if (acknowledged(latest)) return latest;
+        throw conflict();
+      }
     } else {
       const inserted = await queryOne(this.db, sql`insert into toybox_threads (id, user_id, toy, start_request_id, title, preview, updated_at, revision, messages)
         values (${id}, ${userId}, 'kashka', ${requestId}, ${title}, ${preview}, ${lastActivity}, 1, ${JSON.stringify(messages)})

@@ -119,7 +119,7 @@ export const kashkaApi = {
   },
   list: (offset: number, signal: AbortSignal) => chatJson<WebPage<ToyThread>>(`${kashkaThreads}?offset=${offset}`, { signal }),
   history: (id: string, signal: AbortSignal) => chatJson<ToyHistory>(`${kashkaThreads}/${id}`, { signal }),
-  send: (input: { threadId?: string; revision: number; text: string; requestId?: string }, signal: AbortSignal) =>
+  send: (input: { threadId?: string; revision: number; text: string; requestId: string }, signal: AbortSignal) =>
     chatJson<ToyHistory>(kashkaThreads, { ...json("POST", input), signal }),
 };
 

@@ -77,16 +77,16 @@ export function useKashkaSpeech(userId: number, route?: { threadId?: string; sav
     }
   }, [route, stop]);
 
-  const send = async (input: { text: string; revision: number; requestId?: string }, signal: AbortSignal, onStored: (id: string) => void) => {
+  const send = async (input: { text: string; revision: number; requestId: string }, signal: AbortSignal, onStored: (history: ToyHistory) => void) => {
     if (enabled) unlock();
     setFailed(undefined);
     setPhase("sending");
     try {
       const reply = await kashkaApi.send({ ...input, threadId: route?.threadId }, signal);
       if (signal.aborted) return reply;
-      onStored(reply.id);
-      // A recovered first request may already have later replies from another tab.
-      if (reply.revision !== input.revision + 1) return reply;
+      onStored(reply);
+      // A recovered request may already have later replies from another tab.
+      if (reply.revision !== input.revision + 1 || reply.messages.at(-2)?.requestId !== input.requestId) return reply;
       const player = playback.current;
       if (!player) {
         if (enabled) setFailed(reply);

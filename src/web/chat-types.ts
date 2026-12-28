@@ -13,7 +13,7 @@ export interface ToyThread {
   lastActivity: number;
 }
 
-export interface ToyMessage { role: "user" | "assistant"; content: string }
+export interface ToyMessage { role: "user" | "assistant"; content: string; requestId?: string }
 export interface ToyHistory extends ToyThread { messages: ToyMessage[]; revision: number }
 
 export interface ChatProfile {

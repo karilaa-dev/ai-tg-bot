@@ -762,7 +762,7 @@ it("isolates website-only Kashka threads by account and sends just their text hi
     expect((await send({ ...first, tools: [] })).status).toBe(400);
     expect((await send({ ...first, messages: [] })).status).toBe(400);
     expect((await send({ ...first, threadId: fixtureUuid(1) })).status).toBe(400);
-    expect((await send({ text: first.text, revision: 1, threadId: fixtureUuid(1) })).status).toBe(404);
+    expect((await send({ ...first, revision: 1, threadId: fixtureUuid(1) })).status).toBe(404);
     const created: ToyHistory = await (await send(first)).json();
     const user = { role: "user", content: first.text };
     const cat = { role: "assistant", content: "Мяу!" };
@@ -773,13 +773,17 @@ it("isolates website-only Kashka threads by account and sends just their text hi
     expect((await send({ ...first, text: "Different" })).status).toBe(409);
     expect(calls).toHaveLength(1);
     const detail = `${path}/${created.id}`;
-    const second = { text: "Как дела?", threadId: created.id, revision: 1 };
+    const second = { text: "Как дела?", threadId: created.id, revision: 1, requestId: fixtureUuid(84) };
     expect((await request(detail, { headers: other })).status).toBe(404);
     expect((await send(second, other)).status).toBe(404);
     expect(await (await request(path, { headers: other })).json()).toEqual({ items: [], nextOffset: null });
-    expect((await send(second)).status).toBe(200);
+    const replied: ToyHistory = await (await send(second)).json();
+    expect(replied.revision).toBe(2);
     expect(calls[1]?.body).toEqual({ ...params, messages: [user, cat, { role: "user", content: second.text }] });
-    expect((await send(second)).status).toBe(409);
+    expect(await (await send(second)).json()).toEqual(replied);
+    expect(await (await send({ ...second, revision: 2 })).json()).toEqual(replied);
+    expect((await send({ ...second, revision: 2, text: "Changed" })).status).toBe(409);
+    expect((await send({ ...second, requestId: fixtureUuid(85) })).status).toBe(409);
     expect(calls).toHaveLength(2);
     expect(await (await request(detail, { headers })).json()).toMatchObject({ messages: [user, cat, { role: "user", content: second.text }, cat], revision: 2 });
     expect(await (await request(path, { headers })).json()).toEqual({ items: [{ id: created.id, title: first.text, preview: cat.content, lastActivity: expect.any(Number) }], nextOffset: null });
@@ -790,12 +794,19 @@ it("isolates website-only Kashka threads by account and sends just their text hi
     expect(await db.db.query(sql`select id from messages`)).toEqual([]);
 
     status = 429;
-    const busy = await send({ ...second, revision: 2 });
+    const busy = await send({ ...second, revision: 2, requestId: fixtureUuid(86) });
     expect(busy.status).toBe(429);
     expect(await busy.text()).not.toContain("private upstream details");
     expect(await (await request(detail, { headers })).json()).toMatchObject({ revision: 2 });
 
     status = 200;
+    const third = { ...second, text: "Again", requestId: fixtureUuid(88), revision: 2 };
+    const [left, right] = await Promise.all([send(third), send(third)]);
+    expect([left.status, right.status]).toEqual([200, 200]);
+    expect(await left.json()).toEqual(await right.json());
+    const count = calls.length;
+    expect(await (await send({ ...second, revision: 3 })).json()).toMatchObject({ revision: 3, id: created.id });
+    expect(calls).toHaveLength(count);
     const otherStart: ToyHistory = await (await send(first, other)).json();
     expect(otherStart.revision).toBe(1);
     expect(otherStart.id).not.toBe(created.id);
@@ -806,7 +817,7 @@ it("isolates website-only Kashka threads by account and sends just their text hi
     const long = "я".repeat(20_000);
     const separate: ToyHistory = await (await send({ text: long, revision: 0, requestId: fixtureUuid(82) })).json();
     expect(calls.at(-1)?.body).toEqual({ ...params, messages: [{ role: "user", content: long }] });
-    const continued: ToyHistory = await (await send({ text: long, revision: 1, threadId: separate.id })).json();
+    const continued: ToyHistory = await (await send({ text: long, revision: 1, threadId: separate.id, requestId: fixtureUuid(87) })).json();
     expect(calls.at(-1)?.body).toEqual({ ...params, messages: [{ role: "user", content: long }] });
     expect(continued.messages).toHaveLength(4);
     expect((await send({ text: "あ".repeat(30_000), revision: 0, requestId: fixtureUuid(83) })).status).toBe(413);

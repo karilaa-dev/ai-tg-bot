@@ -127,12 +127,43 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
   const pending = useRef<AbortController | null>(null);
   const waiting = !!threadId && !history;
 
+  // A response can be lost after commit. The saved thread may already have local
+  // edits by the time the user retries from the unsaved view.
+  const reconcile = useEffectEvent((result: ToyHistory, sentId?: string) => {
+    const key = `toybox:kashka:${result.id}`;
+    const moving = key !== draftKey;
+    const acknowledged = new Set(result.messages.map(message => message.requestId));
+    if (sentId) acknowledged.add(sentId);
+    const existing = drafts.pending(key);
+    const combined = moving ? [...existing, ...drafts.pending(draftKey)] : existing;
+    const remaining = new Map(combined.filter(item => !acknowledged.has(item.requestId)).map(item => [item.requestId, item]));
+    drafts.writeTextQueue(key, [...remaining.values()]);
+    if (moving && existing.some(item => remaining.has(item.requestId))) setPaused(true);
+    if (!remaining.size) setPaused(false);
+
+    let restored = drafts.read(key);
+    if (restored.requestId && acknowledged.has(restored.requestId)) restored = emptyDraft;
+    if (moving) {
+      // Keep a distinct unsent draft in New chat if the destination already has one.
+      if (!restored.text) {
+        restored = drafts.read(draftKey);
+        drafts.write(draftKey, emptyDraft);
+      }
+      drafts.writeTextQueue(draftKey, []);
+      setDraftKey(key);
+    }
+    drafts.write(key, restored);
+    setDraft(restored);
+  });
+
   useEffect(() => {
     if (!threadId || saved) return;
     const controller = new AbortController();
     setLoadFailed(false);
     void kashkaApi.history(threadId, controller.signal).then(result => {
-      if (!controller.signal.aborted) setLoaded(result);
+      if (controller.signal.aborted) return;
+      reconcile(result);
+      setLoaded(result);
     }).catch(() => { if (!controller.signal.aborted) setLoadFailed(true); });
     return () => controller.abort();
   }, [threadId, saved, retry]);
@@ -163,18 +194,8 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
     pending.current = controller;
     setActive(next);
     try {
-      const result = await speech.send({ text: next.text, revision: history?.revision ?? 0,
-        requestId: threadId ? undefined : next.requestId }, controller.signal, id => {
-        const remaining = drafts.pending(draftKey).slice(1);
-        const key = `toybox:kashka:${id}`;
-        if (key !== draftKey) {
-          drafts.write(key, drafts.read(draftKey));
-          drafts.write(draftKey, emptyDraft);
-          drafts.writeTextQueue(draftKey, []);
-          setDraftKey(key);
-        }
-        drafts.writeTextQueue(key, remaining);
-      });
+      const result = await speech.send({ text: next.text, revision: history?.revision ?? 0, requestId: next.requestId },
+        controller.signal, stored => reconcile(stored, next.requestId));
       if (controller.signal.aborted || !drafts.active) return;
       setActive(undefined);
       onSaved(result);

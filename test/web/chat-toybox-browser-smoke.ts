@@ -114,13 +114,36 @@ try {
       assert.deepEqual(first.request().postDataJSON(), { revision: 1 });
       assert.equal(await page.getByText("Мяу!", { exact: true }).count(), 0);
       assert.equal(await page.locator(".chat-thread").count(), 0);
+      const holdPlayback = () => page.evaluate(() => {
+        const start = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function (...args) {
+          AudioBufferSourceNode.prototype.start = start;
+          this.loop = true;
+          window.addEventListener("finish-playback", () => { this.loop = false; }, { once: true });
+          start.apply(this, args);
+        };
+      });
+      const enter = async (text: string) => { await input.fill(text); await input.press("Enter"); };
+      const queued = page.locator('[data-pending="queued"]');
+      await holdPlayback();
       await first.fulfill({ body: audioFixture("mp3"), contentType: "audio/mpeg" });
       await page.locator(".kashka-answer").filter({ hasText: "Мяу!" }).waitFor();
       assert.equal(await page.locator("html").getAttribute("data-played"), "Мяу!");
+      // The initial unsaved route must never inherit the saved queue on Back.
+      const firstUrl = page.url();
+      await enter("Как дела?");
+      await queued.filter({ hasText: "Как дела?" }).waitFor();
+      await page.goBack();
+      await page.locator(".kashka-welcome").waitFor();
+      assert.equal(new URL(page.url()).search, "?view=kashka");
+      assert.equal(await queued.count(), 0);
+      await page.goForward();
+      await queued.filter({ hasText: "Как дела?" }).waitFor();
+      assert.equal(page.url(), firstUrl);
       await toggle.click();
       assert.equal(await toggle.getAttribute("aria-pressed"), "false");
-      await input.fill("Как дела?");
-      await input.press("Enter");
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await retry.click();
       await page.locator(".kashka-answer").filter({ hasText: "Мурр!" }).waitFor();
       assert.equal(requests, 1);
       await page.reload();
@@ -173,10 +196,57 @@ try {
       await page.reload();
       await page.locator(".kashka-welcome").waitFor();
       assert.equal(await input.inputValue(), "Lost response");
+      // Save a draft and queued message in the committed destination before
+      // retrying the unsaved start, then add another follow-up during recovery.
+      await sidebar.locator(".chat-thread").filter({ hasText: "Lost response" }).click();
+      await page.locator(".kashka-answer").waitFor();
+      const blocked = deferred<Route>();
+      await page.route(starts, route => blocked.resolve(route), { times: 1 });
+      await enter("Destination pending");
+      const blockedRequest = await blocked.promise;
+      await input.fill("Destination draft");
+      await blockedRequest.fulfill({ status: 429 });
+      await page.getByText(/Kashka is busy/).waitFor();
+      await page.goBack();
+      await page.locator(".kashka-welcome").waitFor();
+      assert.equal(await input.inputValue(), "Lost response");
+      const recovery = deferred<Route>();
+      await page.route(starts, route => recovery.resolve(route), { times: 1 });
       await input.press("Enter");
+      const recoverRequest = await recovery.promise;
+      await enter("Source pending");
+      await input.fill("Source draft");
+      await recoverRequest.continue();
       await page.locator(".kashka-answer").waitFor();
       assert.equal(new URL(page.url()).searchParams.get("thread"), savedId);
+      assert.equal(await input.inputValue(), "Destination draft");
+      assert.deepEqual(await queued.locator(".chat-bubble").allTextContents(), ["Destination pending", "Source pending"]);
+      await retry.click();
+      await page.locator(".kashka-answer").nth(2).waitFor();
+      assert.equal(await input.inputValue(), "Destination draft");
+
+      // Simulate losing a follow-up response after the server commits. On reload
+      // only the waiting tail should need a retry.
+      const dropped = deferred<Route>();
+      await page.route(starts, route => dropped.resolve(route), { times: 1 });
+      await enter("Committed once");
+      const lost = await dropped.promise;
+      await enter("Waiting tail");
+      await queued.filter({ hasText: "Waiting tail" }).waitFor();
+      assert.equal((await lost.fetch()).status(), 200);
+      await lost.abort();
+      await page.getByText(/Kashka is unavailable/).waitFor();
+      await page.reload();
+      await queued.filter({ hasText: "Waiting tail" }).waitFor();
+      assert.equal(await queued.count(), 1);
+      await retry.click();
+      await page.locator(".kashka-answer").nth(4).waitFor();
+      assert.deepEqual(await page.locator(".chat-bubble").allTextContents(),
+        ["Lost response", "Destination pending", "Source pending", "Committed once", "Waiting tail"]);
       await sidebar.locator(".chat-new").click();
+      await page.locator(".kashka-welcome").waitFor();
+      assert.equal(await input.inputValue(), "Source draft");
+      await input.fill("");
       await toggle.click();
       speech = deferred<Route>();
       await input.fill("No audio");
@@ -213,17 +283,7 @@ try {
         if (turns.length === 1) initial.resolve(route);
         else return route.continue();
       });
-      await page.evaluate(() => {
-        const start = AudioBufferSourceNode.prototype.start;
-        AudioBufferSourceNode.prototype.start = function (...args) {
-          AudioBufferSourceNode.prototype.start = start;
-          this.loop = true;
-          window.addEventListener("finish-playback", () => { this.loop = false; }, { once: true });
-          start.apply(this, args);
-        };
-      });
-      const enter = async (text: string) => { await input.fill(text); await input.press("Enter"); };
-      const queued = page.locator('[data-pending="queued"]');
+      await holdPlayback();
       speech = deferred<Route>();
       await enter("First in queue");
       const initialRequest = await initial.promise;
