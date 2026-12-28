@@ -6,6 +6,7 @@ testdir=$(mktemp -d)
 trap 'rm -rf -- "$testdir"' EXIT
 export HOME="$testdir/Home with spaces"
 export XDG_CONFIG_HOME="$HOME/.config"
+export XDG_RUNTIME_DIR="$testdir"
 export PATH="$testdir/bin:$PATH"
 package="$testdir/AI KaRiLaA"
 mkdir -p "$HOME" "$testdir/bin" "$package/core"

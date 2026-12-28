@@ -5,7 +5,7 @@ The website keeps the conversation, Codex App Server and provider sign-in on the
 ## Connect a computer
 
 1. Sign in to the website. In **New chat**, open the workspace picker and choose **Connect a computer**.
-2. Install the client for your operating system. In setup enter the website address, one-time code, computer name and a default folder. Only use a code from your own account. The code expires after ten minutes.
+2. Install the client for your operating system. In setup enter the HTTPS origin shown by the website, the one-time code, a computer name and a default folder. Use the origin without a page path or query. Only use a code from your own account. The code expires after ten minutes.
 3. In the website picker select your online computer. Leave the folder empty for a new subfolder under your default, or enter an existing absolute project path on that computer.
 4. Choose **Auto** for commands without individual prompts under the native Codex sandbox. **Full access** lets commands modify files outside the project with your user permissions. Review the warning and wait five seconds before accepting.
 
@@ -43,7 +43,7 @@ If the website revokes pairing, the service stops with exit code 42. Run the ins
 
 The Blood program handles setup, workspace selection, session permissions and reconnection. The Go adapter manages TLS, WebSocket and process I/O. The tray launchers use AppKit on macOS and WinForms on Windows. Each platform invokes the same `ka-client` executable. The one-time code travels over stdin during setup.
 
-Build on the target operating system using [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), its matching standard library and native compiler, Go 1.26 or later, and the project's locked dependencies. Blood is pre-alpha and its Windows toolchain is experimental. Run the packaging scripts from this directory.
+Build on the target operating system using [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), its matching standard library and native compiler, and Go 1.26 or later. Blood is pre-alpha and its Windows toolchain is experimental. Run `bun install --frozen-lockfile` at the project root to get the pinned Codex executables for that host. Run the packaging scripts from this directory.
 
 | Target | Additional tools | Command |
 | --- | --- | --- |
@@ -51,6 +51,8 @@ Build on the target operating system using [Blood 0.0.26](https://github.com/ano
 | macOS 15+ Apple Silicon | Xcode Command Line Tools | `./scripts/package-macos.sh` |
 | Windows x64 | PowerShell 7, .NET 10 SDK and Inno Setup 6 with ISCC.exe in PATH | `.\scripts\package-windows.ps1` |
 
-Local packages go into `dist/`. The macOS build uses an ad-hoc signature. The Windows installer is unsigned. Distribution signing and notarization are separate steps.
+Local packages go into `dist/`. The Windows and macOS packaging scripts read the client version from `VERSION`. The local macOS build uses an ad-hoc signature. On Windows, `-StageOnly <dir>` prepares `app/` and `logo.ico` for signing. After signing binaries in place, `-PackOnly <dir>` creates the installer from that same tree without rebuilding it. Both switches preserve the supplied directory. The default local build produces an unsigned installer.
 
-Run `./scripts/test-platform.sh` on a Linux development account to exercise installation against a temporary home and a simulated service manager, and verify the POSIX launcher. Cross-check the Windows UI from Linux with `dotnet build platform/windows/Tray.csproj -c Release`. Test first-run permissions, tray actions, process cleanup and login items on both desktop platforms before distributing packages.
+Run `./scripts/test-platform.sh` on a Linux development account to exercise installation against a temporary home and a simulated service manager, and verify the POSIX launcher. Cross-check the Windows UI from Linux with `dotnet build platform/windows/Tray.csproj -c Release`.
+
+On a disposable GitHub Windows runner, `./scripts/test-windows.ps1` silently installs the package for the current user, checks the setup form, tray actions and login registration, launches the installed client against a loopback listener, verifies process cleanup and uninstalls it. This uses synthetic pairing data. Test administrator prompts on Windows and folder prompts and login approval on macOS separately.

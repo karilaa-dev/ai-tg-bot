@@ -29,7 +29,3 @@ runs:
       working-directory: client
       run: |
         blood --version
-        blood load .
-        blood check
-        cd io
-        go test ./...

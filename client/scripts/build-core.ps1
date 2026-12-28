@@ -7,7 +7,9 @@ New-Item -ItemType Directory -Force $Destination | Out-Null
 $out = (Resolve-Path $Destination).Path
 Push-Location $root
 try {
-    blood test
+    blood load .
+    if ($LASTEXITCODE) { throw "Blood dependency loading failed" }
+blood test
     if ($LASTEXITCODE) { throw 'Blood tests failed' }
     blood build --release -o "$out\ka-client.exe"
     if ($LASTEXITCODE) { throw 'Blood build failed' }

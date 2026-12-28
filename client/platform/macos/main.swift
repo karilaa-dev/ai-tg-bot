@@ -53,8 +53,8 @@ final class Tray: NSObject, NSApplicationDelegate {
     private let name = NSTextField()
     private let folder = NSTextField()
     private let login = SMAppService.mainApp
-    private let startup = NSMenuItem(title: "Auto start", action: #selector(toggleStartup), keyEquivalent: "")
-    private let disable = NSMenuItem(title: "Disable Auto mode", action: #selector(toggleAuto), keyEquivalent: "")
+    private let startup = NSMenuItem(title: "Auto start", action: #selector(Tray.toggleStartup), keyEquivalent: "")
+    private let disable = NSMenuItem(title: "Disable Auto mode", action: #selector(Tray.toggleAuto), keyEquivalent: "")
     private var item: NSStatusItem?
     private var child: pid_t = 0
     private var timer: Timer?
@@ -196,17 +196,21 @@ final class Tray: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let exit = ka_poll(self.child)
-            if exit < 0 { return }
-            self.child = 0
-            self.timer?.invalidate()
-            if exit == 42 {
-                if self.setup() { self.start() } else { NSApp.terminate(nil) }
-            } else {
-                self.timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in self?.start() }
-            }
+        timer = Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(poll(_:)),
+                                     userInfo: nil, repeats: true)
+    }
+
+    @objc private func poll(_ source: Timer) {
+        if child == 0 { start(); return }
+        let exit = ka_poll(child)
+        if exit < 0 { return }
+        child = 0
+        source.invalidate()
+        if exit == 42 {
+            if setup() { start() } else { NSApp.terminate(nil) }
+        } else {
+            timer = Timer.scheduledTimer(timeInterval: 10, target: self, selector: #selector(poll(_:)),
+                                         userInfo: nil, repeats: false)
         }
     }
 
