@@ -132,6 +132,53 @@ try {
       assert.equal(await page.locator(".chat-message").count(), 0);
       await toggle.click();
       speech = deferred<Route>();
+      // New chat must reset an unsaved turn even though its URL hasn't changed.
+      const starts = "**/api/chat/toybox/kashka/threads";
+      const pendingStart = deferred<Route>();
+      await page.route(starts, route => pendingStart.resolve(route), { times: 1 });
+      await input.fill("Cancel before save");
+      await input.press("Enter");
+      const pending = await pendingStart.promise;
+      await sidebar.locator(".chat-new").click();
+      await page.locator(".kashka-welcome").waitFor();
+      await pending.abort();
+      assert.equal(await input.inputValue(), "");
+      assert.equal(await input.isEnabled(), true);
+
+      await input.fill("Cancel before playback");
+      await input.press("Enter");
+      await page.getByText("Preparing audio…").waitFor();
+      const pendingAudio = await speech.promise;
+      await sidebar.locator(".chat-new").click();
+      await page.locator(".kashka-welcome").waitFor();
+      await pendingAudio.abort();
+      assert.equal(await input.inputValue(), "");
+      assert.equal(await page.locator("html").getAttribute("data-played"), null);
+      await sidebar.locator(".chat-thread").filter({ hasText: "Cancel before playback" }).waitFor();
+      assert.equal(new URL(page.url()).searchParams.has("thread"), false);
+
+      // Lose the response after commit. A retry after reload should recover that exact thread.
+      await toggle.click();
+      const committed = deferred<string>();
+      await page.route(starts, async route => {
+        const response = await route.fetch();
+        committed.resolve((await response.json()).id);
+        await route.abort();
+      }, { times: 1 });
+      await input.fill("Lost response");
+      await input.press("Enter");
+      await page.getByText(/Kashka is unavailable/).waitFor();
+      const savedId = await committed.promise;
+      assert(savedId);
+      await page.reload();
+      await page.locator(".kashka-welcome").waitFor();
+      assert.equal(await input.inputValue(), "Lost response");
+      await input.press("Enter");
+      await page.locator(".kashka-answer").waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("thread"), savedId);
+      await sidebar.locator(".chat-new").click();
+      await toggle.click();
+      speech = deferred<Route>();
       await input.fill("No audio");
       await input.press("Enter");
       await page.getByText("Preparing audio…").waitFor();

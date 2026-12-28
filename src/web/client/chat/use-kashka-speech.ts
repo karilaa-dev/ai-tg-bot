@@ -17,7 +17,6 @@ export function useKashkaSpeech(userId: number, route?: { threadId?: string; sav
   });
   const [phase, setPhase] = useState<"idle" | "sending" | "preparing">("idle");
   const [failed, setFailed] = useState<ToyHistory>();
-  const active = !!route;
   const playback = useRef<Playback | null>(null);
   const stop = useCallback(() => {
     const player = playback.current;
@@ -64,17 +63,19 @@ export function useKashkaSpeech(userId: number, route?: { threadId?: string; sav
       setFailed(ready.reply);
       stop();
     }
-  }, [active, route?.threadId, route?.saved, stop]);
+  }, [route, stop]);
 
-  const send = async (text: string, revision: number, signal: AbortSignal, onStored: () => void) => {
+  const send = async (input: { text: string; revision: number; requestId?: string }, signal: AbortSignal, onStored: () => void) => {
     stop();
     if (enabled) unlock();
     setFailed(undefined);
     setPhase("sending");
     try {
-      const reply = await kashkaApi.send(route?.threadId, revision, text, signal);
+      const reply = await kashkaApi.send({ ...input, threadId: route?.threadId }, signal);
       if (signal.aborted) return reply;
       onStored();
+      // A recovered first request may already have later replies from another tab.
+      if (reply.revision !== input.revision + 1) return reply;
       const player = playback.current;
       if (!player) {
         if (enabled) setFailed(reply);

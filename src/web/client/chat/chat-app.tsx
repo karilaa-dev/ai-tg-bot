@@ -25,7 +25,7 @@ import { useChatStrings } from "./strings.js";
 import { ThreadList, ThreadPreview } from "./thread-list.js";
 import { TimeZonePrompt } from "./time-zone-prompt.js";
 import { PasskeyPrompt, usePasskeyOffer } from "./passkey-prompt.js";
-import { KashkaConversation, KashkaThreads, ToyboxDialog, ToyboxIcon } from "./toybox.js";
+import { KashkaConversation, KashkaThreads, newKashkaDraft, ToyboxDialog, ToyboxIcon } from "./toybox.js";
 import { useKashkaSpeech } from "./use-kashka-speech.js";
 import { useThreads } from "./use-threads.js";
 import { isUuid } from "../../../utils/uuid.js";
@@ -33,7 +33,7 @@ import { isUuid } from "../../../utils/uuid.js";
 type Route =
   | { view: "home" }
   | { view: "thread"; threadId: string }
-  | { view: "kashka"; threadId?: string; saved?: ToyHistory }
+  | { view: "kashka"; threadId?: string; saved?: ToyHistory; instance?: number }
   | { view: "settings" | "memories" | "schedules" };
 
 function readRoute(): Route {
@@ -101,6 +101,12 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     if (next.view !== "thread" && next.view !== "home" && next.view !== "kashka") requestAnimationFrame(() => document.getElementById("chat-main")?.focus({ preventScroll: true }));
   }, [isMobile, setOpenMobile, session.drafts]);
   const leaveToy = () => navigate(regularRoute.current);
+  const newChat = () => {
+    if (!inToy) return navigate({ view: "home" });
+    // Starting over during the first send must unmount the pending conversation even at the same URL.
+    if (!route.threadId && speech.phase !== "idle") session.drafts.write(newKashkaDraft, emptyDraft);
+    navigate({ view: "kashka", instance: (route.instance ?? 0) + 1 });
+  };
   const openThread = useCallback((thread: ChatThread) => {
     if (!session.drafts.active) return;
     threads.remember(thread); navigate({ view: "thread", threadId: thread.id });
@@ -142,7 +148,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     <Sidebar className="chat-sidebar">
       <WorkspaceSidebarHeader href={location.pathname} onHome={() => navigate({ view: "home" })} />
       <div className="chat-sidebar-actions" data-toy={inToy || undefined}>
-        <button type="button" className="chat-side-action chat-new" aria-current={route.view === "home" || (inToy && !route.threadId) ? "page" : undefined} onClick={() => navigate(inToy ? { view: "kashka" } : { view: "home" })}>
+        <button type="button" className="chat-side-action chat-new" aria-current={route.view === "home" || (inToy && !route.threadId) ? "page" : undefined} onClick={newChat}>
           <IconEdit size={18} aria-hidden="true" /><span>{t.newChat}</span>
         </button>
         {!inToy && <button type="button" className="chat-side-action" aria-label={t.searchChats} title={`${t.searchChats} (${searchShortcut.current})`} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={openSearch}>
@@ -178,7 +184,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     <main id="chat-main" className="chat-main" tabIndex={-1}>
       <p className="chat-update-status" role="status">{updateReady ? t.appUpdateReady : null}</p>
       {passkeyOffer.phase.kind !== "hidden" && <div className="chat-workspace-notice"><PasskeyPrompt offer={passkeyOffer} /></div>}
-      {inToy && <KashkaConversation key={route.threadId ?? "new"} threadId={route.threadId} drafts={session.drafts}
+      {inToy && <KashkaConversation key={route.threadId ?? route.instance ?? 0} threadId={route.threadId} drafts={session.drafts}
         speech={speech} maxFileBytes={maxFileBytes} saved={route.saved} onLeave={leaveToy} onSaved={saved => navigate({ view: "kashka", threadId: saved.id, saved })} />}
       {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} maxFileBytes={maxFileBytes} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
       {route.view === "home" && <Home recent={threads.threads.slice(0, 3)} scheduled={scheduledThreads} name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}

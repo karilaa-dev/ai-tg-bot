@@ -745,7 +745,8 @@ it("isolates website-only Kashka threads by account and sends just their text hi
   const other = { ...mutation, Cookie: await login(84), "X-Chat-User": "84" };
   const send = (body: object, account = headers) => request(path, { method: "POST", headers: account, body: JSON.stringify(body) });
   await db.db.execute(sql`insert into users (tg_id, created_at) values (42, 1), (84, 1)`);
-  expect((await send({ text: "Привет!", revision: 0 })).status).toBe(503);
+  const first = { text: "Привет!", revision: 0, requestId: fixtureUuid(80) };
+  expect((await send(first)).status).toBe(503);
   const calls: { path: string; key: string | null; body: unknown }[] = [];
   let status = 200;
   const model = serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
@@ -756,17 +757,21 @@ it("isolates website-only Kashka threads by account and sends just their text hi
   options.config.KASHKA_API_KEY = "cat-only";
   options.config.KASHKA_BASE_URL = new URL("/v1", model.url).href;
   try {
-    const first = { text: "Привет!", revision: 0 };
+    expect((await send({ text: "Привет!", revision: 0 })).status).toBe(400);
     expect(await (await request(path, { headers })).json()).toEqual({ items: [], nextOffset: null });
     expect((await send({ ...first, tools: [] })).status).toBe(400);
     expect((await send({ ...first, messages: [] })).status).toBe(400);
-    expect((await send({ ...first, threadId: fixtureUuid(1) })).status).toBe(404);
+    expect((await send({ ...first, threadId: fixtureUuid(1) })).status).toBe(400);
+    expect((await send({ text: first.text, revision: 1, threadId: fixtureUuid(1) })).status).toBe(404);
     const created: ToyHistory = await (await send(first)).json();
     const user = { role: "user", content: first.text };
     const cat = { role: "assistant", content: "Мяу!" };
     const params = { model: "kashka", stream: false, max_tokens: 40 };
     expect(calls).toEqual([{ path: "/v1/chat/completions", key: "Bearer cat-only", body: { ...params, messages: [user] } }]);
     expect(created).toMatchObject({ title: first.text, messages: [user, cat], revision: 1 });
+    expect(await (await send(first)).json()).toEqual(created);
+    expect((await send({ ...first, text: "Different" })).status).toBe(409);
+    expect(calls).toHaveLength(1);
     const detail = `${path}/${created.id}`;
     const second = { text: "Как дела?", threadId: created.id, revision: 1 };
     expect((await request(detail, { headers: other })).status).toBe(404);
@@ -791,13 +796,20 @@ it("isolates website-only Kashka threads by account and sends just their text hi
     expect(await (await request(detail, { headers })).json()).toMatchObject({ revision: 2 });
 
     status = 200;
+    const otherStart: ToyHistory = await (await send(first, other)).json();
+    expect(otherStart.revision).toBe(1);
+    expect(otherStart.id).not.toBe(created.id);
+    const race = { ...first, requestId: fixtureUuid(81) };
+    const [a, b] = await Promise.all([send(race), send(race)]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect(await a.json()).toEqual(await b.json());
     const long = "я".repeat(20_000);
-    const separate: ToyHistory = await (await send({ text: long, revision: 0 })).json();
+    const separate: ToyHistory = await (await send({ text: long, revision: 0, requestId: fixtureUuid(82) })).json();
     expect(calls.at(-1)?.body).toEqual({ ...params, messages: [{ role: "user", content: long }] });
     const continued: ToyHistory = await (await send({ text: long, revision: 1, threadId: separate.id })).json();
     expect(calls.at(-1)?.body).toEqual({ ...params, messages: [{ role: "user", content: long }] });
     expect(continued.messages).toHaveLength(4);
-    expect((await send({ text: "あ".repeat(30_000), revision: 0 })).status).toBe(413);
+    expect((await send({ text: "あ".repeat(30_000), revision: 0, requestId: fixtureUuid(83) })).status).toBe(413);
   } finally { await model.stop(true); }
 });
 

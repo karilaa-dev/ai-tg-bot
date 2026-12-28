@@ -5,15 +5,16 @@ import { synthesizeSpeech } from "../audio/speech.js";
 import type { AppConfig } from "../config.js";
 import { queryOne, type SqlExecutor } from "../db/sql.js";
 import { WebHttpError } from "./auth.js";
-import type { ToyHistory, ToyMessage, ToyThread } from "./chat-types.js";
+import { ChatSendSchema, type ToyHistory, type ToyMessage, type ToyThread } from "./chat-types.js";
 import { WebNotFound } from "./repository.js";
 import type { WebPage } from "./types.js";
 
 export const KashkaInput = z.object({
   threadId: z.uuid().optional(),
+  requestId: ChatSendSchema.shape.requestId.optional(),
   revision: z.number().int().nonnegative(),
   text: z.string().trim().min(1).max(32_000).refine(text => !text.includes("\0")),
-}).strict();
+}).strict().refine(input => !!input.threadId !== !!input.requestId);
 
 const pageSize = 50;
 const summary = sql`id, title, preview, updated_at as "lastActivity"`;
@@ -45,11 +46,16 @@ export class KashkaChat {
     return { items: rows.slice(0, pageSize), nextOffset: rows.length > pageSize ? offset + pageSize : null };
   }
 
-  async history(userId: number, id: string): Promise<ToyHistory> {
+  private async find(userId: number, where: ReturnType<typeof sql>): Promise<ToyHistory | undefined> {
     const row = await queryOne<ToyThread & { messages: string; revision: number }>(this.db, sql`
-      select ${summary}, revision, messages from toybox_threads where id = ${id} and user_id = ${userId} and toy = 'kashka'`);
-    if (!row) throw new WebNotFound();
-    return { ...row, messages: JSON.parse(row.messages) };
+      select ${summary}, revision, messages from toybox_threads where user_id = ${userId} and toy = 'kashka' and ${where}`);
+    return row ? { ...row, messages: JSON.parse(row.messages) } : undefined;
+  }
+
+  async history(userId: number, id: string): Promise<ToyHistory> {
+    const history = await this.find(userId, sql`id = ${id}`);
+    if (!history) throw new WebNotFound();
+    return history;
   }
 
   // Only voice a saved answer owned by this account. A late request must never read a different reply.
@@ -69,9 +75,18 @@ export class KashkaChat {
   }
 
   async send(userId: number, input: z.infer<typeof KashkaInput>, signal: AbortSignal): Promise<ToyHistory> {
-    const { threadId, text, revision } = input;
+    const { threadId, requestId, text, revision } = input;
     const current = threadId ? await this.history(userId, threadId) : undefined;
     if ((current?.revision ?? 0) !== revision) throw conflict();
+    const recoverStart = async () => {
+      const saved = await this.find(userId, sql`start_request_id = ${requestId}`);
+      if (saved && saved.messages[0]?.content !== text) throw conflict();
+      return saved;
+    };
+    if (!current) {
+      const saved = await recoverStart();
+      if (saved) return saved;
+    }
     const { KASHKA_BASE_URL: baseURL, KASHKA_API_KEY: apiKey } = this.config;
     if (!baseURL || !apiKey) throw new WebHttpError(503, "Kashka is unavailable.");
     const messages: ToyMessage[] = [...(current?.messages ?? []), { role: "user", content: text }];
@@ -100,8 +115,14 @@ export class KashkaChat {
         where id = ${id} and user_id = ${userId} and toy = 'kashka' and revision = ${revision} returning id`);
       if (!saved) throw conflict();
     } else {
-      await this.db.execute(sql`insert into toybox_threads (id, user_id, toy, title, preview, updated_at, revision, messages)
-        values (${id}, ${userId}, 'kashka', ${title}, ${preview}, ${lastActivity}, 1, ${JSON.stringify(messages)})`);
+      const inserted = await queryOne(this.db, sql`insert into toybox_threads (id, user_id, toy, start_request_id, title, preview, updated_at, revision, messages)
+        values (${id}, ${userId}, 'kashka', ${requestId}, ${title}, ${preview}, ${lastActivity}, 1, ${JSON.stringify(messages)})
+        on conflict (user_id, toy, start_request_id) do nothing returning id`);
+      if (!inserted) {
+        const saved = await recoverStart();
+        if (!saved) throw conflict();
+        return saved;
+      }
     }
     return { id, title, preview, lastActivity, messages, revision: revision + 1 };
   }

@@ -9,7 +9,7 @@ import type { ToyHistory, ToyThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { ChatApiError, kashkaApi } from "./api.js";
 import { Composer } from "./composer.js";
-import { emptyDraft, type Draft, type DraftStore } from "./drafts.js";
+import { emptyDraft, newRequestId, type Draft, type DraftStore } from "./drafts.js";
 import { MobileNavButton } from "./shell-parts.js";
 import type { useKashkaSpeech } from "./use-kashka-speech.js";
 import { chatFormat, useChatStrings } from "./strings.js";
@@ -103,13 +103,15 @@ export function KashkaThreads({ activeId, saved, paused, onSelect }: {
   </nav>;
 }
 
+export const newKashkaDraft = "toybox:kashka:new";
+
 export function KashkaConversation({ threadId, drafts, saved, speech, maxFileBytes, onSaved, onLeave }: {
   speech: ReturnType<typeof useKashkaSpeech>; maxFileBytes: number;
   threadId?: string; drafts: DraftStore; saved?: ToyHistory; onSaved: (history: ToyHistory) => void; onLeave: () => void;
 }) {
   const t = useChatStrings();
   const { isMobile, open } = useSidebar();
-  const draftKey = `toybox:kashka:${threadId ?? "new"}`;
+  const draftKey = threadId ? `toybox:kashka:${threadId}` : newKashkaDraft;
   const [draft, setDraft] = useState(() => drafts.read(draftKey));
   const [loaded, setLoaded] = useState<ToyHistory>();
   const history = saved ?? loaded;
@@ -146,8 +148,11 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
     pending.current = controller;
     setError(undefined);
     try {
+      const requestId = threadId ? undefined : value.requestId ?? newRequestId();
+      if (requestId) write({ ...value, requestId });
       // The turn is already saved while speech is pending. Leaving now must not restore it as a draft.
-      const result = await speech.send(value.text, history?.revision ?? 0, controller.signal, () => drafts.write(draftKey, emptyDraft));
+      const result = await speech.send({ text: value.text, revision: history?.revision ?? 0, requestId },
+        controller.signal, () => drafts.write(draftKey, emptyDraft));
       if (controller.signal.aborted || !drafts.active) return;
       setDraft(emptyDraft);
       onSaved(result);
