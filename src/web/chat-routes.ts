@@ -13,6 +13,7 @@ import { chatClientAddress, ChatRateLimit, readBoundedBody, readBoundedBytes, re
 import { ChatSendSchema, type ChatPasskeyPrompt, type ChatService, type ChatSession } from "./chat-types.js";
 import { WebNotFound } from "./repository.js";
 import { PasskeyCredentialSchema, PasskeyIdSchema, PasskeyOptionsSchema, PasskeyRenameSchema, type WebPasskeys } from "./passkeys.js";
+import { KashkaChat, KashkaInput } from "./kashka.js";
 import { uuid } from "./ids.js";
 import type { WebServerOptions } from "./server.js";
 
@@ -22,6 +23,7 @@ const MAX_JSON_BYTES = 256 * 1024;
 const TitleSchema = z.object({ title: z.string().trim().min(1).refine(value => Array.from(value).length <= 128).optional() }).strict();
 const SendSchema = ChatSendSchema.strict();
 const ForkSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() }).strict();
+const KashkaSpeechSchema = z.object({ revision: z.number().int().positive() }).strict();
 const ReadSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
 const SettingsSchema = z.object({
   language: z.enum(locales).optional(),
@@ -32,6 +34,7 @@ const responseHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options":
 
 export function createChatRoutes(options: WebServerOptions, shutdownSignal: AbortSignal,
   attachment: (request: Request & { params: { threadId: string; fileId: string } }) => Promise<Response>, auth: WebChatAuth, passkeys: WebPasskeys) {
+  const kashka = new KashkaChat(options.db, options.config);
   const reads = new ChatRateLimit(240);
   const writes = new ChatRateLimit(30);
   const tasks = new Set<Promise<Response>>();
@@ -162,6 +165,23 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           return auth.loginFailure(error);
         }
       }) },
+      "/api/chat/toybox/kashka/threads": {
+        ...read(async (request, userId) => Response.json(await kashka.list(userId, integer(new URL(request.url).searchParams.get("offset"), 0)))),
+        POST: user(async (request, userId) => {
+          const input = KashkaInput.parse(await json(request));
+          return Response.json(await kashka.send(userId, input, AbortSignal.any([request.signal, shutdownSignal])));
+        }),
+      },
+      "/api/chat/toybox/kashka/threads/:threadId": read<"/api/chat/toybox/kashka/threads/:threadId">(async (request, userId) =>
+        Response.json(await kashka.history(userId, uuid(request.params.threadId)))),
+      "/api/chat/toybox/kashka/threads/:threadId/speech": {
+        POST: user<"/api/chat/toybox/kashka/threads/:threadId/speech">(async (request, userId) => {
+          const { revision } = KashkaSpeechSchema.parse(await json(request));
+          const signal = AbortSignal.any([request.signal, shutdownSignal]);
+          const audio = await kashka.speech(userId, uuid(request.params.threadId), revision, signal);
+          return new Response(new Uint8Array(audio), { headers: { "Content-Type": "audio/mpeg" } });
+        }),
+      },
       "/api/chat/schedules": {
         ...read(async (_request, userId, chat) => Response.json(await chat.schedules(userId))),
         POST: user(async (request, userId, chat) => Response.json(await chat.createSchedule(userId, ScheduleInputSchema.parse(await json(request))), { status: 201 })),

@@ -4,8 +4,8 @@ import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
-import { IconAlertCircle, IconArrowUpRight, IconBrain, IconCalendarClock, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
-import type { ChatThread } from "../../chat-types.js";
+import { IconAlertCircle, IconArrowLeft, IconArrowUpRight, IconBrain, IconCalendarClock, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
+import type { ChatThread, ToyHistory } from "../../chat-types.js";
 import { MAX_FILE_BYTES } from "../../../files/limits.js";
 import { BrandMark } from "../brand.js";
 import { useUiLanguage } from "../i18n.js";
@@ -25,20 +25,28 @@ import { useChatStrings } from "./strings.js";
 import { ThreadList, ThreadPreview } from "./thread-list.js";
 import { TimeZonePrompt } from "./time-zone-prompt.js";
 import { PasskeyPrompt, usePasskeyOffer } from "./passkey-prompt.js";
+import { KashkaConversation, KashkaThreads, ToyboxDialog, ToyboxIcon } from "./toybox.js";
+import { useKashkaSpeech } from "./use-kashka-speech.js";
 import { useThreads } from "./use-threads.js";
 import { isUuid } from "../../../utils/uuid.js";
 
-type Route = { view: "home" } | { view: "thread"; threadId: string } | { view: "settings" } | { view: "memories" } | { view: "schedules" };
+type Route =
+  | { view: "home" }
+  | { view: "thread"; threadId: string }
+  | { view: "kashka"; threadId?: string; saved?: ToyHistory }
+  | { view: "settings" | "memories" | "schedules" };
 
 function readRoute(): Route {
   const params = new URLSearchParams(location.search);
   const thread = params.get("thread");
-  if (thread !== null && isUuid(thread)) return { view: "thread", threadId: thread };
   const view = params.get("view");
+  if (view === "kashka") return { view, threadId: isUuid(thread) ? thread : undefined };
+  if (thread !== null && isUuid(thread)) return { view: "thread", threadId: thread };
   return view === "settings" || view === "memories" || view === "schedules" ? { view } : { view: "home" };
 }
 function routeUrl(route: Route) {
   if (route.view === "home") return location.pathname;
+  if (route.view === "kashka") return `${location.pathname}?view=kashka${route.threadId ? `&thread=${route.threadId}` : ""}`;
   const query = route.view === "thread" ? `thread=${route.threadId}` : `view=${route.view}`;
   return `${location.pathname}?${query}`;
 }
@@ -59,22 +67,28 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const language = useUiLanguage();
   const [route, setRoute] = useState(readRoute);
   const [searchOpen, setSearchOpen] = useState(false);
-  const threads = useThreads();
-  const schedules = useSchedules();
+  const [toyboxOpen, setToyboxOpen] = useState(false);
+  const regularRoute = useRef<Route>({ view: "home" });
+  const inToy = route.view === "kashka";
+  const speech = useKashkaSpeech(session.user.id, inToy ? route : undefined);
+  const threads = useThreads(!inToy);
+  const schedules = useSchedules(!inToy);
   const scheduledThreads = useMemo(() => new Set(schedules.items.filter(item => item.enabled).map(item => item.threadId)), [schedules.items]);
   const { isMobile, setOpenMobile } = useSidebar();
 
   useEffect(() => {
     // Retired views such as the old usage page resolve to the home screen.
     if (location.search && readRoute().view === "home") history.replaceState(null, "", location.pathname);
-    const pop = () => setRoute(readRoute());
+    const pop = () => {
+      setToyboxOpen(false); setSearchOpen(false); setRoute(readRoute());
+    };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
   }, []);
   const current = route.view === "thread" ? threads.threads.find(thread => thread.id === route.threadId) : undefined;
   useEffect(() => {
     // Tabs show the chat's own name; only the home screen names the app.
-    const titles = { home: t.appName, settings: t.settings, memories: t.memories, schedules: t.schedules };
+    const titles = { kashka: t.kashka, home: t.appName, settings: t.settings, memories: t.memories, schedules: t.schedules };
     document.title = route.view === "thread" ? current?.title ?? t.chat : titles[route.view];
   }, [route, current?.title, t]);
 
@@ -84,8 +98,9 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     setRoute(next);
     if (isMobile) setOpenMobile(false);
     // Chat views focus their composer; other pages move focus to the new content.
-    if (next.view !== "thread" && next.view !== "home") requestAnimationFrame(() => document.getElementById("chat-main")?.focus({ preventScroll: true }));
+    if (next.view !== "thread" && next.view !== "home" && next.view !== "kashka") requestAnimationFrame(() => document.getElementById("chat-main")?.focus({ preventScroll: true }));
   }, [isMobile, setOpenMobile, session.drafts]);
+  const leaveToy = () => navigate(regularRoute.current);
   const openThread = useCallback((thread: ChatThread) => {
     if (!session.drafts.active) return;
     threads.remember(thread); navigate({ view: "thread", threadId: thread.id });
@@ -102,6 +117,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const searchShortcut = useRef(shortcutLabel());
 
   useEffect(() => {
+    if (inToy || toyboxOpen) return;
     // KeyK matches the physical key, so the shortcut also works with a Cyrillic layout.
     const keydown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.code !== "KeyK") return;
@@ -110,7 +126,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
-  }, [openSearch]);
+  }, [openSearch, inToy, toyboxOpen]);
 
   const deleteMemory = useCallback(async (memoryId: number) => {
     if (!session.drafts.active) return;
@@ -125,36 +141,45 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   return <>
     <Sidebar className="chat-sidebar">
       <WorkspaceSidebarHeader href={location.pathname} onHome={() => navigate({ view: "home" })} />
-      <div className="chat-sidebar-actions">
-        <button type="button" className="chat-side-action chat-new" aria-current={route.view === "home" ? "page" : undefined} onClick={() => navigate({ view: "home" })}>
+      <div className="chat-sidebar-actions" data-toy={inToy || undefined}>
+        <button type="button" className="chat-side-action chat-new" aria-current={route.view === "home" || (inToy && !route.threadId) ? "page" : undefined} onClick={() => navigate(inToy ? { view: "kashka" } : { view: "home" })}>
           <IconEdit size={18} aria-hidden="true" /><span>{t.newChat}</span>
         </button>
-        <button type="button" className="chat-side-action" aria-label={t.searchChats} title={`${t.searchChats} (${searchShortcut.current})`} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={openSearch}>
+        {!inToy && <button type="button" className="chat-side-action" aria-label={t.searchChats} title={`${t.searchChats} (${searchShortcut.current})`} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={openSearch}>
           <IconSearch size={18} aria-hidden="true" />
-        </button>
+        </button>}
+        {inToy ? <button type="button" className="chat-side-action chat-return" onClick={leaveToy}>
+          <IconArrowLeft size={19} aria-hidden="true" /><span>{t.regularChats}</span>
+        </button> : <button type="button" className="chat-side-action chat-toybox" aria-haspopup="dialog" onClick={() => setToyboxOpen(true)}>
+          <ToyboxIcon /><span>{t.toybox}</span>
+        </button>}
       </div>
-      <Sidebar.Content className="chat-sidebar-content">
-        {threads.status === "loading" && <div className="chat-thread-skeleton" aria-label={t.loadingChats}>{[80, 60, 70, 50].map(width => <SkeletonLine key={width} minWidth={width - 20} maxWidth={width} />)}</div>}
-        {threads.error !== null && <Banner className="chat-sidebar-banner" variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(threads.error, t.chatsFailed, language)}
-          action={<Button size="sm" variant="ghost" onClick={threads.refresh}>{t.retry}</Button>} />}
-        {threads.status === "ready" && threads.error === null && !threads.threads.length && <p className="chat-sidebar-empty">{t.noChats}</p>}
-        <nav aria-label={t.chats}>
-          <ThreadList threads={threads.threads} activeId={route.view === "thread" ? route.threadId : null} scheduled={scheduledThreads} onSelect={thread => navigate({ view: "thread", threadId: thread.id })} />
-        </nav>
-        {threads.next !== null && <div className="chat-sidebar-more"><Button variant="ghost" size="sm" onClick={threads.more}>{t.showMore}</Button></div>}
+      <Sidebar.Content className="chat-sidebar-content" key={inToy ? "kashka" : "regular"}>
+        {inToy ? <KashkaThreads paused={speech.phase !== "idle"} activeId={route.threadId} saved={route.saved} onSelect={threadId => navigate(threadId === route.threadId ? route : { view: "kashka", threadId })} /> : <>
+          {threads.status === "loading" && <div className="chat-thread-skeleton" aria-label={t.loadingChats}>{[80, 60, 70, 50].map(width => <SkeletonLine key={width} minWidth={width - 20} maxWidth={width} />)}</div>}
+          {threads.error !== null && <Banner className="chat-sidebar-banner" variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(threads.error, t.chatsFailed, language)}
+            action={<Button size="sm" variant="ghost" onClick={threads.refresh}>{t.retry}</Button>} />}
+          {threads.status === "ready" && threads.error === null && !threads.threads.length && <p className="chat-sidebar-empty">{t.noChats}</p>}
+          <nav aria-label={t.chats}>
+            <ThreadList threads={threads.threads} activeId={route.view === "thread" ? route.threadId : null} scheduled={scheduledThreads} onSelect={thread => navigate({ view: "thread", threadId: thread.id })} />
+          </nav>
+          {threads.next !== null && <div className="chat-sidebar-more"><Button variant="ghost" size="sm" onClick={threads.more}>{t.showMore}</Button></div>}
+        </>}
       </Sidebar.Content>
       <Sidebar.Footer className="chat-sidebar-foot h-auto! px-2! py-2!">
-        <div className="chat-sidebar-pages">
+        {!inToy && <div className="chat-sidebar-pages">
           <button type="button" className="chat-side-action" aria-current={route.view === "schedules" ? "page" : undefined} onClick={() => navigate({ view: "schedules" })}><IconCalendarClock size={18} aria-hidden="true" /><span>{t.schedules}</span></button>
           <button type="button" className="chat-side-action" aria-current={route.view === "memories" ? "page" : undefined} onClick={() => navigate({ view: "memories" })}><IconBrain size={18} aria-hidden="true" /><span>{t.memories}</span></button>
           <button type="button" className="chat-side-action" aria-current={route.view === "settings" ? "page" : undefined} onClick={() => navigate({ view: "settings" })}><IconSettings size={18} aria-hidden="true" /><span>{t.settings}</span></button>
-        </div>
+        </div>}
         <AccountMenu session={session} signOut={signOut} onSettings={() => navigate({ view: "settings" })} />
       </Sidebar.Footer>
     </Sidebar>
     <main id="chat-main" className="chat-main" tabIndex={-1}>
       <p className="chat-update-status" role="status">{updateReady ? t.appUpdateReady : null}</p>
       {passkeyOffer.phase.kind !== "hidden" && <div className="chat-workspace-notice"><PasskeyPrompt offer={passkeyOffer} /></div>}
+      {inToy && <KashkaConversation key={route.threadId ?? "new"} threadId={route.threadId} drafts={session.drafts}
+        speech={speech} maxFileBytes={maxFileBytes} saved={route.saved} onLeave={leaveToy} onSaved={saved => navigate({ view: "kashka", threadId: saved.id, saved })} />}
       {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} maxFileBytes={maxFileBytes} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
       {route.view === "home" && <Home recent={threads.threads.slice(0, 3)} scheduled={scheduledThreads} name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
       {route.view === "schedules" && <SchedulesView schedules={schedules} threads={threads.threads} onOpenThread={threadId => navigate({ view: "thread", threadId })} />}
@@ -162,6 +187,11 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
       {route.view === "memories" && <div className="chat-view chat-memories"><Memories byTopic load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
         describeError={(error, fallback) => describeError(error, fallback, language)} leading={<MobileNavButton />} /></div>}
     </main>
+    <ToyboxDialog open={toyboxOpen} onOpenChange={setToyboxOpen} onKashka={() => {
+      regularRoute.current = route.view === "thread" ? route : { view: "home" };
+      setToyboxOpen(false);
+      navigate({ view: "kashka" });
+    }} />
     <ChatSearch open={searchOpen} onOpenChange={setSearchOpen} recent={threads.threads} onOpen={openThread} />
   </>;
 }

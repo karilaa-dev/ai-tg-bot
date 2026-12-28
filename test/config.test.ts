@@ -11,6 +11,15 @@ const required = {
 };
 
 describe("website access configuration", () => {
+  it("keeps Kashka optional and accepts a private OpenAI-compatible base URL", () => {
+    const url = "http://kashka:8000/v1";
+    expect(loadConfig({ ...required, KASHKA_BASE_URL: url, KASHKA_API_KEY: " cat " })).toMatchObject({ KASHKA_BASE_URL: url, KASHKA_API_KEY: "cat" });
+    expect(loadConfig({ ...required, KASHKA_API_KEY: " " }).KASHKA_API_KEY).toBeUndefined();
+    for (const KASHKA_BASE_URL of ["file:///tmp", "https://user:pass@host/v1", "http://host/v1?key=x"]) {
+      expect(() => loadConfig({ ...required, KASHKA_BASE_URL })).toThrow("KASHKA_BASE_URL");
+    }
+  });
+
   it("defaults website files to 50 MiB and accepts a positive byte limit", () => {
     expect(loadConfig(required).WEB_FILE_MAX_BYTES).toBe(50 * 1024 ** 2);
     expect(loadConfig({ ...required, WEB_FILE_MAX_BYTES: "209715200" }).WEB_FILE_MAX_BYTES).toBe(200 * 1024 ** 2);

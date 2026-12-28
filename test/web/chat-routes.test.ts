@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { AccessControl } from "../../src/access/control.js";
 import { ConversationError } from "../../src/application/errors.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
@@ -12,7 +13,7 @@ import { loadTestConfig } from "../../src/config.js";
 import { createLogger } from "../../src/logger.js";
 import type { FileResolver } from "../../src/files/resolver.js";
 import { WebNotFound, type ConversationRepository } from "../../src/web/repository.js";
-import type { ChatService, ChatThread } from "../../src/web/chat-types.js";
+import type { ChatService, ChatThread, ToyHistory } from "../../src/web/chat-types.js";
 import { createWebRoutes, startWebServer, type WebServerOptions } from "../../src/web/server.js";
 import { maxChatBodyBytes } from "../../src/web/chat-upload.js";
 import { ChatRateLimit } from "../../src/web/chat-auth.js";
@@ -101,7 +102,7 @@ afterEach(async () => {
 
 it("refuses every private route before identity and keeps admin routes from ordinary accounts", async () => {
   expect(await (await request("/api/chat/session")).json()).toEqual({ authenticated: false, loginAvailable: true, passkeyAvailable: true });
-  for (const path of ["/api/chat/threads", "/api/chat/settings", "/api/chat/memories", "/api/chat/usage", `/api/chat/threads/${fixtureUuid(1)}/messages`, `/api/chat/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`]) {
+  for (const path of ["/api/chat/toybox/kashka/threads", "/api/chat/threads", "/api/chat/settings", "/api/chat/memories", "/api/chat/usage", `/api/chat/threads/${fixtureUuid(1)}/messages`, `/api/chat/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`]) {
     expect((await request(path)).status).toBe(401);
   }
   expect(chat.profile).not.toHaveBeenCalled();
@@ -736,4 +737,102 @@ it("authenticates schedule endpoints, binds ownership to the session, and valida
   expect(chat.deleteSchedule).not.toHaveBeenCalled();
   expect((await request(`/api/chat/schedules/${id}`, { method: "DELETE", headers })).status).toBe(200);
   expect(chat.deleteSchedule).toHaveBeenCalledWith(42, id);
+});
+
+it("isolates website-only Kashka threads by account and sends just their text history to Chat Completions", async () => {
+  const path = "/api/chat/toybox/kashka/threads";
+  const headers = { ...mutation, Cookie: await login() };
+  const other = { ...mutation, Cookie: await login(84), "X-Chat-User": "84" };
+  const send = (body: object, account = headers) => request(path, { method: "POST", headers: account, body: JSON.stringify(body) });
+  await db.db.execute(sql`insert into users (tg_id, created_at) values (42, 1), (84, 1)`);
+  expect((await send({ text: "Привет!", revision: 0 })).status).toBe(503);
+  const calls: { path: string; key: string | null; body: unknown }[] = [];
+  let status = 200;
+  const model = serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    calls.push({ path: new URL(request.url).pathname, key: request.headers.get("Authorization"), body: await request.json() });
+    if (status !== 200) return Response.json({ error: { message: "private upstream details" } }, { status });
+    return Response.json({ choices: [{ message: { role: "assistant", content: "Мяу!" } }] });
+  } });
+  options.config.KASHKA_API_KEY = "cat-only";
+  options.config.KASHKA_BASE_URL = new URL("/v1", model.url).href;
+  try {
+    const first = { text: "Привет!", revision: 0 };
+    expect(await (await request(path, { headers })).json()).toEqual({ items: [], nextOffset: null });
+    expect((await send({ ...first, tools: [] })).status).toBe(400);
+    expect((await send({ ...first, messages: [] })).status).toBe(400);
+    expect((await send({ ...first, threadId: fixtureUuid(1) })).status).toBe(404);
+    const created: ToyHistory = await (await send(first)).json();
+    const user = { role: "user", content: first.text };
+    const cat = { role: "assistant", content: "Мяу!" };
+    const params = { model: "kashka", stream: false, max_tokens: 40 };
+    expect(calls).toEqual([{ path: "/v1/chat/completions", key: "Bearer cat-only", body: { ...params, messages: [user] } }]);
+    expect(created).toMatchObject({ title: first.text, messages: [user, cat], revision: 1 });
+    const detail = `${path}/${created.id}`;
+    const second = { text: "Как дела?", threadId: created.id, revision: 1 };
+    expect((await request(detail, { headers: other })).status).toBe(404);
+    expect((await send(second, other)).status).toBe(404);
+    expect(await (await request(path, { headers: other })).json()).toEqual({ items: [], nextOffset: null });
+    expect((await send(second)).status).toBe(200);
+    expect(calls[1]?.body).toEqual({ ...params, messages: [user, cat, { role: "user", content: second.text }] });
+    expect((await send(second)).status).toBe(409);
+    expect(calls).toHaveLength(2);
+    expect(await (await request(detail, { headers })).json()).toMatchObject({ messages: [user, cat, { role: "user", content: second.text }, cat], revision: 2 });
+    expect(await (await request(path, { headers })).json()).toEqual({ items: [{ id: created.id, title: first.text, preview: cat.content, lastActivity: expect.any(Number) }], nextOffset: null });
+    expect(chat.createThread).not.toHaveBeenCalled();
+    expect(chat.send).not.toHaveBeenCalled();
+    expect(chat.history).not.toHaveBeenCalled();
+    expect(await db.db.query(sql`select id from threads`)).toEqual([]);
+    expect(await db.db.query(sql`select id from messages`)).toEqual([]);
+
+    status = 429;
+    const busy = await send({ ...second, revision: 2 });
+    expect(busy.status).toBe(429);
+    expect(await busy.text()).not.toContain("private upstream details");
+    expect(await (await request(detail, { headers })).json()).toMatchObject({ revision: 2 });
+
+    status = 200;
+    const long = "я".repeat(20_000);
+    const separate: ToyHistory = await (await send({ text: long, revision: 0 })).json();
+    expect(calls.at(-1)?.body).toEqual({ ...params, messages: [{ role: "user", content: long }] });
+    const continued: ToyHistory = await (await send({ text: long, revision: 1, threadId: separate.id })).json();
+    expect(calls.at(-1)?.body).toEqual({ ...params, messages: [{ role: "user", content: long }] });
+    expect(continued.messages).toHaveLength(4);
+    expect((await send({ text: "あ".repeat(30_000), revision: 0 })).status).toBe(413);
+  } finally { await model.stop(true); }
+});
+
+it("voices only the owner's current Kashka answer with the fixed Fish Audio voice", async () => {
+  const id = fixtureUuid(45);
+  const headers = { ...mutation, Cookie: await login() };
+  const other = { ...mutation, Cookie: await login(84), "X-Chat-User": "84" };
+  const path = `/api/chat/toybox/kashka/threads/${id}/speech`;
+  const speak = (body: object, account = headers) => request(path, { method: "POST", headers: account, body: JSON.stringify(body) });
+  const messages = [{ role: "user", content: "Привет!" }, { role: "assistant", content: "Мяу!" }];
+  await db.db.execute(sql`insert into users(tg_id, created_at) values (42, 1)`);
+  await db.db.execute(sql`insert into toybox_threads(id, user_id, toy, title, preview, updated_at, revision, messages)
+    values (${id}, 42, 'kashka', 'Title', 'Preview', 1, 1, ${JSON.stringify(messages)})`);
+  const bytes = audioFixture("mp3");
+  const provider = vi.fn(async (_url: string, _init: RequestInit) => new Response(new Uint8Array(bytes)));
+  vi.stubGlobal("fetch", provider);
+  expect((await speak({ revision: 1 }, other)).status).toBe(404);
+  expect((await speak({ revision: 2 })).status).toBe(409);
+  expect((await speak({ revision: 1, text: "Injected" })).status).toBe(400);
+  expect(provider).not.toHaveBeenCalled();
+  const result = await speak({ revision: 1 });
+  expect(result.status).toBe(200);
+  expect(result.headers.get("Content-Type")).toBe("audio/mpeg");
+  expect(result.headers.get("Cache-Control")).toBe("no-store");
+  expect(Buffer.from(await result.arrayBuffer())).toEqual(bytes);
+  expect(provider).toHaveBeenCalledOnce();
+  const [url, init] = provider.mock.calls[0]!;
+  expect(url).toBe("https://openrouter.ai/api/v1/audio/speech");
+  expect(JSON.parse(String(init.body))).toEqual({
+    model: "fish-audio/s3-pro:free", voice: "f913e92ff5f74fba83173087198a4ec7", input: "Мяу!",
+    response_format: "mp3", provider: { only: ["fish-audio"] },
+  });
+  provider.mockRejectedValueOnce(new Error("private upstream error"));
+  const failure = await speak({ revision: 1 });
+  expect(failure.status).toBe(502);
+  expect(await failure.text()).not.toContain("private upstream error");
+  expect(await (await request(path.replace("/speech", ""), { headers })).json()).toMatchObject({ messages, revision: 1 });
 });

@@ -42,6 +42,15 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
     }
     await tx.execute(sql`create index if not exists turn_runs_schedule_thread_idx on turn_runs(thread_id, accepted_at) where schedule_id is not null`);
     const timeType = dialect === "postgres" ? sql`bigint` : sql`integer`;
+    // Toybox is website-only. Its histories never enter the main thread, search or turn tables.
+    await tx.execute(sql`
+      create table if not exists toybox_threads (
+        id text primary key not null, user_id ${timeType} not null references users(tg_id) on delete cascade,
+        toy text not null, title text not null, preview text not null, updated_at ${timeType} not null,
+        revision integer not null, messages text not null
+      )
+    `);
+    await tx.execute(sql`create index if not exists toybox_history_idx on toybox_threads(user_id, toy, updated_at desc, id desc)`);
     // Admins can sign in before registering with the bot, so there is no users FK.
     await tx.execute(sql`
       create table if not exists web_sessions (

@@ -1,5 +1,5 @@
 import { AttachmentCache, type AttachmentSource } from "../attachments.js";
-import type { ChatHistory, ChatPasskeyPrompt, ChatPasskeys, ChatSchedule, ChatScheduleInput, ChatSchedulePatch, ChatSendResult, ChatSession, ChatSettings, ChatSettingsPatch, ChatThread } from "../../chat-types.js";
+import type { ToyHistory, ToyThread, ChatHistory, ChatPasskeyPrompt, ChatPasskeys, ChatSchedule, ChatScheduleInput, ChatSchedulePatch, ChatSendResult, ChatSession, ChatSettings, ChatSettingsPatch, ChatThread } from "../../chat-types.js";
 import type { WebMemories, WebMessage, WebPage } from "../../types.js";
 import { localizeServerError, type UiLanguage } from "../i18n.js";
 import type { Reply } from "./drafts.js";
@@ -109,6 +109,19 @@ const json = (method: string, body?: unknown): RequestInit => body === undefined
 export interface ChatReadResult { readMessageId: number | null; unread: boolean }
 
 export type HistoryCursor = { before: number } | { after: number } | null;
+
+const kashkaThreads = "/api/chat/toybox/kashka/threads";
+export const kashkaApi = {
+  speech: async (id: string, revision: number, signal: AbortSignal) => {
+    const response = await chatFetch(`${kashkaThreads}/${id}/speech`, { ...json("POST", { revision }), signal });
+    if (!response.ok) throw new ChatApiError("Kashka audio is unavailable.", response.status);
+    return response.arrayBuffer();
+  },
+  list: (offset: number, signal: AbortSignal) => chatJson<WebPage<ToyThread>>(`${kashkaThreads}?offset=${offset}`, { signal }),
+  history: (id: string, signal: AbortSignal) => chatJson<ToyHistory>(`${kashkaThreads}/${id}`, { signal }),
+  send: (threadId: string | undefined, revision: number, text: string, signal: AbortSignal) =>
+    chatJson<ToyHistory>(kashkaThreads, { ...json("POST", { threadId, revision, text }), signal }),
+};
 
 export const chatApi = {
   session: (signal?: AbortSignal) => chatJson<ChatSession>("/api/chat/session", { signal }),
