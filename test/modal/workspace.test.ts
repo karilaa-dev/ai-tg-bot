@@ -12,14 +12,15 @@ launcher = """
 import os, sys, time
 child = os.fork()
 if not child:
-    time.sleep(0.1)
+    os.setsid()
+    time.sleep(30 if sys.argv[1] == "survivor" else 0.02)
     os._exit(0)
 print(child, flush=True)
 if sys.argv[1] == "cancel":
     time.sleep(30)
 sys.exit(7)
 """
-for mode in ("exit", "cancel"):
+for mode in ("exit", "cancel", "survivor"):
     with bubblewrap([sys.executable, "-I", "-c", launcher, mode], stdout=subprocess.PIPE) as proc:
         helper = int(proc.stdout.readline())
         if mode == "cancel":

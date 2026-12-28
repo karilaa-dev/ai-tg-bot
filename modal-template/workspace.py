@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import selectors
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -40,13 +41,32 @@ def bubblewrap(args, **kwargs):
         with subprocess.Popen(args, **kwargs) as proc:
             yield proc
     finally:
-        # Popen has collected the direct child. Wait even if the adopted
-        # init is still tearing down the namespace after cancellation.
-        while True:
-            try:
-                os.wait()
-            except ChildProcessError:
-                break
+        reap_helpers()
+
+
+def reap_helpers():
+    # Popen already waited for bwrap. Allow its namespace init to finish
+    # teardown, then kill any survivors, including helpers in new sessions.
+    start = time.monotonic()
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        elapsed = time.monotonic() - start
+        if elapsed >= 2:
+            raise TimeoutError("Bubblewrap helper cleanup timed out")
+        if pid:
+            continue
+        if elapsed >= 0.1:
+            # This single-threaded runner is the only waiter. A child PID
+            # cannot be reused until we reap it. Never signal the VM group.
+            for child in Path("/proc/thread-self/children").read_text().split():
+                try:
+                    os.kill(int(child), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        time.sleep(0.01)
 
 
 def check(value, message):
