@@ -365,6 +365,8 @@ if (process.argv.includes("--preview")) {
     await preview.waitFor();
     for (const width of [1280, 320]) {
       await filesPage.setViewportSize({ width, height: 800 });
+      // The desktop sidebar still occupies space until the media query change reaches React.
+      if (width === 320) await filesPage.getByRole("button", { name: "Open chats", exact: true }).waitFor();
       const upload = filesPage.locator('[data-role="user"] .file-card');
       assert(await upload.getByRole("button", { name: "Load file" }).isVisible());
       assert(await upload.locator(".file-action-label").isHidden());

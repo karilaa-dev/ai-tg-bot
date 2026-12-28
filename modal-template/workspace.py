@@ -1,11 +1,14 @@
 """Trusted entry point in the toolbox image. The agent only runs inside bwrap."""
 import base64
+from contextlib import contextmanager
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import selectors
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -22,6 +25,48 @@ CONTROL = Path("/tmp/ai-tg-bot-control")
 JOBS = Path("/run/ai-tg-bot")
 PYTHON = "/usr/bin/python3"
 SOUND_RECEIVER = [PYTHON, "-I", "/usr/local/libexec/save-sound.py"]
+PR_SET_CHILD_SUBREAPER = 36
+
+
+@contextmanager
+def bubblewrap(args, **kwargs):
+    # bwrap can exit before its PID namespace init. Modal's PID 1 doesn't
+    # reap the orphan, so each launch would permanently consume a namespace.
+    # This runner handles one job and launches only one bwrap at a time.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    try:
+        with subprocess.Popen(args, **kwargs) as proc:
+            yield proc
+    finally:
+        reap_helpers()
+
+
+def reap_helpers():
+    # Popen already waited for bwrap. Allow its namespace init to finish
+    # teardown, then kill any survivors, including helpers in new sessions.
+    start = time.monotonic()
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        elapsed = time.monotonic() - start
+        if elapsed >= 2:
+            raise TimeoutError("Bubblewrap helper cleanup timed out")
+        if pid:
+            continue
+        if elapsed >= 0.1:
+            # This single-threaded runner is the only waiter. A child PID
+            # cannot be reused until we reap it. Never signal the VM group.
+            for child in Path("/proc/thread-self/children").read_text().split():
+                try:
+                    os.kill(int(child), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        time.sleep(0.01)
 
 
 def check(value, message):
@@ -138,31 +183,27 @@ def command(root, token, timeout_ms, limit, cwd, env, argv, has_stdin):
             if argv == SOUND_RECEIVER:
                 staging = root / "sound" / (".partial-" + token)
                 args.append(staging.name)
-            proc = subprocess.Popen(args, stdin=stdin,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            try:
-                streams.register(proc.stdout, selectors.EVENT_READ, 0)
-                streams.register(proc.stderr, selectors.EVENT_READ, 1)
-                deadline = time.monotonic() + timeout
-                while streams.get_map() or proc.poll() is None:
-                    check(not cancel.exists(), "Cancelled")
-                    if time.monotonic() >= deadline:
-                        timed_out = True
-                        break
-                    for key, _ in streams.select(0.1):
-                        chunk = os.read(key.fd, 65536)
-                        if not chunk:
-                            streams.unregister(key.fd)
-                            continue
-                        target = out[key.data]
-                        target.extend(chunk[:maximum - len(target)])
-            finally:
-                if proc.poll() is None:
-                    # Bubblewrap kills all descendants in this PID namespace.
-                    proc.kill()
-                proc.wait()
-                proc.stdout.close()
-                proc.stderr.close()
+            with bubblewrap(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                try:
+                    streams.register(proc.stdout, selectors.EVENT_READ, 0)
+                    streams.register(proc.stderr, selectors.EVENT_READ, 1)
+                    deadline = time.monotonic() + timeout
+                    while streams.get_map() or proc.poll() is None:
+                        check(not cancel.exists(), "Cancelled")
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            break
+                        for key, _ in streams.select(0.1):
+                            chunk = os.read(key.fd, 65536)
+                            if not chunk:
+                                streams.unregister(key.fd)
+                                continue
+                            target = out[key.data]
+                            target.extend(chunk[:maximum - len(target)])
+                finally:
+                    if proc.poll() is None:
+                        # Bubblewrap kills all descendants in this PID namespace.
+                        proc.kill()
     finally:
         cancel.unlink(missing_ok=True)
         # The receiver cannot run its own cleanup after a namespace kill.
@@ -212,7 +253,9 @@ def codex_config(root):
         "/usr/bin/bwrap", "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/",
         "--proc", "/proc", "--", "/usr/bin/true",
     ])
-    if subprocess.run(probe, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+    with bubblewrap(probe, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        fallback = proc.wait() != 0
+    if fallback:
         section = "[permissions.chat.filesystem]"
         check(config.count(section) == 1, "Missing chat filesystem policy")
         config = config.replace(section, section + '\n"/proc/1" = "deny"\n"/proc/2" = "deny"')
@@ -243,7 +286,7 @@ def codex_server(root, family, token):
                              "XDG_CONFIG_HOME": "/tmp/.config", "XDG_DATA_HOME": "/tmp/.local/share"},
                             codex=(home, sessions, images))
             check(not cancel.exists(), "Cancelled")
-            with subprocess.Popen(args) as proc:
+            with bubblewrap(args) as proc:
                 while proc.poll() is None:
                     if cancel.exists():
                         proc.kill()
@@ -296,9 +339,11 @@ def main():
     elif mode in ("read-workspace", "write-workspace"):
         operation = mode.split("-")[0]
         argv = [PYTHON, "-I", __file__, operation, *args]
-        os.execv("/usr/bin/bwrap", isolated(root, WORK, argv))
+        with bubblewrap(isolated(root, WORK, argv)) as proc:
+            sys.exit(proc.wait())
     elif mode == "control":
-        os.execv("/usr/bin/bwrap", isolated(root, "/", args, control=True))
+        with bubblewrap(isolated(root, "/", args, control=True)) as proc:
+            sys.exit(proc.wait())
     else:
         raise ValueError("Unknown operation")
 
