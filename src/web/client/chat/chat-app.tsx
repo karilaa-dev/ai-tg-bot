@@ -14,7 +14,7 @@ import { AccountMenu } from "./account-menu.js";
 import { ChatApiError, chatApi, chatPasskeyApi, describeError } from "./api.js";
 import { Composer } from "./composer.js";
 import { Conversation } from "./conversation.js";
-import { emptyDraft, type Draft, type DraftStore } from "./drafts.js";
+import { emptyDraft, newRequestId, type Draft, type DraftStore } from "./drafts.js";
 import { WorkspaceLoading, type SignedIn } from "./gate.js";
 import { ChatPreferences } from "./preferences.js";
 import { SchedulesView, useSchedules } from "./schedules.js";
@@ -33,7 +33,7 @@ import { isUuid } from "../../../utils/uuid.js";
 type Route =
   | { view: "home" }
   | { view: "thread"; threadId: string }
-  | { view: "kashka"; threadId?: string; saved?: ToyHistory; instance?: number }
+  | { view: "kashka"; threadId?: string; saved?: ToyHistory; instance?: string }
   | { view: "settings" | "memories" | "schedules" };
 
 function readRoute(): Route {
@@ -104,8 +104,11 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const newChat = () => {
     if (!inToy) return navigate({ view: "home" });
     // Starting over during the first send must unmount the pending conversation even at the same URL.
-    if (!route.threadId && speech.phase !== "idle") session.drafts.write(newKashkaDraft, emptyDraft);
-    navigate({ view: "kashka", instance: (route.instance ?? 0) + 1 });
+    if (!route.threadId && (speech.phase !== "idle" || session.drafts.pending(newKashkaDraft).length)) {
+      session.drafts.write(newKashkaDraft, emptyDraft);
+      session.drafts.writeTextQueue(newKashkaDraft, []);
+    }
+    navigate({ view: "kashka", instance: newRequestId() });
   };
   const openThread = useCallback((thread: ChatThread) => {
     if (!session.drafts.active) return;
@@ -143,6 +146,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
       throw error;
     }
   }, [session.drafts]);
+  const kashkaKey = inToy ? route.instance ?? route.threadId ?? "new" : undefined;
   const maxFileBytes = session.maxFileBytes ?? MAX_FILE_BYTES;
   return <>
     <Sidebar className="chat-sidebar">
@@ -161,7 +165,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
         </button>}
       </div>
       <Sidebar.Content className="chat-sidebar-content" key={inToy ? "kashka" : "regular"}>
-        {inToy ? <KashkaThreads paused={speech.phase !== "idle"} activeId={route.threadId} saved={route.saved} onSelect={threadId => navigate(threadId === route.threadId ? route : { view: "kashka", threadId })} /> : <>
+        {inToy ? <KashkaThreads paused={speech.phase === "sending" || speech.phase === "preparing"} activeId={route.threadId} saved={route.saved} onSelect={threadId => navigate(threadId === route.threadId ? route : { view: "kashka", threadId })} /> : <>
           {threads.status === "loading" && <div className="chat-thread-skeleton" aria-label={t.loadingChats}>{[80, 60, 70, 50].map(width => <SkeletonLine key={width} minWidth={width - 20} maxWidth={width} />)}</div>}
           {threads.error !== null && <Banner className="chat-sidebar-banner" variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(threads.error, t.chatsFailed, language)}
             action={<Button size="sm" variant="ghost" onClick={threads.refresh}>{t.retry}</Button>} />}
@@ -184,8 +188,8 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     <main id="chat-main" className="chat-main" tabIndex={-1}>
       <p className="chat-update-status" role="status">{updateReady ? t.appUpdateReady : null}</p>
       {passkeyOffer.phase.kind !== "hidden" && <div className="chat-workspace-notice"><PasskeyPrompt offer={passkeyOffer} /></div>}
-      {inToy && <KashkaConversation key={route.threadId ?? route.instance ?? 0} threadId={route.threadId} drafts={session.drafts}
-        speech={speech} maxFileBytes={maxFileBytes} saved={route.saved} onLeave={leaveToy} onSaved={saved => navigate({ view: "kashka", threadId: saved.id, saved })} />}
+      {inToy && <KashkaConversation key={kashkaKey} threadId={route.threadId} drafts={session.drafts}
+        speech={speech} maxFileBytes={maxFileBytes} saved={route.saved} onLeave={leaveToy} onSaved={saved => navigate({ view: "kashka", threadId: saved.id, instance: kashkaKey, saved })} />}
       {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} maxFileBytes={maxFileBytes} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
       {route.view === "home" && <Home recent={threads.threads.slice(0, 3)} scheduled={scheduledThreads} name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
       {route.view === "schedules" && <SchedulesView schedules={schedules} threads={threads.threads} onOpenThread={threadId => navigate({ view: "thread", threadId })} />}

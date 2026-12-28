@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { Loader } from "@cloudflare/kumo/components/loader";
@@ -111,13 +111,17 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
 }) {
   const t = useChatStrings();
   const { isMobile, open } = useSidebar();
-  const draftKey = threadId ? `toybox:kashka:${threadId}` : newKashkaDraft;
+  const [draftKey, setDraftKey] = useState(threadId ? `toybox:kashka:${threadId}` : newKashkaDraft);
+  const snapshot = useCallback(() => drafts.pending(draftKey), [drafts, draftKey]);
+  const queue = useSyncExternalStore(drafts.subscribe, snapshot, snapshot);
+  const [paused, setPaused] = useState(() => queue.length > 0);
+  const [active, setActive] = useState<{ text: string; requestId: string }>();
   const [draft, setDraft] = useState(() => drafts.read(draftKey));
   const [loaded, setLoaded] = useState<ToyHistory>();
   const history = saved ?? loaded;
   const [loadFailed, setLoadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-  const sending = speech.phase !== "idle";
+  const next = queue[0];
   const [error, setError] = useState<number>();
   const viewport = useRef<HTMLDivElement>(null);
   const pending = useRef<AbortController | null>(null);
@@ -136,32 +140,63 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
   useLayoutEffect(() => () => pending.current?.abort(), []);
   useLayoutEffect(() => {
     if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
-  }, [history, sending]);
+  }, [history, active, queue]);
 
   const write = (value: Draft) => {
     setDraft(value);
     drafts.write(draftKey, value);
   };
-  const submit = async (value: Draft) => {
-    if (pending.current || waiting || !drafts.active) return;
+  const submit = (value: Draft) => {
+    if (waiting || !drafts.active) return;
+    const item = { text: value.text, requestId: value.requestId ?? newRequestId() };
+    if (speech.enabled && speech.phase === "idle") speech.unlock();
+    drafts.writeTextQueue(draftKey, [...drafts.pending(draftKey), item]);
+    write(emptyDraft);
+    if (!paused) setError(undefined);
+  };
+
+  // Keep the head in tab storage until the server confirms it. A new chat gets its
+  // permanent key before audio arrives, including any follow-ups typed meanwhile.
+  const runNext = useEffectEvent(async () => {
+    if (!next || pending.current || !drafts.active || speech.phase !== "idle") return;
     const controller = new AbortController();
     pending.current = controller;
-    setError(undefined);
+    setActive(next);
     try {
-      const requestId = threadId ? undefined : value.requestId ?? newRequestId();
-      if (requestId) write({ ...value, requestId });
-      // The turn is already saved while speech is pending. Leaving now must not restore it as a draft.
-      const result = await speech.send({ text: value.text, revision: history?.revision ?? 0, requestId },
-        controller.signal, () => drafts.write(draftKey, emptyDraft));
+      const result = await speech.send({ text: next.text, revision: history?.revision ?? 0,
+        requestId: threadId ? undefined : next.requestId }, controller.signal, id => {
+        const remaining = drafts.pending(draftKey).slice(1);
+        const key = `toybox:kashka:${id}`;
+        if (key !== draftKey) {
+          drafts.write(key, drafts.read(draftKey));
+          drafts.write(draftKey, emptyDraft);
+          drafts.writeTextQueue(draftKey, []);
+          setDraftKey(key);
+        }
+        drafts.writeTextQueue(key, remaining);
+      });
       if (controller.signal.aborted || !drafts.active) return;
-      setDraft(emptyDraft);
+      setActive(undefined);
       onSaved(result);
     } catch (err) {
-      if (!controller.signal.aborted) setError(err instanceof ChatApiError ? err.status : 0);
+      if (controller.signal.aborted || !drafts.active) return;
+      setActive(undefined);
+      setError(err instanceof ChatApiError ? err.status : 0);
+      if (drafts.pending(draftKey).length === 1 && !drafts.read(draftKey).text) {
+        write({ ...emptyDraft, text: next.text, requestId: next.requestId });
+        drafts.writeTextQueue(draftKey, []);
+      } else {
+        setPaused(true);
+      }
     } finally {
       pending.current = null;
     }
-  };
+  });
+  useEffect(() => {
+    if (active || waiting || speech.phase !== "idle") return;
+    if (next && !paused) void runNext();
+    else speech.stop();
+  }, [next, active, paused, waiting, speech.phase, speech.stop]);
 
   return <div className="chat-view kashka-view">
     <header className="chat-view-header">
@@ -176,18 +211,29 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
     {waiting ? <div className="chat-home-body">
       {loadFailed ? <p role="alert">{t.chatLoadFailed} <Button variant="secondary" onClick={() => setRetry(n => n + 1)}>{t.retry}</Button></p> : t.loadingMessages}
     </div> : <>
-      {!history && !sending ? <div className="kashka-welcome"><CatIcon /><p>{t.kashkaDescription}</p></div> :
+      {!history && !active && !queue.length ? <div className="kashka-welcome"><CatIcon /><p>{t.kashkaDescription}</p></div> :
         <div className="chat-scroller"><div className="chat-viewport" ref={viewport}>
           <div className="chat-transcript" role="log" aria-label={t.messages}>
             {history?.messages.map((message, index) => <article key={index} className="chat-message" data-role={message.role} aria-label={message.role === "user" ? t.you : t.kashka}>
               <p className={message.role === "user" ? "chat-bubble" : "kashka-answer"}>{message.content}</p>
             </article>)}
-            {sending && <>
-              <div className="chat-message" data-role="user" data-pending="sending"><p className="chat-bubble">{draft.text}</p></div>
+            {active && <>
+              <div className="chat-message" data-role="user" data-pending="sending"><p className="chat-bubble">{active.text}</p></div>
               <div className="kashka-audio-status" role="status"><Loader size={16} />
                 {speech.phase === "preparing" ? t.kashkaPreparing : <span className="sr-only">{t.sending}</span>}
               </div>
             </>}
+            {queue.map(item => item.requestId === active?.requestId ? null :
+              <div key={item.requestId} className="chat-message" data-role="user" data-pending="queued">
+                <p className="chat-bubble">{item.text}</p>
+                <div className="chat-message-meta">{t.kashkaQueued}
+                  <Button size="sm" variant="ghost" shape="square" aria-label={t.discardMessage} onClick={() => {
+                    const remaining = drafts.pending(draftKey).filter(entry => entry.requestId !== item.requestId);
+                    drafts.writeTextQueue(draftKey, remaining);
+                    if (!remaining.length) { setPaused(false); setError(undefined); }
+                  }}><IconX size={14} /></Button>
+                </div>
+              </div>)}
           </div>
         </div></div>}
       <div className="chat-composer-dock">
@@ -196,8 +242,13 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
           {error === 409 && <Button variant="ghost" size="sm" onClick={() => location.reload()}>{t.reloadPage}</Button>}
         </p>}
         {speech.failed && <p role="status" className="kashka-audio-fallback">{t.kashkaAudioFailed}</p>}
-        <Composer textOnly speech={speech} maxFileBytes={maxFileBytes} draft={sending ? emptyDraft : draft} onDraftChange={write} onSubmit={submit}
-          placeholder={t.kashkaPlaceholder} disabled={sending || error === 409} autoFocus />
+        {paused && next && error !== 409 && <Button size="sm" variant="secondary" onClick={() => {
+          if (speech.enabled) speech.unlock();
+          setError(undefined);
+          setPaused(false);
+        }}>{t.retry}</Button>}
+        <Composer textOnly speech={speech} maxFileBytes={maxFileBytes} draft={draft} onDraftChange={write} onSubmit={submit}
+          placeholder={t.kashkaPlaceholder} disabled={error === 409} autoFocus />
       </div>
     </>}
   </div>;

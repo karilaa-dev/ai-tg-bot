@@ -125,6 +125,11 @@ export class DraftStore {
     for (const listener of this.listeners) listener();
   }
 
+  /** Store a text-only FIFO using the same account and tab isolation as pending chat sends. */
+  writeTextQueue(key: DraftKey, items: readonly { requestId: string; text: string }[]) {
+    this.updatePending(key, () => items.map(({ requestId, text }) => ({ requestId, text, status: "sending", files: [] })));
+  }
+
   beginSend(key: DraftKey, item: Extract<PendingSend, { status: "sending" }>): boolean {
     if (this.closed) return false;
     const same = (entry: PendingSend) => entry.requestId === item.requestId

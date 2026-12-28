@@ -114,7 +114,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
   onSubmit: (draft: Draft) => void;
   maxFileBytes: number;
   textOnly?: boolean;
-  speech?: { enabled: boolean; toggle: () => void; stop: () => void };
+  speech?: { enabled: boolean; toggle: () => void; phase: string };
   placeholder?: string;
   stop?: { visible: boolean; busy: boolean; onStop: () => void };
   disabled?: boolean;
@@ -140,10 +140,8 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
     onDraftChange(editDraft(draft, { text: node.value }));
     node.focus({ preventScroll: true });
   });
-  const startDictation = () => {
-    speech?.stop();
-    void voice.start();
-  };
+  // Keep the microphone from recording Kashka or cutting off a spoken answer.
+  const micDisabled = disabled || (speech?.enabled && speech.phase !== "idle");
   const { state } = voice;
   const dictating = state.phase !== "idle";
 
@@ -224,13 +222,13 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
       </div>
       <span id={hintId} className="sr-only">{touch ? t.touchComposerHint : t.composerHint}</span>
       <span className="chat-composer-actions">
-        {voice.supported && !dictating && <Button type="button" variant="ghost" shape="circle" className="chat-composer-tool" aria-label={t.voiceInput} title={t.voiceInput} disabled={disabled}
+        {voice.supported && !dictating && <Button type="button" variant="ghost" shape="circle" className="chat-composer-tool" aria-label={t.voiceInput} title={t.voiceInput} disabled={micDisabled}
           onPointerDown={event => {
-            if (disabled || !event.isPrimary || event.button !== 0) return;
+            if (micDisabled || !event.isPrimary || event.button !== 0) return;
             event.preventDefault();
-            startDictation();
+            void voice.start();
           }}
-          onClick={startDictation}><IconMicrophone size={18} aria-hidden="true" /></Button>}
+          onClick={voice.start}><IconMicrophone size={18} aria-hidden="true" /></Button>}
         {canStop && <Button variant={empty ? "primary" : "secondary"} shape="circle" className="chat-composer-send" aria-label={t.stop} title={t.stop} loading={stop.busy} disabled={stop.busy} onClick={stop.onStop}>
           {!stop.busy && <IconPlayerStopFilled size={14} aria-hidden="true" />}</Button>}
         {state.phase === "recording" && <Button type="button" variant="primary" shape="circle" className="chat-composer-send" aria-label={t.finishVoiceInput} title={t.finishVoiceInput} onMouseDown={event => event.preventDefault()} onClick={state.finish}><IconCheck size={18} aria-hidden="true" /></Button>}

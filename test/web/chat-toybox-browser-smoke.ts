@@ -204,6 +204,80 @@ try {
       await sidebar.locator(".chat-new").click();
       await page.locator(".kashka-welcome").waitFor();
       await abandoned.abort();
+      // Hold the first turn at inference, synthesis, and playback. Each follow-up waits
+      // for the previous audio to end, even across the transition to a saved thread.
+      const turns: { text: string; revision: number; threadId?: string }[] = [];
+      const initial = deferred<Route>();
+      await page.route(starts, route => {
+        turns.push(route.request().postDataJSON());
+        if (turns.length === 1) initial.resolve(route);
+        else return route.continue();
+      });
+      await page.evaluate(() => {
+        const start = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function (...args) {
+          AudioBufferSourceNode.prototype.start = start;
+          this.loop = true;
+          window.addEventListener("finish-playback", () => { this.loop = false; }, { once: true });
+          start.apply(this, args);
+        };
+      });
+      const enter = async (text: string) => { await input.fill(text); await input.press("Enter"); };
+      const queued = page.locator('[data-pending="queued"]');
+      speech = deferred<Route>();
+      await enter("First in queue");
+      const initialRequest = await initial.promise;
+      await enter("During inference");
+      await queued.filter({ hasText: "During inference" }).waitFor();
+      await initialRequest.continue();
+      await page.getByText("Preparing audio…").waitFor();
+      await enter("During synthesis");
+      await queued.filter({ hasText: "During synthesis" }).waitFor();
+      const firstSpeech = await speech.promise;
+      speech = deferred<Route>();
+      await firstSpeech.fulfill({ body: audioFixture("mp3"), contentType: "audio/mpeg" });
+      await page.locator('html[data-played="Мяу!"]').waitFor();
+      await enter("During playback");
+      await enter("Remove from queue");
+      await queued.filter({ hasText: "Remove from queue" }).getByRole("button", { name: "Discard message" }).click();
+      await input.fill("Keep this draft");
+      assert.equal(await queued.count(), 3);
+      assert.equal(turns.length, 1);
+      await page.evaluate(() => window.dispatchEvent(new Event("finish-playback")));
+      for (const revision of [2, 3, 4]) {
+        await page.locator('[data-pending="sending"]').waitFor();
+        const audio = await speech.promise;
+        assert.equal(audio.request().postDataJSON().revision, revision);
+        speech = deferred<Route>();
+        await audio.fulfill({ body: audioFixture("mp3"), contentType: "audio/mpeg" });
+      }
+      await page.locator(".kashka-answer").nth(3).waitFor();
+      assert.deepEqual(turns.map(turn => turn.text), ["First in queue", "During inference", "During synthesis", "During playback"]);
+      assert.deepEqual(turns.map(turn => turn.revision), [0, 1, 2, 3]);
+      assert(turns.slice(1).every(turn => turn.threadId === new URL(page.url()).searchParams.get("thread")));
+      assert.equal(await input.inputValue(), "Keep this draft");
+      assert.equal(await queued.count(), 0);
+      await page.unroute(starts);
+
+      // A failed head must hold back later messages, including after a reload.
+      await toggle.click();
+      await sidebar.locator(".chat-new").click();
+      const failed = deferred<Route>();
+      await page.route(starts, route => failed.resolve(route), { times: 1 });
+      await enter("Retry first");
+      const failedRequest = await failed.promise;
+      await enter("After retry");
+      await queued.filter({ hasText: "After retry" }).waitFor();
+      await failedRequest.fulfill({ status: 429 });
+      await page.getByText(/Kashka is busy/).waitFor();
+      assert.equal(await queued.count(), 2);
+      await page.reload();
+      await queued.filter({ hasText: "After retry" }).waitFor();
+      assert.equal(await queued.count(), 2);
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await page.locator(".kashka-answer").nth(1).waitFor();
+      assert.deepEqual(await page.locator(".chat-bubble").allTextContents(), ["Retry first", "After retry"]);
+      await toggle.click();
       await sidebar.locator(".chat-thread").filter({ hasText: "No audio" }).click();
       await page.locator(".chat-bubble").filter({ hasText: "Switch while waiting" }).waitFor();
       assert.equal(await input.inputValue(), "");
@@ -230,7 +304,7 @@ try {
     await page.close();
   }
   assert.deepEqual(errors, []);
-  console.log("PASS: Kashka dictation, synchronized playback, mute, fallback, history and draft isolation on desktop and mobile");
+  console.log("PASS: Kashka dictation, ordered queue, synchronized playback, mute, fallback, history and draft isolation on desktop and mobile");
 } finally {
   await browser.close();
   await web.stop();

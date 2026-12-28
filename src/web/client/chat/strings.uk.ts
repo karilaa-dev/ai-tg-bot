@@ -49,6 +49,7 @@ export const uk: ChatStrings = {
   spokenReplies: "Озвучення відповідей",
   muteReplies: "Вимкнути озвучення",
   unmuteReplies: "Озвучувати відповіді",
+  kashkaQueued: "У черзі",
   kashkaPreparing: "Готуємо озвучення…",
   kashkaAudioFailed: "Не вдалося озвучити цю відповідь.",
   kashkaDescription: "Поговоріть із Кашкою",
