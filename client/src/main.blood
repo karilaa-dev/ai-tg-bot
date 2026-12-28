@@ -1,0 +1,179 @@
+namespace karilaa
+
+// The tray and systemd launch this program. ka-io handles TLS, confined
+// file I/O and process pipes. All control messages come through this loop.
+@derive(std.Json)
+struct Start {
+    action: str,
+    origin: str = "",
+    code: str = "",
+    name: str = "",
+    folder: str = "",
+    autoEnabled: bool = true,
+}
+
+@derive(std.Json)
+struct Request {
+    action: str,
+    session: str,
+    mode: str,
+    folder: str,
+    path: str,
+}
+
+fn absolute(folder: str, windows: bool) -> bool {
+    if folder.is_empty() || folder.len() > 4096 || folder.contains("\n") || folder.contains("\r") { return false }
+    let normalized = folder.replace("\\", "/")
+    if windows {
+        if normalized.len() < 4 || normalized.byte(1) != 58 || normalized.byte(2) != 47 { return false }
+        let drive = normalized.byte(0)
+        if !(drive >= 65 && drive <= 90 || drive >= 97 && drive <= 122) { return false }
+    } else if !folder.starts_with("/") || folder == "/" { return false }
+    for part in normalized.split("/") {
+        if part == ".." { return false }
+    }
+    true
+}
+
+fn local_file(path: str) -> bool {
+    if path.len() > 4096 || path.contains("\\") || path.contains(":") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == ".." || part == "." { return false }
+        if part == ".git" || part == ".codex" || part == ".agents" { return false }
+    }
+    true
+}
+
+fn decide(req: Request, enabled: bool, windows: bool, mut sessions: Set<str>) -> str {
+    if req.action == "close" {
+        let _ = sessions.remove(req.session)
+        return "close"
+    }
+    if req.mode != "full" && !(enabled && req.mode == "auto") { return "deny" }
+    if req.action == "prepare" && req.folder.is_empty() { return "create" }
+    if !absolute(req.folder, windows) { return "deny" }
+    match req.action {
+        "prepare" => "select",
+        "open" => {
+            if sessions.len() >= 16 || req.session.len() != 36 || !sessions.insert(req.session.clone()) { return "deny" }
+            "open"
+        },
+        "read" => if local_file(req.path) { "read" } else { "deny" },
+        "write" => if local_file(req.path) { "write" } else { "deny" },
+        _ => "deny",
+    }
+}
+
+fn setup(data: str, windows: bool) -> Option<Start> {
+    let fields = data.lines()
+    if fields.len() != 4 { return .None }
+    let origin = fields[0].trim()
+    let code = fields[1].trim().replace(" ", "").replace("-", "")
+    let name = fields[2].trim()
+    let folder = fields[3].trim()
+    if !(origin.starts_with("https://") || origin.starts_with("http://127.0.0.1:") || origin.starts_with("http://localhost:"))
+        || name.is_empty() || code.len() != 20 || !absolute(folder, windows) { return .None }
+    .Some(Start { action: "setup", origin, code, name, folder })
+}
+
+// The helper waits for a decision before sending the next message. Buffer
+// partial UTF-8 sequences before decoding a complete control frame.
+fn supervise(mut io: std.sys.IoChild, start: Start, windows: bool) -> bool {
+    let sessions = Set.new<str>()
+    let line = std.json.encode(start)
+    line.push("\n")
+    try {
+        io.write_all(line)?
+        let bytes = std.bytes.Bytes.new()
+        loop {
+            if io.read_stdout_some(mut bytes)? == 0 { return bytes.is_empty() }
+            if bytes.len() > 65536 { return false }
+            if bytes.byte(bytes.len() - 1) != 10 { continue }
+            if start.action != "run" { return false }
+            let req = std.json.decode<Request>(bytes.to_str()?)?
+            let action = decide(req, start.autoEnabled, windows, mut sessions)
+            io.write_all("$action\n")?
+            bytes.clear()
+        }
+    } catch {
+        _ => false,
+    }
+}
+
+fn launch(helper: str, start: Start, windows: bool) -> u8 needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = false
+    try {
+        let child = std.sys.spawn_io(std.sys.command(helper), options)?
+        if !supervise(mut child, start, windows) {
+            child.abort()
+            return 1
+        }
+        match child.close_exit()? {
+            .Code { code } => code,
+            _ => 1,
+        }
+    } catch {
+        _ => 1,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        let windows = std.os.target() is .Windows
+        let helper = try {
+            let dir = std.path.parent(std.os.self_path()?)?
+            std.path.join(dir, if windows { "ka-io.exe" } else { "ka-io" })
+        } catch { _ => return 1 }
+        if args.len() == 1 && args[0] == "status" {
+            return launch(helper, Start { action: "status" }, windows)
+        }
+        if args.len() == 1 && args[0] == "setup" {
+            let contents = try { std.sys.Stdio.read_all_bytes(16384)?.to_str()? } catch { _ => return 1 }
+            let .Some(start) = setup(contents, windows) else {
+                std.sys.Stdio.eprintln("Check the HTTPS website, pairing code, computer name and absolute folder.")
+                return 2
+            }
+            return launch(helper, start, windows)
+        }
+        if args.is_empty() || args[0] != "run" || args.len() > 2 || (args.len() == 2 && args[1] != "--disable-auto") {
+            std.sys.Stdio.eprintln("Usage: ka-client setup | status | run [--disable-auto]")
+            return 2
+        }
+        let start = Start { action: "run", autoEnabled: args.len() == 1 }
+        let delay: i64 = 1
+        loop {
+            let exit = launch(helper, start, windows)
+            if exit != 75 { return exit }
+            std.time.sleep(std.time.seconds(delay))
+            delay = std.num.min(30, delay * 2)
+        }
+    }
+}
+
+test "workspace and file scope" {
+    assert absolute("/home/user/My files", false)
+    assert absolute("C:\\Users\\Name", true)
+    assert !absolute("C:\\", true)
+    assert !absolute("C:relative", true)
+    assert !absolute("/home/../etc", false)
+    assert !local_file("../outside")
+    assert !local_file("source/.git/config")
+    assert !local_file("C:/work")
+    assert local_file(".karilaa-files/thread/file.png")
+}
+
+test "Auto can be locally disabled and sessions cannot be reopened" {
+    let sessions = Set.new<str>()
+    let req = Request { action: "open", session: "00000000-0000-0000-0000-000000000001",
+        mode: "auto", folder: "/tmp/project", path: "" }
+    assert decide(req, false, false, mut sessions) == "deny"
+    assert decide(req, true, false, mut sessions) == "open"
+    assert decide(req, true, false, mut sessions) == "deny"
+    req.action = "close"
+    assert decide(req, false, false, mut sessions) == "close"
+    req.action = "open"
+    req.mode = "full"
+    assert decide(req, false, false, mut sessions) == "open"
+}

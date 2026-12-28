@@ -1,0 +1,18 @@
+[Unit]
+Description=AI KaRiLaA desktop client
+After=network.target
+
+[Service]
+Type=simple
+Environment=AI_KARILAA_OPTIONS=
+ExecStart="%h/.local/lib/ai-karilaa/core/ka-client" run $AI_KARILAA_OPTIONS
+WorkingDirectory=%h/.local/lib/ai-karilaa/core
+UMask=0077
+KillMode=control-group
+TimeoutStopSec=10s
+Restart=on-failure
+RestartSec=10s
+RestartPreventExitStatus=42
+
+[Install]
+WantedBy=default.target

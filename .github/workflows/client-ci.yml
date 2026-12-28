@@ -1,0 +1,52 @@
+name: Desktop client CI
+on:
+  push:
+    branches: [main, 'client-ci/**']
+    paths: &client_paths
+      - 'client/**'
+      - '.github/actions/client-setup/**'
+      - '.github/workflows/client-*.yml'
+      - 'src/web/pwa/**'
+      - 'package.json'
+      - 'bun.lock'
+  pull_request:
+    paths: *client_paths
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/client-setup
+      - name: Build and test Windows installer and tray
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./client/scripts/package-windows.ps1
+          ./client/scripts/test-windows.ps1
+      - name: Build macOS app and verify the disk image
+        if: runner.os == 'macOS'
+        run: |
+          ./client/scripts/package-macos.sh
+          hdiutil verify client/dist/*.dmg
+      - name: Build Linux installer and verify user service
+        if: runner.os == 'Linux'
+        run: |
+          ./client/scripts/test-platform.sh
+          ./client/scripts/package-linux.sh
+          tar -tzf client/dist/*.tar.gz | grep '/core/ka-client$'

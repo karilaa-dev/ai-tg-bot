@@ -1,0 +1,35 @@
+name: Set up desktop client
+description: Install pinned native build tools and the executor for this runner.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: '1.26.x'
+        cache-dependency-path: client/io/go.sum
+    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      if: runner.os == 'Windows'
+      with:
+        dotnet-version: '10.0.x'
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $inno = "${env:ProgramFiles(x86)}\Inno Setup 6"
+        if (!(Test-Path "$inno\ISCC.exe")) { choco install innosetup -y --no-progress }
+        if (!(Test-Path "$inno\ISCC.exe")) { throw 'Inno Setup unavailable' }
+        $inno >> $env:GITHUB_PATH
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: package.json
+    - shell: bash
+      run: |
+        python3 client/scripts/install-blood.py
+        bun install --frozen-lockfile --ignore-scripts
+    - shell: bash
+      working-directory: client
+      run: |
+        blood --version
+        blood load .
+        blood check
+        cd io
+        go test ./...
