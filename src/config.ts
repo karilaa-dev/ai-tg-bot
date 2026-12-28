@@ -2,6 +2,7 @@ import { z } from "zod";
 import { MAX_FILE_BYTES } from "./files/limits.js";
 import { isIP } from "node:net";
 import { MemoryEnvironmentSchema } from "./memory/optmem/settings.js";
+import { MODAL_DEFAULT_LIMITS, MODAL_REQUESTS } from "./modal/resources.js";
 import { CODEX_CACHE_MS, IDLE_COMPACTION_LEAD_MS } from "./codex/cache-policy.js";
 
 const OptionalStringSchema = z.preprocess(normalizeOptionalString, z.string().min(1).optional());
@@ -67,6 +68,12 @@ const ConfigSchema = z.object({
   MODAL_APP_NAME: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,64}$/).default("ai-tg-bot"),
   MODAL_IMAGE_ID: z.string().trim().regex(/^im-[a-zA-Z0-9_-]+$/),
   MODAL_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+  // Modal serializes these limits as unsigned 32-bit millicores and MiB.
+  MODAL_CPU_LIMIT: z.coerce.number().min(MODAL_REQUESTS.cpu).max(0xffffffff / 1000)
+    .refine(value => Number.isInteger(value * 1000), "Use whole millicores.")
+    .default(MODAL_DEFAULT_LIMITS.MODAL_CPU_LIMIT),
+  MODAL_MEMORY_LIMIT_MIB: z.coerce.number().int().min(MODAL_REQUESTS.memoryMiB).max(0xffffffff)
+    .default(MODAL_DEFAULT_LIMITS.MODAL_MEMORY_LIMIT_MIB),
   SANDBOX_DEPLOYMENT_ID: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/).default("ai-tg-bot"),
   TELEGRAM_FILE_RESTORE_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
   TELEGRAM_FILE_RESTORE_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),

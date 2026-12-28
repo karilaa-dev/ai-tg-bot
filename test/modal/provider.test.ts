@@ -1,6 +1,6 @@
 import { AlreadyExistsError, ModalClient, NotFoundError, type Sandbox } from "modal";
 import { afterEach, expect, it, vi } from "vitest";
-import { loadTestConfig } from "../../src/config.js";
+import { loadTestConfig, type AppConfig } from "../../src/config.js";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { SandboxConsentRequired } from "../../src/files/source.js";
@@ -10,8 +10,8 @@ import { ModalRuntime } from "../../src/modal/runtime.js";
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
-async function setup() {
-  const config = loadTestConfig({ MODAL_IMAGE_ID: "im-built" });
+async function setup(overrides: Partial<AppConfig> = {}) {
+  const config = loadTestConfig({ MODAL_IMAGE_ID: "im-built", ...overrides });
   const database = createDatabase(config);
   cleanup.push(() => database.destroy());
   await database.initialize();
@@ -32,7 +32,7 @@ async function setup() {
   return { sdk, provider, config, getVolume, create, find, user, repos };
 }
 
-const currentResources = "125m-4000m-128Mi-8192Mi";
+const currentResources = "125m-8000m-128Mi-16384Mi";
 
 function running(image = "im-built", volume = "vo-test", resources: string | null = currentResources) {
   const writes: Buffer[] = [];
@@ -63,7 +63,7 @@ it("serializes a named network-enabled VM with a single v2 volume, no tunnels, s
     tags: expect.arrayContaining([{ tagName: "resources", tagValue: currentResources }]),
     definition: {
       name: row?.volume_name, imageId: "im-built", runtime: "vm",
-      resources: { milliCpu: 125, milliCpuMax: 4000, memoryMb: 128, memoryMbMax: 8192 },
+      resources: { milliCpu: 125, milliCpuMax: 8000, memoryMb: 128, memoryMbMax: 16384 },
       timeoutSecs: 86400, idleTimeoutSecs: IDLE_MS / 1000, blockNetwork: false,
       openPorts: { ports: [] }, secretIds: [], includeOidcIdentityToken: false,
       networkAccess: { allowedCidrs: [], allowedDomains: [] },
@@ -71,6 +71,21 @@ it("serializes a named network-enabled VM with a single v2 volume, no tunnels, s
     },
   });
   machine.detach();
+});
+
+it("provisions and reuses a VM with custom limits and unchanged minimum requests", async () => {
+  const { provider, user, create, find } = await setup({ MODAL_CPU_LIMIT: 2.5, MODAL_MEMORY_LIMIT_MIB: 6144 });
+  const tag = "125m-2500m-128Mi-6144Mi";
+  const { machine } = await provider.connect(user, true, 500);
+  expect(create.mock.calls[0]![0]).toMatchObject({
+    tags: expect.arrayContaining([{ tagName: "resources", tagValue: tag }]),
+    definition: { resources: { milliCpu: 125, milliCpuMax: 2500, memoryMb: 128, memoryMbMax: 6144 } },
+  });
+  machine.detach();
+  find.mockResolvedValue(running("im-built", "vo-test", tag).handle);
+  const next = await provider.connect(user, false, 500);
+  expect(next.created).toBe(false);
+  next.machine.detach();
 });
 
 it("does not poll or terminate a detached SDK sandbox after stopping a VM", async () => {
@@ -108,8 +123,8 @@ it("denies unapproved starts, and refuses silent replacement of persistent stora
 it.each([
   { reason: "outdated image", image: "im-old", resources: currentResources },
   { reason: "missing resource tag", image: "im-built", resources: null },
-  { reason: "old CPU limit", image: "im-built", resources: "125m-2000m-128Mi-8192Mi" },
-  { reason: "old memory limit", image: "im-built", resources: "125m-4000m-128Mi-4096Mi" },
+  { reason: "old CPU limit", image: "im-built", resources: "125m-4000m-128Mi-16384Mi" },
+  { reason: "old memory limit", image: "im-built", resources: "125m-8000m-128Mi-8192Mi" },
 ])("syncs and replaces a VM on the same mount only on authorized use ($reason)", async ({ image, resources }) => {
   const { provider, user, find, create } = await setup();
   const old = running(image, "vo-test", resources);

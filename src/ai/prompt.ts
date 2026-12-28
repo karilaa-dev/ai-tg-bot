@@ -8,7 +8,7 @@ import { threadChainScope } from "../memory/retrieval.js";
 import type { MessageSearchScope } from "../db/search.js";
 import { isBrowserUseConfigured, type AppConfig } from "../config.js";
 import { memoryInstructions } from "../memory/optmem/prompt.js";
-import { MODAL_RESOURCES } from "../modal/resources.js";
+import { MODAL_DEFAULT_LIMITS } from "../modal/resources.js";
 import { turnAllowsOpenUi } from "./openui.js";
 import { openUiInstructions } from "../openui/library.js";
 
@@ -84,7 +84,14 @@ export function renderMemoryPrompt(enabled: boolean, entryChars: number) {
   ].join("\n\n");
 }
 
-export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
+type SandboxLimits = Pick<AppConfig, "MODAL_CPU_LIMIT" | "MODAL_MEMORY_LIMIT_MIB">;
+
+function sandboxLimits(config: SandboxLimits = MODAL_DEFAULT_LIMITS) {
+  const { MODAL_CPU_LIMIT: cpu, MODAL_MEMORY_LIMIT_MIB: memory } = config;
+  return `${cpu} physical CPU ${cpu === 1 ? "core" : "cores"} and ${memory / 1024} GiB RAM`;
+}
+
+export async function renderSystemPrompt(config?: SandboxLimits & Pick<AppConfig, "BROWSER_USE_API_KEY" | "BROWSER_USE_DEFAULT_TIMEOUT_MINUTES">
   & Partial<Pick<AppConfig, "TAVILY_API_KEY" | "OPENROUTER_API_KEY" | "WEB_ENABLED" | "WEB_PUBLIC_URL">>) {
   const base = renderPromptTemplate(await loadTemplate(), {
     web_guidance: config?.TAVILY_API_KEY
@@ -94,7 +101,7 @@ export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_A
   });
   return [
     base.trimEnd(),
-    `The user's chats share a sandbox with elastic limits of ${MODAL_RESOURCES.cpuLimit} physical CPU cores and ${MODAL_RESOURCES.memoryLimitMiB / 1024} GiB RAM. Answer general hardware questions from these limits without running commands. For measurements, distinguish current guest readings from limits. The model runs separately.`,
+    `The user's chats share a sandbox with elastic limits of ${sandboxLimits(config)}. Answer general hardware questions from these limits without running commands. For measurements, distinguish current guest readings from limits. The model runs separately.`,
     "Use schedule_chat for requested reminders or future checks. Use the user's time zone and clarify ambiguous times. Each chat supports one schedule. Repeats are at least an hour apart and can shift with daylight saving. Confirm the saved time only after success.",
     config && !config.OPENROUTER_API_KEY
       ? "Fish speech synthesis and the transcription provider are unavailable. You can listen to recordings, use local tools and read saved transcripts." : "",
@@ -103,11 +110,12 @@ export async function renderSystemPrompt(config?: Pick<AppConfig, "BROWSER_USE_A
 
 export function renderDeliveryPrompt(input: {
   origin?: ThreadRow["origin"];
-  thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id">>;
-  config?: Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL"> & Partial<Pick<AppConfig, "CODEX_QUESTIONS_ENABLED">>;
+  thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id" | "codex_thread_id">>;
+  config?: SandboxLimits & Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL"> & Partial<Pick<AppConfig, "CODEX_QUESTIONS_ENABLED">>;
 }): string {
   const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
+    input.thread?.codex_thread_id ? `Current sandbox limits: ${sandboxLimits(input.config)}.` : "",
     // Resumed threads retain their original developer message, including retired toolbox defaults.
     "For 2D motion graphics, animated charts and diagrams, explainers, logo reveals, kinetic text, timed captions, audio visualizers, Lottie and loops (including GIFs), read the bloodshot-video skill and default to Bloodshot. "
       + "This replaces earlier 2D renderer and skill defaults. Respect explicit tool choices. Use the same skill for custom Bloodshot films.",

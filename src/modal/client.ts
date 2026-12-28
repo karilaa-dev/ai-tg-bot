@@ -5,21 +5,17 @@ import {
 import type { AppConfig } from "../config.js";
 import type { ModalWorkspacesRepo, UserVolume } from "../db/repos/modalWorkspaces.js";
 import { SandboxConsentRequired } from "../files/source.js";
-import { MODAL_RESOURCES } from "./resources.js";
+import { MODAL_REQUESTS } from "./resources.js";
 
 export const IDLE_MS = 180_000;
 export const MAX_LIFETIME_MS = 24 * 60 * 60_000;
 export const RUNNER = ["/usr/bin/python3", "-I", "/usr/local/libexec/workspace.py"];
-export const MACHINE_SETTINGS = {
+const MACHINE_SETTINGS = {
   runtime: "vm",
-  ...MODAL_RESOURCES,
+  ...MODAL_REQUESTS,
   timeoutMs: MAX_LIFETIME_MS, idleTimeoutMs: IDLE_MS,
   blockNetwork: false, includeOidcIdentityToken: false, workdir: "/",
 } satisfies SandboxCreateParams;
-
-// A worker restart can leave a named VM alive with the same image and older limits.
-const { cpu, cpuLimit, memoryMiB, memoryLimitMiB } = MODAL_RESOURCES;
-const RESOURCE_TAG = `${cpu * 1000}m-${cpuLimit * 1000}m-${memoryMiB}Mi-${memoryLimitMiB}Mi`;
 
 export interface RemoteResult {
   stdout: Buffer;
@@ -174,7 +170,10 @@ export class ModalProvider implements Provider {
   }
 
   async connect(userId: number, allowStart: boolean, requiredMs: number) {
-    const imageId = this.config.MODAL_IMAGE_ID;
+    const { MODAL_IMAGE_ID: imageId, MODAL_CPU_LIMIT: cpuLimit, MODAL_MEMORY_LIMIT_MIB: memoryLimitMiB } = this.config;
+    // A worker restart can leave a named VM alive with the same image and older limits.
+    const { cpu, memoryMiB } = MODAL_REQUESTS;
+    const resourceTag = `${cpu * 1000}m-${cpuLimit * 1000}m-${memoryMiB}Mi-${memoryLimitMiB}Mi`;
     const { row, volume } = await this.volume(userId, allowStart);
     for (let attempt = 0; attempt < 3; attempt++) {
       const existing = await this.lookup(row).catch(acquisitionFailure);
@@ -194,7 +193,7 @@ export class ModalProvider implements Provider {
           throw new Error("Running Modal VM does not match the expected volume or creation time.");
         }
         const machine = new SdkMachine(existing, startedAt);
-        if (tags.image === imageId && tags.resources === RESOURCE_TAG
+        if (tags.image === imageId && tags.resources === resourceTag
           && startedAt + MAX_LIFETIME_MS > Date.now() + requiredMs) {
           return { machine, created: false };
         }
@@ -209,8 +208,8 @@ export class ModalProvider implements Provider {
       const startedAt = Date.now();
       try {
         const sandbox = await this.client.sandboxes.create(app, image, {
-          ...MACHINE_SETTINGS, name: row.volume_name, volumes: { "/workspace": volume },
-          tags: { image: imageId, volume: volume.volumeId, resources: RESOURCE_TAG, started: String(startedAt) },
+          ...MACHINE_SETTINGS, cpuLimit, memoryLimitMiB, name: row.volume_name, volumes: { "/workspace": volume },
+          tags: { image: imageId, volume: volume.volumeId, resources: resourceTag, started: String(startedAt) },
         });
         return { machine: new SdkMachine(sandbox, startedAt), created: true };
       } catch (error) {

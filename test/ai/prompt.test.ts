@@ -107,7 +107,11 @@ describe("renderSystemPrompt", () => {
 
   it("uses configured elastic limits without probing the guest for general hardware questions", async () => {
     const prompt = await renderSystemPrompt();
-    expect(prompt).toContain("elastic limits of 4 physical CPU cores and 8 GiB RAM");
+    expect(prompt).toContain("elastic limits of 8 physical CPU cores and 16 GiB RAM");
+    const config = loadTestConfig({ MODAL_CPU_LIMIT: 2.5, MODAL_MEMORY_LIMIT_MIB: 6144 });
+    expect(await renderSystemPrompt(config)).toContain("elastic limits of 2.5 physical CPU cores and 6 GiB RAM");
+    expect(renderDeliveryPrompt({ config, thread: { ...thread, codex_thread_id: "resumed" } }))
+      .toContain("2.5 physical CPU cores and 6 GiB RAM");
     expect(prompt).toContain("without running commands");
     expect(prompt).not.toContain("without starting the sandbox");
     expect(prompt).toContain("distinguish current guest readings from limits");

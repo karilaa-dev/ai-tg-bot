@@ -26,6 +26,7 @@ const config = values.docker
     MODAL_TOKEN_ID: process.env.MODAL_TOKEN_ID, MODAL_TOKEN_SECRET: process.env.MODAL_TOKEN_SECRET,
     MODAL_ENVIRONMENT: process.env.MODAL_ENVIRONMENT, MODAL_APP_NAME: process.env.MODAL_APP_NAME,
     MODAL_IMAGE_ID: process.env.MODAL_IMAGE_ID,
+    MODAL_CPU_LIMIT: process.env.MODAL_CPU_LIMIT, MODAL_MEMORY_LIMIT_MIB: process.env.MODAL_MEMORY_LIMIT_MIB,
   });
 const db = createDatabase(config);
 const userId = 12345;

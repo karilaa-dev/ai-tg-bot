@@ -1,14 +1,14 @@
 import { sql } from "drizzle-orm";
 import { valueList, type SqlExecutor } from "../db/sql.js";
 import type { SandboxCosts } from "../modal/costs.js";
-import { MODAL_RESOURCES } from "../modal/resources.js";
+import { MODAL_REQUESTS } from "../modal/resources.js";
 import type { WebUsageReport, WebUsageTotals } from "./types.js";
 import type { UsageScope } from "./usage.js";
 
 const DAY = 86_400_000;
 // https://modal.com/pricing (Sandboxes, USD per physical core-second and GiB-second).
 // Only a fallback for active time. Burst limits are not reservations.
-const baseUsdPerSecond = MODAL_RESOURCES.cpu * 0.00003942 + MODAL_RESOURCES.memoryMiB / 1024 * 0.00000667;
+const baseUsdPerSecond = MODAL_REQUESTS.cpu * 0.00003942 + MODAL_REQUESTS.memoryMiB / 1024 * 0.00000667;
 
 type Cost = NonNullable<WebUsageTotals["modalCost"]>;
 function addCost(bucket: WebUsageTotals | undefined, usd: number, basis: Cost["basis"]) {

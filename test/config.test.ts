@@ -95,6 +95,22 @@ describe("Codex fast mode configuration", () => {
 });
 
 describe("Modal configuration", () => {
+  it("defaults to 8 cores and 16 GiB and accepts independent sandbox limits", () => {
+    expect(loadConfig(required)).toMatchObject({ MODAL_CPU_LIMIT: 8, MODAL_MEMORY_LIMIT_MIB: 16384 });
+    expect(loadConfig({ ...required, MODAL_CPU_LIMIT: "2.5" })).toMatchObject({
+      MODAL_CPU_LIMIT: 2.5, MODAL_MEMORY_LIMIT_MIB: 16384,
+    });
+    expect(loadConfig({ ...required, MODAL_MEMORY_LIMIT_MIB: "32768" })).toMatchObject({
+      MODAL_CPU_LIMIT: 8, MODAL_MEMORY_LIMIT_MIB: 32768,
+    });
+    for (const MODAL_CPU_LIMIT of ["0.124", "1.2345", "8 cores", "4294968"]) {
+      expect(() => loadConfig({ ...required, MODAL_CPU_LIMIT })).toThrow("MODAL_CPU_LIMIT");
+    }
+    for (const MODAL_MEMORY_LIMIT_MIB of ["127", "128.5", "16GB", "4294967296"]) {
+      expect(() => loadConfig({ ...required, MODAL_MEMORY_LIMIT_MIB })).toThrow("MODAL_MEMORY_LIMIT_MIB");
+    }
+  });
+
   it("requires credentials and a prebuilt image", () => {
     for (const field of ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "MODAL_IMAGE_ID"]) {
       for (const value of [undefined, "", " "]) {
