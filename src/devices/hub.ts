@@ -7,7 +7,7 @@ import type { AccessControl } from "../access/control.js";
 import { ConversationError } from "../application/errors.js";
 import { queryOne, type SqlExecutor } from "../db/sql.js";
 import { sha256Hex } from "../files/hash.js";
-import type { ClientDevice, DeviceTarget, DeviceWorkspace } from "../web/device-types.js";
+import { fullAccessDelaySeconds, type ClientDevice, type DeviceTarget, type DeviceWorkspace } from "../web/device-types.js";
 import { raceWithAbort } from "../files/cancel.js";
 import type { Logger } from "../logger.js";
 import { DeviceError } from "./errors.js";
@@ -215,7 +215,9 @@ export class DeviceHub {
       const hash = sha256Hex(target.confirmation ?? "");
       const grant = this.grants.get(hash);
       if (!grant || grant.userId !== userId || grant.deviceId !== row.id || Date.now() >= grant.at + 600_000) throw denied();
-      if (!grant.acknowledged && Date.now() < grant.at + 5000) throw new ConversationError(409, "Read the Full Access warning for five seconds first.");
+      const delay = fullAccessDelaySeconds(row.platform);
+      if (!grant.acknowledged && delay && Date.now() < grant.at + delay * 1000)
+        throw new ConversationError(409, "Read the Full Access warning for five seconds first.");
       this.grants.delete(hash);
     }
     const folder = target.folder ? checkFolder(row.platform, target.folder) : "";

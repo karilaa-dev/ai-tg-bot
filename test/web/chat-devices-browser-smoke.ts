@@ -9,6 +9,7 @@ const windows: ClientDevice = { id: fixtureUuid(101), name: "Workstation", platf
   connectionId: fixtureUuid(112), verified: true, clientVersion: "0.0.3", codexVersion: "0.179.9", clientUpdate: true, codexUpdate: true };
 const mac: ClientDevice = { id: fixtureUuid(102), name: "Laptop", platform: "macos", online: true, autoEnabled: false, fullEnabled: true, connectionId: fixtureUuid(110), verified: true, defaultFolder: "/Users/test/Chats" };
 const linux: ClientDevice = { id: fixtureUuid(103), name: "Old PC", platform: "linux", online: false, autoEnabled: true, fullEnabled: false, defaultFolder: "/home/test/chats" };
+const linuxReady = { ...linux, id: fixtureUuid(105), name: "Linux desktop", online: true, fullEnabled: true, connectionId: fixtureUuid(115) };
 const downloads = {
   windows: "ai-karilaa-windows-x64-setup.exe",
   macos: "ai-karilaa-macos-arm64.dmg",
@@ -94,7 +95,7 @@ try {
     const url = new URL(request.url());
     if (request.method() === "GET") {
       // Older clients may omit the Full access flag entirely.
-      return route.fulfill({ json: { devices: devices.map(device => device.platform === "linux" ? { ...device, fullEnabled: undefined } : device) } });
+      return route.fulfill({ json: { devices: devices.map(device => device.platform === "linux" && !device.fullEnabled ? { ...device, fullEnabled: undefined } : device) } });
     }
     assert.equal(request.headers()["x-chat-request"], "1");
     if (url.pathname.endsWith("/pair")) {
@@ -136,6 +137,10 @@ try {
       assert(url.pathname.includes(linux.id));
       devices = devices.filter(device => device !== linux);
       return route.fulfill({ json: { ok: true } });
+    }
+    if (url.pathname.endsWith(`/${linuxReady.id}/full-access`)) {
+      assert.deepEqual(request.postDataJSON(), {});
+      return route.fulfill({ json: { confirmation: "one-time-linux", expiresAt: Date.now() + 600_000 } });
     }
     assert(url.pathname.endsWith(`/${mac.id}/full-access`));
     acknowledgements.push(request.postDataJSON());
@@ -374,11 +379,24 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
   await button("New chat").click();
   assert.equal(await composer.inputValue(), "Check project");
+  devices.push(linuxReady);
   await workspace.click();
   assert.equal(await item("Cloud").getAttribute("aria-current"), "true", "Pairing must not switch the draft's target");
+  // A Linux target gets the same explicit warning and a new grant, without
+  // sharing the first-use delay or browser acknowledgement with other PCs.
+  await item(/Linux desktop/).click();
+  await access.click();
+  await fullItem.click();
+  await dialog.getByText(/This includes files outside the project/).waitFor();
+  await button("Allow full access").click({ timeout: 2_000 });
+  await dialog.waitFor({ state: "hidden" });
+  await button("Access mode · Full access").waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("chat-full-access-warning-v1:1001")), null);
+  await workspace.click();
   await item(/Laptop.*Online/).waitFor();
   assert.equal(await item(/Old PC/).count(), 0);
   await item(/Laptop.*Online/).click();
+  devices.pop();
   assert.equal(await dialog.count(), 0);
   assert.equal(await access.getAttribute("aria-label"), "Access mode · Auto");
   assert.equal(await folderPicker.getAttribute("aria-label"), "Project folder · Default");

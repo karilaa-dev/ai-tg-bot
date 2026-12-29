@@ -42,7 +42,7 @@ it("accepts only newer stable versions", () => {
     expect(newerVersion(latest, "0.0.2")).toBe(false);
 });
 
-it("keeps the owner online during a forged reconnect and gates grants and update commands on live capabilities", async () => {
+it.each(["linux", "macos", "windows"])("keeps the %s owner online during a forged reconnect and gates grants and updates on live capabilities", async platform => {
   const db = createDatabase(loadTestConfig());
   onTestFinished(() => db.destroy());
   await db.initialize();
@@ -51,7 +51,7 @@ it("keeps the owner online during a forged reconnect and gates grants and update
   const hub = new DeviceHub(db.db, { isAllowed: async () => true });
   onTestFinished(() => hub.close());
   const [, code, key] = hub.pair(owner).code.split(".");
-  const input = { code, name: "test", defaultFolder: "/home/test", platform: "linux" };
+  const input = { code, name: "test", defaultFolder: platform === "windows" ? "C:\\Chats" : "/home/test", platform };
   const client = generateKeyPairSync("x25519").privateKey;
   const peer = publicPart(client);
   const shared = agree(client, key!);
@@ -65,7 +65,7 @@ it("keeps the owner online during a forged reconnect and gates grants and update
   const nonce = randomBytes(32).toString("base64");
   const request = new Request("https://example.com/api/device/live", { headers: { "x-client-protocol": "2",
     "x-device-nonce": nonce, "x-device-key": peer, "x-device-full": "1" } });
-  const caps = { action: "capabilities", full: false, sandbox: "", clientVersion: "0.0.3", codexVersion: "0.180.0",
+  const caps = { action: "capabilities", full: false, sandbox: platform === "windows" ? "mxc" : "", clientVersion: "0.0.3", codexVersion: "0.180.0",
     clientUpdate: true, codexUpdate: true };
   const sock = await hub.authenticate(request);
   const messages: string[] = [];
@@ -88,12 +88,18 @@ it("keeps the owner online during a forged reconnect and gates grants and update
     expect(command.action).toBe(action);
     return command;
   };
-  const warning = hub.warn(owner, id, true);
-  const check = await command("refresh");
-  send({ ...caps, full: true });
-  send({ id: check.id, ok: true });
-  const { confirmation } = await warning;
-  const target = { deviceId: id, mode: "full" as const, folder: "/home/test", confirmation };
+  const review = async (acknowledged = false) => {
+    const warning = hub.warn(owner, id, acknowledged);
+    const check = await command("refresh");
+    send({ ...caps, full: true });
+    send({ id: check.id, ok: true });
+    return (await warning).confirmation;
+  };
+  const target = { deviceId: id, mode: "full" as const, folder: input.defaultFolder, confirmation: await review() };
+  if (platform !== "linux") {
+    await expect(hub.prepare(owner, target)).rejects.toMatchObject({ status: 409 });
+    target.confirmation = await review(true);
+  }
   const workspace = hub.prepare(owner, target);
   send({ id: (await command("prepare")).id, folder: target.folder, ok: true });
   expect(await workspace).toMatchObject({ mode: "full" });

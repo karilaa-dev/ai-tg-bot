@@ -4,7 +4,7 @@ import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
 import { Input } from "@cloudflare/kumo/components/input";
 import { IconAlertTriangle, IconChevronDown, IconCloud, IconDeviceDesktop, IconFolder, IconFolderPlus, IconLock, IconPlus, IconShieldCheck } from "@tabler/icons-react";
-import type { ClientDevice, DeviceTarget, DeviceWorkspace } from "../../device-types.js";
+import { fullAccessDelaySeconds, type ClientDevice, type DeviceTarget, type DeviceWorkspace } from "../../device-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { chatApi, chatUserId, describeError } from "./api.js";
 import { Composer } from "./composer.js";
@@ -300,12 +300,14 @@ function FullAccess({ device, folder, onCancel, onAccept, onFailure, active }: {
   const language = useUiLanguage();
   // Only remember the warning acknowledgement. Each use still needs a
   // separate, short-lived grant from the current computer connection.
-  const [warningKey] = useState(() => `chat-full-access-warning-v1:${chatUserId()}`);
+  const delay = fullAccessDelaySeconds(device.platform);
+  const [warningKey] = useState(() => delay ? `chat-full-access-warning-v1:${chatUserId()}` : undefined);
   const [acknowledged] = useState(() => {
+    if (!warningKey) return false;
     try { return localStorage.getItem(warningKey) === "1"; } catch { return false; }
   });
   const [grant, setGrant] = useState<Grant>();
-  const [seconds, setSeconds] = useState(acknowledged ? 0 : 5);
+  const [seconds, setSeconds] = useState(acknowledged ? 0 : delay);
   const countdown = grant && seconds > 0;
   const [error, setError] = useState<unknown>();
   useEffect(() => {
@@ -319,8 +321,8 @@ function FullAccess({ device, folder, onCancel, onAccept, onFailure, active }: {
       expiry = setTimeout(() => {
         setGrant(undefined); setError(new Error());
       }, Math.max(0, value.expiresAt - Date.now()));
-      if (acknowledged) return;
-      const ready = performance.now() + 5_000;
+      if (acknowledged || !delay) return;
+      const ready = performance.now() + delay * 1_000;
       timer = setInterval(() => {
         const remaining = Math.max(0, Math.ceil((ready - performance.now()) / 1_000));
         setSeconds(remaining);
@@ -332,7 +334,7 @@ function FullAccess({ device, folder, onCancel, onAccept, onFailure, active }: {
       onFailure();
     });
     return () => { controller.abort(); clearInterval(timer); clearTimeout(expiry); };
-  }, [device.id, acknowledged, onFailure, active]);
+  }, [device.id, delay, acknowledged, onFailure, active]);
   return <>
     <Dialog.Title className="chat-danger-title"><IconAlertTriangle size={21} aria-hidden="true" />{t.fullTitle(device.name)}</Dialog.Title>
     <Dialog.Description>{t.warning}</Dialog.Description>
@@ -344,7 +346,9 @@ function FullAccess({ device, folder, onCancel, onAccept, onFailure, active }: {
         aria-label={countdown ? `${t.accept} (${seconds})` : t.accept}
         onClick={() => {
           if (!active || !grant || seconds || Date.now() >= grant.expiresAt) return;
-          try { localStorage.setItem(warningKey, "1"); } catch { /* Repeat the warning if storage is disabled. */ }
+          if (warningKey) {
+            try { localStorage.setItem(warningKey, "1"); } catch { /* Repeat the warning if storage is disabled. */ }
+          }
           onAccept(grant);
         }}>
         <span className="chat-access-indicator" aria-hidden="true">{countdown ? seconds : <IconAlertTriangle size={16} />}</span>

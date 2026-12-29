@@ -1,6 +1,12 @@
 export type DevicePlatform = "windows" | "macos" | "linux";
 export type DeviceMode = "auto" | "full";
 
+// Full access always requires a fresh grant. Only the initial reading
+// delay depends on the platform of the selected computer.
+export function fullAccessDelaySeconds(platform: DevicePlatform): number {
+  return platform === "linux" ? 0 : 5;
+}
+
 export interface ClientDevice {
   id: string;
   name: string;

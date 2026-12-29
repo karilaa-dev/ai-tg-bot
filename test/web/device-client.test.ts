@@ -325,8 +325,8 @@ it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated fo
     expect(review.status).toBe(200);
     const { confirmation } = await review.json() as { confirmation: string };
     const full = { device: { deviceId, mode: "full", folder: project, confirmation } };
-    expect((await f.request("threads", full)).status).toBe(409);
-    const ready = Bun.sleep(5_100);
+    if (pc!.platform !== "linux") expect((await f.request("threads", full)).status).toBe(409);
+    const ready = pc!.platform === "linux" ? undefined : Bun.sleep(5_100);
 
     const create = async (input: object) => {
       const response = await f.request("threads", input);
