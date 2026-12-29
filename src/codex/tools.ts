@@ -66,6 +66,15 @@ function content(value: unknown, fallback: unknown): ContentItem[] {
 }
 
 export async function callTool(input: ToolBuildInput, request: Params, signal: AbortSignal, emit: (event: ToolEvent) => void, images?: ToolImages) {
+  // Codex restores the original tools on resume. Paired chats created without
+  // a speech key had no audio namespace, but always had search_thread. Only
+  // the explicit search-only shape can go to Fish, never a thread query.
+  if (input.device && input.thread.codex_thread_id && request.tool === "search_thread" && request.namespace == null) {
+    const args = asRecord(request.arguments);
+    if (args && Object.hasOwn(args, "search_voices") && Object.keys(args).length === 1) {
+      request = { ...request, namespace: "audio", tool: "generate_speech" };
+    }
+  }
   const name = String(request.tool);
   const toolCallId = String(request.callId);
   const tool = (request.namespace ?? undefined) === namespace(name) && buildTool(input, name);

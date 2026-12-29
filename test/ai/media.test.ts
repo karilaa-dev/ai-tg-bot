@@ -243,6 +243,19 @@ describe("generate_speech", () => {
     expect(input.outgoingFiles!.ready).toHaveLength(0);
   });
 
+  it("keeps ordinary thread queries and mixed arguments out of the paired voice search fallback", async () => {
+    input.device = { deviceId: crypto.randomUUID(), name: "PC", platform: "linux", folder: "/project", mode: "auto" };
+    input.thread = { ...input.thread, codex_thread_id: crypto.randomUUID() };
+    const search = adapter("search_thread");
+    const search_voices = { query: "narrator" };
+    expect(await search.execute("chat", { query: "private notes" })).toMatchObject({ details: { results: expect.any(Array) } });
+    expect(await search.execute("mixed", { query: "private notes", search_voices })).toMatchObject({ details: { results: expect.any(Array) } });
+    expect(await search.execute("script", { text: "private script", search_voices })).toMatchObject({ isError: true });
+    expect(await search.execute("invalid", { search_voices: { text: "private script" } })).toMatchObject({ isError: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(input.outgoingFiles!.ready).toHaveLength(0);
+  });
+
   it("separates catalog search from synthesis and handles cancellation and bad responses", async () => {
     const tool = createGenerateSpeechTool(input);
     for (const args of [{}, { text: "private script", search_voices: {} }, { delivery: "voice", search_voices: {} },

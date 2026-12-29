@@ -118,6 +118,9 @@ export async function additionalContext(
         ? "Use audio__generate_speech for voices, dialogue and narration. Use a returned voice_id as voice for synthesis."
         : "Speech generation is unavailable. Voice search still works.",
       voiceSearch,
+      ...(bridge.thread.codex_thread_id ? [
+        "If this older chat lacks audio__generate_speech, use tools.search_thread({search_voices: {query: 'narrator', language: 'en'}}) for the same public Fish Audio search. Supply only voice traits, never a script or chat text.",
+      ] : []),
     ].join(" ") };
     context.video = { kind: "application", value:
       "Check available software on the computer before working with video. Extract audio or frames using installed software when needed." };
