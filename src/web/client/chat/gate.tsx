@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button, LinkButton } from "@cloudflare/kumo/components/button";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { IconAlertCircle, IconBrandTelegram, IconFingerprint, IconLock, IconRefresh } from "@tabler/icons-react";
@@ -13,6 +13,7 @@ import { CHAT_SESSION_EXPIRED_EVENT, ChatApiError, bindChatRequests, chatApi, in
 import { clearStoredDrafts, DraftStore } from "./drafts.js";
 import { deviceLanguage, DocumentLanguage } from "./preferences.js";
 import { useChatStrings } from "./strings.js";
+import { clearComputerLink, computerLink, watchComputerLink } from "./computer-link.js";
 
 // Lets the page start downloading the workspace while the session is checked. It holds no account data.
 const SIGNED_IN_HINT = "chat-signed-in";
@@ -98,6 +99,7 @@ export function ChatGate({ children }: { children: (session: SignedIn, signOut: 
   const reconnectDelay = useRef(FIRST_RECONNECT_DELAY_MS);
   const drafts = useRef<DraftStore | null>(null);
   const endSession = useCallback(() => {
+    if (drafts.current) clearComputerLink();
     invalidateChatRequests();
     drafts.current?.close();
     drafts.current = null;
@@ -235,9 +237,22 @@ function passkeySignInError(error: PasskeyError, t: ReturnType<typeof useChatStr
 
 function SignedOut({ state, retry, onPasskeySignIn, loginFailure }: { state: Exclude<GateState, { kind: "signed-in" }>; retry: () => void; onPasskeySignIn: () => void; loginFailure?: LoginFailure }) {
   const t = useChatStrings();
-  const language = useUiLanguage();
   const passkey = usePasskeySignIn(state.kind === "signed-out" && state.loginAvailable && state.passkeyAvailable, onPasskeySignIn);
   const waiting = passkey.state.kind === "waiting";
+  // OAuth navigates off site. Keep the original tab alive with the pairing
+  // secret, and check the shared session when the owner returns here.
+  const link = useSyncExternalStore(watchComputerLink, computerLink, () => undefined);
+  useEffect(() => {
+    if (!link || state.kind !== "signed-out" || waiting) return;
+    const resume = () => { if (!document.hidden) onPasskeySignIn(); };
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [link, state.kind, onPasskeySignIn, waiting]);
+  const language = useUiLanguage();
   const returnTo = loginReturnPath(window.location.pathname + window.location.search);
   const signInUrl = `/api/auth/telegram/start${returnTo === "/" ? "" : `?return=${encodeURIComponent(returnTo)}`}`;
   const checking = state.kind === "checking" || state.kind === "signing-out";
@@ -253,7 +268,9 @@ function SignedOut({ state, retry, onPasskeySignIn, loginFailure }: { state: Exc
       {state.notice !== "none" && <p className="chat-access-note" role="status">{state.notice === "signed-out" ? t.signedOutNotice : t.sessionEnded}</p>}
       {state.loginAvailable
         ? <>
-          <LinkButton variant="primary" size="lg" className="chat-access-button" href={signInUrl}><IconBrandTelegram size={18} aria-hidden="true" />{t.signInWithTelegram}</LinkButton>
+          {link && <p className="chat-access-note">{t.returnToConnect}</p>}
+          <LinkButton variant="primary" size="lg" className="chat-access-button" href={signInUrl}
+            {...(link && { target: "_blank", rel: "noopener noreferrer" })}><IconBrandTelegram size={18} aria-hidden="true" />{t.signInWithTelegram}</LinkButton>
           {passkey.available && <Button variant="secondary" size="lg" className="chat-access-button" loading={waiting}
             icon={<IconFingerprint size={18} aria-hidden="true" />} onClick={() => void passkey.start()}>{t.signInWithPasskey}</Button>}
           <p className="sr-only" role="status">{waiting ? t.waitingForPasskey : ""}</p>

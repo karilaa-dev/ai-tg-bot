@@ -1,3 +1,5 @@
+import { registerComputer } from "../helpers/device.js";
+import { randomBytes } from "node:crypto";
 import { serve } from "bun";
 import { expect, it, onTestFinished } from "vitest";
 import { AccessControl } from "../../src/access/control.js";
@@ -42,8 +44,8 @@ async function fixture() {
   const server = serve({ hostname: "127.0.0.1", port: 0, routes: api.routes, fetch: api.fetch });
   onTestFinished(async () => { controller.abort(); await server.stop(true); });
 
-  const register = () => devices.enroll({ code: devices.pair(owner).code, name: "Desktop", platform: "linux", defaultFolder: "/home/me/chats" });
-  const { id, token } = await register();
+  const register = () => registerComputer(devices, owner, { name: "Desktop", platform: "linux", defaultFolder: "/home/me/chats" });
+  const { id, peer } = await register();
   const rename = (body: unknown, user = owner, boundUser = user, device: string = id) =>
     fetch(new URL(`/api/chat/devices/${device}/rename`, server.url), {
       method: "POST", body: JSON.stringify(body), headers: {
@@ -51,11 +53,11 @@ async function fixture() {
         Cookie: cookies.get(user) ?? "", "X-Chat-User": String(boundUser),
       },
     });
-  return { devices, id, token, register, repos, rename };
+  return { devices, id, peer, register, repos, rename };
 }
 
 it("renames the paired device and only that owner's matching workspace labels", async () => {
-  const { devices, id, token, register, repos, rename } = await fixture();
+  const { devices, id, peer, register, repos, rename } = await fixture();
   const sibling = await register();
   const binding: DeviceWorkspace = { deviceId: id, name: "Desktop", platform: "linux", folder: "/home/me/work", mode: "auto" };
   const create = (userId: number, device?: DeviceWorkspace) =>
@@ -74,7 +76,7 @@ it("renames the paired device and only that owner's matching workspace labels", 
   expect(workspace((await repos.threads.get(mine.id))!)).toEqual({ ...binding, name });
   for (const row of [theirs, separate, cloud]) expect(await repos.threads.get(row.id)).toEqual(row);
   const client = await devices.authenticate(new Request("https://chat.example/api/device/live", {
-    headers: { Authorization: `Bearer ${token}`, "X-Client-Protocol": "1" },
+    headers: { "X-Device-Key": peer, "X-Device-Nonce": randomBytes(32).toString("base64"), "X-Client-Protocol": "2" },
   }));
   expect(client?.id).toBe(id);
 });

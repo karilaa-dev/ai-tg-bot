@@ -29,17 +29,16 @@
 }
 .computer-actions { display: flex; gap: 4px; color: var(--chat-subtle); }
 .computer-actions > button:last-child:hover { color: var(--text-color-kumo-danger); }
-.computer-legacy, .computer-versions {
+.computer-versions {
   display: grid;
   grid-column: 2 / -1;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   line-height: 1.5;
 }
-.computer-legacy { justify-items: start; }
-.computer-legacy-mode, .computer-version { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.computer-version { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .computer-version { justify-content: space-between; font-variant-numeric: tabular-nums; }
-.computer-version button, .computer-legacy button { font-size: 14px; }
+.computer-version button { font-size: 14px; }
 .computer-rename { display: grid; gap: 12px; margin-top: 12px; }
 .computer-setup { counter-reset: setup; }
 .computer-step {
@@ -114,10 +113,17 @@
 .computer-token code { font-size: 14px; font-weight: 500; }
 @media (max-width: 520px) {
   .computer-row.chat-setting { gap: 8px; }
-  .computer-legacy, .computer-versions { grid-column: 1 / -1; }
+  .computer-versions { grid-column: 1 / -1; }
   .computer-step { padding: 16px; }
   .computer-step::before { top: 16px; left: 16px; }
   .computer-step h2 { padding-inline-start: 34px; }
   .computer-platforms span { gap: 4px; flex-direction: column; }
   .computer-step > :is(a, button), .computer-token > button { width: 100%; }
 }
+
+.computer-manual { width: 100%; }
+.computer-manual summary { cursor: pointer; font-weight: 500; }
+.computer-manual > * + * { margin-top: 10px; }
+.computer-confirmation { display: grid; gap: 12px; padding: 18px; line-height: 1.5; }
+.computer-confirmation h2 { font-size: 17px; }
+.computer-confirmation-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }

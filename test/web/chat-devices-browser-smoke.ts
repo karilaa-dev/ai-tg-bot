@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { chromium } from "playwright-core";
 import type { ClientDevice, DeviceTarget, DeviceWorkspace } from "../../src/web/device-types.js";
 import { fixtureUuid } from "./uuid-fixtures.js";
@@ -68,9 +69,14 @@ try {
   let pairs = 0;
   let published = false;
   const codes = [
-    `K2.${"AB".repeat(16)}.${"A".repeat(43)}=`, "12345678AABBCCDDEEFF",
+    `K2.${"AB".repeat(16)}.${"A".repeat(43)}=`, `K2.${"34".repeat(16)}.${"A".repeat(43)}=`,
     `K2.${"CD".repeat(16)}.${"A".repeat(43)}=`, `K2.${"EF".repeat(16)}.+/${"A".repeat(41)}=`,
+    `K2.${"78".repeat(16)}.${"C".repeat(42)}A=`,
   ];
+  const callbackKey = randomBytes(32);
+  const callbackSecret = callbackKey.toString("hex");
+  const expiredKey = randomBytes(32);
+  let callbacks = 0;
   const updates: unknown[] = [];
   const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
   page.on("pageerror", error => errors.push(error.message));
@@ -92,9 +98,27 @@ try {
     }
     assert.equal(request.headers()["x-chat-request"], "1");
     if (url.pathname.endsWith("/pair")) {
-      assert.deepEqual(request.postDataJSON(), pairs === 1 ? {} : { protocol: 2 });
+      assert.deepEqual(request.postDataJSON(), { protocol: 2 });
       const code = codes[pairs++];
       return route.fulfill({ json: { code, expiresAt: Date.now() + (pairs === 1 ? 15_000 : 600_000) } });
+    }
+    if (url.pathname.endsWith("/callback")) {
+      const { id, payload } = request.postDataJSON();
+      assert.equal(request.method(), "POST");
+      assert.deepEqual(Object.keys(request.postDataJSON()).sort(), ["id", "payload"]);
+      const key = callbacks === 0 ? callbackKey : expiredKey;
+      assert.equal(id, createHash("sha256").update(key).digest("hex"));
+      assert.equal(payload.length, 144);
+      const envelope = Buffer.from(payload, "base64");
+      assert.equal(envelope.toString("base64"), payload);
+      const decipher = createDecipheriv("aes-256-gcm", key, envelope.subarray(0, 12));
+      decipher.setAAD(Buffer.from("ai-karilaa/pair-callback/v1"));
+      decipher.setAuthTag(envelope.subarray(-16));
+      const clear = Buffer.concat([decipher.update(envelope.subarray(12, -16)), decipher.final()]);
+      assert.equal(clear.toString(), codes[3 + callbacks]);
+      callbacks++;
+      if (key === expiredKey) return route.fulfill({ status: 409, json: { error: "Expired" } });
+      return route.fulfill({ json: { ok: true } });
     }
     if (url.pathname.endsWith("/update")) {
       assert(url.pathname.includes(windows.id));
@@ -233,7 +257,6 @@ try {
   await main.getByText(/choose “Update”/).waitFor();
   await main.getByText("Documents\\AI KaRiLaA", { exact: true }).waitFor();
   await main.getByText(/computer’s system name/).waitFor();
-  await main.getByText(/Website field.*without a trailing slash/).waitFor();
   assert.equal(await main.getByText(/https:\/\/aitg\.karilaa\.dev/).count(), 0, "Only show the address of the current site");
   await selectPlatform("macOS");
   assert.equal(await download.getAttribute("href"), release + downloads.macos);
@@ -257,6 +280,9 @@ try {
   assert(await main.locator(".chat-page").evaluate(node => node.scrollWidth <= node.clientWidth));
   assert.equal(pairs, 0, "Choosing a platform must not issue a pairing code");
   await selectPlatform("macOS");
+  assert.equal(await main.getByRole("switch", { name: /v0.0.2/ }).count(), 0);
+  await main.getByText("Pair manually").click();
+  await main.getByText(/Website field.*without a trailing slash/).waitFor();
   await button("Get pairing code").click();
   const firstCode = main.getByText(codes[0], { exact: true });
   await firstCode.waitFor();
@@ -269,33 +295,19 @@ try {
   await page.clock.fastForward(16_000);
   await firstCode.waitFor({ state: "hidden" });
   await main.getByText(/code expired/i).waitFor();
-  const legacy = main.getByRole("switch", { name: "Pair a v0.0.2 client" });
-  assert(!await legacy.isChecked());
-  await legacy.click();
-  await main.getByText(/This older client/).waitFor();
   await button("Get pairing code").click();
   await main.getByText(codes[1], { exact: true }).waitFor();
-  await legacy.click();
-  await main.getByText(codes[1], { exact: true }).waitFor({ state: "hidden" });
-  await button("Get pairing code").click();
-  await main.getByText(codes[2], { exact: true }).waitFor();
-  assert.equal(pairs, 3);
   await main.getByText(/new code replaces this one immediately/).waitFor();
   await button("Get a new code").click();
-  await main.getByText(codes[2], { exact: true }).waitFor({ state: "hidden" });
-  await copyCommand(codes[3]);
-  assert.equal(pairs, 4);
-  assert(!await page.evaluate(code => JSON.stringify([localStorage, sessionStorage]).includes(code), codes[3]));
+  await main.getByText(codes[1], { exact: true }).waitFor({ state: "hidden" });
+  await copyCommand(codes[2]);
+  assert.equal(pairs, 3);
+  assert(!await page.evaluate(code => JSON.stringify([localStorage, sessionStorage]).includes(code), codes[2]));
   assert(await main.locator(".chat-page").evaluate(node => node.scrollWidth <= node.clientWidth));
-  devices.push({ ...linux, id: fixtureUuid(115), online: true, name: "Legacy" });
-  await page.clock.runFor(2_200);
-  await main.getByText(/Install a newer client manually/).waitFor();
-  assert.equal(await button("Update Codex CLI on Legacy").count(), 0);
-  assert(await main.getByText(codes[3], { exact: true }).isVisible(), "Legacy devices cannot complete verified pairing");
   devices.push(mac);
   await page.clock.runFor(2_200);
   await main.getByText(/Connected “Laptop”/).waitFor();
-  assert.equal(await main.getByText(codes[3], { exact: true }).count(), 0);
+  assert.equal(await main.getByText(codes[2], { exact: true }).count(), 0);
   await main.getByRole("button", { name: "New chat", exact: true }).click();
   await page.setViewportSize({ width: 1280, height: 900 });
   assert.equal(await composer.inputValue(), "Check project");
@@ -503,12 +515,57 @@ try {
   await dialog.waitFor({ state: "hidden" });
   await workspace.click();
   await item("Add new computer").click();
-  await button("Show setup · Legacy").click();
-  assert(await platform("Linux").isChecked(), "Legacy clients get the setup guide for their own platform");
+  // Confirm an app-initiated request only after explicit approval. The key
+  // survives an in-page sign-in but never travels with the login request.
+  const openLink = async (secret: string) => {
+    await page.goto(new URL("/chat/?view=computers#connect=" + secret, server.url).href);
+    await page.waitForFunction(() => !location.hash);
+    assert(!await page.evaluate(key => JSON.stringify([localStorage, sessionStorage, history.state]).includes(key), secret));
+  };
+  const confirm = button("Connect computer");
+  await openLink(randomBytes(32).toString("hex"));
+  await main.getByText(/If someone sent you this link, cancel/).waitFor();
+  await button("Cancel").click();
+  await confirm.waitFor({ state: "hidden" });
+  await openLink(randomBytes(32).toString("hex"));
+  await confirm.waitFor();
+  await page.clock.fastForward(180_001);
+  await main.getByText(/link is invalid or has expired/).waitFor();
+  assert.equal(pairs, 3);
+  assert.equal(callbacks, 0);
+  await page.goto(new URL("/chat/", server.url).href);
+  await composer.waitFor();
+  await page.route("**/api/chat/session", route => route.fulfill({ json: { authenticated: false, loginAvailable: true } }), { times: 1 });
+  await openLink(callbackSecret);
+  const login = page.getByRole("link", { name: "Sign in with Telegram" });
+  await login.waitFor();
+  assert.equal(await login.getAttribute("target"), "_blank");
+  assert(!String(await login.getAttribute("href")).includes(callbackSecret));
+  await refresh();
+  await confirm.waitFor();
+  assert.equal(pairs, 3);
+  assert.equal(callbacks, 0);
+  await confirm.click();
+  await main.getByText(/Waiting for the app to connect/).waitFor();
+  assert.equal(callbacks, 1);
+  assert.equal(pairs, 4);
+  assert.equal(await confirm.count(), 0);
+  assert(!await page.evaluate(code => JSON.stringify([localStorage, sessionStorage, history.state, document.body.innerText]).includes(code), codes[3]));
+  devices.push({ ...linux, id: fixtureUuid(115), online: true, verified: true, name: "Paired PC" });
+  await refresh();
+  await main.getByText(/Connected “Paired PC”/).waitFor();
+  await main.getByText(/Waiting for the app to connect/).waitFor({ state: "hidden" });
+  // The desktop may have cancelled its request while the browser was open.
+  await openLink(expiredKey.toString("hex"));
+  await confirm.click();
+  await main.getByText(/link is invalid or has expired/).waitFor();
+  assert.equal(callbacks, 2);
+  assert.equal(pairs, 5);
+  assert.equal(await confirm.count(), 0);
   // A history refresh can still be reading its fixture response as the thread opens.
   await page.unrouteAll({ behavior: "wait" });
   assert.deepEqual(errors, []);
-  console.log("Computer menu, setup guides, verified and legacy pairing, updates, access countdown and routing passed");
+  console.log("Computer menu, setup guides, browser and manual pairing, updates, access countdown and routing passed");
 } finally {
   await browser.close();
   await server.stop(true);

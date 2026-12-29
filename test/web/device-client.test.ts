@@ -1,7 +1,8 @@
+import { enrollment } from "../helpers/device.js";
 import { previewComputerFile, uploadComputerFile } from "../../src/web/client/chat/device-files.js";
 import { recordComputerFile } from "../../src/devices/files.js";
 import { WebNotFound } from "../../src/web/repository.js";
-import { randomBytes } from "node:crypto";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -86,8 +87,8 @@ async function fixture() {
     headers: { Cookie: cookies.get(user) ?? "", "X-Chat-User": String(user), Origin: telegramLoginConfig.WEB_PUBLIC_URL,
       "X-Chat-Request": "1", "Content-Type": "application/json" },
   });
-  async function pair(secure = false) {
-    const result = await request("devices/pair", secure ? { protocol: 2 } : {});
+  async function pair() {
+    const result = await request("devices/pair", { protocol: 2 });
     expect(result.status).toBe(200);
     const body = await result.json() as { code: string; expiresAt: number };
     expect(body.expiresAt).toBeGreaterThan(Date.now());
@@ -95,8 +96,8 @@ async function fixture() {
   }
   const folder = path.join(root, "Default location");
   const enroll = (code: string, extra?: Record<string, string>) => fetch(new URL("/api/device/pair", web.url), {
-    method: "POST", headers: { "X-Chat-Request": "1", "X-Client-Protocol": "1", "Content-Type": "application/json", ...extra },
-    body: JSON.stringify({ name: "Test computer", platform: process.platform === "win32" ? "windows" : "linux", defaultFolder: folder, code }),
+    method: "POST", headers: { "X-Chat-Request": "1", "X-Client-Protocol": "2", "Content-Type": "application/json", ...extra },
+    body: JSON.stringify(enrollment(code, { name: "Test computer", platform: process.platform === "win32" ? "windows" : "linux", defaultFolder: folder })),
   });
   async function list(userId = owner) {
     const result = await request("devices", undefined, userId);
@@ -117,7 +118,7 @@ it("requires a signed-in owner and a fresh single-use desktop enrollment", async
   const next = await f.pair();
   expect((await f.enroll(first)).status).toBe(403);
   expect((await f.enroll(next, { Origin: telegramLoginConfig.WEB_PUBLIC_URL })).status).toBe(403);
-  expect((await f.enroll(next, { "X-Client-Protocol": "2" })).status).toBe(403);
+  expect((await f.enroll(next, { "X-Client-Protocol": "1" })).status).toBe(403);
   const response = await f.enroll(next);
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
@@ -190,6 +191,67 @@ async function nativeTurn(runtime: RoutedRuntime, thread: ChatThread, cmd: strin
 // Select the built client and optionally a specific installed native Codex
 // executable. Its settings and sandbox state stay inside the test fixture.
 const binary = process.env.KARILAA_TEST_CLIENT;
+it.runIf(!!binary && process.platform === "linux" && !!Bun.which("/usr/bin/xdg-open") && !!Bun.which("mkfifo"))(
+  "pairs through the Blood client's browser callback only after an authenticated approval", async () => {
+    if (!binary || !path.isAbsolute(binary)) throw new Error("KARILAA_TEST_CLIENT must be an absolute path.");
+    const f = await fixture();
+    const home = path.join(f.root, "browser");
+    await fs.mkdir(home, { mode: 0o700 });
+    // xdg-open's headless generic handler runs only the fixture browser. Pass the
+    // URL through a private pipe so the fragment never reaches disk or test logs.
+    const fifo = path.join(home, "link");
+    expect(await Bun.spawn(["mkfifo", "-m", "600", fifo]).exited).toBe(0);
+    await fs.writeFile(path.join(home, "capture-link"), '#!/bin/sh\nprintf "%s" "$1" > "$HOME/link"\n', { mode: 0o700 });
+    const pipe = await fs.open(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+    onTestFinished(() => pipe.close());
+    const env = {
+      HOME: home, TMPDIR: home, CODEX_HOME: path.join(home, ".codex"), XDG_CONFIG_HOME: path.join(home, ".config"),
+      PATH: home + ":/usr/bin:/bin", BROWSER: "capture-link", XDG_CURRENT_DESKTOP: "X-Generic",
+      AI_KARILAA_CODEX: process.env.KARILAA_TEST_CODEX,
+    };
+    for (const tamper of [true, false]) {
+      const worker = Bun.spawn([binary, "setup"], {
+        cwd: home, env, stdin: Buffer.from([f.origin, "", "Browser PC", f.folder, ""].join("\n")),
+        stdout: "ignore", stderr: "ignore", timeout: 12_000,
+      });
+      try {
+        const link = Buffer.alloc(256);
+        const length = await vi.waitFor(async () => {
+          const { bytesRead } = await pipe.read(link, 0, link.length, null);
+          if (!bytesRead) throw new Error("Waiting for the client to open the pairing page.");
+          return bytesRead;
+        }, { timeout: 6_000, interval: 50 });
+        const prefix = f.origin + "/chat/?view=computers#connect=";
+        expect(link.toString("utf8", 0, prefix.length) === prefix).toBe(true);
+        const fragment = link.toString("utf8", prefix.length, length);
+        link.fill(0);
+        expect(/^[0-9a-f]{64}$/.test(fragment)).toBe(true);
+        const key = Buffer.from(fragment, "hex");
+        const id = createHash("sha256").update(key).digest("hex");
+        const nonce = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", key, nonce);
+        key.fill(0);
+        cipher.setAAD(Buffer.from("ai-karilaa/pair-callback/v1"));
+        const code = await f.pair();
+        const sealed = Buffer.concat([nonce, cipher.update(code), cipher.final(), cipher.getAuthTag()]);
+        if (tamper) sealed[sealed.length - 1] ^= 1;
+        const approval = { id, payload: sealed.toString("base64") };
+        expect((await f.request("devices/callback", approval, 0)).status).toBe(401);
+        expect((await f.request("devices/callback", approval)).status).toBe(200);
+        expect((await f.request("devices/callback", approval)).status).toBe(409);
+        expect(await worker.exited).toBe(tamper ? 55 : 0);
+        expect(await Bun.spawn([binary, "status"], { cwd: home, env, stdout: "ignore", stderr: "ignore" }).exited)
+          .toBe(tamper ? 42 : 0);
+        if (tamper) expect(await f.list()).toEqual([]);
+        else expect((await f.enroll(code)).status).toBe(403);
+      } finally {
+        if (worker.exitCode === null) { worker.kill(); await worker.exited; }
+      }
+    }
+    expect(await f.list()).toMatchObject([{ name: "Browser PC", defaultFolder: f.folder, fullEnabled: false }]);
+    expect(await f.list(other)).toEqual([]);
+  }, 30_000);
+
 it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams files and commands, and revokes live access", async () => {
   if (!binary || !path.isAbsolute(binary)) throw new Error("KARILAA_TEST_CLIENT must be an absolute path.");
   const f = await fixture();
@@ -219,26 +281,19 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
     await fs.mkdir(temporary);
     await fs.mkdir(codexHome, { mode: 0o700 });
     expect(await run(["status"]).exited).toBe(42);
-    const old = await f.enroll(await f.pair());
-    const previous = await old.json() as { id: string; token: string };
-    const configDir = path.join(home, windows ? "" : process.platform === "darwin" ? "Library/Application Support" : ".config", "AI Karilaa");
-    await fs.mkdir(configDir, { recursive: true });
-    await fs.writeFile(path.join(configDir, "connection.json"), JSON.stringify({ Origin: f.origin, Folder: f.folder, Token: previous.token }));
-    expect(await run(["status"]).exited).toBe(42);
-    const code = await f.pair(true);
+    const code = await f.pair();
     const setup = run(["setup"], [f.origin, code, "Fixture PC", f.folder, ""].join("\n"));
     expect(await setup.exited).toBe(0);
     expect(await run(["status"]).exited).toBe(0);
     // Simulate the saved setup choice. Windows must actually enforce MXC during the turn.
     if (windows) await fs.writeFile(path.join(home, "AI Karilaa", "sandbox.txt"), "mxc");
-    expect((await f.enroll(code.split(".")[1]!)).status).toBe(403);
+    expect((await f.enroll(code)).status).toBe(403);
     client = run(["run"]);
     await vi.waitFor(async () => expect((await f.list())[0]?.online).toBe(true), { timeout: 5_000, interval: 75 });
     const registered = await f.list();
     expect(registered).toHaveLength(1);
-    expect(registered[0]?.id).toBe(previous.id);
     const [pc] = registered;
-    expect(pc).toMatchObject({ verified: true, connectionId: expect.any(String), codexVersion: expect.stringMatching(/^\d+\./), name: "Test computer", online: true, autoEnabled: true, fullEnabled: false, defaultFolder: f.folder });
+    expect(pc).toMatchObject({ verified: true, connectionId: expect.any(String), codexVersion: expect.stringMatching(/^\d+\./), name: "Fixture PC", online: true, autoEnabled: true, fullEnabled: false, defaultFolder: f.folder });
     const deviceId = pc!.id;
     expect(await f.list(other)).toEqual([]);
     expect((await f.request("threads", { device: { deviceId } }, other)).status).toBe(404);

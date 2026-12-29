@@ -25,16 +25,19 @@ export class DeviceConnection {
   private lastSeen = Date.now();
   private missed = 0;
 
-  constructor(readonly id: string, readonly userId: number, public autoEnabled: boolean,
-    public windowsSandbox?: DeviceWorkspace["windowsSandbox"], public fullEnabled = false,
-    private readonly logger?: Pick<Logger, "debug" | "warn">,
-    private readonly auth?: ReturnType<typeof liveChannel> & { platform?: DeviceWorkspace["platform"] }) {}
+  autoEnabled = false;
+  fullEnabled = false;
+  windowsSandbox?: DeviceWorkspace["windowsSandbox"];
+
+  constructor(readonly id: string, readonly userId: number,
+    private readonly auth: ReturnType<typeof liveChannel> & { platform?: DeviceWorkspace["platform"] },
+    private readonly logger?: Pick<Logger, "debug" | "warn">) {}
 
   readonly connectionId = randomUUID();
   private onReady?: () => void;
   private handshakeTimeout?: ReturnType<typeof setTimeout>;
   private capabilities?: ReturnType<typeof Capabilities.parse>;
-  get verified() { return !!this.auth && !!this.capabilities; }
+  get verified() { return !!this.capabilities; }
   get busy() { return !!(this.streams.size || this.pending.size); }
 
   status() {
@@ -46,7 +49,6 @@ export class DeviceConnection {
 
   // Only a client which answered this fresh challenge may replace an existing connection.
   authenticate(socket: NonNullable<DeviceConnection["socket"]>, ready: () => void) {
-    if (!this.auth) return ready();
     this.socket = socket;
     this.onReady = ready;
     this.handshakeTimeout = setTimeout(() => this.close(1008, "protocol"), 15_000);
@@ -78,7 +80,7 @@ export class DeviceConnection {
     clearTimeout(this.handshakeTimeout);
     clearInterval(this.timer);
     if (reason === "revoked" && this.verified) {
-      try { this.socket?.sendText(this.auth!.channel.encode('{"action":"revoke"}')); } catch { /* peer has gone */ }
+      try { this.socket?.sendText(this.auth.channel.encode('{"action":"revoke"}')); } catch { /* peer has gone */ }
     }
     // No peer-provided text, commands, credentials, filenames or user identifiers.
     this.logger?.[this.pending.size || this.streams.size || reason === "heartbeat" || reason === "protocol" ? "warn" : "debug"](
@@ -93,10 +95,10 @@ export class DeviceConnection {
   receive(raw: string) {
     this.signal.throwIfAborted();
     if (this.onReady && raw.length > 2048) throw new DeviceError("invalid");
-    const plain = this.auth ? this.auth.channel.decode(raw) : raw;
+    const plain = this.auth.channel.decode(raw);
     if (Buffer.byteLength(plain) > MESSAGE_BYTES) throw new DeviceError("oversized");
     const message = JSON.parse(plain);
-    if (this.auth && (this.onReady || message.action === "capabilities")) {
+    if (this.onReady || message.action === "capabilities") {
       const caps = Capabilities.parse(message);
       const windows = this.auth.platform === "windows";
       if (this.id && windows !== !!caps.sandbox) throw new DeviceError("invalid");
@@ -130,7 +132,7 @@ export class DeviceConnection {
     if (Buffer.byteLength(frame) > MESSAGE_BYTES) throw new DeviceError("oversized");
     try {
       // Bun returns -1 when a message entered the backpressure queue.
-      if (this.socket?.sendText(this.auth ? this.auth.channel.encode(frame) : frame)) return;
+      if (this.socket?.sendText(this.auth.channel.encode(frame))) return;
     } catch { /* Treat transport failures like a dropped frame. */ }
     this.close(1011, "transport");
     this.signal.throwIfAborted();

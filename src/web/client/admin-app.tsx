@@ -305,7 +305,7 @@ function AdminDevices({ openProfile }: { openProfile: (id: number) => void }) {
               <div className="chat-muted">{label} · <time dateTime={new Date(device.pairedAt).toISOString()} title={dates.full(device.pairedAt)}>Paired {dates.day(device.pairedAt)}</time></div>
               {device.online && !devices.error && <>
                 <div>Client {device.clientVersion || "unknown"} · Codex {device.codexVersion || "unknown"}</div>
-                <div className="chat-muted">{device.verified ? "Authenticated connection" : "Legacy connection"} · {device.autoEnabled ? "Auto on" : "Auto off"} · {device.fullEnabled ? "Full access on" : "Full access off"}</div>
+                <div className="chat-muted">{device.verified ? "Authenticated connection" : "Connection unavailable"} · {device.autoEnabled ? "Auto on" : "Auto off"} · {device.fullEnabled ? "Full access on" : "Full access off"}</div>
               </>}
             </div>
           </li>;

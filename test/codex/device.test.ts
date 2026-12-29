@@ -16,7 +16,7 @@ import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { CodexRuntimeManager } from "../../src/codex/runtime.js";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
-import { DeviceConnection } from "../../src/devices/connection.js";
+import { testConnection } from "../helpers/device.js";
 import { DeviceHub } from "../../src/devices/hub.js";
 import { RoutedRuntime } from "../../src/devices/runtime.js";
 import { createLogger } from "../../src/logger.js";
@@ -66,7 +66,7 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
   const repos = createRepos(db.db, db.search);
   const user = await repos.users.ensure({ tgId: 123 });
   const hub = new DeviceHub(db.db, { isAllowed: async () => true });
-  const connection = new DeviceConnection(device.deviceId, user.tg_id, true);
+  const connection = testConnection(device.deviceId, user.tg_id);
   const children = new Map<string, ReturnType<typeof spawn>>();
   let injectedFailure: "closed" | "sandbox" | undefined = "closed";
   // The only simulated client code is the desktop envelope around exec-server.

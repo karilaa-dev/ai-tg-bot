@@ -50,11 +50,8 @@ it("keeps the owner online during a forged reconnect and gates grants and update
   await createRepos(db.db, db.search).users.ensure({ tgId: owner });
   const hub = new DeviceHub(db.db, { isAllowed: async () => true });
   onTestFinished(() => hub.close());
-  const legacy = hub.pair(owner);
-  const [, code, key] = hub.pair(owner, true).code.split(".");
+  const [, code, key] = hub.pair(owner).code.split(".");
   const input = { code, name: "test", defaultFolder: "/home/test", platform: "linux" };
-  await expect(hub.enroll({ ...input, code: legacy.code })).rejects.toMatchObject({ status: 403 });
-  await expect(hub.enroll(input)).rejects.toMatchObject({ status: 403 });
   const client = generateKeyPairSync("x25519").privateKey;
   const peer = publicPart(client);
   const shared = agree(client, key!);
@@ -128,31 +125,15 @@ it("keeps the owner online during a forged reconnect and gates grants and update
   expect(hub.status(id).online).toBe(false);
 });
 
-it("cannot claim a prior registration with an unrelated pairing or send updates to a legacy worker", async () => {
+it("refuses bearer credentials and plaintext enrollment", async () => {
   const db = createDatabase(loadTestConfig());
   onTestFinished(() => db.destroy());
   await db.initialize();
-  const repos = createRepos(db.db, db.search);
-  await repos.users.ensure({ tgId: 42 });
   const hub = new DeviceHub(db.db, { isAllowed: async () => true });
   onTestFinished(() => hub.close());
-  const machine = { platform: "linux", name: "existing", defaultFolder: "/home/me/work" };
-  const old = await hub.enroll({ ...machine, code: hub.pair(42).code });
-  const legacy = (await hub.authenticate(new Request("https://example.com/api/device/live", {
-    headers: { Authorization: "Bearer " + old.token, "X-Client-Protocol": "1", "X-Device-Auto": "1" },
-  })))!;
-  const sendText = vi.fn(() => 1);
-  hub.attach(legacy, { sendText, ping: () => 1, close() {} });
-  await expect(hub.update(42, old.id, { component: "client", connectionId: legacy.connectionId },
-    async () => ({ client: "0.0.4" }))).rejects.toMatchObject({ status: 409 });
-  expect(sendText).not.toHaveBeenCalled();
-  const [, code, key] = hub.pair(42, true).code.split(".");
-  const client = generateKeyPairSync("x25519").privateKey;
-  const peer = publicPart(client);
-  const pairing = new DeviceChannel(agree(client, key!), `pair/${key}/${peer}`, "client");
-  const payload = pairing.encode(JSON.stringify({ ...machine, code, previous: randomBytes(32).toString("hex") }));
-  await hub.secureEnroll({ payload, peer });
-  const registrations = await hub.list(42);
-  expect(registrations).toHaveLength(2);
-  expect(registrations.find(row => row.id === old.id)).toMatchObject({ protocol: 1, online: true, verified: false });
+  expect(await hub.authenticate(new Request("https://example.com/api/device/live", {
+    headers: { Authorization: "Bearer " + randomBytes(32).toString("base64url"), "X-Client-Protocol": "1" },
+  }))).toBeUndefined();
+  await expect(hub.secureEnroll({ code: hub.pair(42).code, name: "test", platform: "macos",
+    defaultFolder: "/tmp/test" })).rejects.toMatchObject({ status: 403 });
 });

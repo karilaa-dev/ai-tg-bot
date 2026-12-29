@@ -1,3 +1,5 @@
+// Strip one-time desktop links at the first script, before the UI or sign-in.
+import "./chat/computer-link.js";
 import { getPalette, modeKey, paletteKey, type Mode } from "./palettes.js";
 
 const preferred = matchMedia("(prefers-color-scheme: dark)");

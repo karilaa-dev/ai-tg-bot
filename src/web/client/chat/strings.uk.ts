@@ -30,6 +30,7 @@ export const uk: ChatStrings = {
   appUpdateReady: "Оновлення готове. Закрийте всі вікна чату й знову відкрийте застосунок.",
   signedOutNotice: "Ви вийшли з облікового запису.",
   sessionEnded: "Сеанс завершено. Увійдіть знову, щоб продовжити.",
+  returnToConnect: "Після входу через Telegram поверніться на цю вкладку, щоб під’єднати комп’ютер.",
   signInWithTelegram: "Увійти через Telegram",
   signInUnavailable: "Вхід недоступний",
   signInNotConfigured: "Вхід через Telegram для цього бота ще не налаштовано.",

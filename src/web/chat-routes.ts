@@ -1,3 +1,4 @@
+import { DeviceCallbacks } from "./device-callback.js";
 import { ComputerFiles } from "./device-files.js";
 import { clientDownloadCatalog, deviceVersionCatalog } from "./client-downloads.js";
 import { DeviceTargetSchema } from "../devices/workspace.js";
@@ -42,6 +43,8 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
   const downloads = clientDownloadCatalog();
   const versions = deviceVersionCatalog();
   const enrollments = new ChatRateLimit(30);
+  const pairingPolls = new ChatRateLimit(300);
+  const callbacks = new DeviceCallbacks();
   const devices = () => {
     if (!options.devices) throw new WebHttpError(503, "Computer connections are unavailable.");
     return options.devices;
@@ -58,6 +61,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
   const passkeyLogins = new ChatRateLimit(20);
   const globalPasskeyLogins = new ChatRateLimit(300);
   shutdownSignal.addEventListener("abort", () => {
+    pairingPolls.clear(); callbacks.clear(); enrollments.clear();
     chunks.clear(); computerFiles.clear();
     auth.clear(); passkeys.clear(); reads.clear(); writes.clear(); passkeyStarts.clear(); passkeyLogins.clear(); globalPasskeyLogins.clear();
   }, { once: true });
@@ -88,6 +92,10 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           return new Response(request.method === "HEAD" ? null : result.body, { status: result.status, headers });
         } catch (error) {
           const status = request.signal.aborted ? 499 : error instanceof WebHttpError || error instanceof ConversationError || error instanceof ScheduleError ? error.status : error instanceof WebNotFound ? 404 : error instanceof z.ZodError ? 400 : 500;
+          // Record the failure stage without an IP, website address, code, payload or user ID.
+          if (new URL(request.url).pathname === "/api/device/pair" && status !== 429) {
+            options.logger.warn("computer enrollment rejected", { status, validation: error instanceof z.ZodError });
+          }
           if (status === 500) options.logger.error("web chat request failed", { error: error instanceof Error ? error.name : "unknown" });
           return new Response(request.method === "HEAD" || status === 499 ? null : JSON.stringify({ error: error instanceof WebHttpError || error instanceof ConversationError || error instanceof ScheduleError ? error.message : status === 400 ? "Invalid request." : status === 404 ? "Not found." : "Could not complete the request. Try again." }), {
             status, headers: { ...responseHeaders, ...(error instanceof WebHttpError ? error.headers : {}), "Content-Type": "application/json" },
@@ -242,8 +250,8 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
       "/api/chat/devices": read(async (_request, userId) =>
         Response.json({ devices: await options.devices?.list(userId) ?? [] })),
       "/api/chat/devices/pair": { POST: user(async (request, userId) => {
-        const { protocol } = z.strictObject({ protocol: z.literal(2).optional() }).parse(await json(request));
-        return Response.json(devices().pair(userId, protocol === 2));
+        z.strictObject({ protocol: z.literal(2) }).parse(await json(request));
+        return Response.json(devices().pair(userId));
       }) },
       "/api/chat/devices/:id/rename": {
         POST: user<"/api/chat/devices/:id/rename">(async (request, userId) => {
@@ -266,12 +274,21 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           Response.json(await devices().warn(userId, uuid(request.params.id),
             z.strictObject({ acknowledged: z.boolean().optional() }).parse(await json(request)).acknowledged))),
       },
+      "/api/chat/devices/callback": { POST: user(async request => {
+        callbacks.approve(await json(request));
+        return Response.json({ ok: true });
+      }) },
+      "/api/device/callback": { POST: guard(async (request, server) => {
+        if (request.headers.has("origin") || request.headers.get("x-client-protocol") !== "2") throw new WebHttpError(403, "Client required.");
+        pairingPolls.take(address(request, server));
+        return Response.json(callbacks.receive(await json(request)));
+      }) },
       "/api/device/pair": { POST: guard(async (request, server) => {
         const protocol = request.headers.get("x-client-protocol");
-        if (request.headers.has("origin") || (protocol !== "1" && protocol !== "2")) throw new WebHttpError(403, "Client required.");
+        if (request.headers.has("origin") || protocol !== "2") throw new WebHttpError(403, "Client required.");
         enrollments.take(address(request, server));
         const body = await json(request);
-        return Response.json(protocol === "2" ? await devices().secureEnroll(body) : await devices().enroll(body));
+        return Response.json(await devices().secureEnroll(body));
       }) },
       "/api/chat/threads": {
         ...read(async (request, userId, chat) => {

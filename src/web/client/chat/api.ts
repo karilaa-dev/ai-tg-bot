@@ -145,8 +145,10 @@ export const chatApi = {
   createThread: (title?: string, device?: DeviceTarget) => chatJson<ChatThread>("/api/chat/threads", json("POST", { title: title || undefined, device })),
   clientDownloads: (signal: AbortSignal) => chatJson<{ downloads: string[] }>("/api/chat/client-downloads", { signal }),
   devices: (signal: AbortSignal) => chatJson<{ devices: ClientDevice[] }>("/api/chat/devices", { signal }),
-  pairDevice: (signal: AbortSignal, legacy = false) => chatJson<{ code: string; expiresAt: number }>("/api/chat/devices/pair",
-    { ...json("POST", legacy ? {} : { protocol: 2 }), signal }),
+  pairDevice: (signal: AbortSignal) => chatJson<{ code: string; expiresAt: number }>("/api/chat/devices/pair",
+    { ...json("POST", { protocol: 2 }), signal }),
+  pairCallback: (id: string, payload: string, signal: AbortSignal) => chatJson<{ ok: true }>("/api/chat/devices/callback",
+    { ...json("POST", { id, payload }), signal }),
   deviceVersions: (signal: AbortSignal) => chatJson<{ client?: string; codex?: string }>("/api/chat/device-versions", { signal }),
   updateDevice: (id: string, component: "client" | "codex", connectionId: string) =>
     chatJson<{ requested: true }>(`/api/chat/devices/${encodeURIComponent(id)}/update`, json("POST", { component, connectionId })),

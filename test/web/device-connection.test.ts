@@ -1,3 +1,4 @@
+import { registerComputer, testCapabilities, testConnection } from "../helpers/device.js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadTestConfig } from "../../src/config.js";
 import { createDatabase } from "../../src/db/index.js";
@@ -17,7 +18,7 @@ const owner = 42;
 
 function desktop() {
   const logger = { debug: vi.fn(), warn: vi.fn() };
-  const client = new DeviceConnection(device.deviceId, owner, true, undefined, false, logger);
+  const client = testConnection(device.deviceId, owner, logger);
   const sessions: string[] = [];
   const close = vi.fn();
   const ping = vi.fn(() => 1);
@@ -106,7 +107,7 @@ it("rebinds only to the same computer and rechecks access after reconnect", asyn
   await repos.users.ensure({ tgId: owner });
   const hub = new DeviceHub(db.db, { isAllowed: async () => true });
   onTestFinished(() => hub.close());
-  const { id } = await hub.enroll({ code: hub.pair(owner).code, name: device.name, platform: "macos", defaultFolder: device.folder });
+  const { id } = await registerComputer(hub, owner, { name: device.name, platform: "macos", defaultFolder: device.folder });
   const workspace = { ...device, deviceId: id };
   const controller = new AbortController();
   const aborted = expect(hub.reconnected(owner, workspace, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
@@ -114,8 +115,9 @@ it("rebinds only to the same computer and rechecks access after reconnect", asyn
   await aborted;
   const auto = hub.reconnected(owner, workspace);
   const full = expect(hub.reconnected(owner, { ...workspace, mode: "full" })).rejects.toMatchObject({ reason: "full" });
-  const next = new DeviceConnection(id, owner, true, undefined, false);
+  const next = testConnection(id, owner);
   hub.attach(next, { sendText: () => 1, close() {}, ping: () => 1 });
+  next.receive(testCapabilities);
   expect(await auto).toBe(next);
   await full;
   await expect(hub.reconnected(999, workspace)).rejects.toMatchObject({ reason: "offline" });
@@ -129,11 +131,12 @@ it("does not ask a paired computer to forget its token on a transient database f
   await db.initialize();
   const hub = new DeviceHub(db.db, { isAllowed: async () => true });
   onTestFinished(() => hub.close());
-  const client = new DeviceConnection(device.deviceId, owner, true);
+  const client = testConnection(device.deviceId, owner);
   const close = vi.fn();
   const query = vi.spyOn(db.db, "query").mockRejectedValueOnce(new Error("Temporary failure"));
   try {
     hub.attach(client, { sendText: () => 1, close, ping: () => 1 });
+    client.receive(testCapabilities);
     await vi.waitFor(() => expect(close).toHaveBeenCalledWith(1011));
     expect(close).not.toHaveBeenCalledWith(4001);
   } finally { query.mockRestore(); }
@@ -150,7 +153,7 @@ it("returns a temporary failure when the server stops during a desktop handshake
   const server = { upgrade: vi.fn() } as unknown as Parameters<typeof live.upgrade>[1];
   const response = live.upgrade(new Request("http://127.0.0.1/api/device/live", { headers: { Upgrade: "websocket" } }), server);
   shutdown.abort();
-  data.resolve(new DeviceConnection(device.deviceId, owner, true));
+  data.resolve(testConnection(device.deviceId, owner));
   expect((await response)?.status).toBe(503);
   expect(server.upgrade).not.toHaveBeenCalled();
 });
