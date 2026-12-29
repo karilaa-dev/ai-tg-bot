@@ -387,6 +387,14 @@ To preview the user chat with synthetic data, run `bun run build:web`, then `bun
 
 For browser interaction checks, install Chromium once with `bun node_modules/playwright-core/cli.js install --with-deps chromium`, then run `bun run build:web && bun run test:web:browser`. The admin checks cover rejected-token retry, mobile input sizing, chart label readability, and keyboard day selection. The chat checks use the real application bundle with controlled API responses to cover live drafts, sign-out races, account switching, and delayed send/create/fork callbacks. CI runs both after the production build. Run `bun test/web/chat-browser-smoke.ts` to check Bun's development bundle too.
 
+### Native chat sign-in
+
+AI KaRiLaA Chat opens the website in the system browser. A signed-in user approves the displayed account before the website redirects a one-use authorization code to the app's random loopback port. A cancelled request issues no code. The app exchanges the code and its own S256 PKCE verifier for a separate chat session. The website never passes its session cookie to the app.
+
+Serve the built web assets and API from the same revision. With website login and chat configured, `GET /api/auth/desktop` reports `{"available":true,"pkce":"S256"}`. There are no new secrets or schema changes. Pending approvals expire after 60 seconds and live in the serving process. In a multi-instance setup, approval and exchange need to reach the same instance.
+
+Desktop and browser sessions have separate identifiers in `web_sessions`. Signing out of the app closes only its session. Allowlist revocation still applies. A desktop token cannot open the admin dashboard, register or edit passkeys, approve another app, or pair a computer. Computer access on the Mac is a separate installation and an explicit pairing step.
+
 ### Passkeys
 
 After signing in with Telegram, each account is offered a passkey once, on its first visit to the chat's home or a conversation, or to `/admin`, from a browser that supports WebAuthn. Any authenticator can answer: Touch ID, Windows Hello, a phone, a password manager or a security key. The server records the offer as soon as one browser shows it, so ignoring it, reloading, other tabs and other devices do not ask again. **Settings → Sign-in** lists the account's passkeys and adds more, including security keys, renames them, and removes them; on `/admin`, the **Sign-in** section does the same, so configured admins who never used the bot can add passkeys too without gaining chat access. The sign-in page and `/admin` then offer **Sign in with a passkey** next to Telegram, which keeps working.

@@ -3,7 +3,7 @@ import { Button, LinkButton } from "@cloudflare/kumo/components/button";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { IconAlertCircle, IconBrandTelegram, IconFingerprint, IconLock, IconRefresh } from "@tabler/icons-react";
 import type { ChatProfile } from "../../chat-types.js";
-import { loginReturnPath, type LoginFailure } from "../../login-return.js";
+import { desktopLogin, loginReturnPath, type LoginFailure } from "../../login-return.js";
 import { BrandMark } from "../brand.js";
 import { localizeServerError, UiLanguageContext, useUiLanguage } from "../i18n.js";
 import { useLoginFailure } from "../login-failure.js";
@@ -216,7 +216,29 @@ export function ChatGate({ children }: { children: (session: SignedIn, signOut: 
     setState({ kind: "signed-out", loginAvailable: true, passkeyAvailable, notice: "signed-out" });
   }, [endSession]);
 
-  if (state.kind === "signed-in") return children(state.session, signOut);
+  if (state.kind === "signed-in") {
+    const query = new URLSearchParams(location.search);
+    const desktop = desktopLogin(query);
+    const outcome = query.get("desktop");
+    if (outcome === "complete" || outcome === "failed" || outcome === "cancelled") {
+      const language = deviceLanguage();
+      const t = desktopCopy[language];
+      return <UiLanguageContext.Provider value={language}>
+        <DocumentLanguage language={language} />
+        <AccessFrame busy={false} title="AI KaRiLaA Chat" description={outcome === "complete" ? t.success : outcome === "failed" ? t.error : t.cancelled}>
+          <LinkButton href="/chat/" size="lg" variant="secondary" className="chat-access-button">AI KaRiLaA</LinkButton>
+        </AccessFrame>
+      </UiLanguageContext.Provider>;
+    }
+    if (desktop) {
+      const language = deviceLanguage();
+      return <UiLanguageContext.Provider value={language}>
+        <DocumentLanguage language={language} />
+        <DesktopApproval user={state.session.user} request={desktop} />
+      </UiLanguageContext.Provider>;
+    }
+    return children(state.session, signOut);
+  }
   // Before an account is known, use the last interface language on this device.
   const language = deviceLanguage();
   return <UiLanguageContext.Provider value={language}>
@@ -233,6 +255,47 @@ function passkeySignInError(error: PasskeyError, t: ReturnType<typeof useChatStr
   if (error.reason === "wrong-site") return t.passkeyWrongSite;
   if ((error.reason === "unknown" || error.reason === "rejected") && error.message !== error.reason) return localizeServerError(error.message, language, error.status);
   return t.passkeySignInFailed;
+}
+
+const desktopCopy = {
+  en: {
+    title: "Sign in to AI KaRiLaA Chat", confirm: "Allow sign-in", cancel: "Cancel",
+    note: "Allow the app on this Mac to access your chats and connected computers. Continue only if you started this sign-in.",
+    success: "Return to the Mac app. You can close this tab.", cancelled: "Sign-in cancelled.",
+    error: "Return to the Mac app and try signing in again.",
+  },
+  ru: {
+    title: "Вход в AI KaRiLaA Chat", confirm: "Разрешить вход", cancel: "Отмена",
+    note: "Приложение на этом Mac получит доступ к вашим чатам и подключённым компьютерам. Продолжайте, только если сами начали вход.",
+    success: "Вернитесь в приложение на Mac. Эту вкладку можно закрыть.", cancelled: "Вход отменён.",
+    error: "Вернитесь в приложение на Mac и повторите вход.",
+  },
+  uk: {
+    title: "Вхід до AI KaRiLaA Chat", confirm: "Дозволити вхід", cancel: "Скасувати",
+    note: "Програма на цьому Mac отримає доступ до ваших чатів і підключених комп’ютерів. Продовжуйте, лише якщо ви самі почали вхід.",
+    success: "Поверніться до програми на Mac. Цю вкладку можна закрити.", cancelled: "Вхід скасовано.",
+    error: "Поверніться до програми на Mac і повторіть вхід.",
+  },
+};
+
+function DesktopApproval({ user, request }: { user: ChatProfile; request: NonNullable<ReturnType<typeof desktopLogin>> }) {
+  const t = desktopCopy[useUiLanguage()];
+  const [state, setState] = useState<"idle" | "approving" | "error">("idle");
+  const busy = state === "approving";
+  function finish(result: { code: string } | { error: string }) {
+    const query = new URLSearchParams({ state: request.state, ...result });
+    location.replace(`http://127.0.0.1:${request.port}/oauth/callback?${query}`);
+  }
+  return <AccessFrame busy={busy} title={t.title} description={t.note}>
+    <strong>{user.name || user.username || user.id}{user.username && user.name ? ` · @${user.username}` : ""}</strong>
+    {state === "error" && <div className="chat-access-note is-error" role="alert">{t.error}</div>}
+    <Button size="lg" variant="primary" className="chat-access-button" disabled={busy} onClick={async () => {
+      setState("approving");
+      try { const { code } = await chatApi.approveDesktop(request.challenge); finish({ code }); }
+      catch { setState("error"); }
+    }}>{t.confirm}</Button>
+    <Button size="lg" variant="ghost" className="chat-access-button" disabled={busy} onClick={() => finish({ error: "access_denied" })}>{t.cancel}</Button>
+  </AccessFrame>;
 }
 
 function SignedOut({ state, retry, onPasskeySignIn, loginFailure }: { state: Exclude<GateState, { kind: "signed-in" }>; retry: () => void; onPasskeySignIn: () => void; loginFailure?: LoginFailure }) {

@@ -88,6 +88,14 @@ export async function verifyTelegramIdentity(idToken: string, nonce: string, cli
   return IdentitySchema.parse(payload).id;
 }
 
+export const isDesktopRequest = (request: Request) => /^Bearer\s/i.test(request.headers.get("Authorization") ?? "");
+
+// Keep desktop tokens in a distinct namespace even if they are presented as cookies.
+function desktopKey(request: Request) {
+  const match = /^Bearer chat_v1\.([A-Za-z0-9_-]{43})$/i.exec(request.headers.get("Authorization") ?? "");
+  return match ? key(`desktop:\x00${match[1]}`) : undefined;
+}
+
 export class WebChatAuth {
   private readonly transactions = new Map<string, Transaction>();
   private readonly starts = new ChatRateLimit(10);
@@ -130,10 +138,27 @@ export class WebChatAuth {
     for (const [key, entry] of this.transactions) if (entry.expires <= now) this.transactions.delete(key);
   }
   isAdmin(userId: number) { return this.config.WEB_ADMIN_USER_IDS.includes(userId); }
-  async userId(request: Request) {
+  browserSessionHash(request: Request) {
+    const value = this.cookieValue(request, "session");
+    if (!value || isDesktopRequest(request)) throw new WebHttpError(401, "Sign in from a browser.");
+    return key(value);
+  }
+  async establishDesktopSession(request: Request, userId: number, browserHash: string) {
+    this.credentials();
+    if (await this.sessions.userId(browserHash) !== userId || !await this.access.isAllowed(userId)) {
+      throw new WebHttpError(403, "Sign in again from the website.");
+    }
+    request.signal.throwIfAborted();
+    const secret = token();
+    await this.sessions.create(key(`desktop:\x00${secret}`), userId);
+    return `chat_v1.${secret}`;
+  }
+  async userId(request: Request, scope: "browser" | "chat" = "browser") {
     if (!this.available) return undefined;
     const value = this.cookieValue(request, "session");
-    const sessionKey = value ? key(value) : undefined;
+    const sessionKey = isDesktopRequest(request)
+      ? scope === "chat" && !value ? desktopKey(request) : undefined
+      : value ? key(value) : undefined;
     const userId = sessionKey ? await this.sessions.userId(sessionKey) : undefined;
     if (userId === undefined) return undefined;
     if (!this.isAdmin(userId) && !await this.access.isAllowed(userId)) {
@@ -145,13 +170,13 @@ export class WebChatAuth {
   /** Call only after authenticating the request. Renew browser persistence during use. */
   refreshSession(request: Request, response: Response): Response {
     const value = this.cookieValue(request, "session");
-    if (!value || response.headers.has("Set-Cookie")) return response;
+    if (!value || isDesktopRequest(request) || response.headers.has("Set-Cookie")) return response;
     const headers = new Headers(response.headers);
     headers.append("Set-Cookie", this.cookie("session", value, SESSION_COOKIE_SECONDS));
     return new Response(response.body, { status: response.status, headers });
   }
-  async requireSession(request: Request) {
-    const userId = await this.userId(request);
+  async requireSession(request: Request, scope: "browser" | "chat" = "browser") {
+    const userId = await this.userId(request, scope);
     if (userId === undefined) throw new WebHttpError(401, "Sign in with Telegram to continue.");
     return userId;
   }
@@ -247,6 +272,10 @@ export class WebChatAuth {
     const headers = new Headers({ Location: target.pathname + target.search });
     if (error.returnTo) headers.append("Set-Cookie", this.cookie("login", "", 0));
     return new Response(null, { status: 303, headers });
+  }
+  async logoutDesktop(request: Request) {
+    const id = desktopKey(request);
+    if (id) await this.sessions.delete(id);
   }
   async logout(request: Request) {
     const value = this.cookieValue(request, "session");

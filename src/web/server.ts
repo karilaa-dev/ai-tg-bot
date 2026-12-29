@@ -169,7 +169,7 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
     // HEAD may revalidate a known file, but never fetches a remote attachment.
     if (request.method === "HEAD") return new Response(null, { headers: { ...headers, ...known } });
     const signal = AbortSignal.any([request.signal, shutdownSignal, AbortSignal.timeout(120_000)]);
-    const release = await downloads.acquire(await auth.requireSession(request), signal);
+    const release = await downloads.acquire(await auth.requireSession(request, "chat"), signal);
     try {
       const resolved = await options.fileResolver.resolveFile(file, signal, maxBytes, { allowSandboxStart: sandboxConsent, stopAfterRead: true });
       signal.throwIfAborted();

@@ -137,6 +137,7 @@ export const kashkaApi = {
 };
 
 export const chatApi = {
+  approveDesktop: (challenge: string) => chatJson<{ code: string }>("/api/chat/desktop/approve", json("POST", { challenge })),
   session: (signal?: AbortSignal) => chatJson<ChatSession>("/api/chat/session", { signal }),
   logout: (userId: number) => chatJson<unknown>("/api/chat/session", { method: "DELETE", headers: { "X-Chat-User": String(userId) } }),
   /** 200 with the Telegram profile photo, or 204 when the account has none. */

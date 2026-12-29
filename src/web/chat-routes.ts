@@ -1,3 +1,4 @@
+import { DesktopLogins } from "./desktop-login.js";
 import { DeviceCallbacks } from "./device-callback.js";
 import { ComputerFiles } from "./device-files.js";
 import { clientDownloadCatalog, deviceVersionCatalog } from "./client-downloads.js";
@@ -13,7 +14,7 @@ import { ScheduleError, ScheduleInputSchema, SchedulePatchSchema } from "../sche
 import { z } from "zod";
 import { ConversationError } from "../application/errors.js";
 import { WebHttpError } from "./auth.js";
-import { chatClientAddress, ChatRateLimit, readBoundedBody, readBoundedBytes, requireChatMutation, TelegramLoginError, WebChatAuth } from "./chat-auth.js";
+import { chatClientAddress, ChatRateLimit, isDesktopRequest, readBoundedBody, readBoundedBytes, requireChatMutation, TelegramLoginError, WebChatAuth } from "./chat-auth.js";
 import { ChatSendSchema, type ChatPasskeyPrompt, type ChatService, type ChatSession } from "./chat-types.js";
 import { WebNotFound } from "./repository.js";
 import { PasskeyCredentialSchema, PasskeyIdSchema, PasskeyOptionsSchema, PasskeyRenameSchema, type WebPasskeys } from "./passkeys.js";
@@ -52,6 +53,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
   const enrollments = new ChatRateLimit(30);
   const pairingPolls = new ChatRateLimit(300);
   const callbacks = new DeviceCallbacks();
+  const desktop = new DesktopLogins();
   const devices = () => {
     if (!options.devices) throw new WebHttpError(503, "Computer connections are unavailable.");
     return options.devices;
@@ -75,7 +77,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
   const passkeyLogins = new ChatRateLimit(20);
   const globalPasskeyLogins = new ChatRateLimit(300);
   shutdownSignal.addEventListener("abort", () => {
-    pairingPolls.clear(); callbacks.clear(); enrollments.clear();
+    pairingPolls.clear(); callbacks.clear(); enrollments.clear(); desktop.clear();
     clearInterval(recoveryTimer); chunks.clear(); computerFiles.clear();
     auth.clear(); passkeys.clear(); reads.clear(); writes.clear(); passkeyStarts.clear(); passkeyLogins.clear(); globalPasskeyLogins.clear();
   }, { once: true });
@@ -88,10 +90,10 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
     return options.chat.service;
   };
   const session = async (request: Request): Promise<ChatSession> => {
-    const userId = await auth.userId(request);
+    const userId = await auth.userId(request, "chat");
     if (userId === undefined || !options.chat || !await options.access.isAllowed(userId)) return signedOut();
     reads.take(String(userId));
-    try { return { authenticated: true, user: await service().profile(userId), botUsername: options.chat.botUsername, maxFileBytes: options.config.WEB_FILE_MAX_BYTES, admin: auth.isAdmin(userId), passkeyAvailable: passkeys.available }; }
+    try { return { authenticated: true, user: await service().profile(userId), botUsername: options.chat.botUsername, maxFileBytes: options.config.WEB_FILE_MAX_BYTES, admin: !isDesktopRequest(request) && auth.isAdmin(userId), passkeyAvailable: !isDesktopRequest(request) && passkeys.available }; }
     catch (error) { if (notStarted(error)) return signedOut(); throw error; }
   };
   function guard<Path extends string>(handler: (request: BunRequest<Path>, server?: Pick<Server<unknown>, "requestIP">) => Promise<Response> | Response) {
@@ -122,7 +124,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
     };
   }
   async function requireBoundSession(request: Request): Promise<number> {
-    const userId = await auth.requireSession(request);
+    const userId = await auth.requireSession(request, "chat");
     if (request.headers.get("X-Chat-User") !== String(userId)) {
       throw new WebHttpError(401, "Your account changed. Reload the page to continue.");
     }
@@ -136,6 +138,12 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
       (limiter ?? (request.method === "GET" || request.method === "HEAD" ? reads : writes)).take(String(userId));
       await chat.profile(userId);
       return auth.refreshSession(request, await handler(request, userId, chat));
+    });
+  }
+  function browserUser<Path extends string>(handler: (request: BunRequest<Path>, userId: number, chat: ChatService) => Promise<Response>) {
+    return user<Path>(async (request, userId, chat) => {
+      if (isDesktopRequest(request)) throw new WebHttpError(403, "Confirm this operation in your browser.");
+      return handler(request, userId, chat);
     });
   }
   function read<Path extends string>(handler: (request: BunRequest<Path>, userId: number, chat: ChatService) => Promise<Response>) {
@@ -162,10 +170,26 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
         GET: sessionRead, HEAD: sessionRead,
         DELETE: guard(async request => {
           await requireBoundSession(request);
+          if (isDesktopRequest(request)) {
+            await auth.logoutDesktop(request);
+            return Response.json(signedOut());
+          }
           return Response.json(signedOut(),
             { headers: { "Set-Cookie": await auth.logout(request), "Clear-Site-Data": '"cache"' } });
         }),
       },
+      "/api/auth/desktop": { GET: guard(() => Response.json({ available: auth.available && Boolean(options.chat), pkce: "S256" })) },
+      "/api/chat/desktop/approve": { POST: browserUser(async (request, userId) => {
+        const { challenge } = z.strictObject({ challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).parse(await json(request));
+        return Response.json(desktop.approve(challenge, userId, auth.browserSessionHash(request)));
+      }) },
+      "/api/auth/desktop/exchange": { POST: guard(async (request, server) => {
+        const secret = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+        const { code, verifier } = z.strictObject({ code: secret, verifier: secret }).parse(await json(request));
+        const proof = desktop.consume(code, verifier, address(request, server));
+        const token = await auth.establishDesktopSession(request, proof.userId, proof.browserHash);
+        return Response.json({ token });
+      }) },
       "/api/auth/telegram/start": { GET: guard((request, server) => auth.start(request, address(request, server))) },
       // Passkey sign-in: the same access rules as Telegram, and the same durable session afterwards.
       "/api/auth/passkey/options": { POST: guard(async (request, server) => {
@@ -269,7 +293,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
       }),
       "/api/chat/devices": read(async (_request, userId) =>
         Response.json({ devices: await options.devices?.list(userId) ?? [] })),
-      "/api/chat/devices/pair": { POST: user(async (request, userId) => {
+      "/api/chat/devices/pair": { POST: browserUser(async (request, userId) => {
         z.strictObject({ protocol: z.literal(2) }).parse(await json(request));
         return Response.json(devices().pair(userId));
       }) },
@@ -294,7 +318,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           Response.json(await devices().warn(userId, uuid(request.params.id),
             z.strictObject({ acknowledged: z.boolean().optional() }).parse(await json(request)).acknowledged))),
       },
-      "/api/chat/devices/callback": { POST: user(async request => {
+      "/api/chat/devices/callback": { POST: browserUser(async request => {
         callbacks.approve(await json(request));
         return Response.json({ ok: true });
       }) },
@@ -417,27 +441,27 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
       },
       "/api/chat/passkeys": {
         ...read(async (_request, userId) => Response.json(await passkeys.list(userId))),
-        POST: user(async (request, userId) => {
+        POST: browserUser(async (request, userId) => {
           await passkeys.register(userId, PasskeyCredentialSchema.parse(await json(request)).credential);
           return Response.json(await passkeys.list(userId), { status: 201 });
         }),
       },
-      "/api/chat/passkeys/options": { POST: user(async (request, userId, chat) => {
+      "/api/chat/passkeys/options": { POST: browserUser(async (request, userId, chat) => {
         PasskeyOptionsSchema.parse(await json(request));
         return Response.json(await passkeys.registrationOptions(userId, await chat.profile(userId)));
       }) },
       "/api/chat/passkeys/:passkeyId": {
-        PATCH: user<"/api/chat/passkeys/:passkeyId">(async (request, userId) => {
+        PATCH: browserUser<"/api/chat/passkeys/:passkeyId">(async (request, userId) => {
           await passkeys.rename(userId, PasskeyIdSchema.parse(request.params.passkeyId), PasskeyRenameSchema.parse(await json(request)).name);
           return Response.json(await passkeys.list(userId));
         }),
-        DELETE: user<"/api/chat/passkeys/:passkeyId">(async (request, userId) => {
+        DELETE: browserUser<"/api/chat/passkeys/:passkeyId">(async (request, userId) => {
           await passkeys.delete(userId, PasskeyIdSchema.parse(request.params.passkeyId));
           return Response.json(await passkeys.list(userId));
         }),
       },
       // Claims the one-time offer for the account: only the first browser to ask may show it.
-      "/api/chat/passkey-prompt": { POST: user(async (_request, userId) => Response.json({ offer: await passkeys.claimPrompt(userId) } satisfies ChatPasskeyPrompt)) },
+      "/api/chat/passkey-prompt": { POST: browserUser(async (_request, userId) => Response.json({ offer: await passkeys.claimPrompt(userId) } satisfies ChatPasskeyPrompt)) },
       "/api/chat/memories": read(async (request, userId, chat) => Response.json(await chat.memories(userId, integer(new URL(request.url).searchParams.get("offset"), 0)))),
       "/api/chat/memories/:memoryId": { DELETE: user<"/api/chat/memories/:memoryId">(async (request, userId, chat) => {
         await chat.deleteMemory(userId, integer(request.params.memoryId, 0));

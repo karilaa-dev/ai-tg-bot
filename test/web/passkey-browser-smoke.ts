@@ -9,6 +9,7 @@
  * Set PLAYWRIGHT_CHROMIUM_EXECUTABLE to use an installed Chromium.
  */
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -113,13 +114,73 @@ const signOut = async (page: Page) => {
   await page.getByText("You signed out.").waitFor();
 };
 
+// A fresh browser needs Telegram login and an explicit decision. The callback
+// is a local app stand-in, including a real exchange and independent logout.
+async function checkDesktopLogin(page: Page) {
+  const context = page.context();
+  const nonce = () => randomBytes(32).toString("base64url");
+  const verifier = nonce();
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const state = nonce();
+  const callbacks: URL[] = [];
+  const listener = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname !== "/oauth/callback") return new Response(null, { status: 404 });
+      callbacks.push(url);
+      const outcome = url.searchParams.has("code") ? "complete" : "cancelled";
+      return new Response(null, { status: 303, headers: { Location: site + "/chat/?desktop=" + outcome } });
+    },
+  });
+  try {
+    const query = new URLSearchParams({ desktop: "1", challenge, state, port: String(listener.port) });
+    const authorize = site + "/chat/?" + query;
+    await page.goto(authorize);
+    const telegramLogin = page.getByRole("link", { name: "Sign in with Telegram" });
+    await telegramLogin.click();
+    const allow = page.getByRole("button", { name: "Allow sign-in" });
+    await allow.waitFor();
+    assert.equal(callbacks.length, 0);
+    assert.equal(new URL(page.url()).searchParams.get("challenge"), challenge);
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByText("Sign-in cancelled.", { exact: true }).waitFor();
+    assert.equal(callbacks[0]?.searchParams.get("error"), "access_denied");
+    assert.equal(callbacks[0]?.searchParams.get("state"), state);
+    assert.equal(callbacks[0]?.searchParams.has("code"), false);
+
+    await page.goto(authorize);
+    await allow.click();
+    await page.getByText("Return to the Mac app. You can close this tab.").waitFor();
+    assert.equal(callbacks.length, 2);
+    const received = callbacks[1]!.searchParams;
+    assert.deepEqual([...received.keys()].sort(), ["code", "state"]);
+    assert.equal(received.get("state"), state);
+    const exchange = await fetch(site + "/api/auth/desktop/exchange", {
+      method: "POST", headers: { "X-Chat-Request": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ code: received.get("code"), verifier }),
+    });
+    assert.equal(exchange.status, 200);
+    const { token } = await exchange.json() as { token: string };
+    const logout = await fetch(site + "/api/chat/session", { method: "DELETE", headers: {
+      "X-Chat-Request": "1", "X-Chat-User": String(USER), Authorization: "Bearer " + token,
+    } });
+    assert.equal(logout.status, 200);
+    const browserSession = await context.request.get(site + "/api/chat/session");
+    assert.equal((await browserSession.json()).authenticated, true);
+  } finally {
+    await listener.stop(true);
+  }
+}
+
 try {
   const laptop = await device();
   const { page } = laptop;
   await page.goto(`${site}/chat/`);
   const passkeyButton = page.getByRole("button", { name: "Sign in with a passkey" });
   await passkeyButton.waitFor();
-  await page.getByRole("link", { name: "Sign in with Telegram" }).click();
+  await checkDesktopLogin(page);
+  await page.goto(`${site}/chat/`);
 
   // The one-time offer appears after the update, and creates a discoverable passkey for this site.
   const offer = page.getByRole("region", { name: "Sign in faster with a passkey" });
