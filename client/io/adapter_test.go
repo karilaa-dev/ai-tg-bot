@@ -156,3 +156,21 @@ func TestPackagedClient(t *testing.T) {
 		t.Fatal("client failed before revocation")
 	}
 }
+
+func TestExecutorEnvironment(t *testing.T) {
+	t.Setenv("SystemDrive", "C:")
+	t.Setenv("SystemRoot", "C:\\Windows")
+	t.Setenv("OPENAI_API_KEY", "test-only")
+	t.Setenv("CODEX_HOME", "shared-home")
+	env := map[string]string{}
+	for _, entry := range executorEnvironment("ka-io.exe", "executor-home") {
+		key, value, _ := strings.Cut(entry, "=")
+		env[key] = value
+	}
+	if env["SystemDrive"] != "C:" || env["SystemRoot"] != "C:\\Windows" {
+		t.Fatal("missing Windows sandbox environment")
+	}
+	if _, present := env["OPENAI_API_KEY"]; present || env["CODEX_HOME"] != "executor-home" {
+		t.Fatal("inherited host credentials or profile")
+	}
+}

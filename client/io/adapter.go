@@ -229,16 +229,7 @@ func (a *adapter) open(m message) bool {
 	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(binary), name), "exec-server", "--listen", "stdio")
 	hideConsole(cmd)
 	cmd.Dir = m.Folder
-	// Do not inherit a development shell's API keys, CODEX_HOME, login or hooks.
-	for _, key := range []string{"HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "PATH", "TMP", "TEMP", "TMPDIR", "SystemRoot", "COMSPEC", "PATHEXT", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramData", "PUBLIC", "USERNAME", "HOMEDRIVE", "HOMEPATH", "WINDIR", "PSModulePath"} {
-		if val, ok := os.LookupEnv(key); ok {
-			if key == "PATH" {
-				val = filepath.Join(filepath.Dir(binary), "codex-path") + string(os.PathListSeparator) + val
-			}
-			cmd.Env = append(cmd.Env, key+"="+val)
-		}
-	}
-	cmd.Env = append(cmd.Env, "CODEX_HOME="+home)
+	cmd.Env = executorEnvironment(binary, home)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -292,4 +283,24 @@ func (a *adapter) open(m message) bool {
 		_ = cmd.Wait()
 	}()
 	return true
+}
+
+func executorEnvironment(binary, home string) []string {
+	var env []string
+	// Do not inherit a development shell's API keys, CODEX_HOME, login or hooks.
+	for _, key := range []string{
+		"HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "PATH", "TMP", "TEMP", "TMPDIR",
+		// MXC requires both SystemDrive and SystemRoot before it can create a container.
+		"SystemDrive", "SystemRoot", "COMSPEC", "PATHEXT", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+		"ProgramFiles", "ProgramData", "PUBLIC", "USERNAME", "HOMEDRIVE", "HOMEPATH", "WINDIR", "PSModulePath",
+	} {
+		if val, ok := os.LookupEnv(key); ok {
+			if key == "PATH" {
+				val = filepath.Join(filepath.Dir(binary), "codex-path") + string(os.PathListSeparator) + val
+			}
+			env = append(env, key+"="+val)
+		}
+	}
+	env = append(env, "CODEX_HOME="+home)
+	return env
 }

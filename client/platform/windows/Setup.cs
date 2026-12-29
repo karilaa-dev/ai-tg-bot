@@ -117,7 +117,8 @@ sealed class Setup : Form
         {
             var info = Program.Command("codex.exe", "-c", $"windows.sandbox={mode}",
                 "sandbox", "--include-managed-config", "--permission-profile", ":workspace",
-                "--", Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d", "/c", "exit", "0");
+                "--", Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+                "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "exit 0");
             info.Environment["CODEX_HOME"] = home;
             // Never grant the workspace profile write access to the installation.
             var scratch = Directory.CreateTempSubdirectory("ai-karilaa-probe-");
