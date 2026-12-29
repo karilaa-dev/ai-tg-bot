@@ -206,7 +206,10 @@ describe("inspect_media", () => {
 });
 
 describe("generate_speech", () => {
-  it("searches the public Fish catalog without credentials, a script or an attachment", async () => {
+  it.each(["cloud", "computer"])("searches Fish without credentials on %s while synthesis stays unavailable", async target => {
+    if (target === "computer") {
+      input.device = { deviceId: crypto.randomUUID(), name: "PC", platform: "linux", folder: "/project", mode: "auto" };
+    }
     const id = "933563129e564b19a115bedd57b7406a";
     const voice = {
       _id: id, title: "Sarah", languages: ["en"], tags: ["soft", "warm"], description: "Gentle narrator",
@@ -219,7 +222,8 @@ describe("generate_speech", () => {
         { ...voice, _id: "../bad" }, { ...voice, state: "training" }, null],
       has_more: true,
     }));
-    const result = await adapter("generate_speech").execute("search", {
+    const tool = adapter("generate_speech");
+    const result = await tool.execute("search", {
       search_voices: { query: " Sarah & friends ", language: "EN", tags: ["warm", "soft"], page: 2 },
     });
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -232,6 +236,10 @@ describe("generate_speech", () => {
       author: "Fish Official", url: `https://fish.audio/m/${id}/`,
     }] });
     expect(JSON.stringify(result.content)).not.toMatch(/excluded sample|example.com/);
+    expect(await tool.execute("speak", { text: "Private script", voice: id })).toMatchObject({
+      isError: true, details: { error: "Speech synthesis is unavailable." },
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
     expect(input.outgoingFiles!.ready).toHaveLength(0);
   });
 

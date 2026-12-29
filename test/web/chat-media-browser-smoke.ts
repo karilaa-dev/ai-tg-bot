@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import tailwind from "bun-plugin-tailwind";
 import { deferred } from "../helpers/async.js";
+import { audioFixture } from "../helpers/audio.js";
 import { chromium } from "playwright-core";
 import openUiBrowserPlugin from "../../scripts/openui-browser-plugin.js";
 import type { ChatHistory, ChatThread } from "../../src/web/chat-types.js";
@@ -469,6 +470,27 @@ if (process.argv.includes("--preview")) {
     await toolsPage.locator(".tool-call summary").click();
     await thumb.waitFor();
     assert.deepEqual(variants, ["thumbnail", "full"], "Reopening uses the session cache");
+
+    // Model a browser that leaves volume control to the hardware, as on iOS.
+    const audioPage = await filesContext.newPage();
+    await audioPage.addInitScript(() => {
+      Object.defineProperty(HTMLMediaElement.prototype, "volume", { get: () => 1, set: () => {} });
+    });
+    const clip = audioFixture("mp3");
+    await audioPage.route("**/messages*", route => {
+      const data = history(fixtureUuid(157));
+      data.messages = [{ ...message(320, "Listen"), attachments: [
+        { ...documentFile, kind: "audio", name: "sample.mp3", mimeType: "audio/mpeg", size: clip.length },
+      ] }];
+      return route.fulfill({ json: data });
+    });
+    await audioPage.route("**/files/**", route => route.fulfill({ contentType: "audio/mpeg", body: clip }));
+    await audioPage.goto(`${server.url}?thread=${fixtureUuid(157)}`);
+    await audioPage.getByRole("button", { name: "Mute", exact: true }).click();
+    assert.equal(await audioPage.getByRole("slider", { name: "Volume" }).count(), 0);
+    assert(await audioPage.locator(".audio-player audio").evaluate((node: HTMLAudioElement) => node.muted));
+    await audioPage.getByRole("button", { name: "Unmute" }).click();
+    assert(await audioPage.locator(".audio-player audio").evaluate((node: HTMLAudioElement) => !node.muted));
     await filesContext.close();
 
     const recoveries: RecoveryScenario[] = [

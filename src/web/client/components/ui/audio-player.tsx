@@ -11,6 +11,16 @@ function audioTime(seconds: number) {
   return `${prefix}:${twoDigits(seconds % 60)}`;
 }
 
+// Some browsers leave volume to the device and silently ignore assignments.
+function changeVolume(node: HTMLAudioElement, level: number) {
+  try {
+    node.volume = level;
+    return Math.abs(node.volume - level) < 0.001;
+  } catch {
+    return false;
+  }
+}
+
 /** Shared playback controls for an authenticated blob. A Telegram voice note keeps its compact waveform. */
 export function AudioPlayer({ url, label, voice, onError }: {
   url: string; label: string; voice: boolean; onError: () => void;
@@ -21,6 +31,7 @@ export function AudioPlayer({ url, label, voice, onError }: {
   const [duration, setDuration] = useState(0);
   const [time, setTime] = useState(0);
   const [volume, setVolume] = useState(1);
+  const [adjustable, setAdjustable] = useState(() => typeof document === "undefined" || changeVolume(document.createElement("audio"), 0.5));
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
   useEffect(() => {
@@ -40,8 +51,8 @@ export function AudioPlayer({ url, label, voice, onError }: {
   const toggleMute = () => {
     const node = player.current;
     if (!node) return;
-    if (!node.volume) {
-      node.volume = 1;
+    if (adjustable && !node.volume) {
+      if (!changeVolume(node, 1)) return setAdjustable(false);
       node.muted = false;
     } else node.muted = !node.muted;
   };
@@ -50,7 +61,7 @@ export function AudioPlayer({ url, label, voice, onError }: {
     setDuration(seconds && Number.isFinite(seconds) ? seconds : 0);
   };
   const level = muted ? 0 : volume;
-  const silent = level === 0;
+  const silent = muted || (adjustable && volume === 0);
   const seek = <input type="range" min={0} max={duration} step={0.1} value={Math.min(time, duration)} disabled={!duration}
     style={progress(duration ? time / duration : 0)} aria-label={t.seekAudio} aria-valuetext={audioTime(time)} onChange={event => {
       const value = event.currentTarget.valueAsNumber;
@@ -78,10 +89,10 @@ export function AudioPlayer({ url, label, voice, onError }: {
       <button type="button" className="audio-mute" aria-label={silent ? t.unmuteAudio : t.muteAudio} onClick={toggleMute}>
         {silent ? <IconVolumeOff size={17} aria-hidden="true" /> : <IconVolume size={17} aria-hidden="true" />}
       </button>
-      {!voice && <input type="range" min={0} max={1} step={0.01} value={level} aria-label={t.audioVolume}
+      {!voice && adjustable && <input type="range" min={0} max={1} step={0.01} value={level} aria-label={t.audioVolume}
         style={progress(level)} aria-valuetext={`${Math.round(level * 100)}%`} onChange={event => {
           if (!player.current) return;
-          player.current.volume = event.currentTarget.valueAsNumber;
+          if (!changeVolume(player.current, event.currentTarget.valueAsNumber)) return setAdjustable(false);
           player.current.muted = false;
         }} />}
       <label className="audio-speed">

@@ -2,7 +2,7 @@ import { CodexRpc } from "../codex/rpc.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { ChatWorkspace } from "../db/repos/modalWorkspaces.js";
-import { throwIfAborted } from "../files/cancel.js";
+import { raceWithAbort, throwIfAborted } from "../files/cancel.js";
 import { FileTooLargeError } from "../files/limits.js";
 import { sha256Hex } from "../files/hash.js";
 import { SANDBOX_FILE_SOURCES, SANDBOX_TELEGRAM_FILES, sandboxWorkspaceFile } from "../sandbox/paths.js";
@@ -114,7 +114,11 @@ export class ModalWorkspace implements SandboxStorage {
       // disappeared by the time view_image finishes.
       const read = async (maxBytes: number, signal: AbortSignal) => {
         if (size > maxBytes) throw new FileTooLargeError();
-        const copy = checked(await this.control(["head", "-c", String(size + 1), "--", file], signal, this.transferMs));
+        // A preview must not hold up a stopped turn or wait for the full transfer timeout.
+        const timeoutMs = Math.min(this.transferMs, 5_000);
+        const active = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+        const download = this.control(["head", "-c", String(size + 1), "--", file], active, timeoutMs);
+        const copy = checked(await raceWithAbort(download, active));
         if (copy.length !== size || sha256Hex(copy) !== contentSha256) throw new Error("Staged file failed verification");
         return copy;
       };

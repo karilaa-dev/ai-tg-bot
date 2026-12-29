@@ -136,6 +136,33 @@ it("does not request server-side previews for paths on a paired computer", async
   await bridge.endTurn();
 });
 
+it("stops waiting for a staged preview when the turn is cancelled and bounds the remote read", async () => {
+  const { runtime, user, thread, run } = await setup();
+  const original = SANDBOX_WORKSPACE + "/plot.png";
+  const started = deferred<void>();
+  const pending = deferred<RemoteResult>();
+  run.mockImplementation(async argv => {
+    if (argv[RUNNER.length] === "read-workspace") return { ...ok(), stdout: TEST_PNG, stderr: JSON.stringify(original) };
+    if (argv.includes("head")) {
+      started.resolve();
+      return pending.promise;
+    }
+    return ok();
+  });
+  const copy = await runtime.stageWorkspaceFile({ userId: user.tg_id, threadId: thread.id, virtualPath: original, maxBytes: TEST_PNG.length });
+  const controller = new AbortController();
+  const preview = copy.read(TEST_PNG.length, controller.signal);
+  await started.promise;
+  controller.abort();
+  try {
+    await expect(preview).rejects.toMatchObject({ name: "AbortError" });
+    expect(run).toHaveBeenCalledWith(expect.arrayContaining(["head", copy.path]), 5_000, undefined);
+  } finally {
+    pending.resolve({ ...ok(), stdout: TEST_PNG });
+    await copy.dispose();
+  }
+});
+
 it("previews the exact temporary image copy only while it belongs to this turn", async () => {
   const { runtime, config, db, repos, user, thread, run } = await setup();
   const original = SANDBOX_WORKSPACE + "/plot.png";
