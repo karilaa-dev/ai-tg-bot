@@ -9,7 +9,7 @@ Push-Location $root
 try {
     blood load .
     if ($LASTEXITCODE) { throw "Blood dependency loading failed" }
-blood test
+    blood test
     if ($LASTEXITCODE) { throw 'Blood tests failed' }
     blood build --release -o "$out\ka-client.exe"
     if ($LASTEXITCODE) { throw 'Blood build failed' }

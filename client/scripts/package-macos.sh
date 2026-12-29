@@ -1,5 +1,20 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
+# Only the signer receives the release inputs. In particular, do not expose
+# them to build tools, dependencies, or the tests run by build-core.sh.
+keys=(APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD)
+export -n "${keys[@]}"
+sign=false
+if [[ $# == 1 && $1 == --sign ]]; then
+  sign=true
+  for name in "${keys[@]}"; do
+    [[ -n ${!name:-} ]] || { echo "Missing $name for --sign." >&2; exit 1; }
+  done
+elif [[ $# != 0 ]]; then
+  echo "Usage: package-macos.sh [--sign]" >&2
+  exit 2
+fi
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 [[ "$(uname -s)-$(uname -m)" == Darwin-arm64 ]] || {
   echo "Build on an Apple Silicon Mac." >&2
@@ -32,7 +47,18 @@ export MACOSX_DEPLOYMENT_TARGET=15.0
 xcrun clang -O2 -Wall -Wextra -Werror -c "$src/worker.c" -o "$work/worker.o"
 xcrun swiftc -swift-version 5 -O -import-objc-header "$src/worker.h" "$src/main.swift" "$work/worker.o" \
     -framework AppKit -framework CoreImage -framework ServiceManagement -o "$contents/MacOS/AI KaRiLaA"
-# This is an ad-hoc developer build. Distribution signing and notarization are separate.
-codesign --force --sign - "$work/volume/AI KaRiLaA.app"
+sign_release() (
+  export "${keys[@]}"
+  exec python3 -I "$root/scripts/sign-macos.py" "$1"
+)
+app="$work/volume/AI KaRiLaA.app"
+dmg="$work/ai-karilaa-macos-arm64.dmg"
+if "$sign"; then
+  sign_release "$app"
+else
+  codesign --force --sign - "$app"
+fi
 ln -s /Applications "$work/volume/Applications"
-hdiutil create -ov -format UDZO -volname "AI KaRiLaA" -srcfolder "$work/volume" "$root/dist/ai-karilaa-macos-arm64.dmg"
+hdiutil create -ov -format UDZO -volname "AI KaRiLaA" -srcfolder "$work/volume" "$dmg"
+if "$sign"; then sign_release "$dmg"; fi
+mv -f -- "$dmg" "$root/dist/"

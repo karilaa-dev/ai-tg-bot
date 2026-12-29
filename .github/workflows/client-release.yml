@@ -1,0 +1,205 @@
+name: Release desktop clients
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
+        description: Exact version recorded in client/VERSION on main
+
+permissions:
+  contents: read
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+env:
+  BLOOD_CPU: generic
+  IMAGE: ghcr.io/karilaa-dev/ai-karilaa-client
+
+jobs:
+  source:
+    if: github.ref == 'refs/heads/main' && github.repository == 'karilaa-dev/ai-tg-bot'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Fast-forward client-releases to the requested main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $(gh api "$repo/git/ref/heads/main" --jq .object.sha) == "$GITHUB_SHA" ]]
+          [[ $(gh api "$repo/contents/client/VERSION?ref=$GITHUB_SHA" --jq .content | base64 --decode) == "$VERSION" ]]
+          branch=client-releases
+          current=$(gh api "$repo/git/matching-refs/heads/$branch" --jq '.[] | select(.ref=="refs/heads/client-releases") | .object.sha')
+          if [[ -z $current ]]; then
+            gh api --silent --method POST "$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$GITHUB_SHA"
+          elif [[ $current != "$GITHUB_SHA" ]]; then
+            gh api --silent --method PATCH "$repo/git/refs/heads/$branch" -f sha="$GITHUB_SHA" -F force=false
+          fi
+          [[ $(gh api "$repo/git/ref/heads/$branch" --jq .object.sha) == "$GITHUB_SHA" ]]
+
+  tests:
+    needs: source
+    uses: ./.github/workflows/client-ci.yml
+
+  windows:
+    needs: tests
+    environment: windows
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/client-setup
+      - name: Build Windows executables
+        run: ./client/scripts/package-windows.ps1 -StageOnly "$env:RUNNER_TEMP\stage"
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the tray, client and transport
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net
+          signing-account-name: furryllc-signing
+          certificate-profile-name: furryllc-production
+          files: |
+            ${{ runner.temp }}\stage\app\AI KaRiLaA.exe
+            ${{ runner.temp }}\stage\app\core\ka-client.exe
+            ${{ runner.temp }}\stage\app\core\ka-io.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Pack the signed binaries
+        run: ./client/scripts/package-windows.ps1 -PackOnly "$env:RUNNER_TEMP\stage"
+      - name: Sign the Windows installer
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net
+          signing-account-name: furryllc-signing
+          certificate-profile-name: furryllc-production
+          files: ${{ github.workspace }}\client\dist\ai-karilaa-windows-x64-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify Authenticode, timestamps and installation
+        run: |
+          $app = "$env:RUNNER_TEMP\stage\app"
+          foreach ($file in @("$app\AI KaRiLaA.exe", "$app\core\ka-client.exe", "$app\core\ka-io.exe", "client\dist\ai-karilaa-windows-x64-setup.exe")) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) { throw "Invalid signature or timestamp on $file" }
+          }
+          ./client/scripts/test-windows.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-windows-x64
+          path: client/dist/ai-karilaa-windows-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  macos:
+    needs: tests
+    runs-on: macos-15
+    environment: macos-signing
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/client-setup
+      - name: Install verified Apple signing tool
+        run: |
+          url=https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-macos-universal.tar.gz
+          curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/rcodesign.tar.gz"
+          echo "d98372d5524226ccf9dc0eda03d4e4f5826182dabb2fc3f2bd303ed9113a748d  $RUNNER_TEMP/rcodesign.tar.gz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/apple-tools"
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" --strip-components 1 -C "$RUNNER_TEMP/apple-tools" apple-codesign-0.29.0-macos-universal/rcodesign
+          echo "$RUNNER_TEMP/apple-tools" >> "$GITHUB_PATH"
+      - name: Sign and notarize the app and disk image
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: ./client/scripts/package-macos.sh --sign
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-macos-arm64
+          path: client/dist/ai-karilaa-macos-arm64.dmg
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    needs: tests
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/client-setup
+      - run: ./client/scripts/package-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-linux-${{ runner.arch }}
+          path: client/dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: client-*
+          merge-multiple: true
+          path: packages
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          version: 1.5.0
+      - name: Publish an independent package without pushing Git tags
+        working-directory: packages
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum ai-karilaa-{windows-x64-setup.exe,macos-arm64.dmg,linux-x86_64.tar.gz,linux-aarch64.tar.gz} > SHA256SUMS
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if oras resolve "$IMAGE:$VERSION" >/dev/null 2>../resolve-error; then
+            echo 'This version is already published.' >&2
+            exit 1
+          fi
+          grep -Eiq 'not found|manifest_unknown|name_unknown' ../resolve-error || { cat ../resolve-error >&2; exit 1; }
+          oras push "$IMAGE:$VERSION" \
+            --artifact-type application/vnd.karilaa.client.v1 \
+            --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "org.opencontainers.image.version=$VERSION" \
+            ai-karilaa-* SHA256SUMS
+          mkdir ../verification
+          oras pull -o ../verification "$IMAGE:$VERSION"
+          (cd ../verification && sha256sum -c ../packages/SHA256SUMS)
+          echo "Download with `oras pull $IMAGE:$VERSION`, or use the installer artifacts on this run." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SHA256SUMS
+          path: packages/SHA256SUMS
+          if-no-files-found: error

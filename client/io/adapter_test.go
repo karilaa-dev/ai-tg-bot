@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -140,7 +139,7 @@ func TestPackagedClient(t *testing.T) {
 	defer mock.Close()
 	setup := exec.CommandContext(ctx, client, "setup")
 	setup.Stdin = strings.NewReader(mock.URL + "\n0123456789ABCDEF9876\nTest PC\n" + folder + "\n")
-	setup.Stderr = io.Discard
+	setup.Stderr = os.Stderr
 	if err := setup.Run(); err != nil {
 		t.Fatal("setup", runtime.GOOS, err)
 	}

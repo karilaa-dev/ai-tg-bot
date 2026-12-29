@@ -37,8 +37,22 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          ./client/scripts/package-windows.ps1
-          ./client/scripts/test-windows.ps1
+          ./client/scripts/package-windows.ps1 -StageOnly "$env:RUNNER_TEMP\stage"
+          ./client/scripts/package-windows.ps1 -PackOnly "$env:RUNNER_TEMP\stage"
+      - name: Exercise the installed client
+        if: runner.os == 'Windows'
+        run: ./client/scripts/test-windows.ps1
+      - name: Keep unsigned Windows test binaries for the Win11 Devbox
+        if: always() && runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/client-ci/')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-test
+          path: |
+            ${{ runner.temp }}/stage/app/core/ka-client.exe
+            ${{ runner.temp }}/stage/app/core/ka-io.exe
+            ${{ runner.temp }}/stage/app/AI KaRiLaA.exe
+          retention-days: 2
+          if-no-files-found: error
       - name: Build macOS app and verify the disk image
         if: runner.os == 'macOS'
         run: |

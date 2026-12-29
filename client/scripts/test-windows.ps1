@@ -21,8 +21,15 @@ New-Item -ItemType Directory -Force $profilePath | Out-Null
 try {
     $process = Start-Process -FilePath $installerPath -ArgumentList "$silent /DIR=`"$install`"" -PassThru -Wait
     if ($process.ExitCode -ne 0) { throw "Inno Setup failed with code $($process.ExitCode)" }
-    foreach ($binary in @($exe, $uninstaller, "$install\core\ka-client.exe", "$install\core\ka-io.exe", "$install\core\codex.exe")) {
+    $resources = "$install\core\codex-resources"
+    foreach ($binary in @($exe, $uninstaller, "$install\core\ka-client.exe", "$install\core\ka-io.exe", "$install\core\codex.exe",
+            "$resources\codex-command-runner.exe", "$resources\codex-windows-sandbox-setup.exe")) {
         if (!(Test-Path -LiteralPath $binary)) { throw "Missing installed binary $binary" }
+    }
+    # Parse the launcher's flags without starting a sandbox or requesting UAC.
+    $helpText = & "$install\core\codex.exe" -c windows.sandbox=mxc sandbox --include-managed-config --permission-profile ':workspace' --help
+    if ($LASTEXITCODE -ne 0 -or !($helpText -match '--include-managed-config') -or !($helpText -match '--permission-profile')) {
+        throw 'The installed Codex CLI does not accept the Windows sandbox probe options.'
     }
     dotnet run --project "$PSScriptRoot\..\platform\windows\smoke\Smoke.csproj" -c Release -- $exe $profilePath
     if ($LASTEXITCODE) { throw "Native tray checks failed with code $LASTEXITCODE" }

@@ -1,4 +1,3 @@
-using System.Security.Principal;
 using System.Text;
 
 sealed class Setup : Form
@@ -120,25 +119,23 @@ sealed class Setup : Form
                 "sandbox", "--include-managed-config", "--permission-profile", ":workspace",
                 "--", Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d", "/c", "exit", "0");
             info.Environment["CODEX_HOME"] = home;
-            return await Program.Invoke(info) == 0;
+            // Never grant the workspace profile write access to the installation.
+            var scratch = Directory.CreateTempSubdirectory("ai-karilaa-probe-");
+            info.WorkingDirectory = scratch.FullName;
+            try { return await Program.Invoke(info) == 0; }
+            finally { scratch.Delete(recursive: true); }
         }
         string mode = "mxc";
         if (!await Probe(mode))
         {
             mode = "elevated";
+            // Even a single command in this mode automatically provisions missing
+            // sandbox accounts. Codex requests UAC itself if its service is unavailable.
+            if (MessageBox.Show(this, "Auto mode needs the legacy Windows sandbox on this computer. If needed, Codex will request administrator approval to create restricted users and firewall rules. The client runs as your regular user. Continue?",
+                "Set up Auto mode", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                throw new IOException("Sandbox setup cancelled. No connection was made.");
             if (!await Probe(mode))
-            {
-                if (MessageBox.Show(this, "This version of Windows needs administrator approval to set up the Codex sandbox. Windows will create restricted sandbox users and firewall rules. The client itself runs as your regular user. Continue?",
-                    "Set up Auto mode", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                    throw new IOException("Sandbox setup cancelled. No connection was made.");
-                using var identity = WindowsIdentity.GetCurrent();
-                var setup = Program.Command("codex.exe", "sandbox", "setup", "--elevated",
-                    "--user", identity.Name, "--codex-home", home);
-                setup.UseShellExecute = true;
-                setup.Verb = "runas";
-                if (await Program.Invoke(setup) != 0 || !await Probe(mode))
-                    throw new IOException("The Windows sandbox is unavailable. Check your system policy and try again.");
-            }
+                throw new IOException("The Windows sandbox is unavailable. Check your system policy and try again.");
         }
         File.WriteAllText(Path.Combine(Program.State, "sandbox.txt"), mode, new UTF8Encoding(false));
     }
