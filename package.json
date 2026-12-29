@@ -1,6 +1,6 @@
 {
   "name": "ai-tg-bot",
-  "version": "3.0.10",
+  "version": "3.1.0",
   "private": true,
   "overrides": {
     "undici": "^8.14.1"
