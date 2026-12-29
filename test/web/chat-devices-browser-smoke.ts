@@ -1,0 +1,256 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import type { ClientDevice, DeviceTarget, DeviceWorkspace } from "../../src/web/device-types.js";
+import { fixtureUuid } from "./uuid-fixtures.js";
+import { server } from "./chat-preview.js";
+
+const windows: ClientDevice = { id: fixtureUuid(101), name: "Workstation", platform: "windows", online: true, autoEnabled: true, defaultFolder: "C:\\Chats" };
+const mac: ClientDevice = { id: fixtureUuid(102), name: "Laptop", platform: "macos", online: true, autoEnabled: false, defaultFolder: "/Users/test/Chats" };
+const linux: ClientDevice = { id: fixtureUuid(103), name: "Old PC", platform: "linux", online: false, autoEnabled: true, defaultFolder: "/home/test/chats" };
+const downloads = {
+  windows: "ai-karilaa-windows-x64-setup.exe",
+  macos: "ai-karilaa-macos-arm64.dmg",
+  linux: "ai-karilaa-linux-x86_64.tar.gz",
+  arm: "ai-karilaa-linux-aarch64.tar.gz",
+};
+const release = "https://github.com/karilaa-dev/ai-karilaa-client/releases/latest/download/";
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US" });
+  page.setDefaultTimeout(8_000);
+  await page.clock.install();
+  // Exercise OS selection independently of the platform running the browser test.
+  const browserPlatform = (platform: string) => {
+    Object.defineProperty(navigator, "userAgentData", { configurable: true, value: { platform } });
+  };
+  await page.addInitScript(browserPlatform, "Windows");
+  const button = (name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
+  const main = page.getByRole("main");
+  const composer = page.locator(".chat-composer-input");
+  const workspace = button(/Choose a workspace/);
+  const item = (name: string | RegExp) => page.getByRole("menuitem", { name, exact: typeof name === "string" });
+  const platform = (name: string) => main.getByRole("radio", { name, exact: true });
+  const selectPlatform = (name: string) => main.locator("label").filter({ has: page.getByRole("radio", { name, exact: true }) }).click();
+  const download = main.getByRole("link", { name: /Download/ });
+  const computers = main.getByRole("heading", { name: "Computers", level: 1 });
+  const dialog = page.getByRole("dialog");
+  const folder = dialog.getByRole("textbox", { name: /Project folder/ });
+  const errors: string[] = [];
+  const credentials: string[] = [];
+  const creations: (DeviceTarget | undefined)[] = [];
+  const assignments = new Map<string, DeviceWorkspace>();
+  let devices = [windows, linux];
+  let dropTarget = false;
+  let sent = 0;
+  let pairs = 0;
+  let published = false;
+  const codes = ["AABBCCDDEEFF01234567", "12345678AABBCCDDEEFF"];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/api/chat/client-downloads", route => {
+    assert.equal(route.request().headers()["x-chat-user"], "1001");
+    return route.fulfill({ json: { downloads: published ? Object.values(downloads) : [] } });
+  });
+  await page.route("**/api/chat/devices**", async route => {
+    const request = route.request();
+    assert.equal(request.headers()["x-chat-user"], "1001");
+    const url = new URL(request.url());
+    if (request.method() === "GET") return route.fulfill({ json: { devices } });
+    assert.equal(request.headers()["x-chat-request"], "1");
+    if (url.pathname.endsWith("/pair")) {
+      const code = codes[pairs++];
+      return route.fulfill({ json: { code, expiresAt: Date.now() + (pairs === 1 ? 15_000 : 600_000) } });
+    }
+    if (url.pathname.endsWith("/revoke")) {
+      assert(url.pathname.includes(linux.id));
+      devices = devices.filter(device => device !== linux);
+      return route.fulfill({ json: { ok: true } });
+    }
+    assert(url.pathname.endsWith(`/${mac.id}/full-access`));
+    const confirmation = `one-time-${credentials.length}`;
+    credentials.push(confirmation);
+    return route.fulfill({ json: { confirmation, expiresAt: Date.now() + 600_000 } });
+  });
+  await page.route("**/api/chat/threads", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const target: DeviceTarget | undefined = route.request().postDataJSON().device;
+    creations.push(target);
+    if (target?.mode === "full" && creations.length === 1) {
+      return route.fulfill({ status: 409, json: { error: "Computer disconnected. Reconnect it to continue." } });
+    }
+    const response = await route.fetch();
+    const thread = await response.json();
+    if (target && !dropTarget) {
+      const device = devices.find(item => item.id === target.deviceId)!;
+      thread.device = { deviceId: device.id, platform: device.platform, name: device.name, mode: target.mode,
+        folder: target.folder ?? device.defaultFolder + "\\" + thread.id };
+      assignments.set(thread.id, thread.device);
+    }
+    return route.fulfill({ response, json: thread });
+  });
+  await page.route("**/api/chat/threads/*/messages*", async route => {
+    if (route.request().method() === "POST") { sent++; return route.continue(); }
+    const response = await route.fetch();
+    const history = await response.json();
+    history.thread.device = assignments.get(history.thread.id);
+    return route.fulfill({ response, json: history });
+  });
+
+  await page.goto(new URL("/chat/", server.url).href);
+  await composer.fill("Check project");
+  await workspace.click();
+  assert.equal(await item("Cloud").getAttribute("aria-current"), "true");
+  assert(await item(/Old PC.*Offline/).isDisabled());
+  assert(await item(/Workstation.*Online/).isEnabled());
+  assert.equal(await dialog.count(), 0);
+  await item("Add new computer").click();
+  await computers.waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("view"), "computers");
+  await main.getByText(/in beta/i).waitFor();
+  await main.getByText(/website owner/i).waitFor();
+  await button("Add new computer").click();
+  assert(await platform("Windows").isChecked());
+  await main.getByText(/no release for this platform/i).waitFor();
+  assert(await button(/Download for Windows/).isDisabled());
+  assert.equal(await download.count(), 0);
+  assert.equal(pairs, 0);
+
+  // A new setup opened from Settings must also detect a different platform.
+  await main.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.evaluate(browserPlatform, "macOS");
+  published = true;
+  await button("Computers").click();
+  await computers.waitFor();
+  await button("Disconnect Old PC").click();
+  await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await button("Disconnect Old PC").waitFor({ state: "hidden" });
+  await button("Add new computer").click();
+  assert(await platform("macOS").isChecked());
+  await selectPlatform("Windows");
+  assert.equal(await download.getAttribute("href"), release + downloads.windows);
+  await main.getByText(/x64 installer/i).waitFor();
+  await selectPlatform("macOS");
+  assert.equal(await download.getAttribute("href"), release + downloads.macos);
+  await main.getByText(/Applications/).waitFor();
+  await page.setViewportSize({ width: 360, height: 680 });
+  await selectPlatform("Linux");
+  await main.getByText(/\.\/install\.sh/).waitFor();
+  await selectPlatform("x86_64");
+  assert.equal(await download.getAttribute("href"), release + downloads.linux);
+  await selectPlatform("ARM64");
+  assert.equal(await download.getAttribute("href"), release + downloads.arm);
+  assert(await main.locator(".chat-page").evaluate(node => node.scrollWidth <= node.clientWidth));
+  assert.equal(pairs, 0, "Choosing a platform must not issue a pairing code");
+  await selectPlatform("macOS");
+  await button("Get pairing code").click();
+  const firstCode = main.getByText(codes[0], { exact: true });
+  await firstCode.waitFor();
+  await main.getByText(server.url.origin, { exact: true }).waitFor();
+  assert(!page.url().includes(codes[0]));
+  assert(!await page.evaluate(code => JSON.stringify([localStorage, sessionStorage]).includes(code), codes[0]));
+  assert(await main.locator(".chat-page").evaluate(node => node.scrollWidth <= node.clientWidth));
+  await page.clock.fastForward(16_000);
+  await firstCode.waitFor({ state: "hidden" });
+  await main.getByText(/code expired/i).waitFor();
+  await button("Get pairing code").click();
+  await main.getByText(codes[1], { exact: true }).waitFor();
+  assert.equal(pairs, 2);
+  devices.push(mac);
+  await page.clock.runFor(2_200);
+  await main.getByText(/Connected “Laptop”/).waitFor();
+  assert.equal(await main.getByText(codes[1], { exact: true }).count(), 0);
+  await main.getByRole("button", { name: "New chat", exact: true }).click();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  assert.equal(await composer.inputValue(), "Check project");
+  await workspace.click();
+  assert.equal(await item("Cloud").getAttribute("aria-current"), "true", "Pairing must not switch the draft's target");
+  await item(/Laptop.*Online/).waitFor();
+  assert.equal(await item(/Old PC/).count(), 0);
+  await item(/Laptop.*Online/).click();
+  await folder.fill("/Users/test/Unsaved changes");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await button(/Choose a workspace.*Cloud/).click();
+  await item(/Laptop/).click();
+  assert.equal(await folder.inputValue(), "", "Dismissing the dialog must discard the edited folder");
+  assert(await button("Use Auto").isDisabled());
+  await folder.fill("relative");
+  assert(await button("Full access").isDisabled());
+  await folder.fill("/Users/test/Work notes");
+  await button("Full access").click();
+  const allow = button(/^Allow full access/);
+  await allow.waitFor();
+  assert(await allow.isDisabled());
+  await button("Cancel").click();
+  assert.equal(await folder.inputValue(), "/Users/test/Work notes");
+  await button("Full access").click();
+  await allow.waitFor();
+  assert(await allow.isDisabled());
+  await page.clock.runFor(3_000);
+  assert(await allow.isDisabled());
+  await page.clock.runFor(2_200);
+  await allow.click();
+  await dialog.waitFor({ state: "hidden" });
+  await button(/Laptop.*Full access/).waitFor();
+  await button("Send message").click();
+  await page.getByText("Computer disconnected. Reconnect it to continue.").waitFor();
+  // A failed start may have consumed the grant. Reusing it or silently downgrading would be incorrect.
+  await button("Send message").click();
+  await dialog.getByText(/Confirm full access again/).waitFor();
+  assert.equal(creations.length, 1);
+  assert.equal(sent, 0);
+  assert.equal(await folder.inputValue(), "/Users/test/Work notes");
+  await button("Full access").click();
+  await allow.waitFor();
+  assert(await allow.isDisabled());
+  await page.clock.runFor(5_400);
+  await allow.click();
+  await dialog.waitFor({ state: "hidden" });
+  await button("Send message").click();
+  await page.locator(".chat-device-summary").click();
+  await dialog.getByText("/Users/test/Work notes").waitFor();
+  assert.deepEqual(creations[1], { deviceId: mac.id, mode: "full", folder: "/Users/test/Work notes", confirmation: credentials.at(-1) });
+  assert.notEqual(creations[0]?.confirmation, creations[1]?.confirmation);
+  assert.equal(credentials.length, 3);
+  await page.keyboard.press("Escape");
+  await button("Chat actions").click();
+  await page.getByRole("menuitem", { name: "Fork chat" }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: /Schedule/ }).count(), 0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "hidden" });
+  await button("New chat").click();
+  await page.setViewportSize({ width: 360, height: 680 });
+  await workspace.click();
+  await item(/Workstation/).click();
+  assert.equal(await folder.getAttribute("placeholder"), windows.defaultFolder);
+  for (const bad of ["C:foo", "C:\\", "C:\\foo\\..\\bar", "\\\\server\\share", "/tmp"]) {
+    await folder.fill(bad);
+    assert(await button("Use Auto").isDisabled(), bad);
+  }
+  await folder.fill("");
+  assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await button("Use Auto").click();
+  await workspace.click();
+  assert.equal(await item(/Workstation/).getAttribute("aria-current"), "true");
+  await item("Cloud").click();
+  await button(/Choose a workspace.*Cloud/).click();
+  await item(/Workstation/).click();
+  await button("Use Auto").click();
+  await composer.fill("Look at this draft");
+  // If the backend drops the requested PC, the draft must never be sent to a cloud chat.
+  dropTarget = true;
+  await button("Send message").click();
+  await page.getByText("Could not start a new chat.").waitFor();
+  assert.equal(await composer.inputValue(), "Look at this draft");
+  assert.equal(sent, 1);
+  dropTarget = false;
+  await button("Send message").click();
+  await page.locator(".chat-device-summary").waitFor();
+  assert.deepEqual(creations.at(-1), { deviceId: windows.id, mode: "auto" });
+  // A history refresh can still be reading its fixture response as the thread opens.
+  await page.unrouteAll({ behavior: "wait" });
+  assert.deepEqual(errors, []);
+  console.log("Computer menu, setup guides, downloads, pairing, access countdown and device routing passed");
+} finally {
+  await browser.close();
+  await server.stop(true);
+}

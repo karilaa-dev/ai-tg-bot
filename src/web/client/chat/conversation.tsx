@@ -11,6 +11,7 @@ import { useUiLanguage } from "../i18n.js";
 import { activityLabel } from "../thread-activity.js";
 import { ChatApiError, chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
 import { Composer } from "./composer.js";
+import { ComputerDetails } from "./devices.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore, type PendingSend, type Reply } from "./drafts.js";
 import { MobileNavButton } from "./shell-parts.js";
 import { chatFormat, useChatStrings } from "./strings.js";
@@ -283,7 +284,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
         <span className="sr-only" role="status" aria-live="polite">{activity ? activityLabel(activity, language) : ""}</span>
       </div>
       <div className="chat-view-actions">
-        {thread && <Button variant="ghost" className="chat-view-schedule" data-enabled={schedule?.enabled} disabled={!schedule && thread.archived}
+        {thread?.device ? <ComputerDetails device={thread.device} /> : thread && <Button variant="ghost" className="chat-view-schedule" data-enabled={schedule?.enabled} disabled={!schedule && thread.archived}
           aria-label={scheduleLabel} title={scheduleLabel} onClick={() => setDialog({ kind: "schedule" })}>
           <IconCalendarClock size={18} aria-hidden="true" /><span className="chat-schedule-label">{schedule ? t.editSchedule : t.scheduleShortcut}</span>
         </Button>}
@@ -292,7 +293,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
           <DropdownMenu.Content className="chat-commands" align="end" sideOffset={6}>
             <DropdownMenu.Item icon={<IconGitFork size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "fork", message: null })} aria-label={t.forkChat} aria-description={t.forkHint}><span>{t.forkChat}<small aria-hidden="true">{t.forkHint}</small></span></DropdownMenu.Item>
             <DropdownMenu.Item disabled={compacting || (action?.kind === "compact" && action.phase === "pending")} icon={<IconFold size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "compact" })} aria-label={t.compactContext} aria-description={t.compactHint}><span>{t.compactContext}<small aria-hidden="true">{t.compactHint}</small></span></DropdownMenu.Item>
-            <DropdownMenu.Item disabled={!schedule && thread?.archived} icon={<IconCalendarClock size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "schedule" })} aria-label={schedule ? t.editSchedule : t.scheduleChat} aria-description={t.scheduleHint}><span>{schedule ? t.editSchedule : t.scheduleChat}<small aria-hidden="true">{t.scheduleHint}</small></span></DropdownMenu.Item>
+            {!thread?.device && <DropdownMenu.Item disabled={!schedule && thread?.archived} icon={<IconCalendarClock size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "schedule" })} aria-label={schedule ? t.editSchedule : t.scheduleChat} aria-description={t.scheduleHint}><span>{schedule ? t.editSchedule : t.scheduleChat}<small aria-hidden="true">{t.scheduleHint}</small></span></DropdownMenu.Item>}
           </DropdownMenu.Content>
         </DropdownMenu>
       </div>
@@ -313,7 +314,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
           {history && history.olderCursor !== null && <div className="chat-older"><Button variant="secondary" loading={olderBusy} onClick={() => void load(true)}>{t.showEarlier}</Button></div>}
           {history && !history.messages.length && !pending.length && !history.thread.archived && <div className="chat-empty-state">
             <h2>{t.startConversation}</h2>
-            <p className="chat-muted">{t.emptyChat}</p>
+            <p className="chat-muted">{thread?.device ? t.device.webOnly : t.emptyChat}</p>
           </div>}
           <TranscriptContent history={history} threadId={threadId} source={chatFiles} onFork={forkFrom} onAction={followUp}
             sending={pending.some(item => item.status !== "failed")} live={live} onRendered={scheduleAck}>
@@ -352,6 +353,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     <ConfirmDialog open={dialog.kind === "fork"} title={t.forkTitle} description={t.forkDescription(Boolean(forkMessage))}
       confirm={t.forkChat} icon={<IconGitFork size={16} aria-hidden="true" />} busy={action?.kind === "fork" && action.phase === "pending"}
       error={action?.kind === "fork" ? actionError : undefined} onClose={() => closeDialog("fork")} onConfirm={() => fork(forkMessage)}>
+      {thread?.device && <p>{t.device.forkHint} <bdi>{thread.device.name}</bdi> · {t.device[thread.device.mode]}</p>}
       <div className="chat-branch">
         <span><IconMessage size={17} aria-hidden="true" /><span>{thread?.title}</span></span>
         <span><IconCornerDownRight size={18} aria-hidden="true" /><IconGitFork size={17} aria-hidden="true" />{t.newChat}

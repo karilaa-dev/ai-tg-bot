@@ -9,8 +9,8 @@ const TAVILY_CLIENT_TIMEOUT_MARGIN_SECONDS = 5;
 
 export function createWebExtractTool(input: ToolBuildInput) {
   return defineBotTool({
-    description:
-      "Read known pages in one stateless Tavily request. Use query for relevant passages. Check failed_results and truncation before drawing conclusions. Use bash for raw endpoints and browser tools, when available, for interaction, login, screenshots or visual checks.",
+    description: "Read known pages in one stateless Tavily request. Use query for relevant passages. Check failed_results and truncation before drawing conclusions."
+      + (input.device ? "" : " Use bash for raw endpoints and browser tools, when available, for interaction, login, screenshots or visual checks."),
     inputSchema: z.object({
       urls: z.array(z.string().url()).min(1).max(5),
       query: z.string().optional(),
@@ -87,10 +87,10 @@ export function createWebExtractTool(input: ToolBuildInput) {
         return toToolError(input, "web_extract", err, { urls: urls.length });
       }
     },
-    toModelOutput: ({ input, output }) => {
+    toModelOutput: ({ input: query, output }) => {
       const result = asRecord(output);
       if (!result) return { type: "json", value: output };
-      const hint = webExtractModelHint(input, result);
+      const hint = !input.device && webExtractModelHint(query, result);
       return { type: "json", value: hint ? { ...result, model_hint: hint } : result };
     },
   });

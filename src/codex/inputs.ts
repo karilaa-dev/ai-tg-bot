@@ -8,13 +8,14 @@ import { createMemoTool } from "../ai/tools/memo.js";
 import { userMemoryState } from "../memory/userMemory.js";
 import { resolveThreadFileDescriptors } from "../sandbox/threadFiles.js";
 import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
+import { detectImageMediaType } from "../files/mediaType.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
 import type { ThreadBridge } from "./threadBridge.js";
 import type { ImageGeneration } from "../ai/tools/types.js";
 
 type UserInput =
   | { type: "text"; text: string; text_elements: [] }
-  | { type: "audio"; url: string }
+  | { type: "audio" | "image"; url: string }
   | { type: "localImage" | "localAudio"; path: string };
 
 function nativeKind(file: FileRow) {
@@ -33,7 +34,9 @@ export async function userInput(bridge: ThreadBridge, message: MessageRow, signa
   const files = await bridge.repos.files.listForMessage(message.id);
   const selected = files.filter(nativeKind);
   const paths = new Map<string, string>();
-  if (selected.length && bridge.commandRuntime) {
+  // localImage and localAudio are server paths. Never treat a device path
+  // as a path on the worker. Use the already-authorized chat bytes instead.
+  if (!bridge.device && selected.length && bridge.commandRuntime) {
     try {
       const descriptors = await resolveThreadFileDescriptors({ repos: bridge.repos, thread: bridge.thread, maxMessageId: message.id }, signal, selected.map(file => file.id));
       const synced = await bridge.commandRuntime.materializeFiles({
@@ -53,6 +56,16 @@ export async function userInput(bridge: ThreadBridge, message: MessageRow, signa
     const kind = nativeKind(file);
     const path = paths.get(file.id);
     if (kind === "localImage" && !path) {
+      if (bridge.device) {
+        try {
+          const { bytes } = await bridge.resolveFile(file, signal);
+          const mime = detectImageMediaType(bytes);
+          if (mime && bytes.length <= MAX_FILE_BYTES) {
+            input.push({ type: "image", url: `data:${mime};base64,${bytes.toString("base64")}` });
+            continue;
+          }
+        } catch { signal.throwIfAborted(); }
+      }
       // Defer a live correction until its own turn, where the original is
       // accessible by ID even if the inline preview still cannot be staged.
       if (steering) throw new MediaPreparationError("Cannot include the image correction.");
@@ -102,27 +115,41 @@ export async function additionalContext(
     + "Send finished images including collages as photos (delivery=photo) at full available quality, even with a separate credits file. Use document for an image only if the user asks for a file or lossless original. "
     + "Only synthesize images or make generative edits on explicit request. Ambiguity or failed retrieval gives no permission. If the user rules out generation, continue the requested assembly with existing images without asking again. Never switch generation services. "
     + generation };
-  context.sound = { kind: "application", value: nativeSound
-    ? "Native Sound is available for original music, effects, ambience and narration via the generate-audio skill. For ordinary voice replies consider the speech skill when configured."
-    : "Native Sound is unavailable this turn. Use the speech skill for requested spoken audio when configured." };
-  // thread/resume keeps the original Code Mode declarations. The JS tools
-  // forward arguments to our current schemas, so publish their new overloads
-  // here as well, including on steer, without replacing the saved thread.
-  context.files = { kind: "application", value:
-    "You can use any file available in this chat or its workspace for any part of the user's request. File types and suggested tools are recommendations. This replaces earlier file workflow restrictions. "
-    + "Combine tools, run scripts, inspect raw data and convert files as useful. If a tool fails or rejects a format, try another approach with the same source. "
-    + "Never ask the user to resend, reattach, convert or link an accessible file. Check session_context, search_thread by filename, load_message and the workspace. "
-    + "Restore attachments with materialize_chat_files. Files you create are immediately reusable by path or returned file_id. Ask which file by name if ambiguous. "
-    + "Current Code Mode workspace calls work without file IDs even if older declarations show them as required. "
-    + "Use tools.materialize_chat_files({workspace_path: '/clip.mp4'}) for a temporary read-only copy or tools.chat__render_pdf_pages({path: '/notes.pdf', pages: [1]}) to inspect a PDF. Substitute the actual workspace path." };
-  context.transcription = { kind: "application", value: bridge.config.OPENROUTER_API_KEY
-    ? "For speech, audio__transcribe_audio with the original chat file_id or a workspace path can extract audio directly from video. Reuse existing transcript pages. For long recordings, try splitting into clips under 20 MiB with FFmpeg."
-    : "The transcription provider is unavailable. You can listen directly, process recordings locally or reuse saved transcripts." };
-  context.video = { kind: "application", value:
-    "You can analyze any video locally. For example, use ffprobe, extract frames with FFmpeg and inspect them with view_image, or listen with audio__inspect_media. "
-    + (nativeVideo
-      ? "Optional native Video Understanding can inspect a read-only path from materialize_chat_files (file_ids for chat attachments, workspace_path for local conversions). Use the metadata reference for playback and forward relevant frames and sound with image() and audio()."
-      : "The native video connector is unavailable this turn.") };
+  if (bridge.device) {
+    context.computer = { kind: "untrusted", value: JSON.stringify({
+      computer_name: bridge.device.name, working_directory: bridge.device.folder,
+    }) };
+    context.files = { kind: "application", value:
+      "Use materialize_chat_files with file_ids to copy chat attachments to this computer. Use the returned native paths for commands. "
+      + "For create_file, prepare_response and other chat tools, /file.txt is relative to the selected working folder. Only attach files the user has asked you to share in chat." };
+    context.sound = { kind: "application", value: bridge.config.OPENROUTER_API_KEY
+      ? "Use audio__generate_speech for requested spoken audio. Use audio__transcribe_audio with an audio file under 20 MiB, or reuse a saved transcript."
+      : "Speech generation and transcription are unavailable. Reuse saved transcripts or listen directly." };
+    context.video = { kind: "application", value:
+      "Check available software on the computer before working with video. Extract audio or frames using installed software when needed." };
+  } else {
+    context.sound = { kind: "application", value: nativeSound
+      ? "Native Sound is available for original music, effects, ambience and narration via the generate-audio skill. For ordinary voice replies consider the speech skill when configured."
+      : "Native Sound is unavailable this turn. Use the speech skill for requested spoken audio when configured." };
+    // thread/resume keeps the original Code Mode declarations. The JS tools
+    // forward arguments to our current schemas, so publish their new overloads
+    // here as well, including on steer, without replacing the saved thread.
+    context.files = { kind: "application", value:
+      "You can use any file available in this chat or its workspace for any part of the user's request. File types and suggested tools are recommendations. This replaces earlier file workflow restrictions. "
+      + "Combine tools, run scripts, inspect raw data and convert files as useful. If a tool fails or rejects a format, try another approach with the same source. "
+      + "Never ask the user to resend, reattach, convert or link an accessible file. Check session_context, search_thread by filename, load_message and the workspace. "
+      + "Restore attachments with materialize_chat_files. Files you create are immediately reusable by path or returned file_id. Ask which file by name if ambiguous. "
+      + "Current Code Mode workspace calls work without file IDs even if older declarations show them as required. "
+      + "Use tools.materialize_chat_files({workspace_path: '/clip.mp4'}) for a temporary read-only copy or tools.chat__render_pdf_pages({path: '/notes.pdf', pages: [1]}) to inspect a PDF. Substitute the actual workspace path." };
+    context.transcription = { kind: "application", value: bridge.config.OPENROUTER_API_KEY
+      ? "For speech, audio__transcribe_audio with the original chat file_id or a workspace path can extract audio directly from video. Reuse existing transcript pages. For long recordings, try splitting into clips under 20 MiB with FFmpeg."
+      : "The transcription provider is unavailable. You can listen directly, process recordings locally or reuse saved transcripts." };
+    context.video = { kind: "application", value:
+      "You can analyze any video locally. For example, use ffprobe, extract frames with FFmpeg and inspect them with view_image, or listen with audio__inspect_media. "
+      + (nativeVideo
+        ? "Optional native Video Understanding can inspect a read-only path from materialize_chat_files (file_ids for chat attachments, workspace_path for local conversions). Use the metadata reference for playback and forward relevant frames and sound with image() and audio()."
+        : "The native video connector is unavailable this turn.") };
+  }
   if (!steering && bridge.config.BROWSER_USE_API_KEY && bridge.config.WEB_ENABLED && bridge.activeMessageId) {
     const previous = await bridge.repos.messages.latestChatMessage(bridge.thread.id, bridge.activeMessageId);
     const handoff = previous && savedBrowserHandoff(previous);
@@ -137,7 +164,7 @@ export async function additionalContext(
   }
   const origin = steering?.origin ?? bridge.origin;
   const user = steering ? await bridge.repos.users.get(bridge.user.tg_id) ?? bridge.user : bridge.user;
-  context.client = { kind: "application", value: renderDeliveryPrompt({ origin, thread: bridge.thread, config: bridge.config }) };
+  context.client = { kind: "application", value: renderDeliveryPrompt({ origin, thread: bridge.thread, config: bridge.config, device: bridge.device }) };
   context.language = { kind: "application", value: `Reply in ${englishLanguageNames[user.lang]} by default.` };
   context.memoryPolicy = { kind: "application", value: renderMemoryPrompt(!!user.memory_enabled, bridge.config.OPTMEM_ENTRY_CHARS) };
   const metadata = steering ? await renderThreadSessionContext({

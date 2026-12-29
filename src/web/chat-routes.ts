@@ -1,3 +1,5 @@
+import { clientDownloadCatalog } from "./client-downloads.js";
+import { DeviceTargetSchema } from "../devices/workspace.js";
 import { locales } from "../locales.js";
 import { FileTooLargeError, MAX_TRANSCRIPTION_BYTES, webFileLimits } from "../files/limits.js";
 import { audioFormat, EmptyTranscriptError, InvalidAudioError, TranscriptionHttpError } from "../audio/transcription.js";
@@ -20,7 +22,7 @@ import type { WebServerOptions } from "./server.js";
 import { readChatUpload } from "./chat-upload.js";
 import { uploadStorageInstance } from "./upload-budget.js";
 const MAX_JSON_BYTES = 256 * 1024;
-const TitleSchema = z.object({ title: z.string().trim().min(1).refine(value => Array.from(value).length <= 128).optional() }).strict();
+const TitleSchema = z.object({ device: DeviceTargetSchema.optional(), title: z.string().trim().min(1).refine(value => Array.from(value).length <= 128).optional() }).strict();
 const SendSchema = ChatSendSchema.strict();
 const ForkSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() }).strict();
 const KashkaSpeechSchema = z.object({ revision: z.number().int().positive() }).strict();
@@ -34,6 +36,12 @@ const responseHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options":
 
 export function createChatRoutes(options: WebServerOptions, shutdownSignal: AbortSignal,
   attachment: (request: Request & { params: { threadId: string; fileId: string } }) => Promise<Response>, auth: WebChatAuth, passkeys: WebPasskeys) {
+  const downloads = clientDownloadCatalog();
+  const enrollments = new ChatRateLimit(30);
+  const devices = () => {
+    if (!options.devices) throw new WebHttpError(503, "Computer connections are unavailable.");
+    return options.devices;
+  };
   const kashka = new KashkaChat(options.db, options.config);
   const reads = new ChatRateLimit(240);
   const writes = new ChatRateLimit(30);
@@ -219,6 +227,28 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           throw new WebHttpError(502, "Could not transcribe the recording. Try again.");
         } finally { transcribing.delete(userId); }
       }) },
+      "/api/chat/client-downloads": read(async () => {
+        try { return Response.json({ downloads: await downloads() }); }
+        catch { throw new WebHttpError(503, "Client downloads are temporarily unavailable."); }
+      }),
+      "/api/chat/devices": read(async (_request, userId) =>
+        Response.json({ devices: await options.devices?.list(userId) ?? [] })),
+      "/api/chat/devices/pair": { POST: user(async (_request, userId) => Response.json(devices().pair(userId))) },
+      "/api/chat/devices/:id/revoke": {
+        POST: user<"/api/chat/devices/:id/revoke">(async (request, userId) => {
+          await devices().revoke(userId, uuid(request.params.id));
+          return Response.json({ ok: true });
+        }),
+      },
+      "/api/chat/devices/:id/full-access": {
+        POST: user<"/api/chat/devices/:id/full-access">(async (request, userId) =>
+          Response.json(await devices().warn(userId, uuid(request.params.id)))),
+      },
+      "/api/device/pair": { POST: guard(async (request, server) => {
+        if (request.headers.has("origin") || request.headers.get("x-client-protocol") !== "1") throw new WebHttpError(403, "Client required.");
+        enrollments.take(address(request, server));
+        return Response.json(await devices().enroll(await json(request)));
+      }) },
       "/api/chat/threads": {
         ...read(async (request, userId, chat) => {
           const query = new URL(request.url).searchParams;
@@ -227,7 +257,8 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
         }),
         POST: user(async (request, userId, chat) => {
           const input = TitleSchema.parse(await json(request));
-          return Response.json(await chat.createThread(userId, input.title), { status: 201 });
+          const device = input.device && await devices().prepare(userId, input.device, request.signal);
+          return Response.json(await chat.createThread(userId, input.title, device), { status: 201 });
         }),
       },
       "/api/chat/threads/:threadId/browser/:messageId": read<"/api/chat/threads/:threadId/browser/:messageId">(async (request, userId, chat) => {

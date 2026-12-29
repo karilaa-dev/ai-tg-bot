@@ -210,6 +210,16 @@ export function useSharedStrings(): SharedStrings { return shared[useUiLanguage(
 
 /** Translate actionable server messages and fall back by status for unknown errors. */
 const serverErrors = new Map<string, Record<Exclude<UiLanguage, "en">, string>>([
+  ["Computer connections are unavailable.", { ru: "Подключение компьютеров недоступно.", uk: "Підключення комп’ютерів недоступне." }],
+  ["Computer offline. Open AI KaRiLaA on that computer and try again.", { ru: "Компьютер не в сети. Откройте AI KaRiLaA на нём и попробуйте ещё раз.", uk: "Комп’ютер поза мережею. Відкрийте AI KaRiLaA на ньому й спробуйте ще раз." }],
+  ["Computer disconnected. Reconnect it to continue.", { ru: "Компьютер отключился. Подключите его снова, чтобы продолжить.", uk: "Комп’ютер відключився. Щоб продовжити, підключіть його знову." }],
+  ["Computer not found.", { ru: "Компьютер не найден.", uk: "Комп’ютер не знайдено." }],
+  ["Computer is no longer paired.", { ru: "Компьютер больше не связан с аккаунтом.", uk: "Комп’ютер більше не пов’язаний з обліковим записом." }],
+  ["Pairing or permission expired. Start again from the website.", { ru: "Срок действия кода или разрешения истёк. Начните заново на сайте.", uk: "Термін дії коду або дозволу минув. Почніть знову на сайті." }],
+  ["Auto is disabled on this computer.", { ru: "Автоматический режим отключён на этом компьютере.", uk: "Автоматичний режим вимкнено на цьому комп’ютері." }],
+  ["Read the Full Access warning for five seconds first.", { ru: "Прочитайте предупреждение о полном доступе и подождите пять секунд.", uk: "Прочитайте попередження про повний доступ і зачекайте п’ять секунд." }],
+  ["Choose an absolute folder on the computer, below the drive root.", { ru: "Укажите полный путь к папке на компьютере. Корень диска выбрать нельзя.", uk: "Вкажіть повний шлях до папки на комп’ютері. Корінь диска вибрати не можна." }],
+  ["The computer could not open this folder or file. Check its path and permissions.", { ru: "Компьютер не смог открыть папку или файл. Проверьте путь и права доступа.", uk: "Комп’ютер не зміг відкрити папку або файл. Перевірте шлях і права доступу." }],
   ["This passkey is not registered here. Sign in with Telegram, then add a new passkey in Settings.", { ru: "Этот ключ доступа здесь не зарегистрирован. Войдите через Telegram и добавьте новый ключ в настройках.", uk: "Цей ключ доступу тут не зареєстровано. Увійдіть через Telegram і додайте новий ключ у налаштуваннях." }],
   ["This passkey could not be verified. Try again.", { ru: "Не удалось проверить ключ доступа. Попробуйте ещё раз.", uk: "Не вдалося перевірити ключ доступу. Спробуйте ще раз." }],
   ["The passkey request expired. Try again.", { ru: "Время запроса ключа доступа истекло. Попробуйте ещё раз.", uk: "Час очікування ключа доступу минув. Спробуйте ще раз." }],

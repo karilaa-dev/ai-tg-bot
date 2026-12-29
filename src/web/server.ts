@@ -1,3 +1,5 @@
+import type { DeviceHub } from "../devices/hub.js";
+import { liveSockets, type LiveSocket } from "./device-socket.js";
 import { webFileLimits } from "../files/limits.js";
 import path from "node:path";
 import { readdir } from "node:fs/promises";
@@ -34,6 +36,7 @@ import type { WebUserProfile } from "./types.js";
 
 export interface WebServerOptions {
   db: SqlExecutor;
+  devices?: DeviceHub;
   config: Pick<AppConfig, "WEB_ENABLED" | "WEB_ADMIN_USER_IDS" | "WEB_HOST" | "WEB_PORT" | "WEB_AUTOLOAD_MAX_BYTES" | "WEB_FILE_MAX_BYTES"
     | "KASHKA_BASE_URL" | "KASHKA_API_KEY" | "SPEECH_TIMEOUT_MS"
     | "OPENROUTER_API_KEY" | "OPENROUTER_TRANSCRIPTION_MODEL" | "TRANSCRIPTION_TIMEOUT_MS"
@@ -354,7 +357,8 @@ export async function startWebServer(options: WebServerOptions) {
     });
     return { GET: respond, HEAD: respond };
   };
-  let server: Server<BrowserSocket>;
+  const live = liveSockets(api.browser.websocket, options.devices, controller.signal);
+  let server: Server<LiveSocket>;
   try {
     server = serve({
       hostname: options.config.WEB_HOST,
@@ -364,9 +368,14 @@ export async function startWebServer(options: WebServerOptions) {
       maxRequestBodySize: maxChatBodyBytes(options.config.WEB_FILE_MAX_BYTES),
       development: options.development ? { hmr: true, console: false } : false,
       routes: { ...assets, ...api.routes, "/admin/": redirect("/admin"), "/chat": redirect("/chat/") },
-      websocket: api.browser.websocket,
-      fetch: (request, server) => new URL(request.url).pathname === "/api/chat/browser/live"
-        ? api.browser.upgrade(request, server) : api.fetch(request as BunRequest),
+      websocket: live.websocket,
+      fetch(request, server) {
+        switch (new URL(request.url).pathname) {
+          case "/api/chat/browser/live": return api.browser.upgrade(request, server as Server<BrowserSocket>);
+          case "/api/device/live": return live.upgrade(request, server);
+          default: return api.fetch(request as BunRequest);
+        }
+      },
       error(error) {
         options.logger.error("website response failed", { error: error.name });
         return new Response("Could not load this page.", { status: 500, headers });

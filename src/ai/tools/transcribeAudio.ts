@@ -4,15 +4,17 @@ import { transcribeRecording } from "../../audio/recording.js";
 import { boundTranscript, transcriptPage } from "../../audio/transcripts.js";
 import { threadVisibilityScope } from "../../memory/retrieval.js";
 import { readAudioSource } from "./audioSource.js";
-import { toToolError } from "./helpers.js";
+import { toToolError, workspacePath } from "./helpers.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
 export function createTranscribeAudioTool(input: ToolBuildInput) {
   return defineBotTool({
-    description: "Transcribe speech from an audio or video chat file_id or absolute workspace path, including your own files. Audio can be extracted in the sandbox. OpenRouter accepts up to 20 MiB of audio. Supply exactly one source. Reuse existing transcripts with transcript_id and offset=next_offset to avoid another request. Use speaker labels and timestamps only when present. Preserve original wording in quotes.",
+    description: input.device
+      ? "Transcribe audio up to 20 MiB by file_id or path, or reuse a transcript with transcript_id and offset=next_offset. Extract audio from videos before calling."
+      : "Transcribe speech from an audio or video chat file_id or absolute workspace path, including your own files. Audio can be extracted in the sandbox. OpenRouter accepts up to 20 MiB of audio. Supply exactly one source. Reuse existing transcripts with transcript_id and offset=next_offset to avoid another request. Use speaker labels and timestamps only when present. Preserve original wording in quotes.",
     inputSchema: z.object({
       file_id: z.string().uuid().optional(),
-      path: z.string().startsWith("/").optional(),
+      path: workspacePath(input).optional(),
       transcript_id: z.string().uuid().optional().describe("Saved transcript ID returned by this tool or the audio prompt."),
       offset: z.number().int().nonnegative().optional().describe("Use the returned next_offset to read a saved transcript; defaults to zero."),
       format: AudioFormatSchema.optional().describe("Format hint for files without a recognized name or MIME type. Must match the audio byte signature."),

@@ -1,0 +1,282 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { responseEvents } from "../../scripts/modal-check/responses.js";
+import { AccessControl } from "../../src/access/control.js";
+import { loadTestConfig } from "../../src/config.js";
+import { createDatabase } from "../../src/db/index.js";
+import { createRepos } from "../../src/db/repos/index.js";
+import { DeviceHub } from "../../src/devices/hub.js";
+import { RoutedRuntime } from "../../src/devices/runtime.js";
+import { raceWithAbort } from "../../src/files/cancel.js";
+import { FileResolver } from "../../src/files/resolver.js";
+import { createLogger } from "../../src/logger.js";
+import { WebChatAuth } from "../../src/web/chat-auth.js";
+import type { ChatThread } from "../../src/web/chat-types.js";
+import type { ClientDevice } from "../../src/web/device-types.js";
+import { ConversationRepository } from "../../src/web/repository.js";
+import { startWebServer } from "../../src/web/server.js";
+import { WebSessionStore } from "../../src/web/session-store.js";
+import { signInOnlyChat, telegramLoginConfig } from "../helpers/telegram-login.js";
+import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
+
+const owner = 42;
+const other = 84;
+
+// Keep the real website, session middleware, device sockets, SQLite and runtime.
+// Only chat creation is reduced to its database operation. No Telegram traffic.
+async function fixture() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-client-"));
+  onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+  const config = loadTestConfig({
+    ...telegramLoginConfig, WEB_ENABLED: true, WEB_HOST: "127.0.0.1", WEB_PORT: 0,
+    FILE_STORAGE_PATH: path.join(root, "server-files"),
+  });
+  const db = createDatabase(config);
+  onTestFinished(() => db.destroy());
+  await db.initialize();
+  const repos = createRepos(db.db, db.search);
+  const access = new AccessControl(db.db);
+  await access.initialize();
+  const auth = new WebChatAuth(config, access, new WebSessionStore(db.db));
+  const cookies = new Map<number, string>();
+  for (const userId of [owner, other]) {
+    await repos.users.ensure({ tgId: userId });
+    await access.allow(userId);
+    const cookie = await auth.establishSession(new Request(telegramLoginConfig.WEB_PUBLIC_URL), userId);
+    cookies.set(userId, cookie.split(";")[0]!);
+  }
+  const repository = new ConversationRepository(db.db, repos);
+  const chat = signInOnlyChat();
+  chat.service.threads = (id, offset) => repository.threads(id, offset);
+  chat.service.createThread = async (userId, title = "Computer", device) => {
+    const thread = await repos.threads.create({ userId, title, device, topicId: null, origin: "web" });
+    return (await repository.threads(userId, 0)).items.find(item => item.id === thread.id)!;
+  };
+  const hub = new DeviceHub(db.db, access);
+  const modal = workspaceRuntime();
+  const runtime = new RoutedRuntime({ config, repos }, modal, hub);
+  onTestFinished(() => runtime.dispose());
+  const assetsDirectory = path.join(root, "assets");
+  await fs.mkdir(assetsDirectory);
+  await fs.writeFile(path.join(assetsDirectory, "index.html"), "<title>Test</title>");
+  const web = (await startWebServer({ config, db: db.db, access, repository, devices: hub,
+    chat, logger: createLogger(config), fileResolver: new FileResolver(repos.files), assetsDirectory }))!;
+  onTestFinished(() => web.stop());
+  const request = (route: string, body?: object, user = owner) => fetch(new URL("/api/chat/" + route, web.url), {
+    method: body ? "POST" : "GET", body: body && JSON.stringify(body),
+    headers: { Cookie: cookies.get(user) ?? "", "X-Chat-User": String(user), Origin: telegramLoginConfig.WEB_PUBLIC_URL,
+      "X-Chat-Request": "1", "Content-Type": "application/json" },
+  });
+  async function pair() {
+    const result = await request("devices/pair", {});
+    expect(result.status).toBe(200);
+    const body = await result.json() as { code: string; expiresAt: number };
+    expect(body.expiresAt).toBeGreaterThan(Date.now());
+    return body.code;
+  }
+  const folder = path.join(root, "Default location");
+  const enroll = (code: string, extra?: Record<string, string>) => fetch(new URL("/api/device/pair", web.url), {
+    method: "POST", headers: { "X-Chat-Request": "1", "X-Client-Protocol": "1", "Content-Type": "application/json", ...extra },
+    body: JSON.stringify({ name: "Test computer", platform: process.platform === "win32" ? "windows" : "linux", defaultFolder: folder, code }),
+  });
+  async function list(userId = owner) {
+    const result = await request("devices", undefined, userId);
+    expect(result.status).toBe(200);
+    return (await result.json() as { devices: ClientDevice[] }).devices;
+  }
+  return { root, folder, origin: web.url.origin, runtime, modal, request, pair, list, enroll };
+}
+
+it("requires a signed-in owner and a fresh single-use desktop enrollment", async () => {
+  const f = await fixture();
+  expect((await f.request("devices/pair", {}, 0)).status).toBe(401);
+  const first = await f.pair();
+  const next = await f.pair();
+  expect((await f.enroll(first)).status).toBe(403);
+  expect((await f.enroll(next, { Origin: telegramLoginConfig.WEB_PUBLIC_URL })).status).toBe(403);
+  expect((await f.enroll(next, { "X-Client-Protocol": "2" })).status).toBe(403);
+  const response = await f.enroll(next);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  await response.body?.cancel();
+  expect((await f.enroll(next)).status).toBe(403);
+  const [device] = await f.list();
+  expect(device).toMatchObject({ online: false, autoEnabled: false });
+  expect(device).not.toHaveProperty("token");
+  expect(await f.list(other)).toEqual([]);
+  for (const action of ["full-access", "revoke"]) {
+    expect((await f.request(`devices/${device!.id}/${action}`, {}, other)).status).toBe(404);
+  }
+  const input = { device: { deviceId: device!.id } };
+  expect((await f.request("threads", input, other)).status).toBe(404);
+  expect((await f.request("threads", input)).status).toBe(409);
+  expect((await f.request(`devices/${device!.id}/revoke`, {})).status).toBe(200);
+  expect(await f.list()).toEqual([]);
+  expect((await f.request("threads", input)).status).toBe(404);
+});
+
+// Both Codex processes are real. Only the model's two Responses calls use synthetic local events.
+async function nativeTurn(runtime: RoutedRuntime, thread: ChatThread, cmd: string) {
+  let calls = 0;
+  const model = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      if (req.method !== "POST") return new Response(null, { status: 426 });
+      if (new URL(req.url).pathname !== "/v1/responses" || req.headers.get("authorization") !== "Bearer test-openai") {
+        return new Response(null, { status: 404 });
+      }
+      ++calls;
+      return new Response(responseEvents(calls === 1 ? { item: {
+        type: "custom_tool_call", namespace: "functions", name: "exec", id: "test", call_id: "test-command",
+        input: "text(await tools.exec_command(" + JSON.stringify({ cmd, login: false }) + "))",
+      } } : "Done", calls), { headers: { "Content-Type": "text/event-stream" } });
+    },
+  });
+  const write = fs.writeFile;
+  let localProvider = false;
+  const override = vi.spyOn(fs, "writeFile").mockImplementation(async (file, contents, options) => {
+    if (path.basename(String(file)) === "config.toml") {
+      contents = `openai_base_url="${model.url.origin}/v1"\nchatgpt_base_url="${model.url.origin}/backend-api"\n` + contents;
+      localProvider = true;
+    }
+    return write(file, contents, options);
+  });
+  const signal = AbortSignal.timeout(15_000);
+  try {
+    await runtime.withCodex({ userId: owner, threadId: thread.id, signal }, async rpc => {
+      expect(localProvider).toBe(true);
+      const info = await rpc.request("environment/info", { environmentId: "computer" }, signal);
+      expect(fileURLToPath(String(info.cwd))).toBe(thread.device!.folder);
+      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test-openai" }, signal);
+      const started = await rpc.request("thread/start", { model: "gpt-6.3-astra", ephemeral: true }, signal);
+      const done = Promise.withResolvers<string>();
+      rpc.onNotification = (method, params) => {
+        if (method === "turn/completed") done.resolve((params.turn as { status: string }).status);
+      };
+      await rpc.request("turn/start", { threadId: (started.thread as { id: string }).id,
+        input: [{ type: "text", text: "Test the connected computer." }] }, signal);
+      expect(await raceWithAbort(done.promise, signal)).toBe("completed");
+    });
+    expect(calls).toBe(2);
+  } finally {
+    override.mockRestore();
+    await model.stop(true);
+  }
+}
+
+// Point this at the built client next to the bundled executor. No installation, tray or user service.
+const binary = process.env.KARILAA_TEST_CLIENT;
+it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams files and commands, and revokes live access", async () => {
+  if (!binary || !path.isAbsolute(binary)) throw new Error("KARILAA_TEST_CLIENT must be an absolute path.");
+  const f = await fixture();
+  const home = path.join(f.root, "desktop");
+  const project = path.join(home, "My project");
+  const windows = process.platform === "win32";
+  const temporary = path.join(home, ".tmp");
+  const platformEnv = windows ? {
+    USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TMP: temporary, TEMP: temporary,
+    PATH: process.env.PATH, SystemDrive: process.env.SystemDrive, SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
+    COMSPEC: process.env.COMSPEC, ProgramFiles: process.env.ProgramFiles, PATHEXT: process.env.PATHEXT,
+  } : { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" };
+  const run = (args: string[], input = "") => Bun.spawn([binary, ...args], {
+    cwd: home, env: { HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), TMPDIR: temporary, ...platformEnv },
+    stdin: input ? Buffer.from(input) : "ignore", stdout: "ignore", stderr: "ignore",
+    timeout: args[0] === "run" ? 45_000 : 5_000,
+  });
+  let client: ReturnType<typeof run> | undefined;
+  try {
+    await fs.mkdir(project, { recursive: true });
+    await fs.mkdir(temporary);
+    expect(await run(["status"]).exited).toBe(42);
+    const code = await f.pair();
+    const setup = run(["setup"], [f.origin, code, "Fixture PC", f.folder, ""].join("\n"));
+    expect(await setup.exited).toBe(0);
+    expect(await run(["status"]).exited).toBe(0);
+    // Simulate the saved setup choice. Windows must actually enforce MXC during the turn.
+    if (windows) await fs.writeFile(path.join(home, "AI Karilaa", "sandbox.txt"), "mxc");
+    expect((await f.enroll(code)).status).toBe(403);
+    client = run(["run"]);
+    await vi.waitFor(async () => expect((await f.list())[0]?.online).toBe(true), { timeout: 5_000, interval: 75 });
+    const [pc] = await f.list();
+    expect(pc).toMatchObject({ name: "Fixture PC", online: true, autoEnabled: true, defaultFolder: f.folder });
+    const deviceId = pc!.id;
+    expect(await f.list(other)).toEqual([]);
+    expect((await f.request("threads", { device: { deviceId } }, other)).status).toBe(404);
+    expect((await f.request("threads", { device: { deviceId, mode: "full" } })).status).toBe(403);
+    const review = await f.request(`devices/${deviceId}/full-access`, {});
+    expect(review.status).toBe(200);
+    const { confirmation } = await review.json() as { confirmation: string };
+    const full = { device: { deviceId, mode: "full", folder: project, confirmation } };
+    expect((await f.request("threads", full)).status).toBe(409);
+    const ready = Bun.sleep(5_100);
+
+    const create = async (input: object) => {
+      const response = await f.request("threads", input);
+      expect(response.status).toBe(201);
+      return await response.json() as ChatThread;
+    };
+    const auto = await create({ device: { deviceId } });
+    const folder = auto.device!.folder;
+    expect(path.dirname(folder)).toBe(f.folder);
+    expect((await fs.stat(folder)).isDirectory()).toBe(true);
+    expect(auto.device).toMatchObject({ deviceId, mode: "auto" });
+    const custom = await create({ device: { deviceId, folder: project } });
+    expect(custom.device).toMatchObject({ deviceId, mode: "auto", folder: project });
+    const list = await f.request("threads");
+    const { items } = await list.json() as { items: ChatThread[] };
+    expect(items.find(item => item.id === custom.id)?.device).toEqual(custom.device);
+    expect(items.find(item => item.id === auto.id)?.device).toEqual(auto.device);
+    expect((await f.request("threads", { device: { deviceId, folder: "../elsewhere" } })).status).toBe(400);
+    const scope = { userId: owner, threadId: custom.id, virtualPath: "/inputs/large.bin" };
+    const bytes = randomBytes(2 * 1024 * 1024 + 31);
+    await f.runtime.writeWorkspaceFile({ ...scope, bytes: Buffer.from("replace me") });
+    await f.runtime.writeWorkspaceFile({ ...scope, bytes });
+    expect((await fs.readFile(path.join(project, "inputs/large.bin"))).equals(bytes)).toBe(true);
+    const read = await f.runtime.readWorkspaceFile({ ...scope, maxBytes: bytes.length });
+    expect(read.bytes.equals(bytes)).toBe(true);
+    await expect(f.runtime.readWorkspaceFile({ ...scope, maxBytes: bytes.length - 1 })).rejects.toThrow("size limit");
+    await expect(f.runtime.readWorkspaceFile({ ...scope, userId: other, maxBytes: bytes.length })).rejects.toThrow("owner");
+    await fs.symlink(folder, path.join(project, "elsewhere"), windows ? "junction" : "dir");
+    await expect(f.runtime.writeWorkspaceFile({ ...scope, virtualPath: "/elsewhere/out.bin", bytes })).rejects.toThrow();
+    await expect(fs.stat(path.join(folder, "out.bin"))).rejects.toMatchObject({ code: "ENOENT" });
+    // Rejected uploads trigger a one-way cancellation. The same socket must
+    // remain usable immediately, even when the client has no open upload.
+    const followup = { ...scope, virtualPath: "/inputs/after-cancel.txt" };
+    await f.runtime.writeWorkspaceFile({ ...followup, bytes: Buffer.from("still online") });
+    expect((await f.runtime.readWorkspaceFile({ ...followup, maxBytes: 32 })).bytes.toString()).toBe("still online");
+    await nativeTurn(f.runtime, custom, windows
+      ? "Set-Content -NoNewline -Path proof.txt -Value inside; Set-Content -NoNewline -Path ../outside.txt -Value blocked"
+      : "printf inside > proof.txt; printf blocked > ../outside.txt");
+    expect(await fs.readFile(path.join(project, "proof.txt"), "utf8")).toBe("inside");
+    await expect(fs.stat(path.join(home, "outside.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    // Disabling Auto on the client should also stop existing Auto chats.
+    client.kill();
+    await client.exited;
+    client = run(["run", "--disable-auto"]);
+    await vi.waitFor(async () => expect((await f.list())[0]).toMatchObject({ online: true, autoEnabled: false }),
+      { timeout: 5_000, interval: 75 });
+    expect((await f.request("threads", { device: { deviceId } })).status).toBe(409);
+    await expect(f.runtime.readWorkspaceFile({ ...scope, maxBytes: bytes.length })).rejects.toThrow("Auto is disabled");
+    await ready;
+    const unrestricted = await create(full);
+    expect(unrestricted.device).toMatchObject({ deviceId, mode: "full", folder: project });
+    expect((await f.request("threads", full)).status).toBe(403);
+    await nativeTurn(f.runtime, unrestricted, windows
+      ? "Set-Content -NoNewline -Path ../outside.txt -Value allowed"
+      : "printf allowed > ../outside.txt");
+    expect(await fs.readFile(path.join(home, "outside.txt"), "utf8")).toBe("allowed");
+    expect(f.modal.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(f.modal.writeWorkspaceFile).not.toHaveBeenCalled();
+    expect((await f.request(`devices/${deviceId}/revoke`, {})).status).toBe(200);
+    expect(await raceWithAbort(client.exited, AbortSignal.timeout(5_000))).toBe(42);
+    expect(await run(["status"]).exited).toBe(42);
+    expect(await f.list()).toEqual([]);
+    await expect(f.runtime.readWorkspaceFile({ ...scope, maxBytes: bytes.length })).rejects.toThrow("offline");
+  } finally {
+    if (client && client.exitCode === null) { client.kill(); await client.exited; }
+  }
+}, 50_000);

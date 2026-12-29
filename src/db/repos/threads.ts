@@ -53,6 +53,7 @@ export class ThreadsRepo {
     topicId: number | null;
     title: string;
     titleSource?: ThreadTitleSource;
+    device?: import("../../web/device-types.js").DeviceWorkspace;
     origin?: ThreadRow["origin"];
     parentThreadId?: string | null;
     forkPointMessageId?: number | null;
@@ -61,11 +62,11 @@ export class ThreadsRepo {
       this.db,
       sql`
         insert into threads(
-          id, user_id, topic_id, parent_thread_id, fork_point_message_id, title, origin,
+          id, user_id, topic_id, parent_thread_id, fork_point_message_id, title, origin, device_workspace,
           title_source, title_attempts, topic_title_synced, archived, created_at
         )
         values (
-          ${randomUUID()}, ${input.userId}, ${input.topicId}, ${input.parentThreadId ?? null}, ${input.forkPointMessageId ?? null}, ${input.title}, ${input.origin ?? "telegram"},
+          ${randomUUID()}, ${input.userId}, ${input.topicId}, ${input.parentThreadId ?? null}, ${input.forkPointMessageId ?? null}, ${input.title}, ${input.origin ?? "telegram"}, ${input.device ? JSON.stringify(input.device) : null},
           ${input.titleSource ?? "explicit"}, 0, 1, 0, ${Date.now()}
         )
         returning *

@@ -1,5 +1,6 @@
 import { AttachmentCache, type AttachmentSource } from "../attachments.js";
 import type { ToyHistory, ToyThread, ChatHistory, ChatPasskeyPrompt, ChatPasskeys, ChatSchedule, ChatScheduleInput, ChatSchedulePatch, ChatSendResult, ChatSession, ChatSettings, ChatSettingsPatch, ChatThread } from "../../chat-types.js";
+import type { ClientDevice, DeviceTarget } from "../../device-types.js";
 import type { WebMemories, WebMessage, WebPage } from "../../types.js";
 import { localizeServerError, type UiLanguage } from "../i18n.js";
 import type { Reply } from "./drafts.js";
@@ -134,7 +135,12 @@ export const chatApi = {
     if (query.trim()) params.set("q", query.trim().slice(0, MAX_SEARCH_LENGTH));
     return chatJson<WebPage<ChatThread>>(`/api/chat/threads?${params}`, { signal });
   },
-  createThread: (title?: string) => chatJson<ChatThread>("/api/chat/threads", json("POST", title ? { title } : {})),
+  createThread: (title?: string, device?: DeviceTarget) => chatJson<ChatThread>("/api/chat/threads", json("POST", { title: title || undefined, device })),
+  clientDownloads: (signal: AbortSignal) => chatJson<{ downloads: string[] }>("/api/chat/client-downloads", { signal }),
+  devices: (signal: AbortSignal) => chatJson<{ devices: ClientDevice[] }>("/api/chat/devices", { signal }),
+  pairDevice: (signal: AbortSignal) => chatJson<{ code: string; expiresAt: number }>("/api/chat/devices/pair", { ...json("POST", {}), signal }),
+  revokeDevice: (id: string) => chatJson<{ ok: true }>(`/api/chat/devices/${encodeURIComponent(id)}/revoke`, json("POST", {})),
+  fullAccess: (id: string, signal: AbortSignal) => chatJson<{ confirmation: string; expiresAt: number }>(`/api/chat/devices/${encodeURIComponent(id)}/full-access`, { ...json("POST", {}), signal }),
   transcribe: (audio: Blob, signal: AbortSignal) => chatJson<{ text: string }>("/api/chat/transcribe", { method: "POST", body: audio, signal }),
   history: (threadId: string, cursor: HistoryCursor, signal: AbortSignal) => {
     const query = cursor === null ? "" : "before" in cursor ? `?before=${cursor.before}` : `?after=${cursor.after}`;

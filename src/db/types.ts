@@ -29,6 +29,7 @@ interface UsersTable {
 }
 
 interface ThreadsTable {
+  device_workspace?: string | null;
   id: string;
   origin: "telegram" | "web";
   user_id: number;

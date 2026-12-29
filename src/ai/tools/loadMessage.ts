@@ -83,7 +83,7 @@ export function createLoadMessageTool(input: ToolBuildInput) {
           summary: file.summary,
           inline: Boolean(file.is_inline),
           source_only: file.extraction_status === "source_only",
-          recommended_tool: mediaGuidance(file)?.tool ?? (officeFormat(file.name, file.mime_type)
+          recommended_tool: mediaGuidance(file)?.tool ?? (!input.device && officeFormat(file.name, file.mime_type)
             ? "inspect_office_file" as const
             : file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only"
             ? "materialize_chat_files" as const

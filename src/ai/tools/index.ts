@@ -32,16 +32,18 @@ type ToolFactory = (input: ToolBuildInput) => BotToolRegistry[string];
 function toolFactories(input: ToolBuildInput): Record<string, ToolFactory> {
   return {
     memo: createMemoTool,
-    schedule_chat: createScheduleChatTool,
+    ...(!input.device && { schedule_chat: createScheduleChatTool }),
     search_thread: createSearchThreadTool,
     load_message: createLoadMessageTool,
     search_in_file: createSearchInFileTool,
     read_file_section: createReadFileSectionTool,
     materialize_chat_files: createMaterializeChatFilesTool,
-    render_pdf_pages: createRenderPdfPagesTool,
-    inspect_office_file: createInspectOfficeFileTool,
-    render_office_preview: createRenderOfficePreviewTool,
-    validate_office_file: createValidateOfficeFileTool,
+    ...(!input.device && {
+      render_pdf_pages: createRenderPdfPagesTool,
+      inspect_office_file: createInspectOfficeFileTool,
+      render_office_preview: createRenderOfficePreviewTool,
+      validate_office_file: createValidateOfficeFileTool,
+    }),
     create_file: createCreateFileTool,
     prepare_response: createPrepareResponseTool,
     transcribe_audio: createTranscribeAudioTool,
@@ -49,7 +51,7 @@ function toolFactories(input: ToolBuildInput): Record<string, ToolFactory> {
     // Never register or dispatch the separately billed image tool on a
     // ChatGPT login or a retry of that login through the API.
     ...(input.imageGeneration === "api" && input.config.OPENAI_API_KEY ? { generate_image: createGenerateImageTool } : {}),
-    generate_speech: createGenerateSpeechTool,
+    ...((!input.device || input.config.OPENROUTER_API_KEY) && { generate_speech: createGenerateSpeechTool }),
     ...(input.config.TAVILY_API_KEY ? { web_extract: createWebExtractTool } : {}),
   };
 }

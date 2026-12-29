@@ -39,6 +39,7 @@ export interface ChatSettings {
 export type ChatSettingsPatch = Partial<Omit<ChatSettings, "timezoneOffsetMinutes">>;
 
 export interface ChatThread extends WebThread {
+  device?: import("./device-types.js").DeviceWorkspace;
   preview?: string;
   searchMatch?: { messageId: number; text: string } | null;
   origin: "telegram" | "web";
@@ -82,7 +83,7 @@ export interface ChatService {
   history(userId: number, threadId: string, before?: number, after?: number): Promise<ChatHistory>;
   requireThread(userId: number, threadId: string): Promise<void>;
   markRead(userId: number, threadId: string, messageId: number): Promise<{ readMessageId: number | null; unread: boolean }>;
-  createThread(userId: number, title?: string): Promise<ChatThread>;
+  createThread(userId: number, title?: string, device?: import("./device-types.js").DeviceWorkspace): Promise<ChatThread>;
   send(userId: number, threadId: string, input: ChatSendInput): Promise<ChatSendResult>;
   stop(userId: number, threadId: string): Promise<void>;
   fork(userId: number, threadId: string, messageId?: number): Promise<ChatThread>;

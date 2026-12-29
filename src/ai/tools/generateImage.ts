@@ -2,18 +2,18 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { MAX_FILE_BYTES } from "../../files/limits.js";
 import { detectImageMediaType } from "../../files/mediaType.js";
-import { mediaSource, readMediaSource } from "./mediaSource.js";
+import { mediaSourceSchema, readMediaSource } from "./mediaSource.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
-const schema = z.object({
+const schema = (input: ToolBuildInput) => z.object({
   prompt: z.string().trim().min(1).max(32_000),
-  references: z.array(z.object(mediaSource).refine(
+  references: z.array(z.object(mediaSourceSchema(input)).refine(
     ref => Boolean(ref.file_id) !== Boolean(ref.path), "Use either a chat file_id or a workspace path.",
   )).max(5).optional().describe("For edits, supply the original image first, then any other reference images. PNG, JPEG or WebP."),
 });
 const result = z.object({ data: z.array(z.object({ b64_json: z.string().min(4) })).length(1) });
 
-async function generate(input: ToolBuildInput, key: string, { prompt, references = [] }: z.infer<typeof schema>, signal?: AbortSignal) {
+async function generate(input: ToolBuildInput, key: string, { prompt, references = [] }: z.infer<ReturnType<typeof schema>>, signal?: AbortSignal) {
   const model = input.config.OPENAI_IMAGE_MODEL;
   const headers = new Headers({ Authorization: "Bearer " + key });
   let body: FormData | string;
@@ -63,7 +63,7 @@ async function generate(input: ToolBuildInput, key: string, { prompt, references
 export function createGenerateImageTool(input: ToolBuildInput) {
   return defineBotTool({
     description: "Use the OpenAI Images API only for explicitly requested image synthesis or generative edits. Assemble existing images locally. The result is queued for delivery automatically.",
-    inputSchema: schema,
+    inputSchema: schema(input),
     async execute(args, signal) {
       const key = input.config.OPENAI_API_KEY;
       if (input.imageGeneration !== "api" || !key) return { error: "The Images API is unavailable for this turn." };

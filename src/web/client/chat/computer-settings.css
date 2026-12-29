@@ -1,0 +1,111 @@
+.chat-page.computers-page {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.computers-title, .computer-success, .computer-retry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+}
+.computer-notices { display: grid; gap: 10px; }
+.computer-notices p { font-size: 14px; line-height: 1.5; }
+.computers-page .chat-settings-section h2 { font-size: 14px; }
+.computer-success { padding-inline: 4px; }
+.computer-success strong { flex: 1; min-width: 8rem; }
+.computer-success svg, .computer-online { color: var(--text-color-kumo-success); }
+.computer-row.chat-setting { flex-wrap: nowrap; gap: 14px; }
+.computer-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--chat-hover);
+}
+.computer-row > button { color: var(--chat-subtle); }
+.computer-row > button:hover { color: var(--text-color-kumo-danger); }
+.computer-setup { counter-reset: setup; }
+.computer-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  align-items: start;
+  gap: 10px;
+  padding: 20px 20px 20px 56px;
+  counter-increment: setup;
+}
+.computer-step + .computer-step { border-top: 1px solid var(--color-kumo-line); }
+.computer-step::before {
+  content: counter(setup);
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--chat-hover);
+  font-weight: 500;
+}
+.computer-step h2 { font-size: 16px; line-height: 24px; }
+.computer-step :is(button, a) { font-size: 14px; max-width: 100%; white-space: normal; }
+.computer-platforms {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--chat-hover);
+}
+.computer-platforms label { position: relative; cursor: pointer; }
+.computer-platforms input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.computer-platforms span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 4px;
+  border-radius: 8px;
+  color: var(--chat-subtle);
+  font-weight: 500;
+}
+.computer-platforms label:hover span { color: var(--text-color-kumo-default); background: var(--chat-hover); }
+.computer-platforms input:checked + span {
+  background: var(--color-kumo-base);
+  box-shadow: 0 0 0 1px var(--color-kumo-line);
+  color: var(--text-color-kumo-default);
+}
+.computer-platforms input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 1px; }
+.computer-architectures { display: flex; flex-wrap: wrap; gap: 4px 20px; min-width: 0; }
+.computer-architectures label { display: flex; align-items: center; gap: 8px; padding-block: 4px; cursor: pointer; }
+.computer-architectures input { width: 16px; height: 16px; accent-color: var(--color-kumo-brand); }
+.computer-token { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 6px; }
+.computer-code {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px 6px 12px;
+  min-height: 40px;
+  background: var(--chat-hover);
+  border-radius: 10px;
+}
+.computer-code code { user-select: all; font-family: var(--font-utility); font-size: .93em; }
+.computer-token code { font-size: 14px; font-weight: 500; }
+@media (max-width: 520px) {
+  .computer-step { padding: 16px; }
+  .computer-step::before { top: 16px; left: 16px; }
+  .computer-step h2 { padding-inline-start: 34px; }
+  .computer-platforms span { gap: 4px; flex-direction: column; }
+  .computer-step > :is(a, button) { width: 100%; }
+}

@@ -222,7 +222,8 @@ export class OutgoingFiles {
         const delivery = sha256Hex(file.bytes);
         this.officeHashes.set(attachment, { input: inputHash ?? delivery, delivery });
       }
-      if (exported) {
+      // Computer exports already have the durable local copy above. Never register a Modal restore.
+      if (exported && !this.input.thread.device_workspace) {
         if (!exported.sourceCanonicalPath) throw new Error("Sandbox export has no durable source path.");
         await this.input.repos.files.rememberSource(attachment.fileId, sandboxFileSource(this.input.config, {
           ...exported, sourceCanonicalPath: exported.sourceCanonicalPath, fileId: attachment.fileId,

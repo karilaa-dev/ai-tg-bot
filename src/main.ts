@@ -1,3 +1,4 @@
+import { DeviceHub } from "./devices/hub.js";
 import { locales } from "./locales.js";
 import { maxStoredFileBytes } from "./files/limits.js";
 import { startWebServer } from "./web/server.js";
@@ -62,7 +63,8 @@ try {
   const repos = createRepos(db.db, db.search);
   const fileResolver = new FileResolver(repos.files, undefined, new LocalFileStore(config.FILE_STORAGE_PATH, maxStoredFileBytes(config)));
   fileResolver.registry.register(new WebFileSourceAdapter(db.db));
-  sandboxRuntime = await createCommandRuntime({ config, repos, logger, fileResolver });
+  const devices = new DeviceHub(db.db, access);
+  sandboxRuntime = await createCommandRuntime({ config, repos, logger, fileResolver }, devices);
   // Uploads abandoned by a crash are reclaimed now and then periodically, so their quota and bytes come back.
   const recovery = uploadRecovery = new UploadRecovery({
     db: db.db, config, logger, revokeFile: fileId => fileResolver.revokeLocalFile(fileId),
@@ -104,9 +106,9 @@ try {
     db: db.db,
     browserRuntime: codexRuntime.browserRuntime,
     development: process.argv.includes("--web-dev"), config, repository,
-    fileResolver: services.fileResolver, logger, codexLogin, access,
+    fileResolver: services.fileResolver, logger, codexLogin, access, devices,
     turnDraft: threadId => services.turnCoordinator.draft(threadId),
-    chat: { service: new BotChatService({ services, repository, api: bot.api, uploadRecovery: recovery }), botUsername: bot.botInfo.username ?? "" },
+    chat: { service: new BotChatService({ services, devices, repository, api: bot.api, uploadRecovery: recovery }), botUsername: bot.botInfo.username ?? "" },
   });
   logger.debug("registering bot commands");
   await bot.api.setMyCommands(localizedCommands("en"));

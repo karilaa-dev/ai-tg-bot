@@ -20,7 +20,7 @@ import {
 import { resolveTurnAnswer } from "./turnOutput.js";
 import { checkOpenUiAttachments, turnAllowsOpenUi } from "./openui.js";
 import { ToolActivityCollector, type ToolActivity } from "./toolActivity.js";
-import { SandboxStartupError } from "../application/errors.js";
+import { ConversationError, SandboxStartupError } from "../application/errors.js";
 import { isQuestionReceipt } from "../application/question.js";
 import { TurnCancelledError } from "./turnFinalizer.js";
 
@@ -140,7 +140,7 @@ export const runTurn: TurnRunner = async (input) => {
       await input.onDeliveryConfirmed?.({ assistantMessageId: questionId });
       return;
     }
-    normalizeTelegramAttachmentDeliveries(createdFiles);
+    if (!input.thread.device_workspace) normalizeTelegramAttachmentDeliveries(createdFiles);
     const resolvedAnswer = resolveTurnAnswer({
       answer,
       attachmentCount: createdFiles.length,
@@ -161,7 +161,7 @@ export const runTurn: TurnRunner = async (input) => {
       shaper,
       // List only confirmed deliveries so the visible summary never promises a
       // pending source that may fail its lazy reload.
-      attachments: createdFiles.filter((file) => file.telegramDelivery),
+      attachments: createdFiles.filter((file) => input.thread.device_workspace || file.telegramDelivery),
       extraReasoning: [],
     });
     input.signal?.throwIfAborted();
@@ -189,7 +189,7 @@ export const runTurn: TurnRunner = async (input) => {
     const deliveredFinalThinking = buildFinalThinkingSummary({
       t: input.t,
       shaper,
-      attachments: createdFiles.filter((file) => file.telegramDelivery),
+      attachments: createdFiles.filter((file) => input.thread.device_workspace || file.telegramDelivery),
       requestedAttachmentCount: createdFiles.length,
       extraReasoning: [],
     });
@@ -273,7 +273,8 @@ export const runTurn: TurnRunner = async (input) => {
     }
     const reference = input.turnRunId ? `#${input.turnRunId}` : "unavailable";
     const label = input.user.lang === "uk" ? "Код звернення" : input.user.lang === "ru" ? "Код обращения" : "Turn reference";
-    const explanation = input.t(startupFailed ? "error-sandbox-startup" : "error-generic");
+    const explanation = input.thread.device_workspace && err instanceof ConversationError
+      ? err.message : input.t(startupFailed ? "error-sandbox-startup" : "error-generic");
     await sendFinal(input, "", `${explanation}\n\n${label}: ${reference}`, 0, [], {
       toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries),
     });
@@ -295,6 +296,7 @@ interface TurnPresenter {
 }
 
 function createTurnPresenter(input: TurnInput, startedAt: number): TurnPresenter {
+  if (input.thread.device_workspace) return { streamer: undefined, status: undefined, stop: async () => {} };
   const streamer = input.user.stream_mode && input.origin !== "web"
     ? new TurnPreview(input, startedAt)
     : undefined;

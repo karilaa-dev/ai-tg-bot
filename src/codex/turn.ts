@@ -86,7 +86,7 @@ async function attachImage(rpc: CodexRpc, bridge: ThreadBridge, item: Params, si
   if (item.failure || item.status !== "completed") return;
   let data = stringField(item, "result");
   const saved = stringField(item, "savedPath");
-  if (!data && saved && /^\/home\/user\/\.codex\/generated_images\/(?:[\w-]+\/)*[\w-]+\.(?:png|webp|jpe?g)$/i.test(saved)) {
+  if (!bridge.device && !data && saved && /^\/home\/user\/\.codex\/generated_images\/(?:[\w-]+\/)*[\w-]+\.(?:png|webp|jpe?g)$/i.test(saved)) {
     data = stringField(await rpc.request("fs/readFile", { path: saved }, signal), "dataBase64");
   }
   if (!data || data.length > MAX_FILE_BYTES * 1.4) throw new Error("Codex generated image is unavailable.");

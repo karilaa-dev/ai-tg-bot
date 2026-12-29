@@ -1,3 +1,4 @@
+import { workspace } from "../devices/workspace.js";
 import type { ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
 import type { Api } from "grammy";
 import { fileTypeFromBuffer } from "file-type";
@@ -28,7 +29,7 @@ export class BotChatService implements ChatService {
   private readonly submitting = new Map<string, Promise<ChatSendResult>>();
   private readonly avatars = new Map<number, { expires: number; value: Promise<Avatar | null> }>();
   private readonly conversations: ConversationService;
-  constructor(private readonly input: { services: ApplicationServices & { conversations: ConversationService }; repository: ConversationRepository; api: Api; downloadFile?: TelegramFileDownloader; uploadRecovery?: UploadRecovery }) {
+  constructor(private readonly input: { devices?: import("../devices/hub.js").DeviceHub; services: ApplicationServices & { conversations: ConversationService }; repository: ConversationRepository; api: Api; downloadFile?: TelegramFileDownloader; uploadRecovery?: UploadRecovery }) {
     this.conversations = input.services.conversations;
   }
 
@@ -107,13 +108,13 @@ export class BotChatService implements ChatService {
     const history = await this.input.repository.history(threadId, before, after, {
       questionsEnabled: this.input.services.config.CODEX_QUESTIONS_ENABLED,
     });
-    return { ...history, thread: { ...history.thread, origin: thread.origin, topicId: thread.topic_id },
+    return { ...history, thread: { ...history.thread, device: workspace(thread), origin: thread.origin, topicId: thread.topic_id },
       draft: this.input.services.turnCoordinator.draft(threadId),
       ...webFileLimits(this.input.services.config) };
   }
 
-  async createThread(userId: number, title = "New conversation"): Promise<ChatThread> {
-    return threadView(await this.conversations.create({ userId, title, origin: "web",
+  async createThread(userId: number, title = "New conversation", device?: import("./device-types.js").DeviceWorkspace): Promise<ChatThread> {
+    return threadView(await this.conversations.create({ userId, title, device, origin: "web",
       link: telegramConversationLink(this.input.api, this.input.services.logger) }));
   }
 
@@ -132,6 +133,11 @@ export class BotChatService implements ChatService {
     const thread = await this.thread(userId, threadId);
     const prior = await this.repos.turnRuns.webRequest(userId, threadId, input.requestId);
     if (prior) return sendResult(prior);
+    const device = workspace(thread);
+    if (device) {
+      if (!this.input.devices) throw new WebHttpError(409, "Computer connections are unavailable.");
+      this.input.devices.connection(userId, device);
+    }
     if (input.questionId && !this.input.services.config.CODEX_QUESTIONS_ENABLED) {
       throw new WebHttpError(409, "This question is closed.");
     }
@@ -261,7 +267,7 @@ export class BotChatService implements ChatService {
 }
 
 function threadView(thread: ThreadRow): ChatThread {
-  return { id: thread.id, userId: thread.user_id, title: thread.title, archived: Boolean(thread.archived),
+  return { id: thread.id, device: workspace(thread), userId: thread.user_id, title: thread.title, archived: Boolean(thread.archived),
     parentThreadId: thread.parent_thread_id, forkPointMessageId: thread.fork_point_message_id,
     lastActivity: thread.created_at, activity: null, origin: thread.origin, topicId: thread.topic_id,
     unread: false, lastMessageId: null };

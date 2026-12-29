@@ -1,27 +1,29 @@
 import { z } from "zod";
 import { MAX_CREATED_FILES_PER_ANSWER } from "../../files/limits.js";
-import { CreateFileSchema } from "./createFile.js";
-import { toToolError } from "./helpers.js";
+import { createFileSchema } from "./createFile.js";
+import { toToolError, workspacePath } from "./helpers.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 import { checkOpenUiAttachments, validateReplyOpenUi, retainOpenUiImages, turnAllowsOpenUi } from "../openui.js";
 import { OPENUI_MAX_SOURCE_CHARS } from "../../openui/library.js";
 import { OpenUiLanguageSchema, resolveOpenUiLanguage } from "../../openui/language.js";
 
-const PrepareResponseSchema = z.object({
+const prepareResponseSchema = (input: ToolBuildInput) => z.object({
   text: z.string().max(32_000).optional(),
-  files: z.array(CreateFileSchema).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
-  retain_drafts: z.array(z.string().startsWith("/")).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
+  files: z.array(createFileSchema(input)).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
+  retain_drafts: z.array(workspacePath(input)).max(MAX_CREATED_FILES_PER_ANSWER).optional(),
   openui: z.string().max(OPENUI_MAX_SOURCE_CHARS).optional().describe("Static OpenUI source. Include a standalone answer in text and set openui_language."),
   openui_language: OpenUiLanguageSchema.optional().describe("Language of the answer and UI, independent of the account or website language."),
 });
 
 export function createPrepareResponseTool(input: ToolBuildInput) {
   const web = turnAllowsOpenUi(input);
-  const inputSchema: z.ZodType<z.infer<typeof PrepareResponseSchema>> = web
-    ? PrepareResponseSchema : PrepareResponseSchema.omit({ openui: true, openui_language: true });
+  const schema = prepareResponseSchema(input);
+  const inputSchema: z.ZodType<z.infer<typeof schema>> = web
+    ? schema : schema.omit({ openui: true, openui_language: true });
   return defineBotTool({
     description: `Stage verified ${web ? "OpenUI, " : ""}files or a retained draft. `
-      + "Use create_file fields and limits for workspace files. After success, give the final answer in chat. Queued files carry over, and submitting the same path replaces it. Repair only failed paths. After three failed Office repairs explain the blocker and use retain_drafts to withhold those paths. Omit internal hashes, renderer versions and review counts unless requested.",
+      + "Use create_file fields and limits for workspace files. After success, give the final answer in chat. Queued files carry over, and submitting the same path replaces it. Repair only failed paths."
+      + (input.device ? "" : " After three failed Office repairs explain the blocker and use retain_drafts to withhold those paths. Omit internal hashes, renderer versions and review counts unless requested."),
     inputSchema,
     execute: async ({ text, files = [], retain_drafts = [], openui, openui_language }, signal) => {
       try {

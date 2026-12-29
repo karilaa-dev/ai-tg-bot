@@ -1,3 +1,4 @@
+import { workspace } from "../devices/workspace.js";
 import { unfinishedTurnStatuses, activeTurnStatuses } from "../db/turnLifecycle.js";
 import { sql } from "drizzle-orm";
 import type { SqlExecutor } from "../db/sql.js";
@@ -183,7 +184,7 @@ export class ConversationRepository {
     const activities = await this.threadActivities(rows.map(row => row.id));
     const reads = await this.repos.threadReads.states(userId, rows.map(row => row.id));
     return page(rows.map(row => ({ ...threadView(row, activities.get(row.id)),
-      origin: row.origin, topicId: row.topic_id,
+      origin: row.origin, topicId: row.topic_id, device: workspace(row),
       // Saved attachment cards contain internal file references, not conversational text.
       preview: row.preview?.split("[[chat-file:")[0]?.replace(/\s+/g, " ").trim() ?? "",
       searchMatch: row.searchMessageId === null ? null : matchesById.get(row.searchMessageId) ?? null,

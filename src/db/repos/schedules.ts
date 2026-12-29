@@ -127,6 +127,7 @@ function future(time: number, now: number) {
 async function requireThread(tx: SqlExecutor, userId: number, id: string) {
   const thread = await new ThreadsRepo(tx).get(id);
   if (!thread || thread.user_id !== userId) throw new ScheduleError(404, "Conversation not found.");
+  if (thread.device_workspace) throw new ScheduleError(409, "Scheduled checks are unavailable in computer chats.");
   if (thread.archived) throw new ScheduleError(409, "Fork this archived conversation to schedule it.");
 }
 function view(row: ScheduleRow): ChatSchedule {

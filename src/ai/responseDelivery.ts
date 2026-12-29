@@ -63,7 +63,8 @@ export async function sendFinalVisible(
     throw input.signal?.reason ?? new Error("Turn cancellation won the delivery race.");
   }
   const outboundAttachments = attachments.slice(0, MAX_CREATED_FILES_PER_ANSWER);
-  normalizeTelegramAttachmentDeliveries(outboundAttachments);
+  const webOnly = !!input.thread.device_workspace;
+  if (!webOnly) normalizeTelegramAttachmentDeliveries(outboundAttachments);
   if (attachments.length > outboundAttachments.length) {
     input.logger.warn("created file attachment limit exceeded before final send; sending capped subset", {
       threadId: input.thread.id,
@@ -72,7 +73,7 @@ export async function sendFinalVisible(
       limit: MAX_CREATED_FILES_PER_ANSWER,
     });
   }
-  const thinkingMessages = input.origin === "web" || thinkingDelivery?.handled
+  const thinkingMessages = webOnly || input.origin === "web" || thinkingDelivery?.handled
     ? []
     : renderFinalThinking({
         thinkingLog: visibleThinking,
@@ -108,6 +109,31 @@ export async function sendFinalVisible(
     codexTurnId: codexTurnId ?? null,
   });
   onPersisted?.();
+  await persistRecoverableAttachments(input, assistantMessage, outboundAttachments);
+  await input.onAwaitingDelivery?.({
+    assistantMessageId: assistantMessage.id,
+    provider: inference?.provider,
+    model: inference?.model,
+    usage: inference?.usage,
+  });
+  input.signal?.throwIfAborted();
+  if (webOnly) {
+    // Durable message and local file associations are the entire delivery.
+    // Do not start Telegram uploads, create placeholders or synthesize receipts.
+    const files = outboundAttachments.filter(file => !file.telegramDeliveryFailure);
+    const text = [initialPersistedText || attachmentPersistedText(files),
+      ...(files.length < outboundAttachments.length ? [input.t("files-withheld")] : [])].filter(Boolean).join("\n\n");
+    if (outboundAttachments.length) {
+      await retryFinalizedAssistantContentWrite(input, assistantMessage.id, () =>
+        writeVisibleDelivery(input, repos => repos.messages.setDeliveryContent({
+          messageId: assistantMessage.id, tgMessageId: null, textPlain: text,
+          content: { text, question, browserHandoff, ...visualContent, files: files.map(deliveredFile),
+            ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}) },
+        })));
+    }
+    await input.onDeliveryConfirmed?.({ assistantMessageId: assistantMessage.id });
+    return { assistantMessageId: assistantMessage.id, thinkingMessageIds: [] };
+  }
   const card = question && telegramQuestion(assistantMessage.id, question, input.t);
   const browserButton = browserHandoff && input.config.WEB_PUBLIC_URL ? {
     inline_keyboard: [[{ text: input.t(browserHandoff.signIn ? "browser-sign-in" : "browser-open"),
@@ -126,14 +152,6 @@ export async function sendFinalVisible(
     persistedChars: initialPersistedText.length,
     thinkingChars: visibleThinking.length,
   });
-  await persistRecoverableAttachments(input, assistantMessage, outboundAttachments);
-  await input.onAwaitingDelivery?.({
-    assistantMessageId: assistantMessage.id,
-    provider: inference?.provider,
-    model: inference?.model,
-    usage: inference?.usage,
-  });
-  input.signal?.throwIfAborted();
   const thinkingIds = [...(thinkingDelivery?.messageIds ?? [])];
   const answerIds: number[] = [];
   const ownsBuffers = !input.outgoingBuffers;
@@ -209,13 +227,7 @@ export async function sendFinalVisible(
   const persistedText = deliveredAnswer.trim() ? deliveredAnswer : attachmentPersistedText(retainedAttachments);
   const persistedContent: Record<string, unknown> = { text: persistedText, question, browserHandoff, ...visualContent, ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}) };
   if (retainedAttachments.length) {
-    persistedContent.files = retainedAttachments.map((file) => ({
-      id: file.fileId,
-      type: file.type,
-      name: file.name,
-      inline: file.inline,
-      delivery: file.delivery ?? "document",
-    }));
+    persistedContent.files = retainedAttachments.map(deliveredFile);
   }
   if (attachmentFailures.length) {
     // This operational record is intentionally not rendered to Telegram. The product
@@ -1111,6 +1123,10 @@ function attachmentInput(attachment: CreatedFileAttachment): InputFile {
 function documentFallbackCaption(title: string, attachment: CreatedFileAttachment): string {
   const text = prefixPlainForThreadFallback(title, attachment.caption || attachment.name);
   return text.length <= TG_CAPTION_LIMIT ? text : `${text.slice(0, TG_CAPTION_LIMIT - 3)}...`;
+}
+
+function deliveredFile(file: CreatedFileAttachment) {
+  return { id: file.fileId, type: file.type, name: file.name, inline: file.inline, delivery: file.delivery ?? "document" };
 }
 
 function attachmentPersistedText(attachments: CreatedFileAttachment[]): string {

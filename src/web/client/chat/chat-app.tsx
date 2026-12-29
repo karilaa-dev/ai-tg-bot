@@ -4,7 +4,7 @@ import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
-import { IconAlertCircle, IconArrowLeft, IconArrowUpRight, IconBrain, IconCalendarClock, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
+import { IconAlertCircle, IconArrowLeft, IconArrowUpRight, IconBrain, IconCalendarClock, IconDeviceDesktop, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
 import type { ChatThread, ToyHistory } from "../../chat-types.js";
 import { MAX_FILE_BYTES } from "../../../files/limits.js";
 import { BrandMark } from "../brand.js";
@@ -13,7 +13,9 @@ import { Memories } from "../memories.js";
 import { AccountMenu } from "./account-menu.js";
 import { ChatApiError, chatApi, chatPasskeyApi, describeError } from "./api.js";
 import { Composer } from "./composer.js";
+import { ComputersSettings } from "./computer-settings.js";
 import { Conversation } from "./conversation.js";
+import { WorkspacePicker, type ComputerChoice, type WorkspaceDialog } from "./devices.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore } from "./drafts.js";
 import { WorkspaceLoading, type SignedIn } from "./gate.js";
 import { ChatPreferences } from "./preferences.js";
@@ -34,7 +36,7 @@ type Route =
   | { view: "home" }
   | { view: "thread"; threadId: string }
   | { view: "kashka"; threadId?: string; saved?: ToyHistory; instance?: string }
-  | { view: "settings" | "memories" | "schedules" };
+  | { view: "settings" | "computers" | "memories" | "schedules" };
 
 const newKashkaRoute = () => ({ view: "kashka" as const, instance: newRequestId() });
 
@@ -44,7 +46,7 @@ function readRoute(): Route {
   const view = params.get("view");
   if (view === "kashka") return isUuid(thread) ? { view, threadId: thread } : newKashkaRoute();
   if (thread !== null && isUuid(thread)) return { view: "thread", threadId: thread };
-  return view === "settings" || view === "memories" || view === "schedules" ? { view } : { view: "home" };
+  return view === "settings" || view === "computers" || view === "memories" || view === "schedules" ? { view } : { view: "home" };
 }
 function routeUrl(route: Route) {
   if (route.view === "home") return location.pathname;
@@ -70,6 +72,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const [route, setRoute] = useState(readRoute);
   const [searchOpen, setSearchOpen] = useState(false);
   const [toyboxOpen, setToyboxOpen] = useState(false);
+  const [computer, setComputer] = useState<ComputerChoice>();
   const regularRoute = useRef<Route>({ view: "home" });
   const inToy = route.view === "kashka";
   const speech = useKashkaSpeech(session.user.id, inToy ? route : undefined);
@@ -90,7 +93,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const current = route.view === "thread" ? threads.threads.find(thread => thread.id === route.threadId) : undefined;
   useEffect(() => {
     // Tabs show the chat's own name; only the home screen names the app.
-    const titles = { kashka: t.kashka, home: t.appName, settings: t.settings, memories: t.memories, schedules: t.schedules };
+    const titles = { kashka: t.kashka, home: t.appName, settings: t.settings, computers: t.device.computers, memories: t.memories, schedules: t.schedules };
     document.title = route.view === "thread" ? current?.title ?? t.chat : titles[route.view];
   }, [route, current?.title, t]);
 
@@ -103,6 +106,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     if (next.view !== "thread" && next.view !== "home" && next.view !== "kashka") requestAnimationFrame(() => document.getElementById("chat-main")?.focus({ preventScroll: true }));
   }, [isMobile, setOpenMobile, session.drafts]);
   const leaveToy = () => navigate(regularRoute.current);
+  const openComputers = () => navigate({ view: "computers" });
   const newChat = () => {
     if (!inToy) return navigate({ view: "home" });
     // Starting over during the first send must unmount the pending conversation even at the same URL.
@@ -183,7 +187,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
         {!inToy && <div className="chat-sidebar-pages">
           <button type="button" className="chat-side-action" aria-current={route.view === "schedules" ? "page" : undefined} onClick={() => navigate({ view: "schedules" })}><IconCalendarClock size={18} aria-hidden="true" /><span>{t.schedules}</span></button>
           <button type="button" className="chat-side-action" aria-current={route.view === "memories" ? "page" : undefined} onClick={() => navigate({ view: "memories" })}><IconBrain size={18} aria-hidden="true" /><span>{t.memories}</span></button>
-          <button type="button" className="chat-side-action" aria-current={route.view === "settings" ? "page" : undefined} onClick={() => navigate({ view: "settings" })}><IconSettings size={18} aria-hidden="true" /><span>{t.settings}</span></button>
+          <button type="button" className="chat-side-action" aria-current={route.view === "settings" || route.view === "computers" ? "page" : undefined} onClick={() => navigate({ view: "settings" })}><IconSettings size={18} aria-hidden="true" /><span>{t.settings}</span></button>
         </div>}
         <AccountMenu session={session} signOut={signOut} onSettings={() => navigate({ view: "settings" })} />
       </Sidebar.Footer>
@@ -194,9 +198,11 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
       {inToy && <KashkaConversation key={kashkaKey} threadId={route.threadId} drafts={session.drafts}
         speech={speech} maxFileBytes={maxFileBytes} saved={route.saved} onLeave={leaveToy} onSaved={saved => navigate({ view: "kashka", threadId: saved.id, instance: kashkaKey, saved })} />}
       {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} maxFileBytes={maxFileBytes} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
-      {route.view === "home" && <Home recent={threads.threads.slice(0, 3)} scheduled={scheduledThreads} name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
+      {route.view === "home" && <Home recent={threads.threads.slice(0, 3)} scheduled={scheduledThreads} name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes}
+        computer={computer} setComputer={setComputer} onOpenComputers={openComputers} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
       {route.view === "schedules" && <SchedulesView schedules={schedules} threads={threads.threads} onOpenThread={threadId => navigate({ view: "thread", threadId })} />}
-      {route.view === "settings" && <ChatSettingsView onOpenMemories={() => navigate({ view: "memories" })} passkeys={passkeysAvailable ? passkeyApi : null} onPasskeyAdded={passkeyOffer.answered} passkeysRevision={passkeyOffer.created} />}
+      {route.view === "settings" && <ChatSettingsView onOpenComputers={openComputers} onOpenMemories={() => navigate({ view: "memories" })} passkeys={passkeysAvailable ? passkeyApi : null} onPasskeyAdded={passkeyOffer.answered} passkeysRevision={passkeyOffer.created} />}
+      {route.view === "computers" && <ComputersSettings onSettings={() => navigate({ view: "settings" })} onNewChat={newChat} />}
       {route.view === "memories" && <div className="chat-view chat-memories"><Memories byTopic load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
         describeError={(error, fallback) => describeError(error, fallback, language)} leading={<MobileNavButton />} /></div>}
     </main>
@@ -209,25 +215,36 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   </>;
 }
 
-function Home({ recent, scheduled, name, drafts, maxFileBytes, onStarted, onSearch, notice }: { recent: ChatThread[]; scheduled: ReadonlySet<string>; name: string | null; drafts: DraftStore; maxFileBytes: number; onStarted: (thread: ChatThread) => void; onSearch: () => void; notice?: ReactNode }) {
+function Home({ recent, scheduled, name, drafts, maxFileBytes, computer, setComputer, onOpenComputers, onStarted, onSearch, notice }: {
+  recent: ChatThread[]; scheduled: ReadonlySet<string>; name: string | null; drafts: DraftStore; maxFileBytes: number;
+  computer?: ComputerChoice; setComputer: (value?: ComputerChoice) => void; onOpenComputers: () => void;
+  onStarted: (thread: ChatThread) => void; onSearch: () => void; notice?: ReactNode;
+}) {
   const t = useChatStrings();
   const language = useUiLanguage();
   const [draft, setDraftState] = useState<Draft>(() => drafts.read("new"));
+  const [workspace, setWorkspace] = useState<WorkspaceDialog>();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [creation, setCreation] = useState<RequestState>({ kind: "idle" });
   const setDraft = (next: Draft) => { setDraftState(next); drafts.write("new", next); };
   const start = async (value: Draft) => {
     if (creation.kind === "pending" || !mounted.current || !drafts.active) return;
+    if (computer?.expiresAt !== undefined && Date.now() >= computer.expiresAt) { setWorkspace({ open: true, device: computer.device }); return; }
     setCreation({ kind: "pending" });
     try {
-      const thread = await chatApi.createThread();
+      const thread = await chatApi.createThread(undefined, computer?.target);
       if (!mounted.current || !drafts.active) return;
+      // An older server could silently strip an unknown field. Never enqueue the message on another target.
+      if (thread.device?.deviceId !== computer?.target.deviceId || thread.device?.mode !== computer?.target.mode) throw new Error();
       drafts.queueStart(thread.id, value);
       setDraft(emptyDraft);
+      setComputer(undefined);
       onStarted(thread);
     } catch (err) {
       if (!mounted.current || !drafts.active) return;
+      // A rejected creation can still have consumed the one-time confirmation.
+      if (computer?.target.mode === "full") setComputer({ ...computer, expiresAt: 0, target: { ...computer.target, confirmation: undefined } });
       setCreation({ kind: "failed", error: err ?? new Error() });
     }
   };
@@ -244,11 +261,14 @@ function Home({ recent, scheduled, name, drafts, maxFileBytes, onStarted, onSear
       <h1 className="chat-home-title">{t.greeting(new Date().getHours())}{name ? `, ${name.split(" ")[0]}` : ""}</h1>
       {creation.kind === "failed" && <Banner variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(creation.error, t.startFailed, language)} />}
       <Composer draft={draft} onDraftChange={setDraft} onSubmit={value => void start(value)} maxFileBytes={maxFileBytes} disabled={creation.kind === "pending"} autoFocus placeholder={t.askAnything} />
+      <WorkspacePicker choice={computer} dialog={workspace} setDialog={setWorkspace} onOpenComputers={onOpenComputers} disabled={creation.kind === "pending"} onChange={value => {
+        setComputer(value); setCreation({ kind: "idle" });
+      }} />
       {notice}
       {recent.length > 0 && <section className="chat-recents">
         <h2>{t.searchRecent}</h2>
         {recent.map(thread => {
-          const Icon = scheduled.has(thread.id) ? IconCalendarClock : IconMessage;
+          const Icon = thread.device ? IconDeviceDesktop : scheduled.has(thread.id) ? IconCalendarClock : IconMessage;
           return <a key={thread.id} href={routeUrl({ view: "thread", threadId: thread.id })} onClick={event => {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
             event.preventDefault();

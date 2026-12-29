@@ -7,7 +7,7 @@ import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Select } from "@cloudflare/kumo/components/select";
 import { Switch } from "@cloudflare/kumo/components/switch";
-import { IconAlertCircle, IconBolt, IconBookmarks, IconBrain, IconCheck, IconFileText, IconLanguage, IconRefresh, IconWorld } from "@tabler/icons-react";
+import { IconAlertCircle, IconBolt, IconBookmarks, IconBrain, IconCheck, IconChevronRight, IconDeviceDesktop, IconFileText, IconLanguage, IconRefresh, IconWorld } from "@tabler/icons-react";
 import type { ChatSettings, ChatSettingsPatch } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { palettes } from "../palettes.js";
@@ -29,7 +29,9 @@ type SaveResult = { kind: "idle" } | { kind: "saved" } | { kind: "failed"; error
  * `passkeys` is the account's passkey API, or null where this website cannot use passkeys.
  * `passkeysRevision` changes when a passkey was added elsewhere on the page, such as the offer.
  */
-export function ChatSettingsView({ onOpenMemories, passkeys, onPasskeyAdded, passkeysRevision }: { onOpenMemories: () => void; passkeys: PasskeyApi | null; onPasskeyAdded: () => void; passkeysRevision?: number }) {
+export function ChatSettingsView({ onOpenComputers, onOpenMemories, passkeys, onPasskeyAdded, passkeysRevision }: {
+  onOpenComputers: () => void; onOpenMemories: () => void; passkeys: PasskeyApi | null; onPasskeyAdded: () => void; passkeysRevision?: number;
+}) {
   const t = useChatStrings();
   const language = useUiLanguage();
   const { state, reload, update } = usePreferences();
@@ -68,6 +70,17 @@ export function ChatSettingsView({ onOpenMemories, passkeys, onPasskeyAdded, pas
     <PageHeader actions={<span className="chat-save-state" role="status" aria-live="polite">{anySaving ? <><Loader size={14} /> {t.saving}</> : result.kind === "saved" ? <><IconCheck size={14} aria-hidden="true" /> {t.saved}</> : ""}</span>} />
     <div className="chat-page-scroll"><div className="chat-page">
       <PageTitle title={t.settings} description={t.settingsDescription} />
+      <LayerCard className="chat-settings-card">
+        <button type="button" className="chat-setting chat-computers-link" onClick={onOpenComputers}
+          aria-labelledby="settings-computers" aria-describedby="settings-computers-hint">
+          <IconDeviceDesktop size={18} aria-hidden="true" />
+          <span className="chat-setting-copy">
+            <span className="chat-setting-label" id="settings-computers">{t.device.computers}</span>
+            <span className="chat-muted" id="settings-computers-hint">{t.device.manage}</span>
+          </span>
+          <IconChevronRight size={18} aria-hidden="true" />
+        </button>
+      </LayerCard>
       <ThemeSettings />
       <FileWidthSettings />
       {result.kind === "failed" && <Banner variant="error" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(result.error, t.saveFailed, language)} />}
@@ -86,9 +99,9 @@ export function ChatSettingsView({ onOpenMemories, passkeys, onPasskeyAdded, pas
             </div>
             <div className="chat-setting">
               <IconWorld size={18} aria-hidden="true" />
-              <div className="chat-setting-copy"><span className="chat-setting-label" id="setting-zone">{t.timeZone}</span>
+              <div className="chat-setting-copy grid-cols-1"><span className="chat-setting-label" id="setting-zone">{t.timeZone}</span>
                 <p className="chat-muted">{telegramOffset !== null ? t.zoneFromTelegram(utc(telegramOffset)) : `${t.timeZoneDescription}${zoneStatus}`}</p>
-                {device && zone !== device && <Button className="chat-setting-inline" variant="ghost" size="sm" disabled={saving("timeZone")} onClick={() => void change("timeZone", device)}>{t.useZone(device)}</Button>}
+                {device && zone !== device && <Button className="chat-setting-inline h-auto max-w-full text-start whitespace-normal wrap-anywhere" variant="ghost" size="sm" disabled={saving("timeZone")} onClick={() => void change("timeZone", device)}>{t.useZone(device)}</Button>}
               </div>
               <ZonePicker zones={zones} value={zone} disabled={saving("timeZone")} labelledBy="setting-zone"
                 onChange={next => { if (next !== zone) void change("timeZone", next); }} />

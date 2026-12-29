@@ -20,7 +20,8 @@ export function dynamicTools(input: ToolBuildInput) {
     audio: { description: "Listen to recordings, transcribe speech or synthesize narration.", tools: [] },
     office: { description: "Inspect, preview and validate documents, slides and spreadsheets.", tools: [] },
     browser_use: { description: "Interact with browser sessions, capture pages and deliver downloads.", tools: [] },
-    chat: { description: "Schedule reminders, search attachments, render PDF pages and extract URLs.", tools: [] },
+    chat: { description: input.device ? "Search and read chat attachments and available web extracts."
+      : "Schedule reminders, search attachments, render PDF pages and extract URLs.", tools: [] },
   };
   function toolSpec(name: string, tool: (typeof registry)[string]) {
     const { $schema, ...inputSchema } = z.toJSONSchema(tool.inputSchema, { io: "input" });

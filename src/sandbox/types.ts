@@ -110,6 +110,7 @@ export interface SandboxActivityLease {
 }
 
 export interface CommandRuntime {
+  deviceWorkspace?(userId: number, threadId: string): Promise<import("../web/device-types.js").DeviceWorkspace | undefined>;
   withCodex?<T>(
     // A queued chat turn can keep waiting until its cancellation or deadline.
     scope: { userId: number; threadId: string; signal?: AbortSignal; retryStartup?: boolean },
