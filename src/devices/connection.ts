@@ -30,23 +30,27 @@ type CloseReason = "heartbeat" | "transport" | "access" | "revoked" | "replaced"
 // A device can reconnect while an earlier inference is still finishing.
 // Keep only its cancellation handles, independent of the live socket.
 export class OfflineTurns {
-  private readonly turns = new Map<string, Set<AbortController>>();
+  private readonly turns = new Map<string, Map<AbortController, string>>();
 
-  register(id: string, turn: AbortController) {
-    const group = this.turns.get(id) ?? new Set<AbortController>();
+  register(id: string, connectionId: string, turn: AbortController) {
+    const group = this.turns.get(id) ?? new Map<AbortController, string>();
     this.turns.set(id, group);
-    group.add(turn);
+    group.set(turn, connectionId);
     return () => {
       group.delete(turn);
       if (!group.size && this.turns.get(id) === group) this.turns.delete(id);
     };
   }
 
-  cancel(id: string, error: DeviceError) {
+  cancel(id: string, error: DeviceError, connectionId?: string) {
     const group = this.turns.get(id);
     if (!group) return;
-    this.turns.delete(id);
-    for (const turn of group) turn.abort(error);
+    for (const [turn, origin] of group) {
+      if (connectionId !== undefined && origin !== connectionId) continue;
+      group.delete(turn);
+      turn.abort(error);
+    }
+    if (!group.size) this.turns.delete(id);
   }
 
   close() {
@@ -122,8 +126,12 @@ export class DeviceConnection {
   close(code = 1001, reason: CloseReason = "shutdown") {
     const transportLost = reason === "peer" || reason === "heartbeat" || reason === "transport";
     const failure = new DeviceError(reason === "revoked" || reason === "access" ? reason : reason === "protocol" ? "invalid" : "disconnected");
-    // An access check can finish after the socket has already gone away.
-    if (!transportLost) this.offlineTurns?.cancel(this.id, failure);
+    // A late close can still end turns from this socket. Only revocation
+    // and confirmed loss of access apply across different connections.
+    if (!transportLost) {
+      const deviceWide = reason === "revoked" || reason === "access";
+      this.offlineTurns?.cancel(this.id, failure, deviceWide ? undefined : this.connectionId);
+    }
     if (this.signal.aborted) return;
     clearTimeout(this.handshakeTimeout);
     clearInterval(this.timer);
@@ -247,7 +255,7 @@ export class DeviceConnection {
       // hard stops on revocation, policy failure, replacement and shutdown.
       if (!notifyOffline || !this.transportLost || active.aborted) return lost.abort(this.signal.reason);
       offline = true;
-      unregisterOffline = this.offlineTurns?.register(this.id, lost);
+      unregisterOffline = this.offlineTurns?.register(this.id, this.connectionId, lost);
       this.logger?.warn("computer turn continuing offline", { platform: device.platform, mode: device.mode });
       notifyOffline();
       // End in-flight commands without inventing exit codes or retrying them.

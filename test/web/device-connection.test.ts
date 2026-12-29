@@ -184,7 +184,7 @@ it.each(["access", "revoked", "shutdown", "protocol", "authorization", "replaced
     expect(close).not.toHaveBeenCalled();
   });
 
-it.each([false, true])("revokes all offline turns for only the unpaired computer (reconnected = %s)", async reconnect => {
+async function pairedHub() {
   const db = createDatabase(loadTestConfig());
   onTestFinished(() => db.destroy());
   await db.initialize();
@@ -194,12 +194,42 @@ it.each([false, true])("revokes all offline turns for only the unpaired computer
   async function attach(id?: string) {
     const deviceId = id ?? (await registerComputer(hub, owner,
       { name: device.name, platform: device.platform, defaultFolder: device.folder })).id;
-    const ready = hub.reconnected(owner, { ...device, deviceId });
     const client = testConnection(deviceId, owner);
     hub.attach(client, { sendText: () => 1, close() {}, ping: () => 1 });
     client.receive(testCapabilities);
-    return ready;
+    return hub.connection(owner, { deviceId, mode: device.mode });
   }
+  return { hub, attach };
+}
+
+it.each(["replaced", "protocol", "authorization", "shutdown"] as const)(
+  "does not cancel an earlier offline turn when the next socket closes for %s", async reason => {
+    const { hub, attach } = await pairedHub();
+    const first = await attach();
+    const offline = runningTurn(first);
+    // Observe both promises before closing sockets so an unexpected abort
+    // is reported by the assertion rather than as an unhandled rejection.
+    const outcome = offline.task.catch(error => error);
+    first.close(1006, "peer");
+    const second = await attach(first.id);
+    const newer = runningTurn(second);
+    const stopped = expect(newer.task).rejects.toBeInstanceOf(DeviceError);
+    if (reason === "replaced") {
+      const third = await attach(first.id);
+      expect(third).not.toBe(second);
+    } else {
+      // An outstanding authorization check can fail after both sockets dropped.
+      if (reason === "authorization") second.close(1006, "peer");
+      second.close(1008, reason);
+    }
+    await stopped;
+    expect(offline.signal.aborted).toBe(false);
+    await hub.revoke(owner, first.id);
+    expect(await outcome).toMatchObject({ reason: "revoked" });
+  });
+
+it.each([false, true])("revokes all offline turns for only the unpaired computer (reconnected = %s)", async reconnect => {
+  const { hub, attach } = await pairedHub();
   const first = await attach();
   const other = await attach();
   const turns = [runningTurn(first), runningTurn(first)];
