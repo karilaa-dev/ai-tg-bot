@@ -3,7 +3,7 @@ import { workspace } from "../devices/workspace.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { DeviceConnection } from "../devices/connection.js";
-import { computerFileSize, missingFile, uploadPath, type ComputerUpload } from "../devices/files.js";
+import { computerFileSize, missingFile, uploadPath, withComputerFiles, type ComputerUpload } from "../devices/files.js";
 import { MAX_CHAT_UPLOAD_FILES, webFileLimits } from "../files/limits.js";
 import { WebHttpError } from "./auth.js";
 import { readBoundedBody, readBoundedBytes } from "./chat-auth.js";
@@ -16,6 +16,7 @@ const previewHeaders = { "Cache-Control": "private, no-store", "X-Karilaa-Comput
 const uploadSchema = z.strictObject({
   name: z.string().min(1).max(512), type: z.string().max(255), size: z.number().int().positive(), resume: z.uuid().optional(),
 });
+const revisionSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const peerSchema = z.string().regex(/^[\w+/]{43}=$/);
 const offsetSchema = z.string().regex(/^(0|[1-9]\d{0,14})$/).transform(Number);
 const offline = () => new DeviceError("fileOffline");
@@ -64,12 +65,21 @@ export class ComputerFiles {
         if (!device || device.deviceId !== row.device_id || loc.deviceId !== device.deviceId || loc.folder !== device.folder
           || loc.path !== uploadPath(row.thread_id, row.remote_key, row.name)) continue;
         const client = devices.connection(row.user_id, { deviceId: device.deviceId, mode: "auto" });
-        if (client.busy || !client.verified || !await access.isAllowed(row.user_id)) continue;
-        await client.discardUpload(device, {
-          session: row.remote_key, threadId: row.thread_id, name: row.name, size: row.size, createdAt: row.created_at,
-        }, signal);
-        // Replaced or modified files belong to the user now.
-        await repository.forgetComputerUpload(row.id);
+        // An upload without a durable desktop receipt is ambiguous. Never
+        // try to infer ownership from file length or the two machines' clocks.
+        const revision = revisionSchema.safeParse(loc.revision);
+        if (!revision.success || !client.uploadRevisions || client.busy || !client.verified) continue;
+        await withComputerFiles(device.deviceId, async () => {
+          if (signal.aborted || this.pending.has(row.remote_key) || client.busy || !await access.isAllowed(row.user_id)) return;
+          if (await repository.computerUploadReferenced(row.id, row.user_id, device, loc.path, row.remote_key)) return;
+          const result = await client.request({ action: "discard-upload", mode: "auto", folder: device.folder,
+            path: loc.path, session: row.remote_key, data: revision.data, limit: row.size }, signal);
+          // Only the desktop can establish that it removed the original, the
+          // file is gone, or the path now belongs to a different revision.
+          if (result.data === "removed" || result.data === "absent" || result.data === "changed") {
+            await repository.forgetComputerUpload(row.id);
+          }
+        });
       } catch { /* Offline, denied or temporarily unavailable. Retry from the durable row. */ }
     }
   }
@@ -144,15 +154,18 @@ export class ComputerFiles {
       const data = await readBoundedBytes(request, count + 28);
       if (data.length !== count + 28 || !this.pending.has(session)) throw invalid();
       const end = offset + count === item.file.size;
-      if (end) {
+      if (end && !client.uploadRevisions) {
         // The desktop renames .part on the authenticated final frame. Hold
         // only that opaque frame in bounded RAM until a send claims the file.
         if (this.stagedBytes + data.length > 64 * chunk) throw new WebHttpError(429, "Too many pending transfers. Please try again later.");
         item.tail = data;
         this.stagedBytes += data.length;
       } else {
-        await client.request({ action: "upload", session, mode, folder, offset, end, path: item.file.path,
-          peer, data: data.toString("base64") }, request.signal);
+        const reply = await client.request({ action: "upload", session, mode, folder, offset, end, path: item.file.path,
+          stage: end || undefined, peer, data: data.toString("base64") }, request.signal);
+        // The client holds the completed .part until recordComputerFile has
+        // persisted this receipt. Even a lost publish reply is recoverable.
+        if (end) item.file.revision = revisionSchema.parse(reply.data);
       }
       item.offset += count;
       return new Response(null, { status: 204 });
@@ -169,7 +182,7 @@ export class ComputerFiles {
     const items = ids.map(session => {
       const item = this.pending.get(session);
       if (!item || item.claimed || item.busy || item.client !== client || item.threadId !== threadId ||
-        (!item.published && !item.tail) || !item.peer || item.offset !== item.file.size) throw invalid();
+        (!item.published && !item.tail && !item.file.revision) || !item.peer || item.offset !== item.file.size) throw invalid();
       return { session, item, peer: item.peer };
     });
     for (const { item } of items) item.claimed = true;
@@ -184,13 +197,18 @@ export class ComputerFiles {
           } catch (error) { this.forget(session); throw error; }
           continue;
         }
-        const tail = item.tail!;
-        await client.request({ action: "upload", session, mode: device.mode, folder: device.folder, path: item.file.path,
-          peer, offset: item.offset - (tail.length - 28), end: true, data: tail.toString("base64") });
+        const target = { session, mode: device.mode, folder: device.folder, path: item.file.path };
+        if (item.file.revision) {
+          await client.request({ action: "publish", ...target, data: item.file.revision });
+        } else {
+          const tail = item.tail!;
+          await client.request({ action: "upload", ...target, peer, offset: item.offset - (tail.length - 28),
+            end: true, data: tail.toString("base64") });
+          this.stagedBytes -= tail.length;
+          item.tail = undefined;
+        }
         if (!this.pending.has(session) || client.signal.aborted) throw invalid();
         item.published = true;
-        this.stagedBytes -= tail.length;
-        item.tail = undefined;
       }
     };
     let publication: Promise<void> | undefined;

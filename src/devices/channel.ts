@@ -88,5 +88,6 @@ export function liveChannel(identity: KeyObject, peer: string, nonce: string) {
 const version = z.string().max(20).regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/);
 export const Capabilities = z.object({
   action: z.literal("capabilities"), full: z.boolean(), sandbox: z.enum(["", "mxc", "elevated"]),
+  uploadRevisions: z.boolean().optional(),
   clientVersion: version, codexVersion: version.or(z.literal("")), clientUpdate: z.boolean(), codexUpdate: z.boolean(),
 });

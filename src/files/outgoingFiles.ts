@@ -1,5 +1,5 @@
 import { workspace } from "../devices/workspace.js";
-import { recordComputerFile, uploadPath } from "../devices/files.js";
+import { recordComputerFile, withComputerFiles, uploadPath } from "../devices/files.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { officeFormat, type OfficeValidation } from "../office/validation.js";
@@ -144,17 +144,20 @@ export class OutgoingFiles {
     const { commandRuntime: runtime, thread, user, repos } = this.input;
     const device = workspace(thread);
     if (!device || !runtime?.computerFileSize) throw new Error("Computer storage is unavailable.");
-    const size = await runtime.computerFileSize({ userId: user.tg_id, threadId: thread.id, virtualPath, maxBytes: MAX_FILE_BYTES, signal });
-    signal?.throwIfAborted();
-    const name = normalizeCreatedFileName(file.name ?? path.posix.basename(virtualPath));
-    const type = file.mime ?? Bun.file(name).type.split(";")[0] ?? "";
-    const stored = await recordComputerFile(repos.files, user.tg_id, thread.id, device, { name, type, size, path: virtualPath });
-    return {
-      fileId: stored.id, name, type: stored.type, size, mimeType: stored.mime_type, inline: false,
-      card: `${chatFileMarker(stored.id)} File on the computer: ${name}`, caption: file.caption,
-      delivery: file.delivery === "voice" ? "voice" : stored.type === "image" && file.delivery !== "document" ? "photo" : "document",
-      origin: "origin" in file ? file.origin : "created_file",
-    };
+    const stat = runtime.computerFileSize.bind(runtime);
+    return withComputerFiles(device.deviceId, async () => {
+      const size = await stat({ userId: user.tg_id, threadId: thread.id, virtualPath, maxBytes: MAX_FILE_BYTES, signal });
+      signal?.throwIfAborted();
+      const name = normalizeCreatedFileName(file.name ?? path.posix.basename(virtualPath));
+      const type = file.mime ?? Bun.file(name).type.split(";")[0] ?? "";
+      const stored = await recordComputerFile(repos.files, user.tg_id, thread.id, device, { name, type, size, path: virtualPath });
+      return {
+        fileId: stored.id, name, type: stored.type, size, mimeType: stored.mime_type, inline: false,
+        card: `${chatFileMarker(stored.id)} File on the computer: ${name}`, caption: file.caption,
+        delivery: file.delivery === "voice" ? "voice" : stored.type === "image" && file.delivery !== "document" ? "photo" : "document",
+        origin: "origin" in file ? file.origin : "created_file",
+      };
+    });
   }
 
   async retainDrafts(paths: string[]): Promise<void> {

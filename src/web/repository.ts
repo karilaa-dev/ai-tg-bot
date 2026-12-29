@@ -385,6 +385,32 @@ export class ConversationRepository {
       order by f.id limit 25`);
   }
 
+  // create_file may register the very same desktop path under another ID
+  // (including a pending outgoing attachment or a different project root).
+  // Called while holding the device's file registration lock.
+  async computerUploadReferenced(fileId: string, userId: number, device: DeviceWorkspace, path: string, session: string) {
+    if (!isUuid(session)) return true;
+    const rows = await this.db.query<{ file_id: string; locator_json: string; attached: number }>(sql`
+      select s.file_id, s.locator_json, case when f.message_id is not null or
+        exists (select 1 from message_files mf where mf.file_id = f.id) then 1 else 0 end as attached
+      from file_sources s join files f on f.id = s.file_id
+      where s.transport = 'device' and f.user_id = ${userId}
+        and (f.id = ${fileId} or lower(s.locator_json) like ${"%" + session + "-%"})`);
+    const key = (folder: string, relative: string) => {
+      const full = nativePath(device.platform).join(folder, relative);
+      return device.platform === "linux" ? full : full.normalize("NFC").toLowerCase();
+    };
+    const expected = key(device.folder, path);
+    let owned = false;
+    for (const row of rows) {
+      const loc = JSON.parse(row.locator_json);
+      if (loc.deviceId !== device.deviceId || key(loc.folder, loc.path) !== expected) continue;
+      if (row.file_id !== fileId || row.attached) return true;
+      owned = true;
+    }
+    return !owned;
+  }
+
   forgetComputerUpload(fileId: string) { return this.repos.files.deleteFileIfUnattached(fileId); }
 
   async computer(threadId: string) {

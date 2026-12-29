@@ -14,7 +14,23 @@ export interface ComputerFile {
 }
 
 // Only server-issued browser upload tickets expire. AI outputs never do.
-export type ComputerUpload = ComputerFile & { session: string };
+export type ComputerUpload = ComputerFile & { session: string; revision?: string };
+
+// A paired computer has one live relay. Serialize path registration (including
+// its stat) with the final reference check and rollback, across all its chats.
+const fileOperations = new Map<string, Promise<void>>();
+export async function withComputerFiles<T>(deviceId: string, work: () => Promise<T>) {
+  const previous = fileOperations.get(deviceId);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  fileOperations.set(deviceId, promise);
+  try {
+    await previous;
+    return await work();
+  } finally {
+    resolve();
+    if (fileOperations.get(deviceId) === promise) fileOperations.delete(deviceId);
+  }
+}
 
 export function transferPath(virtual: string) {
   const name = virtual.replace(/^\//, "");
@@ -35,6 +51,7 @@ export async function recordComputerFile(repo: FilesRepo, userId: number, thread
   device: DeviceWorkspace, file: ComputerFile | ComputerUpload): Promise<FileRow> {
   const path = transferPath(file.path);
   const session = "session" in file ? file.session : undefined;
+  const revision = "session" in file ? file.revision : undefined;
   const connectionKey = session ? "upload:" + device.deviceId : "default";
   if (session) {
     if (path !== uploadPath(threadId, session, file.name)) throw missingFile();
@@ -51,7 +68,7 @@ export async function recordComputerFile(repo: FilesRepo, userId: number, thread
   });
   try {
     await repo.rememberSource(stored.id, { transport: "device", connectionKey, remoteKey: session ?? stored.id,
-      locator: { deviceId: device.deviceId, folder: device.folder, path }, mimeType: stored.mime_type });
+      locator: { deviceId: device.deviceId, folder: device.folder, path, revision }, mimeType: stored.mime_type });
     return stored;
   } catch (error) {
     await repo.deleteFileIfUnattached(stored.id);

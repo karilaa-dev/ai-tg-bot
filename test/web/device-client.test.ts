@@ -524,7 +524,10 @@ it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated fo
     const rejected = path.join(project, uploadPath(custom.id, abandoned, secondFile.name));
     const edited = path.join(project, uploadPath(custom.id, changed, secondFile.name));
     expect(await fs.readFile(rejected, "utf8")).toBe("second");
-    await fs.writeFile(edited, "edited by user");
+    // A same-length edit with a restored mtime must still survive.
+    const initialTimes = await fs.stat(edited);
+    await fs.writeFile(edited, "SECOND");
+    await fs.utimes(edited, initialTimes.atime, initialTimes.mtime);
     const recovery = new ComputerFiles({ config: f.config, repository: f.repository, devices: f.hub });
     const later = Date.now() + 610_000;
     const signal = AbortSignal.timeout(20_000);
@@ -541,11 +544,25 @@ it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated fo
     await recovery.recover(f.access, signal);
     expect(await fs.readFile(rejected, "utf8")).toBe("second");
     await recovery.recover(f.access, signal, later);
-    expect(await due()).toEqual([]);
-    await expect(fs.stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await fs.readFile(edited, "utf8")).toBe("edited by user");
+    const blocked = path.join(project, uploadPath(custom.id, extra.session, secondFile.name));
+    expect((await fs.stat(blocked)).isDirectory()).toBe(true);
+    if (f.hub.connection(owner, { deviceId, mode: "auto" }).uploadRevisions) {
+      await expect(fs.stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
+      // Windows can deny opening a directory as a regular file. Keep the
+      // uncertain record until the obstruction is gone and absence confirmed.
+      const unresolved = await due();
+      if (unresolved.length) {
+        expect(unresolved.map(row => row.remote_key)).toEqual([extra.session]);
+        await fs.rmdir(blocked);
+        await recovery.recover(f.access, signal, later);
+      }
+      expect(await due()).toEqual([]);
+    } else {
+      expect(await due()).toHaveLength(3);
+      expect(await fs.readFile(rejected, "utf8")).toBe("second");
+    }
+    expect(await fs.readFile(edited, "utf8")).toBe("SECOND");
     expect((await fs.readFile(target)).equals(bytes)).toBe(true);
-    expect((await fs.stat(path.join(project, uploadPath(custom.id, extra.session, secondFile.name)))).isDirectory()).toBe(true);
     await expect(f.runtime.withCodex({ userId: owner, threadId: unrestricted.id }, async () => {}))
       .rejects.toThrow("Enable Full access");
     expect(f.modal.readWorkspaceFile).not.toHaveBeenCalled();

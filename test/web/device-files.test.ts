@@ -1,4 +1,3 @@
-import { discardUpload } from "../../src/devices/discard-upload.js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadTestConfig } from "../../src/config.js";
 import { createDatabase } from "../../src/db/index.js";
@@ -6,7 +5,8 @@ import { createRepos } from "../../src/db/repos/index.js";
 import { DeviceHub } from "../../src/devices/hub.js";
 import { ComputerFiles } from "../../src/web/device-files.js";
 import { ConversationRepository } from "../../src/web/repository.js";
-import { testConnection } from "../helpers/device.js";
+import { recordComputerFile, uploadPath, withComputerFiles } from "../../src/devices/files.js";
+import { registerComputer, testCapabilities, testConnection } from "../helpers/device.js";
 
 function fixture() {
   const config = loadTestConfig();
@@ -44,7 +44,7 @@ function fixture() {
     const result = await send(JSON.stringify({ name: "input.txt", type: "text/plain", size, resume: session }));
     return await result.json() as { session: string; ready?: boolean };
   };
-  return { request, cancel, upload, resume, claim: (...ids: string[]) => transfers.claim(owner, thread, ids) };
+  return { request, client, cancel, upload, resume, claim: (...ids: string[]) => transfers.claim(owner, thread, ids) };
 }
 
 it("releases a rejected claim for retry and forwards the final encrypted frame exactly once", async () => {
@@ -96,29 +96,71 @@ it("rechecks the first confirmed attachment on retry after the second write fail
   await expect(claim(second)).rejects.toMatchObject({ status: 409 });
 });
 
-it("restricts cleanup to one generated filename in the Auto sandbox even for a Full chat", async () => {
-  const device = { deviceId: crypto.randomUUID(), folder: "C:\\My PC\\#1", name: "PC",
-    platform: "windows" as const, mode: "full" as const };
-  const file = { session: crypto.randomUUID(), threadId: crypto.randomUUID(), name: "x#20%.txt", size: 42, createdAt: Date.now() };
-  const remove = vi.fn();
-  const recover = (dir: Record<string, unknown>, leaf: Record<string, unknown>) => discardUpload(device, "mxc", file, async (method, params) => {
-    if (method === "fs/remove") remove(params);
-    if (method !== "fs/getMetadata") return {};
-    return String((params as { path: string }).path).endsWith(".txt") ? leaf : dir;
+const revision = "a".repeat(64);
+const capabilities = JSON.stringify({ ...JSON.parse(testCapabilities), uploadRevisions: true });
+
+it("stages the authenticated final frame and keeps its revision even if the publish reply is lost", async () => {
+  const { client, request, upload, claim } = fixture();
+  client.receive(capabilities);
+  request.mockResolvedValueOnce({ id: "1", ok: true, data: Buffer.alloc(32).toString("base64") })
+    .mockResolvedValueOnce({ id: "2", ok: true, data: revision });
+  const session = await upload(7);
+  expect(request.mock.calls[1]![0]).toMatchObject({ action: "upload", stage: true, end: true });
+  const pending = await claim(session);
+  expect(pending.files[0]).toMatchObject({ session, revision });
+  request.mockRejectedValueOnce(new Error("Connection lost"));
+  await expect(pending.publish()).rejects.toThrow("Connection lost");
+  expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ action: "publish", data: revision, session }));
+  pending.release(false);
+});
+
+it("keeps uncertain receipts and serializes recovery with another file ID registering the same path", async () => {
+  const config = loadTestConfig();
+  const db = createDatabase(config);
+  onTestFinished(() => db.destroy());
+  await db.initialize();
+  const repos = createRepos(db.db, db.search);
+  const repository = new ConversationRepository(db.db, repos);
+  const access = { isAllowed: async () => true };
+  const devices = new DeviceHub(db.db, access);
+  onTestFinished(() => devices.close());
+  const owner = 42;
+  await repos.users.ensure({ tgId: owner });
+  const { id: deviceId } = await registerComputer(devices, owner, {
+    name: "PC", platform: "windows", defaultFolder: "C:\\Work",
   });
-  const parent = { isDirectory: true, isSymlink: false };
-  const original = { isFile: true, size: file.size, isSymlink: false, modifiedAtMs: file.createdAt };
-  await recover({ ...parent, isSymlink: true }, original);
-  await recover(parent, { ...original, isSymlink: true });
-  await recover(parent, { ...original, size: 99 });
-  await recover(parent, { ...original, modifiedAtMs: file.createdAt + 600_000 });
-  expect(remove).not.toHaveBeenCalled();
-  await recover(parent, original);
-  const root = "file:///C:/My%20PC/%231";
-  expect(remove).toHaveBeenCalledExactlyOnceWith({
-    path: root + "/.karilaa-files/" + file.threadId + "/" + file.session + "-x%2320%25.txt",
-    recursive: false, force: false,
-    sandbox: expect.objectContaining({ cwd: root, workspaceRoots: [root], windowsSandboxLevel: "mxc",
-      permissions: expect.objectContaining({ type: "managed", network: "restricted" }) }),
+  const device = { deviceId, name: "PC", platform: "windows" as const, mode: "auto" as const, folder: "C:\\Work" };
+  const client = testConnection(deviceId, owner);
+  client.receive(capabilities);
+  vi.spyOn(devices, "connection").mockReturnValue(client);
+  const request = vi.spyOn(client, "request").mockResolvedValue({ id: "", ok: true, data: "unknown" });
+  const a = await repos.threads.create({ userId: owner, title: "A", device, origin: "web", topicId: null });
+  const b = await repos.threads.create({ userId: owner, title: "B", device, origin: "web", topicId: null });
+  const upload = async (receipt?: string) => {
+    const session = crypto.randomUUID();
+    const file = { name: "Note.txt", size: 5, type: "text/plain", path: uploadPath(a.id, session, "Note.txt") };
+    const row = await recordComputerFile(repos.files, owner, a.id, device, { ...file, session, revision: receipt });
+    return { file, session, id: row.id };
+  };
+  const old = await upload();
+  const shared = await upload(revision);
+  const orphan = await upload(revision);
+  const transfers = new ComputerFiles({ devices, repository, config });
+  const recover = () => transfers.recover(access, new AbortController().signal, Date.now() + 610_000);
+  await withComputerFiles(deviceId, async () => {
+    const copy = await recordComputerFile(repos.files, owner, b.id, { ...device, folder: "c:\\WORK" },
+      { ...shared.file, path: shared.file.path.toUpperCase() });
+    const message = await repos.messages.insert({ threadId: b.id, role: "assistant", textPlain: "report", content: {} });
+    await repos.files.setMessageId(copy.id, message.id);
   });
+  await recover();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]![0]).toMatchObject({ action: "discard-upload", mode: "auto", path: orphan.file.path,
+    session: orphan.session, data: revision });
+  expect(await repos.files.get(orphan.id)).toBeDefined();
+  request.mockResolvedValueOnce({ id: "", ok: true, data: "absent" });
+  await recover();
+  expect(await repos.files.get(orphan.id)).toBeUndefined();
+  expect(await repos.files.get(old.id)).toBeDefined();
+  expect(await repos.files.get(shared.id)).toBeDefined();
 });
