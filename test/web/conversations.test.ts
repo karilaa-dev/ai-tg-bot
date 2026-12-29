@@ -1105,6 +1105,26 @@ describe("conversation browser", () => {
     ] }]);
   });
 
+  it("reuses a saved preview after the turn reaches the image limit", async () => {
+    const t = await thread();
+    const bridge = new ThreadBridge({ db: database, repos, config, logger: createLogger(config), user: (await repos.users.get(1))!, thread: t });
+    await bridge.beginTurn({ chatId: 1, api: {} as Api, resolveFile: async () => { throw new Error("unexpected"); } });
+    const signal = new AbortController().signal;
+    const preview = async (size: number) => {
+      const pixels = await new Bun.Image(TEST_PNG).resize(size, size).png().buffer();
+      return bridge.toolImages!.fromContent("render_pdf_pages", [
+        { type: "inputImage", imageUrl: "data:image/png;base64," + pixels.toString("base64") },
+      ], signal);
+    };
+    const first = await preview(1);
+    for (let size = 2; size <= 24; size++) await preview(size);
+    expect(repos.messages.liveToolImages.size).toBe(24);
+    expect(await preview(25)).toEqual([]);
+    expect(await preview(1)).toEqual(first);
+    expect(repos.messages.liveToolImages.size).toBe(24);
+    await bridge.endTurn();
+  });
+
   it("scopes live and saved tool images to their own chat and visible forks without attaching them", async () => {
     const t = await thread();
     const unrelated = await thread(2);

@@ -9,7 +9,7 @@ import { SANDBOX_FILE_SOURCES, SANDBOX_TELEGRAM_FILES, sandboxWorkspaceFile } fr
 import type { SandboxStorage } from "../sandbox/storage.js";
 import type {
   SandboxCommandRequest, SandboxCommandResult, SandboxFileReadRequest, SandboxFileReadResult,
-  SandboxFileWriteRequest, SandboxSourceFileReadRequest, SandboxThreadFileSyncResult,
+  SandboxFileWriteRequest, SandboxSourceFileReadRequest, SandboxStagedFile, SandboxThreadFileSyncResult,
 } from "../sandbox/types.js";
 import { checked, RUNNER, type Machine } from "./client.js";
 
@@ -102,15 +102,23 @@ export class ModalWorkspace implements SandboxStorage {
 
   // The App Server can read its own session files. Never give it a writable
   // path that could be replaced with a symlink after the approval check.
-  async stageWorkspaceFile(request: SandboxFileReadRequest) {
-    const { bytes } = await this.read(request);
+  async stageWorkspaceFile(request: SandboxFileReadRequest): Promise<SandboxStagedFile> {
+    const { bytes, size, contentSha256 } = await this.read(request);
     const suffix = request.virtualPath.match(/\.[a-z0-9]{1,16}$/i)?.[0] ?? "";
     const file = SANDBOX_TELEGRAM_FILES + "/.tool-" + randomUUID() + suffix;
     const dispose = () => this.removeFile(file, "root");
     try {
       await this.writeFile(file, bytes, "root", request.signal, this.transferMs);
       checked(await this.control(["chmod", "0444", "--", file], request.signal));
-      return { path: file, dispose };
+      // Read only this sealed copy. The workspace original may have changed or
+      // disappeared by the time view_image finishes.
+      const read = async (maxBytes: number, signal: AbortSignal) => {
+        if (size > maxBytes) throw new FileTooLargeError();
+        const copy = checked(await this.control(["head", "-c", String(size + 1), "--", file], signal, this.transferMs));
+        if (copy.length !== size || sha256Hex(copy) !== contentSha256) throw new Error("Staged file failed verification");
+        return copy;
+      };
+      return { path: file, read, dispose };
     } catch (error) {
       await dispose().catch(() => undefined);
       throw error;

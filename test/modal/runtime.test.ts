@@ -13,6 +13,7 @@ import { ModalRuntime } from "../../src/modal/runtime.js";
 import { ThreadBridge } from "../../src/codex/threadBridge.js";
 import { InferenceUsageCollector } from "../../src/codex/usage.js";
 import { testTools } from "../helpers/codexTools.js";
+import { TEST_PNG } from "../helpers/codexMedia.js";
 import { createCommandRuntime } from "../../src/sandbox/runtime.js";
 import { SANDBOX_FILE_SOURCES, SANDBOX_TELEGRAM_FILES, SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
 import { deferred } from "../helpers/async.js";
@@ -118,6 +119,53 @@ it("stages a private read-only tool input without attaching it and revokes it wh
   expect(bridge.canUseReadOnlyPath(path)).toBe(false);
   expect(run.mock.calls.some(([argv]) => argv.includes("rm") && argv.at(-1) === path)).toBe(true);
   await other.endTurn();
+});
+
+it("does not request server-side previews for paths on a paired computer", async () => {
+  const { runtime, config, db, repos, user } = await setup();
+  const device = { deviceId: crypto.randomUUID(), folder: SANDBOX_WORKSPACE, platform: "linux", name: "PC", mode: "auto" } as const;
+  const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Computer", origin: "web", device });
+  const read = vi.spyOn(runtime, "readWorkspaceFile");
+  const bridge = new ThreadBridge({ config, db, repos, user, thread, device, logger: createLogger(config), commandRuntime: runtime });
+  await bridge.beginTurn({ api: {} as never, chatId: 1, resolveFile: async () => { throw new Error("unexpected"); } });
+  const signal = new AbortController().signal;
+  for (const path of ["plot.png", device.folder + "/plot.png"]) {
+    expect(await bridge.toolImages!.fromPath(path, signal)).toEqual([]);
+  }
+  expect(read).not.toHaveBeenCalled();
+  await bridge.endTurn();
+});
+
+it("previews the exact temporary image copy only while it belongs to this turn", async () => {
+  const { runtime, config, db, repos, user, thread, run } = await setup();
+  const original = SANDBOX_WORKSPACE + "/plot.png";
+  let source = TEST_PNG;
+  let staged = TEST_PNG;
+  run.mockImplementation(async argv => {
+    if (argv[RUNNER.length] === "read-workspace") return { ...ok(), stdout: source, stderr: JSON.stringify(original) };
+    if (argv.includes("head")) return { ...ok(), stdout: staged };
+    return ok();
+  });
+  const bridge = new ThreadBridge({ config, db, repos, user, thread, logger: createLogger(config), commandRuntime: runtime });
+  await bridge.beginTurn({ api: {} as never, chatId: 1, resolveFile: async () => { throw new Error("unexpected"); } });
+  const signal = new AbortController().signal;
+  const copy = await bridge.buildInput().stageWorkspaceFile!(original, signal);
+  source = Buffer.alloc(0); // The workspace original can disappear after staging.
+  const previews = bridge.toolImages!;
+  expect(await previews.fromPath(copy + ".png", signal)).toEqual([]);
+  const [id] = await previews.fromPath(copy, signal);
+  expect(id).toBeDefined();
+  expect(run.mock.calls.filter(([argv]) => argv.includes("head")).map(([argv]) => argv.at(-1))).toEqual([copy]);
+  expect(bridge.attachments).toHaveLength(0);
+  staged = Buffer.from(TEST_PNG);
+  staged[staged.length - 1] ^= 1;
+  expect(await previews.fromPath(copy, signal)).toEqual([]);
+  await bridge.releaseCommandActivity();
+  staged = TEST_PNG;
+  expect(await previews.fromPath(copy, signal)).toEqual([]);
+  expect(repos.messages.liveToolImages.size).toBe(1);
+  await bridge.endTurn();
+  expect(repos.messages.liveToolImages.size).toBe(0);
 });
 
 it("makes files visible to connectors by chat scope, independent of the stored file type", async () => {

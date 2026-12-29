@@ -211,7 +211,7 @@ it("exposes working workspace calls when resuming a thread with attachment-only 
   });
   await h.run("Remember Pine").finally(() => seed.mockRestore());
   const dispose = vi.fn(async () => {});
-  h.commandRuntime.stageWorkspaceFile = vi.fn(async () => ({ path: SANDBOX_TELEGRAM_FILES + "/.tool-clip.mp4", dispose }));
+  h.commandRuntime.stageWorkspaceFile = vi.fn(async () => ({ path: SANDBOX_TELEGRAM_FILES + "/.tool-clip.mp4", read: async () => TEST_PNG, dispose }));
   h.commandRuntime.execute = workspaceRuntime().execute;
   await h.run("Inspect the local conversion and PDF");
   const resumed = JSON.stringify(h.requests[1]!.payload.input);

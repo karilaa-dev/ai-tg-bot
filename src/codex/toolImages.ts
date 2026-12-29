@@ -55,6 +55,8 @@ export class ToolImages {
       // file. Never forward this path to a host filesystem or unrestricted RPC.
       if (filePath.startsWith(SANDBOX_TELEGRAM_FILES + "/")) {
         if (!bridge.canUseReadOnlyPath(filePath)) return;
+        const staged = bridge.readStagedFile(filePath, maxInput, signal);
+        if (staged) return staged;
         const fileId = path.posix.basename(filePath).split("--", 1)[0]!;
         const file = await getScopedFile(bridge.buildInput(), fileId);
         if (!file || file.size > maxInput) return;
@@ -73,12 +75,13 @@ export class ToolImages {
   // at once. A missing file or an unsupported image must not fail the tool.
   private capture(read: () => Buffer | undefined | Promise<Buffer | undefined>, signal: AbortSignal) {
     const task = this.tail.then(async () => {
-      if (this.disposed || signal.aborted || this.ids.size >= maxImages || !this.remaining) return;
+      if (this.disposed || signal.aborted) return;
       const bytes = await read();
-      if (!bytes || bytes.length > maxInput || !detectImageMediaType(bytes)) return;
+      if (this.disposed || signal.aborted || !bytes || bytes.length > maxInput || !detectImageMediaType(bytes)) return;
       const hash = sha256Hex(bytes);
       const previous = this.ids.get(hash);
       if (previous) return previous;
+      if (this.ids.size >= maxImages || !this.remaining) return;
       // Re-encode pixels to leave metadata and any embedded file data behind.
       const thumbnail = await new Bun.Image(bytes, { maxPixels }).resize(240, 240, { fit: "inside", withoutEnlargement: true })
         .webp({ quality: 80 }).buffer();
