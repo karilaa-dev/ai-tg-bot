@@ -104,6 +104,47 @@ it.each(["sandbox", "invalid", "closed"] as const)("isolates a %s executor failu
   }
 });
 
+it.each(["windows", "linux"] as const)("keeps a running %s turn offline without reopening the executor or replaying requests", async platform => {
+  const { client, sessions } = desktop();
+  const cancel = new AbortController();
+  const notify = vi.fn();
+  const task = client.withExecutor({ ...device, platform }, cancel.signal, async endpoint => {
+    const { execServerUrl, authBearerToken, signal } = endpoint;
+    const socket = await connect(execServerUrl, authBearerToken);
+    const closed = deferred<void>();
+    socket.onclose = () => closed.resolve();
+    endpoint.turnStarted(notify);
+    client.close(1006, "peer");
+    await closed.promise;
+    expect(notify).toHaveBeenCalledOnce();
+    expect(signal.aborted).toBe(false);
+    const retry = await connect(execServerUrl, authBearerToken);
+    const result = deferred<unknown>();
+    retry.onmessage = event => result.resolve(JSON.parse(event.data));
+    retry.send(JSON.stringify({ method: "initialize", id: 0 }));
+    expect(await result.promise).toMatchObject({ id: 0, error: { code: -32603, message: expect.stringContaining("unknown") } });
+    expect(sessions).toHaveLength(1);
+    expect(client.busy).toBe(false);
+    cancel.abort();
+    expect(signal.aborted).toBe(true);
+  });
+  await expect(task).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it.each(["access", "revoked", "shutdown", "protocol", "authorization", "replaced", "peer"] as const)(
+  "stops on %s instead of continuing a rejected or unstarted turn", async reason => {
+    const { client } = desktop();
+    const notify = vi.fn();
+    const task = client.withExecutor(device, undefined, async endpoint => {
+      await connect(endpoint.execServerUrl, endpoint.authBearerToken);
+      if (reason !== "peer") endpoint.turnStarted(notify);
+      client.close(1001, reason);
+      endpoint.signal.throwIfAborted();
+    });
+    await expect(task).rejects.toBeInstanceOf(DeviceError);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
 it("requires unanswered heartbeat probes before dropping a connection, even after a timer pause", async () => {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });

@@ -1,4 +1,6 @@
+import { withComputerImages } from "./computer-tool-images.js";
 import { recordComputerFile } from "../devices/files.js";
+import { computerUploadScope } from "../devices/uploadInput.js";
 import { chatFileMarker } from "../files/contextMarker.js";
 import { workspace } from "../devices/workspace.js";
 import type { ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
@@ -110,8 +112,11 @@ export class BotChatService implements ChatService {
     const history = await this.input.repository.history(threadId, before, after, {
       questionsEnabled: this.input.services.config.CODEX_QUESTIONS_ENABLED,
     });
-    return { ...history, thread: { ...history.thread, device: await this.input.repository.chatDevice(thread), origin: thread.origin, topicId: thread.topic_id },
-      draft: this.input.services.turnCoordinator.draft(threadId),
+    const device = await this.input.repository.chatDevice(thread);
+    const draft = this.input.services.turnCoordinator.draft(threadId);
+    return { ...history, thread: { ...history.thread, device, origin: thread.origin, topicId: thread.topic_id },
+      messages: device ? history.messages.map(message => withComputerImages(message, device, message.id)) : history.messages,
+      draft: device && draft ? withComputerImages(draft, device, "live") : draft,
       ...webFileLimits(this.input.services.config) };
   }
 
@@ -204,6 +209,12 @@ export class BotChatService implements ChatService {
         prepared.push({ ...result, name: stored.name });
       }
       const { kind, text, content } = uploadMessage(prepared, input.text);
+      // Rebuild native paths only for the bound model input. Keep the stored,
+      // searchable text usable as a fallback for clients without this metadata.
+      const computerUpload = device && computerFiles.length ? {
+        computerUploadScope: computerUploadScope(device, threadId),
+        files: content.files.map((item, i) => ({ ...item, uploadSession: computerFiles[i]!.session, size: computerFiles[i]!.size })),
+      } : undefined;
       // Acceptance must not outlive the lease that owns these files.
       await budget?.assertActive();
       // Acceptance makes the message immediately runnable. Confirm all desktop
@@ -211,7 +222,7 @@ export class BotChatService implements ChatService {
       await claim?.publish();
       const accepted = await this.conversations.accept({
         userId, threadId, source: { kind: "web", requestId: input.requestId },
-        kind, text, content: { ...content, webText: input.text.trim(), browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers },
+        kind, text, content: { ...content, ...computerUpload, webText: input.text.trim(), browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers },
         attachments: prepared.map(file => ({ fileId: file.fileId })),
       });
       return sendResult(accepted);

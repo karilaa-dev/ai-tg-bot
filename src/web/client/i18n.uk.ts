@@ -14,6 +14,7 @@ export const uk: SharedStrings = {
   saveImage: "Зберегти зображення",
   openImage: "Відкрити зображення",
   imagePreview: "Перегляд зображення",
+  currentComputerImage: "Поточна версія файлу на комп’ютері",
   closePreview: "Закрити перегляд",
   zoomIn: "Збільшити",
   zoomOut: "Зменшити",

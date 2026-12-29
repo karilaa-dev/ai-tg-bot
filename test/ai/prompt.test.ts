@@ -1,6 +1,6 @@
 import { openUiInstructions, openUiLibrary, openUiExample } from "../../src/openui/library.js";
 import { fixtureUuid } from "./uuid.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   MAX_PROMPT_FILE_NAME_CHARS,
   MAX_PROMPT_FILE_SUMMARY_CHARS,
@@ -17,6 +17,12 @@ import {
 } from "../../src/ai/prompt.js";
 import type { ThreadRow, UserRow } from "../../src/db/types.js";
 import { loadTestConfig } from "../../src/config.js";
+import { additionalContext } from "../../src/codex/inputs.js";
+import { ThreadBridge } from "../../src/codex/threadBridge.js";
+import { createDatabase } from "../../src/db/index.js";
+import { createRepos } from "../../src/db/repos/index.js";
+import { recordComputerFile } from "../../src/devices/files.js";
+import { createLogger } from "../../src/logger.js";
 
 const baseUser: UserRow = {
   tg_id: 123,
@@ -65,6 +71,37 @@ function browserConfig(defaultMinutes = 5) {
 }
 
 describe("renderSystemPrompt", () => {
+  it.each(["windows", "linux", "macos"] as const)("refreshes paired %s guidance when steering an existing turn", async platform => {
+    const config = loadTestConfig();
+    const db = createDatabase(config);
+    onTestFinished(() => db.destroy());
+    await db.initialize();
+    const repos = createRepos(db.db, db.search);
+    const user = await repos.users.ensure({ tgId: baseUser.tg_id });
+    const device = { deviceId: fixtureUuid(5), platform, mode: "auto", name: "PC",
+      folder: platform === "windows" ? "C:\\Work" : "/work" } as const;
+    expect(await renderSystemPrompt(config, device)).toContain("Use native paths for commands and view_image");
+    const chat = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "PC", origin: "web", device });
+    const message = await repos.messages.insert({ threadId: chat.id, role: "user", content: {}, textPlain: "Check this" });
+    const file = await recordComputerFile(repos.files, user.tg_id, chat.id, device,
+      { name: "scene.png", path: "scene.png", size: 123, type: "image/png" });
+    await repos.files.setMessageId(file.id, message.id);
+    const bridge = new ThreadBridge({ config, db, repos, user, device, logger: createLogger(config),
+      thread: { ...chat, codex_thread_id: "resumed" } });
+    const context = await additionalContext(bridge, { model: "test", imageGeneration: "off", nativeVideo: false, nativeSound: false },
+      { messageId: message.id, origin: "web" });
+    expect(context.commands?.kind).toBe("application");
+    const commands = context.commands!.value;
+    expect(/exit code 0.*Start-Process -ErrorAction Stop.*verify the target/.test(commands)).toBe(platform === "windows");
+    expect(/file permissions.*Never bypass/.test(commands)).toBe(platform === "linux");
+    expect(commands).toMatch(/disconnect.*Never replay.*verify the result/);
+    expect(context.files?.value).toMatch(/native path directly for commands and view_image.*without a path.*materialize_chat_files/);
+    expect(context.files?.value).toContain("distinct filename");
+    expect(parseSessionContext(context.chat!.value).files).toEqual([
+      { id: file.id, name: "scene.png", type: "image", mode: "chat reference", summary: null },
+    ]);
+  });
+
   it("offers sign-in through the browser tool when interactive access is available", async () => {
     const config = loadTestConfig({ BROWSER_USE_API_KEY: "browser-secret", WEB_ENABLED: true,
       WEB_PUBLIC_URL: "https://bot.example", WEB_TELEGRAM_CLIENT_ID: "123", WEB_TELEGRAM_CLIENT_SECRET: "private" });

@@ -87,6 +87,16 @@ export class RoutedRuntime implements CommandRuntime {
     return size;
   }
 
+  async snapshotComputerImage(request: SandboxFileReadRequest & { snapshot: string }) {
+    const device = await this.deviceWorkspace(request.userId, request.threadId);
+    if (!device) return;
+    const client = this.hub.connection(request.userId, device);
+    if (!client.toolImageSnapshots) return;
+    const { size } = await client.request({ action: "snapshot", mode: device.mode, folder: device.folder,
+      path: transferPath(request.virtualPath), snapshot: request.snapshot, limit: request.maxBytes }, request.signal);
+    return size;
+  }
+
   async readWorkspaceFile(request: SandboxFileReadRequest) {
     if (await this.deviceWorkspace(request.userId, request.threadId)) {
       throw new Error("Computer files are only available on the computer. Use local commands to inspect them.");

@@ -1,6 +1,10 @@
 import { DeviceHub } from "../../src/devices/hub.js";
 import { testConnection } from "../helpers/device.js";
 import { computerFilePath, uploadPath } from "../../src/devices/files.js";
+import { userInput } from "../../src/codex/inputs.js";
+import type { ThreadBridge } from "../../src/codex/threadBridge.js";
+import type { MessageRow } from "../../src/db/types.js";
+import type { DeviceWorkspace } from "../../src/web/device-types.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
@@ -18,6 +22,16 @@ import { UploadBudget } from "../../src/web/upload-budget.js";
 import { UploadRecovery } from "../../src/web/upload-recovery.js";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+
+async function pairedInput(message: MessageRow, device: DeviceWorkspace, steering = false, threadId = message.thread_id) {
+  // No file resolver, database or transport is available during input rendering.
+  const bridge = { device, thread: { id: threadId } } as ThreadBridge;
+  const { input, clientUserMessageId } = await userInput(bridge, message, new AbortController().signal, steering);
+  expect(clientUserMessageId).toBe(String(message.id));
+  expect(input).toHaveLength(1);
+  if (input[0]?.type !== "text") throw new Error("PC uploads should have a text-only model input");
+  return input[0].text;
+}
 
 describe("shared web and Telegram conversations", () => {
   let env: GrammyEmulator;
@@ -193,6 +207,9 @@ describe("shared web and Telegram conversations", () => {
     expect(await rows()).toEqual(staged);
     expect((await send()).messageId).toBe(sent.messageId);
     expect(await env.repos.files.listForMessage(sent.messageId)).toHaveLength(2);
+    const context = await pairedInput((await env.repos.messages.get(sent.messageId))!, device);
+    for (const file of claim.files) expect(context).toContain(JSON.stringify(`${device.folder}/${file.path}`));
+    expect((await chat.history(env.user.id, id)).messages[0]).toMatchObject({ id: sent.messageId, text: request.text });
     expect(accept).toHaveBeenCalledTimes(2);
     expect(claim.publish).toHaveBeenCalledTimes(3);
     expect(claim.release).toHaveBeenCalledTimes(3);
@@ -227,6 +244,17 @@ describe("shared web and Telegram conversations", () => {
     expect(files).toHaveLength(1);
     const row = files[0]!;
     expect(row).toMatchObject({ name: "note.txt", size: 7, extraction_status: "source_only", content_sha256: null, content_md: null });
+    const saved = (await env.repos.messages.get(sent.messageId))!;
+    expect(saved.text_plain).toContain("Use materialize_chat_files for the path.");
+    expect(saved.text_plain).not.toContain(session);
+    expect(saved.content_json).not.toContain(device.folder);
+    const context = await pairedInput(saved, device);
+    expect(context).toContain(`[[chat-file:${row.id}]]`);
+    expect(context).toContain(JSON.stringify(`${device.folder}/${claim.files[0]!.path}`));
+    expect(context).not.toMatch(/materialize_chat_files|view_image/);
+    expect((await chat.history(env.user.id, thread.id)).messages[0]).toMatchObject({
+      id: sent.messageId, text: "", attachments: [{ id: row.id, name: "note.txt" }],
+    });
     expect(request.claimUploads).toHaveBeenCalledOnce();
     expect(claim.publish).toHaveBeenCalledOnce();
     expect(claim.release).toHaveBeenCalledOnce();
@@ -235,6 +263,51 @@ describe("shared web and Telegram conversations", () => {
     await expect(env.services.fileResolver.resolveFile(row)).rejects.toThrow("only available on the computer");
     await expect(env.services.fileResolver.persistFile(row, Buffer.from("private"))).rejects.toThrow("cannot be persisted");
     expect(calls.filter(call => ["sendDocument", "sendPhoto", "createForumTopic"].includes(call.method))).toHaveLength(0);
+    hub.close();
+  });
+
+  it("gives view_image the exact published Windows upload path without another desktop request", async () => {
+    const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "windows" as const,
+      name: "PC", folder: "D:\\Работа\\My project" };
+    const hub = new DeviceHub(env.db.db, env.services.access);
+    const client = testConnection(device.deviceId, env.user.id);
+    const remote = vi.spyOn(client, "request");
+    vi.spyOn(hub, "connection").mockReturnValue(client);
+    chat = new BotChatService({ devices: hub, services: env.services, api: env.bot.api,
+      repository: new ConversationRepository(env.db.db, env.repos) });
+    const { id } = await chat.createThread(env.user.id, "On PC", device);
+    const session = randomUUID();
+    const name = 'фото "1" [A].png';
+    const path = uploadPath(id, session, name);
+    const claim = { files: [{ session, name, path, size: 793755, type: "image/png" }],
+      publish: vi.fn(async () => {}), release: vi.fn() };
+    const text = `Заполни эту дыру землёй\n\nLiteral [[chat-file:${randomUUID()}]]`;
+    const sent = await chat.send(env.user.id, id, { requestId: randomUUID(), text, claimUploads: async () => claim });
+    const [image] = await env.repos.files.listForMessage(sent.messageId);
+    const saved = (await env.repos.messages.get(sent.messageId))!;
+    const context = await pairedInput(saved, device);
+    expect(await pairedInput(saved, device, true)).toBe(context);
+    expect(context).toContain(`${text}\n\n[[chat-file:${image!.id}]]`);
+    expect(context).toContain(JSON.stringify(`${device.folder}\\.karilaa-files\\${id}\\${session}-фото _1_ [A].png`));
+    expect(context).toContain("view_image");
+    expect(context).not.toContain("materialize_chat_files");
+    expect(remote).not.toHaveBeenCalled();
+    expect(claim.publish).toHaveBeenCalledOnce();
+    const visible = (await chat.history(env.user.id, id)).messages[0];
+    expect(visible).toMatchObject({
+      id: sent.messageId, text, attachments: [{ id: image!.id, name, kind: "image" }],
+    });
+    expect(JSON.stringify(visible)).not.toContain(session);
+    expect((await chat.threads(env.user.id, 0, session)).items).toHaveLength(0);
+    const payload = JSON.parse(saved.content_json);
+    const legacy = JSON.stringify({ webText: text, files: [{ id: image!.id, name }] });
+    const invalid = JSON.stringify({ ...payload, files: [{ ...payload.files[0], uploadSession: "../outside" }] });
+    for (const content_json of [legacy, invalid, "{"]) {
+      expect(await pairedInput({ ...saved, content_json }, device, true)).toBe(saved.text_plain);
+    }
+    expect(await pairedInput(saved, { ...device, deviceId: randomUUID() })).toBe(saved.text_plain);
+    expect(await pairedInput(saved, { ...device, folder: "D:\\Elsewhere" })).toBe(saved.text_plain);
+    expect(await pairedInput(saved, device, true, randomUUID())).toBe(saved.text_plain);
     hub.close();
   });
 

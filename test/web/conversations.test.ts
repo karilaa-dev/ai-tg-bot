@@ -170,6 +170,23 @@ describe("conversation browser", () => {
     expect(match?.text).not.toContain("[[chat-file:");
   });
 
+  it("shows the caption and filename instead of computer file instructions in search results", async () => {
+    const own = await thread(1);
+    const id = fixtureUuid(1);
+    const webText = "Check the photo";
+    const name = "image [1].png";
+    const text = `${webText}\n\n[[chat-file:${id}]] File on the computer: ${name} (793755 bytes). Use materialize_chat_files for the path.`;
+    await repos.messages.insert({ threadId: own.id, role: "user", kind: "image",
+      content: { text, webText, files: [{ id, name }] }, textPlain: text });
+    for (const query of [webText, name]) {
+      const match = (await repository.threads(1, 0, 50, query)).items[0]?.searchMatch;
+      expect(match?.text).toBe(`${webText} ${name}`);
+    }
+    for (const query of [id, "materialize_chat_files"]) {
+      expect((await repository.threads(1, 0, 50, query)).items).toHaveLength(0);
+    }
+  });
+
   it("serves private, paginated memories without enabling or changing them", async () => {
     await thread(1);
     await thread(2);

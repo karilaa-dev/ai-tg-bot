@@ -147,6 +147,16 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
     await chat.requireThread(userId, id);
     return id;
   }
+  type ToolImagePath = "/api/chat/threads/:threadId/tool-images/:imageId/:variant";
+  const toolPreview = async (request: BunRequest<ToolImagePath>, userId: number, chat: ChatService) => {
+    const threadId = await owned(request, userId, chat);
+    if (request.params.imageId.startsWith("pc-")) {
+      z.enum(["thumbnail", "full"]).parse(request.params.variant);
+      return computerFiles.toolPreview(request, userId, threadId, request.params.imageId);
+    }
+    if (request.method === "POST") throw new WebNotFound();
+    return toolImageResponse(options.repository, request.params);
+  };
   const toyThreads = (toy?: string) => read(async (request, userId) => {
     const offset = integer(new URL(request.url).searchParams.get("offset"), 0);
     return Response.json(await listToyThreads(options.db, userId, offset, toy));
@@ -385,10 +395,10 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
         POST: user<"/api/chat/threads/:threadId/device-files">(async (request, userId, chat) =>
           computerFiles.upload(request, userId, await owned(request, userId, chat)), chunks),
       },
-      "/api/chat/threads/:threadId/tool-images/:imageId/:variant": read<"/api/chat/threads/:threadId/tool-images/:imageId/:variant">(async (request, userId, chat) => {
-        await owned(request, userId, chat);
-        return toolImageResponse(options.repository, request.params);
-      }),
+      "/api/chat/threads/:threadId/tool-images/:imageId/:variant": {
+        ...read<ToolImagePath>(toolPreview),
+        POST: user<ToolImagePath>(toolPreview, chunks),
+      },
       "/api/chat/threads/:threadId/files/:fileId": {
         ...read<"/api/chat/threads/:threadId/files/:fileId">(async (request, userId, chat) => {
           const threadId = await owned(request, userId, chat);

@@ -16,7 +16,7 @@ import { userOffsetMinutes } from "../bot/timezone.js";
 import type { ChatThread } from "./chat-types.js";
 import type { DeviceRegistration } from "./admin-types.js";
 
-import { attachmentDeliveryTurnId, messageView, type SavedAttachment, type SavedTranscript } from "./message-view.js";
+import { attachmentDeliveryTurnId, messageView, savedMessageToolActivity, type SavedAttachment, type SavedTranscript } from "./message-view.js";
 import { UsageRepository, type UsageScope } from "./usage.js";
 import { usagePricing } from "./usage-pricing.js";
 import type { SandboxCosts } from "../modal/costs.js";
@@ -204,13 +204,23 @@ export class ConversationRepository {
       join threads parent on parent.id = child.parent_thread_id and parent.user_id = ${userId}
       where child.fork_point_message_id is not null and v.depth < 999
     )` : sql``;
+    // Search the submitted caption and filenames, and clip that same text for
+    // the snippet. Clipping a model-only upload card can leave a partial marker.
+    const uploadText = this.db.dialect === "sqlite"
+      ? sql`trim(json_extract(m.content_json, '$.webText') || ' ' ||
+          (select group_concat(json_extract(value, '$.name'), ' ') from json_each(m.content_json, '$.files')))`
+      : sql`trim((m.content_json::json ->> 'webText') || ' ' ||
+          (select string_agg(value ->> 'name', ' ') from json_array_elements(m.content_json::json -> 'files')))`;
+    const searchText = sql`case when m.role = 'user' and m.kind in ('file', 'image') and m.text_plain like '%]] File on the computer: %'
+      then coalesce(${uploadText}, m.text_plain) else m.text_plain end`;
+    const messageMatches = sql`m.role in ('user', 'assistant') and ${lower(searchText)} like ${pattern} escape ${"\\"}`;
     const matches = search ? sql`and (${lower(sql`t.title`)} like ${pattern} escape ${"\\"}
       or exists (select 1 from visible_threads v join messages m on m.thread_id = v.source_id
         where v.root_id = t.id and (v.max_message_id is null or m.id <= v.max_message_id)
-        and m.role in ('user', 'assistant') and ${lower(sql`m.text_plain`)} like ${pattern} escape ${"\\"}))` : sql``;
+        and ${messageMatches}))` : sql``;
     const matchId = search ? sql`(select m.id from visible_threads v join messages m on m.thread_id = v.source_id
       where v.root_id = t.id and (v.max_message_id is null or m.id <= v.max_message_id)
-        and m.role in ('user', 'assistant') and ${lower(sql`m.text_plain`)} like ${pattern} escape ${"\\"}
+        and ${messageMatches}
       order by m.id desc limit 1)` : sql`null`;
     const rows = await this.db.query<ThreadRow & { lastActivity: number; preview: string | null; searchMessageId: number | null }>(sql`
       ${ancestry}
@@ -227,7 +237,7 @@ export class ConversationRepository {
     const snippets = matchIds.length ? await this.db.query<{ id: number; role: string; text: string; position: number }>(sql`
       select id, role, ${position} as position,
         substr(text_plain, case when ${position} > 80 then ${position} - 80 else 1 end, 360) as text
-      from messages where id in (${valueList(matchIds)})
+      from (select m.id, m.role, ${searchText} as text_plain from messages m where m.id in (${valueList(matchIds)})) snippets
     `) : [];
     const matchesById = new Map(snippets.map(row => {
       const clipped = row.text.length === 360;
@@ -431,6 +441,18 @@ export class ConversationRepository {
     if (file.user_id !== userId) throw new WebNotFound();
     const path = await computerFilePath(this.repos.files, file, device);
     return { path, file };
+  }
+
+  async computerToolActivity(threadId: string, messageId: number, device: DeviceWorkspace) {
+    const { chain, scopes } = await this.scope(threadId);
+    const [row] = await this.db.query<Pick<MessageRow, "content_json" | "thread_id">>(sql`
+      select content_json, thread_id from messages where id = ${messageId} and role = 'assistant'
+        and ${messageScopePredicate(sql`thread_id`, sql`id`, chain.map(t => t.id), scopes)}
+    `);
+    const parent = row && chain.find(t => t.id === row.thread_id);
+    const binding = parent && workspace(parent);
+    if (!binding || binding.deviceId !== device.deviceId || binding.folder !== device.folder || binding.mode !== device.mode) throw new WebNotFound();
+    return savedMessageToolActivity(row.content_json);
   }
 
   async toolImage(threadId: string, id: string, variant: "thumbnail" | "full") {

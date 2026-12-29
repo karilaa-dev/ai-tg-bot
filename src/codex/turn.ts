@@ -336,11 +336,12 @@ async function runNativeTurn(options: TurnOptions) {
       const isError = !!item.failure || item.status === "failed" || item.status === "declined";
       const details = kind === "commandExecution" ? { exit_code: item.exitCode, stdout: item.aggregatedOutput }
         : { status: item.status ?? "completed" };
-      if (kind === "imageView" && !isError && typeof item.path === "string" && bridge?.toolImages) {
+      if (kind === "imageView" && !isError && !["cancelled", "canceled", "error"].includes(String(item.status))
+        && typeof item.path === "string" && bridge?.toolImages) {
         const filePath = item.path;
-        track(bridge.toolImages.fromPath(filePath, active).then(imageIds => {
+        track(bridge.toolImages.preview(filePath, active).then(preview => {
           if (!active.aborted) emit?.({ ...common, type: "tool_execution_end", isError, args: { path: filePath },
-            result: { details }, ...(imageIds.length && { imageIds }) });
+            result: { details }, ...preview });
         }));
         return;
       }
