@@ -25,13 +25,13 @@ const theme: PrismTheme = {
  * `language` is the code's syntax; the interface language comes from context unless `locale` overrides it.
  * `preserveWhitespace` shows and copies raw tool scripts and output exactly instead of trimming Markdown fences.
  */
-export function CodeBlock({ code, language, locale, preserveWhitespace = false }: { code: string; language: string; locale?: UiLanguage; preserveWhitespace?: boolean }) {
+export function CodeBlock({ code, language, locale, heading, preserveWhitespace = false }: { code: string; heading?: string; language: string; locale?: UiLanguage; preserveWhitespace?: boolean }) {
   const contextLanguage = useUiLanguage();
   const t = sharedStrings(locale ?? contextLanguage);
   const source = preserveWhitespace ? code : code.replace(/^\n+/, "").trimEnd();
 
   return <div className={preserveWhitespace ? "code-block" : "code-block numbered-code"}>
-    <div className="code-block-header"><span>{language}</span><CopyButton text={source} variant={preserveWhitespace ? "icon" : "code"} locale={locale} /></div>
+    <div className="code-block-header">{heading ? <h4>{heading}</h4> : <span>{language}</span>}<CopyButton text={source} variant={preserveWhitespace ? "icon" : "code"} locale={locale} /></div>
     <div className="code-block-viewport" role="region" aria-label={t.codeRegion(language)} tabIndex={0}>
       <Highlight code={source} language={language} theme={theme}>
         {({ tokens, getLineProps, getTokenProps }) => <pre>{tokens.map((line, index) => <div key={index} {...getLineProps({ line })}>{!preserveWhitespace && <span className="code-line-number" aria-hidden="true">{index + 1}</span>}{line.map((token, key) => <span key={key} {...getTokenProps({ token })} />)}</div>)}</pre>}

@@ -62,7 +62,7 @@ describe("Telegram audio prompts", () => {
     expect(messages[0]!.text_plain).toContain("Help me plan tomorrow.");
     const browser = new ConversationRepository(env.db.db, env.repos);
     const history = await browser.history(thread.id);
-    expect(history.messages[0]?.attachments[0]?.transcription).toBe("Help me plan tomorrow.");
+    expect(history.messages[0]?.attachments[0]).toMatchObject({ telegramVoice: true, transcription: "Help me plan tomorrow." });
     const files = await env.repos.files.listForThreads([thread.id]);
     expect(files).toHaveLength(1);
     expect(files[0]).toMatchObject({ type: "audio", extraction_status: "source_only" });
@@ -85,6 +85,26 @@ describe("Telegram audio prompts", () => {
       resolveFile: (file, signal) => env.services.fileResolver.resolveFile(file, signal),
     }).execute({ file_id: files[0]!.id });
     expect(result).toMatchObject({ text: "Help me plan tomorrow." });
+  });
+
+  it("distinguishes a voice note from the same bytes uploaded as a track, including legacy history", async () => {
+    await processUpdate(voiceUpdate());
+    const audio = env.bot.server.fileState.storeAudio(4, {
+      fileName: "voice.ogg", mimeType: "audio/ogg", content: audioFixture(),
+    });
+    await processUpdate(env.bot.server.updateFactory.createAudioMessage(env.user, env.chat, audio));
+    const thread = await env.repos.threads.activeForUserTopic(env.user.id, null);
+    const repository = new ConversationRepository(env.db.db, env.repos);
+    const uploads = async () => (await repository.history(thread.id)).messages.filter(m => m.role === "user").map(m => m.attachments[0]!);
+    const [note, track] = await uploads();
+    expect(note?.telegramVoice).toBe(true);
+    expect(track).toMatchObject({ id: note!.id, telegramVoice: false, name: "voice.ogg" });
+
+    // Pre-existing messages have no per-upload media kind, but their Telegram source ID is still available.
+    await env.db.db.execute(sql`update messages set content_json = '{}' where role = 'user'`);
+    const [oldNote, oldTrack] = await uploads();
+    expect(oldNote?.telegramVoice).toBe(true);
+    expect(oldTrack?.telegramVoice).toBeFalsy();
   });
 
   it("retains non-speech audio for native listening without automatically requesting analysis", async () => {
@@ -125,6 +145,7 @@ describe("Telegram audio prompts", () => {
     const history = await new ConversationRepository(env.db.db, env.repos).history(thread.id);
     expect(history.messages[0]?.text).toBe("Please summarize");
     expect(history.messages[0]?.attachments[0]?.transcription).toBe(text);
+    expect(history.messages[2]?.attachments[0]?.telegramVoice).toBe(true);
     expect(history.messages[2]?.attachments[0]?.transcription).toBeFalsy();
   });
 

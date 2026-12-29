@@ -38,7 +38,7 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
     ...(message.role === "assistant" && message.codex_turn_id ? { canFork: true } : {}),
     ...(savedFlag(message.content_json, "telegramSyncFailed") ? { telegramSyncFailed: true } : {}), ...(action ? { action } : {}) };
   if (message.kind === "text" && message.role !== "assistant") return view;
-  const captions = savedCaptions(message.content_json, files);
+  const captions = applyUploadMetadata(message, files);
   const visible: string[] = [];
   let cursor = 0;
   for (const marker of message.text_plain.matchAll(/^\[\[chat-file:([\da-f-]+)\]\] /gm)) {
@@ -134,10 +134,18 @@ function fileCardEnd(text: string, file: WebAttachment, inlineContent?: string |
   return card ? prefix.length + card[0].length : null;
 }
 
-function savedCaptions(content: string, files: WebAttachment[]): string[] {
+function applyUploadMetadata(message: MessageRow, files: WebAttachment[]): string[] {
   const captions = files.flatMap(file => file.caption ? [file.caption] : []);
   try {
-    const parsed = JSON.parse(content);
+    const parsed = JSON.parse(message.content_json);
+    // A Telegram file reference can move to a later message on redelivery or reuse.
+    if (message.role === "user" && Array.isArray(parsed?.files)) {
+      for (const item of parsed.files) {
+        if (typeof item?.telegramVoice !== "boolean") continue;
+        const file = files.find(file => file.id === item.id && file.kind === "audio");
+        if (file) file.telegramVoice = item.telegramVoice;
+      }
+    }
     if (typeof parsed?.caption === "string") captions.unshift(parsed.caption);
     if (Array.isArray(parsed?.captions)) captions.unshift(...parsed.captions.filter((c: unknown) => typeof c === "string"));
   } catch { /* Older messages may have no structured caption. */ }

@@ -96,7 +96,8 @@ if (preview) {
   const voiceFile = await repos.files.insertFile({ userId: user.tg_id, threadId: thread.id, messageId: audioMessage.id, type: "audio", name: "telegram-voice-message.ogg", mimeType: "audio/ogg", size: voice.length, isInline: false });
   payloads.set(String(voiceFile.id), voice);
   await repos.files.rememberSource(voiceFile.id, { transport: "fixture", connectionKey: "default", remoteKey: String(voiceFile.id), locator: {}, mimeType: "audio/ogg" });
-  await db.db.execute(sql`update messages set text_plain = ${`Let's take the lakeside route tomorrow.\n\n[[chat-file:${voiceFile.id}]] [Audio message transcribed above]`} where id = ${audioMessage.id}`);
+  await db.db.execute(sql`update messages set text_plain = ${`Let's take the lakeside route tomorrow.\n\n[[chat-file:${voiceFile.id}]] [Audio message transcribed above]`},
+    content_json = ${JSON.stringify({ files: [{ id: voiceFile.id, telegramVoice: true }] })} where id = ${audioMessage.id}`);
 
   const album = await repos.messages.insert({ threadId: thread.id, role: "assistant", textPlain: "Route photos and a short clip.", content: {} });
   // One second of the FFmpeg testsrc2 pattern, encoded as VP8 at 64x48, 4 fps.
@@ -105,6 +106,9 @@ if (preview) {
   if (browser) {
     const pattern = ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=10:duration=1"];
     clips.set("portrait.webm", execFileSync("ffmpeg", [...pattern, "-c:v", "libvpx", "-threads", "1", "-f", "webm", "pipe:1"]));
+    clips.set("trail-sounds.ogg", execFileSync("ffmpeg", [
+      "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono:d=4", "-c:a", "libopus", "-b:a", "10k", "-f", "ogg", "pipe:1",
+    ]));
     clips.set("audio-only.webm", execFileSync("ffmpeg", [
       "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.2", "-c:a", "libopus", "-f", "webm", "pipe:1",
     ]));

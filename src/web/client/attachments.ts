@@ -5,7 +5,7 @@ import { apiFetch } from "./api.js";
 
 export type LoadedAttachment =
   | { status: "loading" }
-  | { status: "ready"; url: string; mime: string; text?: string; verify?: () => Promise<boolean>; save?: (name: string) => void }
+  | { status: "ready"; url: string; mime: string; text?: string; textTruncated?: boolean; verify?: () => Promise<boolean>; save?: (name: string) => void }
   | { status: "error"; error?: string; needsSandbox?: false }
   | { status: "error"; needsSandbox: true; error?: never };
 type AttachmentMode = "auto" | "download";
@@ -19,11 +19,14 @@ type Listener = (state: LoadedAttachment) => void;
 
 /** A shared cache belongs to one verified session, never to a global file ID. */
 export interface AttachmentSource {
-  url: (threadId: string, fileId: string) => string;
+  url: (threadId: string, fileId: string, toolImage?: "thumbnail" | "full") => string;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   cache?: AttachmentCache;
 }
-export const adminAttachmentSource: AttachmentSource = { url: (threadId, fileId) => `/api/threads/${threadId}/files/${fileId}`, fetch: apiFetch };
+export const adminAttachmentSource: AttachmentSource = {
+  url: (threadId, id, image) => image ? `/api/threads/${threadId}/tool-images/${id}/${image}` : `/api/threads/${threadId}/files/${id}`,
+  fetch: apiFetch,
+};
 const FileError = z.object({ error: z.string().optional(), code: z.string().optional() });
 interface CacheEntry {
   key: string;
@@ -60,8 +63,8 @@ export class AttachmentCache {
     this.retryDelayMs = retryDelayMs;
   }
 
-  subscribe(source: AttachmentSource, threadId: string, fileId: string, listener: Listener): { load: (policy: RequestPolicy, retry: boolean) => void; release: () => void } {
-    const url = source.url(threadId, fileId);
+  subscribe(source: AttachmentSource, threadId: string, fileId: string, listener: Listener, toolImage?: "thumbnail" | "full"): { load: (policy: RequestPolicy, retry: boolean) => void; release: () => void } {
+    const url = source.url(threadId, fileId, toolImage);
     const key = JSON.stringify([threadId, fileId, url]);
     let entry = this.entries.get(key);
     if (!entry) {
@@ -215,12 +218,14 @@ export class AttachmentCache {
         }
         const blob = await response.blob();
         const mime = (response.headers.get("content-type") ?? "application/octet-stream").split(";")[0]!.trim().toLowerCase();
-        const text = mime === "text/plain" ? await blob.slice(0, 64 * 1024).text() : undefined;
+        const textTruncated = mime === "text/plain" && blob.size > 64 * 1024;
+        // A byte limit can split a UTF-8 character. Leave the partial character out of the preview.
+        const text = mime === "text/plain" ? new TextDecoder().decode(await blob.slice(0, 64 * 1024).arrayBuffer(), { stream: textTruncated }) : undefined;
         if (signal.aborted) return;
         entry.bytes = blob.size;
         const url = URL.createObjectURL(blob);
         const verify = response.headers.has("X-Karilaa-Computer") ? () => this.verify(entry, url) : undefined;
-        return { status: "ready", url, mime, text, verify };
+        return { status: "ready", url, mime, text, verify, ...(textTruncated && { textTruncated }) };
       }
     } catch (error) {
       if (!signal.aborted) return { status: "error", error: error instanceof Error ? error.message : "Could not load this file." };
@@ -251,7 +256,7 @@ export class AttachmentLoader {
   private states = new Map<string, LoadedAttachment>();
   private subscriptions = new Map<string, ReturnType<AttachmentCache["subscribe"]>>();
   private pendingSaves = new Map<string, string>();
-  private cache: AttachmentCache;
+  readonly cache: AttachmentCache;
   private closed = false;
   constructor(private threadId: string, private changed: (states: Map<string, LoadedAttachment>) => void, private source: AttachmentSource = adminAttachmentSource) {
     this.cache = source.cache ?? new AttachmentCache();

@@ -14,6 +14,7 @@ import { fileSize, useUiLanguage, type UiLanguage } from "../i18n.js";
 import { CopyButton } from "../components/ui/copy-button.js";
 import { GenerativeResponse } from "../openui-response.js";
 import { RichText } from "../rich-text.js";
+import { ToolImageSource } from "../tool-images.js";
 import { LiveDraft } from "./live-draft.js";
 import { ResponseChain, type LiveChainState } from "../tool-details.js";
 import type { ChatMessage } from "./api.js";
@@ -35,7 +36,7 @@ const groupedUploads = (message: ChatMessage) => message.role === "user" && mess
 function loadsWhenVisible(message: ChatMessage, file: WebAttachment) {
   if (groupedUploads(message)) return true;
   const kind = attachmentKind(file);
-  return kind === "image" || kind === "video";
+  return kind === "image" || kind === "video" || kind === "audio";
 }
 
 interface MessagesProps {
@@ -58,7 +59,7 @@ export function TranscriptBody({ history, threadId, source, live, children, ...a
   const [files, setFiles] = useState(() => new Map<string, LoadedAttachment>());
   const loader = useMemo(() => new AttachmentLoader(threadId, setFiles, source), [threadId, source]);
   useEffect(() => () => loader.dispose(), [loader]);
-  const imageSource = useMemo(() => ({ threadId, source }), [threadId, source]);
+  const imageSource = useMemo(() => ({ threadId, source: { ...source, cache: loader.cache } }), [threadId, source, loader]);
   const autoLoad = useCallback((file: WebAttachment) => loader.load(file, "auto"), [loader]);
   const load = useCallback((file: WebAttachment, action: AttachmentAction) => {
     if (action === "save") loader.save(file);
@@ -73,11 +74,11 @@ export function TranscriptBody({ history, threadId, source, live, children, ...a
     }
   }, [messages, autoLoadMaxBytes, loader, autoLoad]);
 
-  return <>
+  return <ToolImageSource.Provider value={imageSource}>
     <TranscriptMessages history={history} threadId={threadId} files={resources} {...actions} />
     {children}
     <LiveDraft draft={history.draft} live={live} />
-  </>;
+  </ToolImageSource.Provider>;
 }
 
 /** Typing in the composer should not walk the whole conversation. */

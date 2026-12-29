@@ -27,7 +27,7 @@ type RenderedPdfPages =
 export function createRenderPdfPagesTool(input: ToolBuildInput) {
   return defineBotTool({
     description:
-      `Inspect up to ${MAX_PAGES_PER_CALL} PDF pages per call as model-only images from a chat file_id or absolute workspace path, regardless of extension. Use for scanned, mixed or unreadable pages and to verify tables or layout against extracted text. Pass one-based page numbers. Flag illegible details.`,
+      `Inspect up to ${MAX_PAGES_PER_CALL} PDF pages per call as preview images from a chat file_id or absolute workspace path, regardless of extension. Use for scanned, mixed or unreadable pages and to verify tables or layout against extracted text. Pass one-based page numbers. Flag illegible details.`,
     inputSchema: z.object({
       ...mediaSource,
       pages: z.array(z.number().int().positive()).min(1).max(MAX_PAGES_PER_CALL).default([1]),

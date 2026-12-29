@@ -11,6 +11,7 @@
 @import "./chat/search.css";
 @import "./chat/replies.css";
 @import "./tool-details.css";
+@import "./components/ui/audio-player.css";
 @import "./components/ui/image-preview.css";
 @import "./admin.css";
 @import "./themes.css";
@@ -71,7 +72,7 @@ svg { flex-shrink: 0; }
 .markdown ol { list-style: decimal; padding-left: 22px; }
 .markdown h1, .markdown h2, .markdown h3 { margin: 18px 0 8px; font-size: 16px; }
 .markdown a { color: var(--primary); text-decoration: underline; }
-.markdown code, .text-preview pre { font-family: var(--font-utility); font-size: .9em; }
+.markdown code { font-family: var(--font-utility); font-size: .9em; }
 .markdown :not(pre) > code { padding: 2px 4px; border-radius: 4px; background: var(--color-kumo-fill); }
 .markdown blockquote { border-left: 3px solid var(--border); padding-left: 12px; color: var(--muted-foreground); }
 .markdown table { display: block; overflow: auto; border-collapse: collapse; }
@@ -100,8 +101,26 @@ svg { flex-shrink: 0; }
 .file-card .file-actions { margin-inline-start: auto; }
 .file-error { color: var(--destructive); font-size: 14px; }
 .file-caption { font-size: 14px; color: var(--muted-foreground); }
-.text-preview { font-size: 14px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
-.text-preview pre { max-height: 260px; overflow: auto; white-space: pre-wrap; margin-top: 10px; }
+button.file-info { text-align: start; border-radius: 4px; }
+button.file-info small { display: flex; align-items: center; gap: 6px; }
+button.file-info:hover strong, button.file-info:hover small { color: var(--text-color-kumo-link); }
+button.file-info:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+.chat-dialog.text-preview { width: min(960px, var(--chat-safe-width) - 24px); max-height: min(85dvh, var(--chat-safe-height) - 24px);
+  grid-template-rows: auto minmax(0, 1fr); padding: 0; gap: 0; overflow: hidden; border-radius: 16px; }
+.text-preview header { display: flex; gap: 4px; align-items: center; padding: 12px; border-bottom: 1px solid var(--border); }
+.text-preview header > div { flex: 1; min-width: 0; padding-inline: 4px; }
+.text-preview h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 16px; font-weight: 600; }
+.text-preview header p { color: var(--text-color-kumo-subtle); font-size: 14px; }
+.text-preview [aria-pressed="true"] { background: var(--color-kumo-tint); color: var(--text-color-kumo-link); }
+.text-preview pre { margin: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; outline-offset: -3px;
+  font: 14px/1.6 var(--font-utility); tab-size: 4; white-space: pre; background: var(--color-kumo-base); }
+.text-preview pre[data-wrap="true"] { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .text-preview header { display: grid; grid-template-columns: repeat(3, 1fr) auto; padding: 8px; }
+  .text-preview header > div { grid-column: 1 / 4; }
+  .text-preview header > :last-child { grid-area: 1 / 4; }
+  .text-preview header .button { width: 100%; min-width: 40px; min-height: 40px; }
+}
 .image-frame { position: relative; display: grid; place-items: center; width: 520px; max-width: 100%; aspect-ratio: 4 / 3; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--background); }
 .image-frame .attachment-image { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; border: 0; }
 .image-placeholder { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px; text-align: center; color: var(--muted-foreground); font-size: 14px; }
@@ -113,15 +132,6 @@ svg { flex-shrink: 0; }
 .image-actions:empty { display: none; }
 .media-details { min-width: 0; color: var(--muted-foreground); font-size: 14px; }
 .media-details > summary { width: fit-content; padding: 4px 2px; }
-.audio-attachment { width: 380px; max-width: 100%; }
-.audio-card { border: 1px solid var(--border); border-radius: 14px; padding: 12px; background: var(--background); }
-.audio-heading { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-bottom: 10px; }
-.audio-heading > small { margin-right: auto; color: var(--muted-foreground); font-size: 14px; }
-.audio-card audio { display: block; width: 100%; height: 42px; }
-.audio-placeholder { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; color: var(--muted-foreground); font-size: 14px; }
-.audio-bars { color: var(--primary);  }
-.audio-placeholder[aria-busy="true"] .audio-bars { animation: image-loading 1.8s ease-in-out infinite; }
-.audio-transcription { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 8px; }
 .transcription-text { padding: 8px 0 0; color: var(--foreground); font-size: 14px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .file-card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: fit-content; max-width: 100%; border: 1px solid var(--border); border-radius: 12px; padding: 8px; font-size: 14px; background: var(--card); }
 .file-card > svg { width: 32px; height: 32px; padding: 7px; border-radius: 8px; background: var(--muted); }
@@ -130,10 +140,10 @@ svg { flex-shrink: 0; }
 .file-info small { color: var(--muted-foreground); font-size: 14px; }
 
 /* Native disclosures share the chain's chevron instead of the browser triangle. */
-.media-details > summary, .text-preview > summary { display: flex; align-items: center; gap: 6px; width: fit-content; list-style: none; cursor: pointer; }
-.media-details > summary::-webkit-details-marker, .text-preview > summary::-webkit-details-marker { display: none; }
-.media-details > summary::before, .text-preview > summary::before { content: ""; flex-shrink: 0; width: 6px; height: 6px; margin: 0 3px 0 1px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease-out; }
-.media-details[open] > summary::before, .text-preview[open] > summary::before { transform: rotate(45deg); }
-.media-details > summary:hover, .text-preview > summary:hover { color: var(--foreground); }
+.media-details > summary { display: flex; align-items: center; gap: 6px; width: fit-content; list-style: none; cursor: pointer; }
+.media-details > summary::-webkit-details-marker { display: none; }
+.media-details > summary::before { content: ""; flex-shrink: 0; width: 6px; height: 6px; margin: 0 3px 0 1px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease-out; }
+.media-details[open] > summary::before { transform: rotate(45deg); }
+.media-details > summary:hover { color: var(--foreground); }
 /* Kumo menu items render their icon flush with the label. */
 [data-kumo-component="DropdownMenu"][role^="menuitem"] { gap: 10px; min-height: 34px; padding-inline: 10px 14px; }

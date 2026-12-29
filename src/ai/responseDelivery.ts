@@ -105,6 +105,7 @@ export async function sendFinalVisible(
       ...(outboundAttachments.length && input.turnRunId ? { attachmentDeliveryTurnId: input.turnRunId } : {}),
       ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}),
     },
+    toolImageIds: inference?.toolActivity?.calls.flatMap(call => call.imageIds ?? []),
     textPlain: initialPersistedText,
     thinking: visibleThinking,
     tgMessageId: null,

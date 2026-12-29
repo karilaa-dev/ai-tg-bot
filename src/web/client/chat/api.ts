@@ -21,7 +21,7 @@ export function bindChatRequests(userId: number) {
   invalidateChatRequests();
   const attachments: AttachmentSource = {
     cache: new AttachmentCache(),
-    url: (threadId, fileId) => `/api/chat/threads/${threadId}/files/${fileId}`,
+    url: (threadId, id, image) => image ? `/api/chat/threads/${threadId}/tool-images/${id}/${image}` : `/api/chat/threads/${threadId}/files/${id}`,
     fetch: async (url, init) => {
       if (requestSession.kind !== "bound" || requestSession.attachments !== attachments) {
         return Promise.reject(new DOMException("Session ended", "AbortError"));
@@ -121,6 +121,9 @@ export interface ChatReadResult { readMessageId: number | null; unread: boolean 
 
 export type HistoryCursor = { before: number } | { after: number } | null;
 
+export const listToyThreads = (offset: number, signal: AbortSignal) =>
+  chatJson<WebPage<ToyThread>>(`/api/chat/toybox/threads?offset=${offset}`, { signal });
+
 const kashkaThreads = "/api/chat/toybox/kashka/threads";
 export const kashkaApi = {
   speech: async (id: string, revision: number, signal: AbortSignal) => {
@@ -128,7 +131,6 @@ export const kashkaApi = {
     if (!response.ok) throw new ChatApiError("Kashka audio is unavailable.", response.status);
     return response.arrayBuffer();
   },
-  list: (offset: number, signal: AbortSignal) => chatJson<WebPage<ToyThread>>(`${kashkaThreads}?offset=${offset}`, { signal }),
   history: (id: string, signal: AbortSignal) => chatJson<ToyHistory>(`${kashkaThreads}/${id}`, { signal }),
   send: (input: { threadId?: string; revision: number; text: string; requestId: string }, signal: AbortSignal) =>
     chatJson<ToyHistory>(kashkaThreads, { ...json("POST", input), signal }),

@@ -262,7 +262,16 @@ try {
   await toolDetails.waitFor({ state: "hidden" });
 
   await reply.locator(".file-block").filter({ hasText: "packing-list.txt" }).scrollIntoViewIfNeeded();
-  await reply.locator(".text-preview").getByText(/Walking shoes/).waitFor();
+  const textTrigger = reply.getByRole("button", { name: "Text preview — packing-list.txt" });
+  await textTrigger.waitFor();
+  assert.equal(await reply.getByText(/Walking shoes/).count(), 0);
+  await textTrigger.click();
+  const textDialog = page.getByRole("dialog", { name: "packing-list.txt" });
+  await textDialog.getByText(/Walking shoes/).waitFor();
+  await textDialog.getByRole("button", { name: "Wrap lines" }).click();
+  assert.equal(await textDialog.locator("pre").evaluate(pre => getComputedStyle(pre).whiteSpace), "pre-wrap");
+  await page.keyboard.press("Escape");
+  await textDialog.waitFor({ state: "hidden" });
   // Let the visible preview finish its single download slot before testing HTTP revalidation.
   await page.locator(".image-attachment").first().scrollIntoViewIfNeeded();
   await page.locator(".image-attachment").first().locator("img").waitFor();
@@ -276,6 +285,28 @@ try {
   await gallery.getByRole("tab").first().press("End");
   assert.equal(await gallery.locator("a[download]").getAttribute("download"), await lastPhoto.getAttribute("title"));
   assert(await lastPhoto.evaluate(tab => tab.getBoundingClientRect().right <= tab.parentElement!.getBoundingClientRect().right + 1));
+  const voiceNote = page.locator(".audio-card").filter({ hasText: "Audio message" });
+  await voiceNote.scrollIntoViewIfNeeded();
+  await voiceNote.locator(".voice-track").waitFor();
+  await voiceNote.getByText("Let's take the lakeside route tomorrow.").waitFor();
+  const track = page.locator(".audio-card").filter({ hasText: "trail-sounds.ogg" });
+  await track.scrollIntoViewIfNeeded();
+  await track.getByRole("button", { name: "Play", exact: true }).waitFor();
+  assert.equal(await track.locator(".voice-track, audio[controls]").count(), 0);
+  const audio = track.locator("audio");
+  assert.equal(await track.locator("a[download]").getAttribute("href"), await audio.getAttribute("src"));
+  await track.getByRole("combobox", { name: "Playback speed" }).selectOption("1.5");
+  await track.getByRole("slider", { name: "Volume" }).press("ArrowLeft");
+  await track.getByRole("button", { name: "Mute", exact: true }).click();
+  await track.getByRole("button", { name: "Unmute" }).click();
+  const position = track.getByRole("slider", { name: "Playback position" });
+  await position.click();
+  assert(await audio.evaluate((node: HTMLAudioElement) => node.paused && !node.muted && node.volume === 0.99
+    && node.playbackRate === 1.5 && node.currentTime > 1 && node.currentTime < 3), "Inline controls operate on the paused recording");
+  await track.getByRole("button", { name: "Play", exact: true }).click();
+  await track.getByRole("button", { name: "Pause" }).click();
+  assert(await audio.evaluate((node: HTMLAudioElement) => node.paused));
+  assert(await track.evaluate(card => card.scrollWidth <= card.clientWidth), "Player fits on narrow screens");
   const videoCard = page.locator(".file-card").filter({ hasText: "route.webm" });
   await videoCard.scrollIntoViewIfNeeded();
   const video = videoCard.locator("video");

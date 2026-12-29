@@ -18,6 +18,7 @@ import { ChatSendSchema, type ChatPasskeyPrompt, type ChatService, type ChatSess
 import { WebNotFound } from "./repository.js";
 import { PasskeyCredentialSchema, PasskeyIdSchema, PasskeyOptionsSchema, PasskeyRenameSchema, type WebPasskeys } from "./passkeys.js";
 import { KashkaChat, KashkaInput } from "./kashka.js";
+import { listToyThreads } from "./toybox.js";
 import { uuid } from "./ids.js";
 import type { WebServerOptions } from "./server.js";
 
@@ -37,6 +38,12 @@ const SettingsSchema = z.object({
   streaming: z.boolean().optional(), memoryEnabled: z.boolean().optional(),
 }).strict().refine(value => Object.keys(value).length > 0, "Choose a setting to update.");
 const responseHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
+
+export async function toolImageResponse(repository: WebServerOptions["repository"], params: { threadId: string; imageId: string; variant: string }) {
+  const variant = z.enum(["thumbnail", "full"]).parse(params.variant);
+  const bytes = await repository.toolImage(uuid(params.threadId), uuid(params.imageId), variant);
+  return new Response(new Uint8Array(bytes), { headers: { ...responseHeaders, "Content-Type": "image/webp" } });
+}
 
 export function createChatRoutes(options: WebServerOptions, shutdownSignal: AbortSignal,
   attachment: (request: Request & { params: { threadId: string; fileId: string } }) => Promise<Response>, auth: WebChatAuth, passkeys: WebPasskeys) {
@@ -140,6 +147,10 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
     await chat.requireThread(userId, id);
     return id;
   }
+  const toyThreads = (toy?: string) => read(async (request, userId) => {
+    const offset = integer(new URL(request.url).searchParams.get("offset"), 0);
+    return Response.json(await listToyThreads(options.db, userId, offset, toy));
+  });
   const sessionRead = guard(async request => {
     const current = await session(request);
     const response = Response.json(current);
@@ -195,8 +206,10 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           return auth.loginFailure(error);
         }
       }) },
+      "/api/chat/toybox/threads": toyThreads(),
       "/api/chat/toybox/kashka/threads": {
-        ...read(async (request, userId) => Response.json(await kashka.list(userId, integer(new URL(request.url).searchParams.get("offset"), 0)))),
+        // Older clients assume every thread from this URL can be opened with Kashka.
+        ...toyThreads("kashka"),
         POST: user(async (request, userId) => {
           const input = KashkaInput.parse(await json(request));
           return Response.json(await kashka.send(userId, input, AbortSignal.any([request.signal, shutdownSignal])));
@@ -372,6 +385,10 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
         POST: user<"/api/chat/threads/:threadId/device-files">(async (request, userId, chat) =>
           computerFiles.upload(request, userId, await owned(request, userId, chat)), chunks),
       },
+      "/api/chat/threads/:threadId/tool-images/:imageId/:variant": read<"/api/chat/threads/:threadId/tool-images/:imageId/:variant">(async (request, userId, chat) => {
+        await owned(request, userId, chat);
+        return toolImageResponse(options.repository, request.params);
+      }),
       "/api/chat/threads/:threadId/files/:fileId": {
         ...read<"/api/chat/threads/:threadId/files/:fileId">(async (request, userId, chat) => {
           const threadId = await owned(request, userId, chat);

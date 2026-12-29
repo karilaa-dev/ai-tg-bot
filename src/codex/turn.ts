@@ -209,7 +209,7 @@ async function runNativeTurn(options: TurnOptions) {
             return { success: false, contentItems: [{ type: "inputText", text: "Reuse the existing file without a browser handoff." }] };
           }
         }
-        const result = await callTool(prompt.bridge.buildInput(imageGeneration), params, callSignal, prompt.emit);
+        const result = await callTool(prompt.bridge.buildInput(imageGeneration), params, callSignal, prompt.emit, prompt.bridge.toolImages);
         if (result.success && prompt.bridge.responseDraft.browserHandoff) handOver();
         return result;
       };
@@ -336,6 +336,14 @@ async function runNativeTurn(options: TurnOptions) {
       const isError = !!item.failure || item.status === "failed" || item.status === "declined";
       const details = kind === "commandExecution" ? { exit_code: item.exitCode, stdout: item.aggregatedOutput }
         : { status: item.status ?? "completed" };
+      if (kind === "imageView" && !isError && typeof item.path === "string" && bridge?.toolImages) {
+        const filePath = item.path;
+        track(bridge.toolImages.fromPath(filePath, active).then(imageIds => {
+          if (!active.aborted) emit?.({ ...common, type: "tool_execution_end", isError, args: { path: filePath },
+            result: { details }, ...(imageIds.length && { imageIds }) });
+        }));
+        return;
+      }
       emit?.({ ...common, type: "tool_execution_end", isError, result: { details },
         ...(kind === "webSearch" && { args: webSearchArgs(item) }) });
     }

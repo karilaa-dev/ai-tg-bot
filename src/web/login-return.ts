@@ -1,4 +1,5 @@
 import { isUuid } from "../utils/uuid.js";
+import { isToyView } from "./toy-views.js";
 
 export const loginFailures = ["expired", "cancelled", "denied", "start-bot", "try-again"] as const;
 export type LoginFailure = typeof loginFailures[number];
@@ -12,9 +13,10 @@ export function loginReturnPath(requested: string): string {
   const query = new URLSearchParams(requested.slice(base.length + 1));
   const threads = query.getAll("thread");
   const thread = threads[0];
-  if (query.get("view") === "kashka") {
+  const view = query.get("view");
+  if (isToyView(view)) {
     const selected = threads.length === 1 && isUuid(thread) ? `&thread=${thread}` : "";
-    return `${base}?view=kashka${selected}`;
+    return `${base}?view=${view}${selected}`;
   }
   if (threads.length !== 1 || !isUuid(thread)) return base;
   const browser = query.getAll("browser");

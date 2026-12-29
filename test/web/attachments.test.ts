@@ -37,6 +37,21 @@ it("loads one attachment per session, deduplicates refreshes, and cancels work o
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
+it("keeps a UTF-8 character split at the preview limit out of the text and preserves the full download", async () => {
+  const prefix = "a".repeat(64 * 1024 - 1);
+  const body = prefix + "Журнал";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { headers: { "Content-Type": "text/plain; charset=utf-8" } })));
+  const blob = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture");
+  let states = new Map<string, LoadedAttachment>();
+  const loader = new AttachmentLoader(fixtureUuid(9), next => { states = next; });
+  const file = { id: fixtureUuid(10), name: "output.txt", size: Buffer.byteLength(body), mimeType: "text/plain", caption: null };
+  loader.load(file, "auto");
+  await vi.waitFor(() => expect(states.get(file.id)?.status).toBe("ready"));
+  expect(states.get(file.id)).toMatchObject({ text: prefix, textTruncated: true });
+  expect(await (blob.mock.calls[0]![0] as Blob).text()).toBe(body);
+  loader.dispose();
+});
+
 it("shows file errors and retries only when requested", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "File unavailable" }), { status: 502 })));
   let states = new Map<string, LoadedAttachment>();

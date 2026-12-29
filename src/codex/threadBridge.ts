@@ -1,3 +1,4 @@
+import { ToolImages } from "./toolImages.js";
 import { sha256Hex } from "../files/hash.js";
 
 import type { Api } from "grammy";
@@ -50,7 +51,9 @@ export class ThreadBridge {
   readonly officeValidation: OfficeValidation;
   get attachments(): CreatedFileAttachment[] { return this.outgoingFiles.ready; }
   get outgoingBuffers() { return this.outgoingFiles.buffers; }
+  get toolImages() { return this.turn?.toolImages; }
   private turn?: {
+    toolImages: ToolImages;
     transport: TurnTransport;
     visibility: ThreadScope;
     sessionContext: Awaited<ReturnType<typeof loadThreadSessionContext>>;
@@ -122,7 +125,7 @@ export class ThreadBridge {
     this.officeValidation.clear();
     const { visibility, sessionContext } = await this.fileContext(input.userMessageId, input.currentFileIds);
     await this.browserRuntime?.beginTurn(this.user.tg_id, this.thread.id);
-    this.turn = { transport: input, visibility, sessionContext, fileCache: new Map() };
+    this.turn = { transport: input, visibility, sessionContext, fileCache: new Map(), toolImages: new ToolImages(this) };
     this.outgoingFiles = this.createOutgoingFiles();
     this.responseDraft = { text: "" };
   }
@@ -157,6 +160,7 @@ export class ThreadBridge {
   async endTurn(): Promise<void> {
     await this.releaseCommandActivity();
     const wasActive = this.turn !== undefined;
+    this.turn?.toolImages.dispose();
     this.turn = undefined;
     this.responseDraft.text = "";
     await this.outgoingFiles?.dispose();

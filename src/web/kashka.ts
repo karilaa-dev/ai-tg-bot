@@ -7,7 +7,7 @@ import { queryOne, type SqlExecutor } from "../db/sql.js";
 import { WebHttpError } from "./auth.js";
 import { ChatSendSchema, type ToyHistory, type ToyMessage, type ToyThread } from "./chat-types.js";
 import { WebNotFound } from "./repository.js";
-import type { WebPage } from "./types.js";
+import { toyThreadSummary } from "./toybox.js";
 
 export const KashkaInput = z.object({
   threadId: z.uuid().optional(),
@@ -16,8 +16,6 @@ export const KashkaInput = z.object({
   text: z.string().trim().min(1).max(32_000).refine(text => !text.includes("\0")),
 }).strict().refine(input => !!input.threadId === (input.revision > 0));
 
-const pageSize = 50;
-const summary = sql`id, title, preview, updated_at as "lastActivity"`;
 const conflict = () => new WebHttpError(409, "This chat changed. Reload it and try again.");
 const short = (text: string) => Array.from(text.replace(/\s+/g, " ")).slice(0, 100).join("");
 
@@ -42,15 +40,9 @@ function completionBody(history: ToyMessage[]) {
 export class KashkaChat {
   constructor(private db: SqlExecutor, private config: Pick<AppConfig, "KASHKA_BASE_URL" | "KASHKA_API_KEY" | "OPENROUTER_API_KEY" | "SPEECH_TIMEOUT_MS">) {}
 
-  async list(userId: number, offset: number): Promise<WebPage<ToyThread>> {
-    const rows = await this.db.query<ToyThread>(sql`select ${summary} from toybox_threads
-      where user_id = ${userId} and toy = 'kashka' order by updated_at desc, id desc limit ${pageSize + 1} offset ${offset}`);
-    return { items: rows.slice(0, pageSize), nextOffset: rows.length > pageSize ? offset + pageSize : null };
-  }
-
   private async find(userId: number, where: ReturnType<typeof sql>): Promise<ToyHistory | undefined> {
     const row = await queryOne<ToyThread & { messages: string; revision: number }>(this.db, sql`
-      select ${summary}, revision, messages from toybox_threads where user_id = ${userId} and toy = 'kashka' and ${where}`);
+      select ${toyThreadSummary}, revision, messages from toybox_threads where user_id = ${userId} and toy = 'kashka' and ${where}`);
     return row ? { ...row, messages: JSON.parse(row.messages) } : undefined;
   }
 
@@ -138,6 +130,6 @@ export class KashkaChat {
         return saved;
       }
     }
-    return { id, title, preview, lastActivity, messages, revision: revision + 1 };
+    return { id, toy: "kashka", title, preview, lastActivity, messages, revision: revision + 1 };
   }
 }

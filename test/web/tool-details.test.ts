@@ -59,7 +59,7 @@ it("falls back for old or invalid records and renders malformed payload text wit
   expect(html).toContain("Показан сокращённый результат");
 });
 
-it("shows unavailable arguments for old search placeholders without discarding other inputs", () => {
+it("hides empty arguments for old search placeholders without discarding other inputs", () => {
   const calls = [{ query: "" }, { query: "", queries: ["rainfall"] }].map(args => ({
     ...call, name: "web_search", status: "succeeded", args: { ...call.args, text: JSON.stringify(args) },
   }));
@@ -68,7 +68,7 @@ it("shows unavailable arguments for old search placeholders without discarding o
   expect(old.args).toBeNull();
   expect(detailed.args?.text).toContain("rainfall");
   const html = renderToStaticMarkup(createElement(ToolPayloadView, { payload: old.args, name: old.name, section: "args", language: "en" }));
-  expect(html).toContain("No details recorded");
+  expect(html).toBe("");
 });
 
 it("names tools in plain language and keeps identifiers out of the summary", () => {
@@ -110,4 +110,37 @@ it("renders raw numeric and JSON file output literally without number conversion
     if (text.startsWith("\n")) expect(html).toContain("123.4500  </span>");
     expect(html).toContain("text code");
   }
+});
+
+it("skips empty sections and nested empty parameters but retains zero and false", () => {
+  const view = (text: string, format: "text" | "json" = "json") => renderToStaticMarkup(createElement(ToolPayloadView, {
+    payload: { text, format, truncated: false }, name: "bash", section: "result", language: "en",
+  }));
+  for (const text of ["{}", "[]", "null", '""', '{"details":{"nested":[null,"   "]}}', '{"stdout":"  ","stderr":""}', '{"status":"completed"}']) {
+    expect(view(text)).toBe("");
+  }
+  expect(view("  \n", "text")).toBe("");
+  const html = view('{"stdout":"ok","stderr":" ","meta":{"n":0,"empty":[],"flag":false}}');
+  expect(html).toContain("ok");
+  expect(html).toContain("false");
+  expect(html).toContain(">0<");
+  expect(html).not.toMatch(/empty|stderr|Error output/);
+  const list = view('[{"value":0,"empty":""},null,{"value":false,"empty":[]}]');
+  expect(list).not.toContain("empty");
+  expect(list).toContain("null");
+  expect(list).toContain("false");
+  const activity = messageView(row({ toolActivity: { version: 1, calls: [{ ...call, args: null, result: null }] } }), []).toolActivity;
+  const chain = renderToStaticMarkup(createElement(ResponseChain, { activity, language: "en", defaultOpen: true }));
+  expect(chain).toContain("Failed");
+  expect(chain).not.toContain("<summary");
+});
+
+it("accepts only opaque tool image IDs and keeps the thumbnails unmounted while a call is closed", () => {
+  const calls = [[fixtureUuid(12)], ["https://example.com/image.png"], ["data:image/png;base64,ab"]]
+    .map(imageIds => ({ ...call, name: "view_image", args: null, result: null, imageIds }));
+  const activity = messageView(row({ toolActivity: { version: 1, calls } }), []).toolActivity;
+  expect(activity?.calls.map(entry => entry.imageIds)).toEqual([[fixtureUuid(12)], undefined, undefined]);
+  const html = renderToStaticMarkup(createElement(ResponseChain, { activity, language: "en", defaultOpen: true }));
+  expect(html).toContain("tool-picture-count");
+  expect(html).not.toMatch(/<img|https:|base64/);
 });

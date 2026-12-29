@@ -18,6 +18,7 @@ import { deleteUserMemory } from "../../src/memory/view.js";
 import { createLogger } from "../../src/logger.js";
 import { loadTestConfig } from "../../src/config.js";
 import { CodexRpc, RpcError, type Params } from "../../src/codex/rpc.js";
+import { ToolImages } from "../../src/codex/toolImages.js";
 import { CodexRuntimeManager } from "../../src/codex/runtime.js";
 import { Interactions } from "../../src/codex/interactions.js";
 import { InferenceUsageCollector } from "../../src/codex/usage.js";
@@ -1068,6 +1069,47 @@ async function mockManagedPolicy(mode = "managed", managed = true) {
   });
 }
 
+it("finds and uses a Fish voice on a resumed thread with the old speech schema", async () => {
+  const h = await fixture((_, n) => n === 2 ? { item: {
+    type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_voice", call_id: "call_voice",
+    input: `
+      const result = JSON.parse(await tools.audio__generate_speech({search_voices:{query:"narrator", language:"en"}}))
+      text(await tools.audio__generate_speech({text:"Hello", voice:result.voices[0].voice_id}))
+    `,
+  } } : "Done");
+  const original = CodexRpc.prototype.request;
+  const seed = vi.spyOn(CodexRpc.prototype, "request").mockImplementation(function (this: CodexRpc, method, params, ...rest) {
+    if (method === "thread/start" && params) {
+      const audio = (params.dynamicTools as Params[]).find(spec => spec.name === "audio")!;
+      const speech = (audio.tools as Params[]).find(spec => spec.name === "generate_speech")!;
+      const schema = speech.inputSchema as Params;
+      delete (schema.properties as Params).search_voices;
+      schema.required = ["text"];
+      speech.description = "Legacy speech tool";
+    }
+    if (method === "turn/start") params = { ...params, additionalContext: {} };
+    return original.call(this, method, params, ...rest);
+  });
+  await h.run("Remember the story").finally(() => seed.mockRestore());
+  const id = "933563129e564b19a115bedd57b7406a";
+  const api = vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ items: [{ _id: id, title: "Sarah", type: "tts", state: "trained", visibility: "public" }] }))
+    .mockResolvedValueOnce(new Response(new Uint8Array(audioFixture("mp3"))));
+  try {
+    const result = await h.run("Find an English narrator and say hello");
+    expect(h.methods).toContain("thread/resume");
+    const context = JSON.stringify(h.requests[1]!.payload.input);
+    expect(context).toContain("tools.audio__generate_speech({search_voices:");
+    expect(context).toContain("For voices, dialogue, narration and voice replies, default to the speech skill");
+    expect(result.events).toContainEqual(expect.objectContaining({ type: "tool_execution_start", toolName: "search_voices" }));
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(String(api.mock.calls[0]![0])).toContain("https://api.fish.audio/model?");
+    expect(api.mock.calls[1]![0]).toBe("https://openrouter.ai/api/v1/audio/speech");
+    expect(JSON.parse(String(api.mock.calls[1]![1]?.body))).toMatchObject({ voice: id, input: "Hello" });
+    expect(result.attachments).toMatchObject([{ type: "audio", delivery: "voice" }]);
+  } finally { api.mockRestore(); }
+}, 20_000);
+
 it("uses the native Sound connector on a text turn and saves only its own result outside chat activity", async () => {
   const h = await fixture((_, n) => n === 1 ? { item: {
     type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_sound", call_id: "call_sound",
@@ -1077,6 +1119,7 @@ it("uses the native Sound connector on a text turn and saves only its own result
       await request({task_id:"foreign"})
       const job = await tools.mcp__codex_apps__sound_generate_audio({seconds:2, caption:{description:"private rain"}})
       await request({task_id:job.structuredContent.task_id})
+      text(await tools.prepare_response({files:[{path:"/rain.wav", delivery:"document"}]}))
     `,
   } } : "Done");
   await h.manager.credentials.saveLogin(credential);
@@ -1096,10 +1139,20 @@ it("uses the native Sound connector on a text turn and saves only its own result
       ? { content: [], structuredContent: { status: "pending", task_id: "private-job" } }
       : { content: [link], structuredContent: { status: "completed" } };
   };
-  const receive = vi.fn<CommandRuntime["execute"]>().mockResolvedValue({ exitCode: 0 } as Awaited<ReturnType<CommandRuntime["execute"]>>);
+  const workspace = workspaceRuntime();
+  h.commandRuntime.readWorkspaceFile = workspace.readWorkspaceFile;
+  const receive = vi.fn<CommandRuntime["execute"]>().mockImplementation(async request => {
+    // Simulate copying the verified Sound output to the workspace before delivery.
+    workspace.put("/rain.wav", audioFixture("wav"));
+    return workspace.execute(request);
+  });
   h.commandRuntime.execute = receive;
   const policy = await mockManagedPolicy();
   const result = await h.run("Make rain").finally(() => policy.mockRestore());
+  const context = JSON.stringify(h.requests[0]!.payload.input);
+  expect(context).toContain("For all new non-speech audio, default to native Sound");
+  expect(context).toContain("Sound does not attach them automatically");
+  expect(result.attachments).toMatchObject([{ type: "audio", name: "rain.wav", delivery: "document" }]);
   const names = inventory(h.requests.at(-1)!.payload);
   expect([...names].filter(name => name.includes("sound_")).sort()).toEqual([
     "mcp__codex_apps__sound_generate_audio", "mcp__codex_apps__sound_get_audio_result",
@@ -1466,4 +1519,23 @@ it.each([
   expect(output).toContain("unsupported call");
   expect(output).toContain(name);
   expect(result.events).not.toContainEqual(expect.objectContaining({ type: "tool_execution_start" }));
+}, 20_000);
+
+it("records an opaque preview for native view_image executed in Code Mode", async () => {
+  const h = await fixture((_request, n) => n === 1 ? { item: {
+    type: "custom_tool_call", name: "exec", namespace: "functions", id: "exec_image", call_id: "call_image",
+    input: 'image(await tools.view_image({path:"scene.png"}))',
+  } } : "Done", TEST_PNG);
+  await fs.writeFile(path.join(h.cwd, "scene.png"), TEST_PNG);
+  // The local CLI resolves paths under its temporary cwd instead of Modal's mount.
+  const capture = ToolImages.prototype.fromPath;
+  const translate = vi.spyOn(ToolImages.prototype, "fromPath").mockImplementation(function (this: ToolImages, file, signal) {
+    return capture.call(this, file.replace(h.cwd + "/", "/home/user/workspace/"), signal);
+  });
+  const result = await h.run("Look at scene.png").finally(() => translate.mockRestore());
+  expect(result.events).toContainEqual(expect.objectContaining({
+    type: "tool_execution_end", toolName: "view_image", isError: false, imageIds: [expect.any(String)],
+  }));
+  expect(JSON.stringify(result.events)).not.toContain("base64");
+  expect(h.repos.messages.liveToolImages.size).toBe(0);
 }, 20_000);

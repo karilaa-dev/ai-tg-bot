@@ -206,6 +206,55 @@ describe("inspect_media", () => {
 });
 
 describe("generate_speech", () => {
+  it("searches the public Fish catalog without credentials, a script or an attachment", async () => {
+    const id = "933563129e564b19a115bedd57b7406a";
+    const voice = {
+      _id: id, title: "Sarah", languages: ["en"], tags: ["soft", "warm"], description: "Gentle narrator",
+      type: "tts", visibility: "public", state: "trained", author: { nickname: "Fish Official" },
+      samples: [{ text: "excluded sample", audio: "https://example.com/unknown" }],
+    };
+    input.config.OPENROUTER_API_KEY = undefined;
+    fetchMock.mockResolvedValueOnce(Response.json({
+      items: [voice, { ...voice, visibility: "private" }, { ...voice, dmca_taken_down: true },
+        { ...voice, _id: "../bad" }, { ...voice, state: "training" }, null],
+      has_more: true,
+    }));
+    const result = await adapter("generate_speech").execute("search", {
+      search_voices: { query: " Sarah & friends ", language: "EN", tags: ["warm", "soft"], page: 2 },
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, opts] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe("https://api.fish.audio/model?page_size=10&page_number=2&title=Sarah+%26+friends&language=en&tag=warm&tag=soft");
+    expect(opts.headers).toBeUndefined();
+    expect(opts.body).toBeUndefined();
+    expect(result.details).toEqual({ page: 2, has_more: true, voices: [{
+      voice_id: id, title: "Sarah", languages: ["en"], tags: ["soft", "warm"], description: "Gentle narrator",
+      author: "Fish Official", url: `https://fish.audio/m/${id}/`,
+    }] });
+    expect(JSON.stringify(result.content)).not.toMatch(/excluded sample|example.com/);
+    expect(input.outgoingFiles!.ready).toHaveLength(0);
+  });
+
+  it("separates catalog search from synthesis and handles cancellation and bad responses", async () => {
+    const tool = createGenerateSpeechTool(input);
+    for (const args of [{}, { text: "private script", search_voices: {} }, { delivery: "voice", search_voices: {} },
+      { search_voices: { language: "English" } }, { search_voices: { page: -1 } }, { search_voices: { self: true } }]) {
+      expect(tool.inputSchema.safeParse(args).success).toBe(false);
+    }
+    const args = { search_voices: { language: "uk" } };
+    await expect(tool.execute(args, AbortSignal.abort(new Error("cancel search")))).rejects.toThrow("cancel search");
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(Response.json({ items: [], has_more: false }))
+      .mockResolvedValueOnce(new Response("private", { status: 429 }))
+      .mockResolvedValueOnce(new Response("private"))
+      .mockResolvedValueOnce(Response.json({ items: [], data: "x".repeat(1024 * 1024) }));
+    await expect(tool.execute(args)).resolves.toEqual({ voices: [], page: 1, has_more: false });
+    for (let i = 0; i < 3; i++) {
+      await expect(tool.execute(args)).resolves.toMatchObject({ error: expect.not.stringContaining("private") });
+    }
+    expect(input.outgoingFiles!.ready).toHaveLength(0);
+  });
+
   it("queues one playable MP3 for prepare_response without a sandbox or inline media", async () => {
     const bytes = audioFixture("mp3");
     fetchMock.mockResolvedValueOnce(new Response(new Uint8Array(bytes)));

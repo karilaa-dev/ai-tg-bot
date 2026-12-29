@@ -6,8 +6,9 @@ import { useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { IconArrowLeft, IconChevronRight, IconX } from "@tabler/icons-react";
 import kashkaIcon from "../../../../assets/kashka.png";
 import type { ToyHistory, ToyThread } from "../../chat-types.js";
+import { isToyView, toyViews, type ToyView } from "../../toy-views.js";
 import { useUiLanguage } from "../i18n.js";
-import { ChatApiError, kashkaApi } from "./api.js";
+import { ChatApiError, kashkaApi, listToyThreads } from "./api.js";
 import { Composer } from "./composer.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore } from "./drafts.js";
 import { MobileNavButton } from "./shell-parts.js";
@@ -27,8 +28,10 @@ function CatIcon() {
   return <img className="kashka-icon" src={kashkaIcon} width={44} height={44} alt="" />;
 }
 
-export function ToyboxDialog({ open, onOpenChange, onKashka }: {
-  open: boolean; onOpenChange: (open: boolean) => void; onKashka: () => void;
+const toyIcons = { kashka: CatIcon };
+
+export function ToyboxDialog({ open, onOpenChange, onSelect }: {
+  open: boolean; onOpenChange: (open: boolean) => void; onSelect: (toy: ToyView) => void;
 }) {
   const t = useChatStrings();
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -37,18 +40,21 @@ export function ToyboxDialog({ open, onOpenChange, onKashka }: {
       <Dialog.Close render={<Button variant="ghost" shape="circle" className="toybox-close" aria-label={t.dismiss}><IconX size={18} /></Button>} />
       <Dialog.Description>{t.toyboxDescription}</Dialog.Description>
       <ul>
-        <li><button type="button" className="toybox-item" onClick={onKashka}>
-          <CatIcon />
-          <span><strong>{t.kashka}</strong><span className="chat-muted">{t.kashkaDescription}</span></span>
-          <IconChevronRight size={18} aria-hidden="true" />
-        </button></li>
+        {toyViews.map(toy => {
+          const Icon = toyIcons[toy];
+          return <li key={toy}><button type="button" className="toybox-item" onClick={() => onSelect(toy)}>
+            <Icon />
+            <span><strong>{t[toy]}</strong><span className="chat-muted">{t[`${toy}Description`]}</span></span>
+            <IconChevronRight size={18} aria-hidden="true" />
+          </button></li>;
+        })}
       </ul>
     </Dialog>
   </Dialog.Root>;
 }
 
-export function KashkaThreads({ activeId, saved, paused, onSelect }: {
-  activeId?: string; saved?: ToyHistory; paused: boolean; onSelect: (id: string) => void;
+export function ToyboxThreads({ activeId, saved, paused, onSelect }: {
+  activeId?: string; saved?: ToyThread; paused: boolean; onSelect: (toy: ToyView, id: string) => void;
 }) {
   const t = useChatStrings();
   const language = useUiLanguage();
@@ -70,7 +76,7 @@ export function KashkaThreads({ activeId, saved, paused, onSelect }: {
       const threads = new Map<string, ToyThread>();
       let offset: number | null = 0;
       for (let page = 0; page < pages && offset !== null; page++) {
-        const result = await kashkaApi.list(offset, controller.signal);
+        const result = await listToyThreads(offset, controller.signal);
         if (controller.signal.aborted) return;
         for (const item of result.items) threads.set(item.id, item);
         offset = result.nextOffset;
@@ -83,27 +89,35 @@ export function KashkaThreads({ activeId, saved, paused, onSelect }: {
     return () => controller.abort();
   }, [saved, paused, pages, retry]);
 
-  return <nav aria-label={t.kashka}>
+  return <nav aria-label={t.toybox}>
     {loading && !items.length && <p className="chat-sidebar-empty">{t.loadingChats}</p>}
     {failed && <p className="chat-sidebar-empty">{t.chatsFailed} <Button variant="ghost" size="sm" onClick={() => setRetry(n => n + 1)}>{t.retry}</Button></p>}
-    {!loading && !failed && !items.length && <p className="chat-sidebar-empty">{t.kashkaEmpty}</p>}
+    {!loading && !failed && !items.length && <p className="chat-sidebar-empty">{t.toyboxEmpty}</p>}
     <ul className="chat-thread-list">
-      {items.map(thread => <li key={thread.id}>
-        <button type="button" className={thread.id === activeId ? "chat-thread is-active" : "chat-thread"}
-          aria-current={thread.id === activeId ? "page" : undefined} onClick={() => onSelect(thread.id)}>
-          <span className="chat-thread-line">
-            <span className="chat-thread-title">{thread.title}</span>
-            <time className="chat-thread-meta" dateTime={new Date(thread.lastActivity).toISOString()}>{format.listDate(thread.lastActivity)}</time>
-          </span>
-          <span className="chat-thread-preview" aria-hidden="true">{thread.preview}</span>
-        </button>
-      </li>)}
+      {items.map(thread => {
+        // A cached client may see a newer toy. Never open its thread with the wrong toy.
+        const toy = isToyView(thread.toy) ? thread.toy : null;
+        const name = toy ? t[toy] : thread.toy;
+        const Icon = toy ? toyIcons[toy] : ToyboxIcon;
+        const active = thread.id === activeId;
+        return <li key={thread.id}>
+          <button type="button" className={`chat-thread toybox-thread${active ? " is-active" : ""}`}
+            aria-current={active ? "page" : undefined} disabled={!toy} onClick={() => toy && onSelect(toy, thread.id)}>
+            <span className="toybox-thread-icon" role="img" aria-label={name} title={name}><Icon /></span>
+            <span className="chat-thread-line">
+              <span className="chat-thread-title">{thread.title}</span>
+              <time className="chat-thread-meta" dateTime={new Date(thread.lastActivity).toISOString()}>{format.listDate(thread.lastActivity)}</time>
+            </span>
+            <span className="chat-thread-preview" aria-hidden="true">{toy ? thread.preview : name}</span>
+          </button>
+        </li>;
+      })}
     </ul>
     {more && <div className="chat-sidebar-more"><Button variant="ghost" size="sm" disabled={loading} onClick={() => setPages(n => n + 1)}>{t.showMore}</Button></div>}
   </nav>;
 }
 
-export const newKashkaDraft = "toybox:kashka:new";
+export const newToyDraft = (toy: ToyView) => `toybox:${toy}:new`;
 
 export function KashkaConversation({ threadId, drafts, saved, speech, maxFileBytes, onSaved, onLeave }: {
   speech: ReturnType<typeof useKashkaSpeech>; maxFileBytes: number;
@@ -111,7 +125,7 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
 }) {
   const t = useChatStrings();
   const { isMobile, open } = useSidebar();
-  const [draftKey, setDraftKey] = useState(threadId ? `toybox:kashka:${threadId}` : newKashkaDraft);
+  const [draftKey, setDraftKey] = useState(threadId ? `toybox:kashka:${threadId}` : newToyDraft("kashka"));
   const snapshot = useCallback(() => drafts.pending(draftKey), [drafts, draftKey]);
   const queue = useSyncExternalStore(drafts.subscribe, snapshot, snapshot);
   const [paused, setPaused] = useState(() => queue.length > 0);

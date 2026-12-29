@@ -23,8 +23,8 @@ export function useImageViewer(language: UiLanguage, gallery?: Gallery) {
   };
 }
 
-export function PreviewImage({ language, url, alt, name, children, fallback, verify, save }: {
-  language: UiLanguage; url?: string; alt: string; name: string; children: ReactNode; fallback?: ReactNode; verify?: () => Promise<boolean>; save?: (name: string) => void;
+export function PreviewImage({ language, url, alt, name, children, fallback, expanded, verify, save }: {
+  language: UiLanguage; url?: string; alt: string; name: string; children: ReactNode; fallback?: ReactNode; expanded?: ReactNode; verify?: () => Promise<boolean>; save?: (name: string) => void;
 }) {
   const gallery = useContext(GalleryViewer);
   const single = useImageViewer(language);
@@ -35,10 +35,16 @@ export function PreviewImage({ language, url, alt, name, children, fallback, ver
       {children}
     </button> : children}
     {single.dialog}
-    {stage && createPortal(url ? <>
-      <ViewerImage key={url} url={url} alt={alt} language={language} />
-      <a className="image-viewer-save" href={url} download={name} onClick={downloadFromComputer(save)} aria-label={t.saveImage} title={t.saveImage}><IconDownload /></a>
-    </> : <div className="image-viewer-status">{fallback ?? children}</div>, stage)}
+    {stage && createPortal(expanded ?? (url ? <FullImage url={url} name={name} save={save} alt={alt} language={language} />
+      : <div className="image-viewer-status">{fallback ?? children}</div>), stage)}
+  </>;
+}
+
+export function FullImage({ url, alt, name, language, save }: { url: string; alt: string; name: string; language: UiLanguage; save?: (name: string) => void }) {
+  const t = sharedStrings(language);
+  return <>
+    <ViewerImage key={url} url={url} alt={alt} language={language} />
+    <a className="image-viewer-save" href={url} download={name} onClick={downloadFromComputer(save)} aria-label={t.saveImage} title={t.saveImage}><IconDownload /></a>
   </>;
 }
 

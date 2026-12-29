@@ -8,12 +8,13 @@ import { useEffect, useId, useMemo, useState } from "react";
 import type { ToolActivity, ToolCallDetail, ToolPayload } from "../../ai/toolActivity.js";
 import type { WebThreadActivity } from "../types.js";
 import { CodeBlock } from "./components/ui/code-block.js";
+import { ToolPictures } from "./tool-images.js";
 import { RichText } from "./rich-text.js";
 
 import { plural, type UiLanguage as Language } from "./i18n.js";
 const labels = {
   en: {
-    region: "Thinking and tool details", args: "Arguments", result: "Result", unavailable: "No details recorded", truncated: "Showing a shortened result",
+    region: "Thinking and tool details", images: "Images", args: "Arguments", result: "Result", truncated: "Showing a shortened result",
     omitted: "Additional calls omitted", succeeded: "Completed", error: "Failed", cancelled: "Cancelled", running: "Running", command: "Command",
     stdout: "Output", stderr: "Error output", details: "Details", seconds: "s", ms: "ms",
     thoughts: "Thoughts", thinkingNow: "Thinking", queued: "Waiting to start", finishing: "Finishing up", stopping: "Stopping", interrupted: "Interrupted",
@@ -21,7 +22,7 @@ const labels = {
     stopped: "Stopped", stoppedAfter: (time: string) => `Stopped after ${time}`, queuedAhead: (count: number) => `${count} ahead`,
   },
   uk: {
-    region: "Міркування й інструменти", args: "Аргументи", result: "Результат", unavailable: "Подробиці не збережено", truncated: "Показано скорочений результат",
+    region: "Міркування й інструменти", images: "Зображення", args: "Аргументи", result: "Результат", truncated: "Показано скорочений результат",
     omitted: "Інші виклики приховано", succeeded: "Виконано", error: "Помилка", cancelled: "Скасовано", running: "Виконується", command: "Команда",
     stdout: "Вивід", stderr: "Вивід помилок", details: "Подробиці", seconds: "с", ms: "мс",
     thoughts: "Міркування", thinkingNow: "Думаю", queued: "У черзі", finishing: "Завершую", stopping: "Зупиняю", interrupted: "Перервано",
@@ -29,7 +30,7 @@ const labels = {
     stopped: "Зупинено", stoppedAfter: (time: string) => `Зупинено через ${time}`, queuedAhead: (count: number) => `попереду — ${count}`,
   },
   ru: {
-    region: "Рассуждения и инструменты", args: "Аргументы", result: "Результат", unavailable: "Подробности не сохранены", truncated: "Показан сокращённый результат",
+    region: "Рассуждения и инструменты", images: "Изображения", args: "Аргументы", result: "Результат", truncated: "Показан сокращённый результат",
     omitted: "Другие вызовы не показаны", succeeded: "Выполнено", error: "Ошибка", cancelled: "Отменено", running: "Выполняется", command: "Команда",
     stdout: "Вывод", stderr: "Вывод ошибок", details: "Подробности", seconds: "с", ms: "мс",
     thoughts: "Рассуждения", thinkingNow: "Думаю", queued: "Ожидает очереди", finishing: "Завершаю", stopping: "Останавливаю", interrupted: "Прервано",
@@ -72,6 +73,7 @@ const toolNames: Record<string, Record<Language, string>> = {
   extend_audio: { en: "Render audio", ru: "Создание аудио", uk: "Створення аудіо" },
   get_audio_result: { en: "Check audio", ru: "Проверка аудио", uk: "Перевірка аудіо" },
   list_voices: { en: "Find voices", ru: "Поиск голосов", uk: "Пошук голосів" },
+  search_voices: { en: "Search Fish Audio voices", ru: "Поиск голосов Fish Audio", uk: "Пошук голосів Fish Audio" },
   get_voice: { en: "Preview voice", ru: "Прослушивание голоса", uk: "Прослуховування голосу" },
   generate_speech: { en: "Generate speech", ru: "Озвучка текста", uk: "Озвучення тексту" },
   generate_image: { en: "Generate an image", ru: "Создание изображения", uk: "Створення зображення" },
@@ -108,7 +110,7 @@ const toolIcons: Record<string, Icon> = {
   search_in_file: IconFileSearch, materialize_chat_files: IconPaperclip, render_pdf_pages: IconFileDescription, render_office_preview: IconFileDescription,
   inspect_office_file: IconFileSearch, validate_office_file: IconFileCheck, inspect_workspace_images: IconPhoto, generate_image: IconPhoto,
   generate_audio: IconMicrophone, extend_audio: IconMicrophone, get_audio_result: IconDownload,
-  list_voices: IconMicrophone, get_voice: IconMicrophone,
+  list_voices: IconMicrophone, search_voices: IconMicrophone, get_voice: IconMicrophone,
   transcribe_audio: IconMicrophone, inspect_media: IconMicrophone, generate_speech: IconMicrophone, video_view: IconCamera,
   browser_click: IconClick, browser_type: IconKeyboard, browser_press: IconKeyboard, browser_screenshot: IconCamera,
   browser_scroll: IconArrowsVertical, browser_list_downloads: IconDownload, browser_send_file: IconDownload,
@@ -257,31 +259,65 @@ function ToolCall({ call, language }: { call: ToolCallDetail; language: Language
   const t = labels[language];
   const ToolIcon = toolIcon(call.name);
   const duration = call.durationMs === null || call.status === "running" ? null : call.durationMs < 1_000 ? `${Math.round(call.durationMs)} ${t.ms}` : `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(call.durationMs / 1_000)} ${t.seconds}`;
+  const label = toolLabel(call.name, language);
+  const pictures = call.imageIds?.length ? [...new Set(call.imageIds)] : undefined;
+  const args = useMemo(() => payloadContent(call.args, call.name, "args", language), [call.args, call.name, language]);
+  const result = useMemo(() => payloadContent(call.result, call.name, "result", language), [call.result, call.name, language]);
+  const summary = <>
+    <span className="chain-marker tool-call-status-icon" aria-hidden="true">{call.status === "running" ? <Loader size={14} /> : <ToolIcon size={16} />}</span>
+    <span className="tool-call-name">{label}{pictures && <span className="tool-picture-count"><IconPhoto size={14} aria-hidden="true" /><span className="sr-only">{t.images} </span>{pictures.length}</span>}</span>
+    {call.status === "succeeded" ? <span className="sr-only">{t.succeeded}</span> : <span className="tool-call-status">{t[call.status]}</span>}
+    {duration && <span className="tool-call-duration">{duration}</span>}
+  </>;
+  if (!args && !result && !pictures) {
+    return <div className="tool-call" data-status={call.status} data-tool={call.name}><div className="tool-summary">{summary}</div></div>;
+  }
   return <details className="tool-call" data-status={call.status} data-tool={call.name} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>
-      <span className="chain-marker tool-call-status-icon" aria-hidden="true">{call.status === "running" ? <Loader size={14} /> : <ToolIcon size={16} />}</span>
-      <span className="tool-call-name">{toolLabel(call.name, language)}</span>
-      {call.status === "succeeded" ? <span className="sr-only">{t.succeeded}</span> : <span className="tool-call-status">{t[call.status]}</span>}
-      {duration && <span className="tool-call-duration">{duration}</span>}
-      <IconChevronRight size={14} className="tool-details-chevron" aria-hidden="true" />
-    </summary>
+    <summary className="tool-summary">{summary}<IconChevronRight size={14} className="tool-details-chevron" aria-hidden="true" /></summary>
     {open && <div className="tool-call-body">
-      <ToolPayloadView payload={call.args} name={call.name} section="args" language={language} />
-      <ToolPayloadView payload={call.result} name={call.name} section="result" language={language} />
+      {pictures && <ToolPictures ids={pictures} label={label} language={language} />}
+      {args}
+      {result}
     </div>}
   </details>;
 }
 
-/** JSON is parsed exactly once; text results and code are never interpreted as HTML or Markdown. */
+// Prune blank fields from structured metadata, preserving false, zero, literal
+// output and the positions of entries in non-empty arrays.
+function populated(value: unknown): unknown {
+  if (value == null || typeof value === "string" && !value.trim()) return;
+  if (typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    const entries = value.map(populated);
+    return entries.some(item => item !== undefined) ? entries.map((item, index) => item ?? value[index]) : undefined;
+  }
+  const fields = Object.entries(value).flatMap(([key, item]) => {
+    const clean = populated(item);
+    return clean === undefined ? [] : [[key, clean]];
+  });
+  return fields.length ? Object.fromEntries(fields) : undefined;
+}
+
 export function ToolPayloadView({ payload, name, section, language }: { payload: ToolPayload | null; name: string; section: "args" | "result"; language: Language }) {
+  return payloadContent(payload, name, section, language);
+}
+
+/** JSON is parsed exactly once; text results and code are never interpreted as HTML or Markdown. */
+function payloadContent(payload: ToolPayload | null, name: string, section: "args" | "result", language: Language) {
+  if (!payload || !payload.text.trim()) return null;
   const t = labels[language];
   let value: unknown;
-  if (payload?.format === "json") {
-    try { value = JSON.parse(payload.text); } catch { /* Malformed stored JSON remains readable as plain text. */ }
+  if (payload.format === "json") {
+    try {
+      value = populated(JSON.parse(payload.text));
+      if (value === undefined) return null;
+    } catch { /* Malformed stored JSON remains readable as plain text. */ }
   }
   const blocks: Array<{ label: string; language: string; code: string }> = [];
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    const rest: Record<string, unknown> = {};
+    // Native tool completion often repeats the status already shown in the row.
+    if (section === "result" && Object.keys(value).length === 1 && "status" in value && value.status === "completed" && !payload.truncated) return null;
+    const rest: Record<string, unknown> = Object.create(null);
     for (const [key, item] of Object.entries(value)) {
       if (typeof item === "string" && section === "args" && (name === "bash" || name === "exec_command") && (key === "script" || key === "command")) {
         blocks.push({ label: t.command, language: "bash", code: item });
@@ -295,9 +331,10 @@ export function ToolPayloadView({ payload, name, section, language }: { payload:
     }
     if (Object.keys(rest).length) blocks.push({ label: blocks.length ? t.details : t[section], language: "json", code: JSON.stringify(rest, null, 2) });
   }
-  if (!blocks.length && payload) blocks.push({ label: t[section], language: payload.format === "json" && value !== undefined ? "json" : "text", code: payload.text });
+  if (!blocks.length) blocks.push({ label: t[section], language: payload.format === "json" && value !== undefined ? "json" : "text",
+    code: Array.isArray(value) ? JSON.stringify(value, null, 2) : payload.text });
   return <section className="tool-payload" aria-label={t[section]}>
-    {!payload ? <p className="tool-details-note">{t[section]}: {t.unavailable}</p> : blocks.map((block, index) => <div className="tool-payload-part" key={index}><h4>{block.label}</h4><CodeBlock code={block.code} language={block.language} locale={language} preserveWhitespace /></div>)}
-    {payload?.truncated && <p className="tool-details-note">{t.truncated}</p>}
+    {blocks.map((block, index) => <CodeBlock key={index} heading={block.label} code={block.code} language={block.language} locale={language} preserveWhitespace />)}
+    {payload.truncated && <p className="tool-details-note">{t.truncated}</p>}
   </section>;
 }

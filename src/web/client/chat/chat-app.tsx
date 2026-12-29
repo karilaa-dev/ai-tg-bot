@@ -6,6 +6,7 @@ import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { IconAlertCircle, IconArrowLeft, IconArrowUpRight, IconBrain, IconCalendarClock, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
 import type { ChatThread, ToyHistory } from "../../chat-types.js";
+import { isToyView, type ToyView } from "../../toy-views.js";
 import { MAX_FILE_BYTES } from "../../../files/limits.js";
 import { BrandMark } from "../brand.js";
 import { useUiLanguage } from "../i18n.js";
@@ -27,25 +28,27 @@ import { useChatStrings } from "./strings.js";
 import { ThreadList, ThreadPreview } from "./thread-list.js";
 import { TimeZonePrompt } from "./time-zone-prompt.js";
 import { PasskeyPrompt, usePasskeyOffer } from "./passkey-prompt.js";
-import { KashkaConversation, KashkaThreads, newKashkaDraft, ToyboxDialog, ToyboxIcon } from "./toybox.js";
+import { KashkaConversation, newToyDraft, ToyboxDialog, ToyboxIcon, ToyboxThreads } from "./toybox.js";
 import { useKashkaSpeech } from "./use-kashka-speech.js";
 import { useThreads } from "./use-threads.js";
 import { isUuid } from "../../../utils/uuid.js";
 
+type ToyRoute = { view: ToyView; threadId?: string; saved?: ToyHistory; instance?: string };
 type Route =
   | { view: "home" }
   | { view: "thread"; threadId: string }
-  | { view: "kashka"; threadId?: string; saved?: ToyHistory; instance?: string }
+  | ToyRoute
   | { view: "computers"; setup?: boolean }
   | { view: "settings" | "memories" | "schedules" };
 
-const newKashkaRoute = () => ({ view: "kashka" as const, instance: newRequestId() });
+const isToyRoute = (route: Route): route is ToyRoute => isToyView(route.view);
+const newToyRoute = (view: ToyView): ToyRoute => ({ view, instance: newRequestId() });
 
 function readRoute(): Route {
   const params = new URLSearchParams(location.search);
   const thread = params.get("thread");
   const view = params.get("view");
-  if (view === "kashka") return isUuid(thread) ? { view, threadId: thread } : newKashkaRoute();
+  if (isToyView(view)) return isUuid(thread) ? { view, threadId: thread } : newToyRoute(view);
   if (thread !== null && isUuid(thread)) return { view: "thread", threadId: thread };
   if (view === "computers") return { view, setup: params.get("setup") === "1" };
   return view === "settings" || view === "memories" || view === "schedules" ? { view } : { view: "home" };
@@ -53,7 +56,7 @@ function readRoute(): Route {
 function routeUrl(route: Route) {
   if (route.view === "home") return location.pathname;
   if (route.view === "computers" && route.setup) return `${location.pathname}?view=computers&setup=1`;
-  if (route.view === "kashka") return `${location.pathname}?view=kashka${route.threadId ? `&thread=${route.threadId}` : ""}`;
+  if (isToyRoute(route)) return `${location.pathname}?view=${route.view}${route.threadId ? `&thread=${route.threadId}` : ""}`;
   const query = route.view === "thread" ? `thread=${route.threadId}` : `view=${route.view}`;
   return `${location.pathname}?${query}`;
 }
@@ -77,8 +80,8 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const [toyboxOpen, setToyboxOpen] = useState(false);
   const [computer, setComputer] = useState<ComputerChoice | undefined>(session.drafts.restoredComputer);
   const regularRoute = useRef<Route>({ view: "home" });
-  const inToy = route.view === "kashka";
-  const speech = useKashkaSpeech(session.user.id, inToy ? route : undefined);
+  const inToy = isToyRoute(route);
+  const speech = useKashkaSpeech(session.user.id, route.view === "kashka" ? route : undefined);
   const threads = useThreads(!inToy);
   const schedules = useSchedules(!inToy);
   const scheduledThreads = useMemo(() => new Set(schedules.items.filter(item => item.enabled).map(item => item.threadId)), [schedules.items]);
@@ -96,9 +99,9 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const current = route.view === "thread" ? threads.threads.find(thread => thread.id === route.threadId) : undefined;
   useEffect(() => {
     // Tabs show the chat's own name; only the home screen names the app.
-    const titles = { kashka: t.kashka, home: t.appName, settings: t.settings,
+    const titles = { home: t.appName, settings: t.settings,
       computers: route.view === "computers" && route.setup ? t.device.add : t.device.computers, memories: t.memories, schedules: t.schedules };
-    document.title = route.view === "thread" ? current?.title ?? t.chat : titles[route.view];
+    document.title = route.view === "thread" ? current?.title ?? t.chat : isToyRoute(route) ? t[route.view] : titles[route.view];
   }, [route, current?.title, t]);
 
   const navigate = useCallback((next: Route, replace = false) => {
@@ -108,18 +111,19 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     setRoute(next);
     if (isMobile) setOpenMobile(false);
     // Chat views focus their composer; other pages move focus to the new content.
-    if (next.view !== "thread" && next.view !== "home" && next.view !== "kashka") requestAnimationFrame(() => document.getElementById("chat-main")?.focus({ preventScroll: true }));
+    if (next.view !== "thread" && next.view !== "home" && !isToyRoute(next)) requestAnimationFrame(() => document.getElementById("chat-main")?.focus({ preventScroll: true }));
   }, [isMobile, setOpenMobile, session.drafts]);
   const leaveToy = () => navigate(regularRoute.current);
   const openComputers = () => navigate({ view: "computers" });
   const newChat = () => {
     if (!inToy) return navigate({ view: "home" });
     // Starting over during the first send must unmount the pending conversation even at the same URL.
-    if (!route.threadId && session.drafts.pending(newKashkaDraft).length) {
-      session.drafts.write(newKashkaDraft, emptyDraft);
-      session.drafts.writeTextQueue(newKashkaDraft, []);
+    const draftKey = newToyDraft(route.view);
+    if (!route.threadId && session.drafts.pending(draftKey).length) {
+      session.drafts.write(draftKey, emptyDraft);
+      session.drafts.writeTextQueue(draftKey, []);
     }
-    navigate(newKashkaRoute());
+    navigate(newToyRoute(route.view));
   };
   const openThread = useCallback((thread: ChatThread) => {
     if (!session.drafts.active) return;
@@ -176,8 +180,9 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
           <ToyboxIcon /><span>{t.toybox}</span>
         </button>}
       </div>
-      <Sidebar.Content className="chat-sidebar-content" key={inToy ? "kashka" : "regular"}>
-        {inToy ? <KashkaThreads paused={speech.phase === "sending" || speech.phase === "preparing"} activeId={route.threadId} saved={route.saved} onSelect={threadId => navigate(threadId === route.threadId ? route : { view: "kashka", threadId })} /> : <>
+      <Sidebar.Content className="chat-sidebar-content" key={inToy ? "toybox" : "regular"}>
+        {inToy ? <ToyboxThreads paused={speech.phase === "sending" || speech.phase === "preparing"} activeId={route.threadId} saved={route.saved}
+          onSelect={(view, threadId) => navigate(view === route.view && threadId === route.threadId ? route : { view, threadId })} /> : <>
           {threads.status === "loading" && <div className="chat-thread-skeleton" aria-label={t.loadingChats}>{[80, 60, 70, 50].map(width => <SkeletonLine key={width} minWidth={width - 20} maxWidth={width} />)}</div>}
           {threads.error !== null && <Banner className="chat-sidebar-banner" variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(threads.error, t.chatsFailed, language)}
             action={<Button size="sm" variant="ghost" onClick={threads.refresh}>{t.retry}</Button>} />}
@@ -200,7 +205,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     <main id="chat-main" className="chat-main" tabIndex={-1}>
       <p className="chat-update-status" role="status">{updateReady ? t.appUpdateReady : null}</p>
       {passkeyOffer.phase.kind !== "hidden" && <div className="chat-workspace-notice"><PasskeyPrompt offer={passkeyOffer} /></div>}
-      {inToy && <KashkaConversation key={kashkaKey} threadId={route.threadId} drafts={session.drafts}
+      {route.view === "kashka" && <KashkaConversation key={kashkaKey} threadId={route.threadId} drafts={session.drafts}
         speech={speech} maxFileBytes={maxFileBytes} saved={route.saved} onLeave={leaveToy} onSaved={saved => navigate({ view: "kashka", threadId: saved.id, instance: kashkaKey, saved })} />}
       {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} maxFileBytes={maxFileBytes} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
       {route.view === "home" && <Home recent={threads.threads.slice(0, 3)} scheduled={scheduledThreads} name={session.user.name} drafts={session.drafts} maxFileBytes={maxFileBytes}
@@ -212,10 +217,10 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
       {route.view === "memories" && <div className="chat-view chat-memories"><Memories byTopic load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
         describeError={(error, fallback) => describeError(error, fallback, language)} leading={<MobileNavButton />} /></div>}
     </main>
-    <ToyboxDialog open={toyboxOpen} onOpenChange={setToyboxOpen} onKashka={() => {
+    <ToyboxDialog open={toyboxOpen} onOpenChange={setToyboxOpen} onSelect={toy => {
       regularRoute.current = route.view === "thread" ? route : { view: "home" };
       setToyboxOpen(false);
-      navigate(newKashkaRoute());
+      navigate(newToyRoute(toy));
     }} />
     <ChatSearch open={searchOpen} onOpenChange={setSearchOpen} recent={threads.threads} onOpen={openThread} />
   </>;

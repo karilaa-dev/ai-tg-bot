@@ -245,6 +245,7 @@ function toolLabel(name: string): string {
       return "🎵 Rendering audio";
     case "get_audio_result":
       return "🎧 Checking audio";
+    case "search_voices":
     case "list_voices":
       return "🎙️ Finding voices";
     case "get_voice":
@@ -283,6 +284,7 @@ function toolSubject(name: string, input?: unknown): string | undefined {
     case "read":
       return truncateSubject(stringField(record, "path"), 64);
     case "web_search":
+    case "search_voices":
     case "search_thread":
       return truncateSubject(stringField(record, "query"), 64);
     case "web_extract":

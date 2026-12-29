@@ -71,6 +71,8 @@ export interface WebAttachment {
   caption: string | null;
   kind?: "image" | "audio" | "file";
   description?: string | null;
+  /** Only an inbound Telegram voice note, scoped to this message even if the file is reused. */
+  telegramVoice?: boolean;
   transcription?: string | null;
   transcriptionTruncated?: boolean;
 }
