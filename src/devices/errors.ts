@@ -4,6 +4,11 @@ import type { Locale } from "../locales.js";
 // Turn failures are persisted as assistant messages. Use the same translations
 // for these and for HTTP errors shown by the web client.
 export const deviceErrors = {
+  busy: {
+    en: "Update unavailable. Wait until your computer is idle and check the client version.",
+    ru: "Обновление недоступно. Дождитесь завершения работы и проверьте версию клиента.",
+    uk: "Оновлення недоступне. Дочекайтеся завершення роботи та перевірте версію клієнта.",
+  },
   disconnected: {
     en: "The connection to your computer was lost. Open AI KaRiLaA and check what finished before trying again.",
     ru: "Соединение с компьютером прервано. Откройте AI KaRiLaA и проверьте, что уже выполнено, прежде чем повторить запрос.",

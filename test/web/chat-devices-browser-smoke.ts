@@ -4,15 +4,16 @@ import type { ClientDevice, DeviceTarget, DeviceWorkspace } from "../../src/web/
 import { fixtureUuid } from "./uuid-fixtures.js";
 import { server } from "./chat-preview.js";
 
-const windows: ClientDevice = { id: fixtureUuid(101), name: "Workstation", platform: "windows", online: true, autoEnabled: true, fullEnabled: false, defaultFolder: "C:\\Chats" };
-const mac: ClientDevice = { id: fixtureUuid(102), name: "Laptop", platform: "macos", online: true, autoEnabled: false, fullEnabled: true, defaultFolder: "/Users/test/Chats" };
+const windows: ClientDevice = { id: fixtureUuid(101), name: "Workstation", platform: "windows", online: true, autoEnabled: true, fullEnabled: false, defaultFolder: "C:\\Chats",
+  connectionId: fixtureUuid(112), verified: true, clientVersion: "0.0.3", codexVersion: "0.179.9", clientUpdate: true, codexUpdate: true };
+const mac: ClientDevice = { id: fixtureUuid(102), name: "Laptop", platform: "macos", online: true, autoEnabled: false, fullEnabled: true, connectionId: fixtureUuid(110), verified: true, defaultFolder: "/Users/test/Chats" };
 const linux: ClientDevice = { id: fixtureUuid(103), name: "Old PC", platform: "linux", online: false, autoEnabled: true, fullEnabled: false, defaultFolder: "/home/test/chats" };
 const downloads = {
   windows: "ai-karilaa-windows-x64-setup.exe",
   macos: "ai-karilaa-macos-arm64.dmg",
 };
 const linuxInstall = "curl -fsSL https://raw.githubusercontent.com/karilaa-dev/ai-karilaa-client/main/install.sh | bash";
-const linuxAccess = "~/.local/lib/ai-karilaa/access.sh";
+const linuxAccess = "ai-karilaa access";
 const release = "https://github.com/karilaa-dev/ai-karilaa-client/releases/latest/download/";
 const browser = await chromium.launch({ headless: true });
 try {
@@ -58,6 +59,7 @@ try {
   const folder = dialog.getByRole("textbox", { name: /Project folder/ });
   const errors: string[] = [];
   const credentials: string[] = [];
+  const acknowledgements: unknown[] = [];
   const creations: (DeviceTarget | undefined)[] = [];
   const assignments = new Map<string, DeviceWorkspace>();
   let devices = [windows, linux];
@@ -65,8 +67,14 @@ try {
   let sent = 0;
   let pairs = 0;
   let published = false;
-  const codes = ["AABBCCDDEEFF01234567", "12345678AABBCCDDEEFF"];
+  const codes = [`K2.${"AB".repeat(16)}.${"A".repeat(43)}=`, "12345678AABBCCDDEEFF", `K2.${"CD".repeat(16)}.${"A".repeat(43)}=`];
+  const updates: unknown[] = [];
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
   page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/api/chat/device-versions", route => {
+    assert.equal(route.request().headers()["x-chat-user"], "1001");
+    return route.fulfill({ json: { client: "0.0.10", codex: "0.180.0" } });
+  });
   await page.route("**/api/chat/client-downloads", route => {
     assert.equal(route.request().headers()["x-chat-user"], "1001");
     return route.fulfill({ json: { downloads: published ? Object.values(downloads) : [] } });
@@ -81,8 +89,14 @@ try {
     }
     assert.equal(request.headers()["x-chat-request"], "1");
     if (url.pathname.endsWith("/pair")) {
+      assert.deepEqual(request.postDataJSON(), pairs === 1 ? {} : { protocol: 2 });
       const code = codes[pairs++];
       return route.fulfill({ json: { code, expiresAt: Date.now() + (pairs === 1 ? 15_000 : 600_000) } });
+    }
+    if (url.pathname.endsWith("/update")) {
+      assert(url.pathname.includes(windows.id));
+      updates.push(request.postDataJSON());
+      return route.fulfill({ json: { requested: true } });
     }
     if (url.pathname.endsWith("/rename")) {
       assert(url.pathname.includes(windows.id));
@@ -96,6 +110,7 @@ try {
       return route.fulfill({ json: { ok: true } });
     }
     assert(url.pathname.endsWith(`/${mac.id}/full-access`));
+    acknowledgements.push(request.postDataJSON());
     const confirmation = `one-time-${credentials.length}`;
     credentials.push(confirmation);
     return route.fulfill({ json: { confirmation, expiresAt: Date.now() + 600_000 } });
@@ -131,12 +146,52 @@ try {
   assert.equal(await item("Cloud").getAttribute("aria-current"), "true");
   assert(await item(/Old PC.*Offline/).isDisabled());
   assert(await item(/Workstation.*Online/).isEnabled());
+  assert.equal(await item(/Workstation.*Online/).getAttribute("aria-description"), "AI KaRiLaA 0.0.3 · Codex CLI 0.179.9");
   assert.equal(await dialog.count(), 0);
   await item("Add new computer").click();
   await computers.waitFor();
   assert.equal(new URL(page.url()).searchParams.get("view"), "computers");
   await main.getByText(/in beta/i).waitFor();
   await main.getByText(/website owner/i).waitFor();
+  const clientUpdate = button("Update AI KaRiLaA on Workstation");
+  const codexUpdate = button("Update Codex CLI on Workstation");
+  await main.getByText("0.179.9", { exact: true }).waitFor();
+  await clientUpdate.click();
+  await dialog.getByText("0.0.3 → 0.0.10").waitFor();
+  await dialog.getByText(/restart and reconnect/).waitFor();
+  const confirmUpdate = dialog.getByRole("button", { name: "Update", exact: true });
+  windows.connectionId = fixtureUuid(113);
+  await refresh();
+  await dialog.getByText(/status changed/).waitFor();
+  assert(await confirmUpdate.isDisabled());
+  await button("Cancel").click();
+  await dialog.waitFor({ state: "hidden" });
+  windows.busy = true;
+  await refresh();
+  await main.getByText(/In use/).waitFor();
+  assert(await clientUpdate.isDisabled());
+  assert(await codexUpdate.isDisabled());
+  assert.equal(updates.length, 0);
+  windows.busy = false;
+  await refresh();
+  await clientUpdate.click();
+  await confirmUpdate.click();
+  await main.getByText(/Update requested for AI KaRiLaA/).waitFor();
+  assert.deepEqual(updates, [{ component: "client", connectionId: windows.connectionId }]);
+  assert(await clientUpdate.isDisabled());
+  windows.clientVersion = "0.0.10";
+  windows.connectionId = fixtureUuid(114);
+  await refresh();
+  await main.getByText("Up to date").waitFor();
+  assert.equal(await clientUpdate.count(), 0);
+  await codexUpdate.click();
+  await dialog.getByText(/official OpenAI installer/).waitFor();
+  await confirmUpdate.click();
+  await main.getByText(/Update requested for Codex CLI/).waitFor();
+  assert.deepEqual(updates.at(-1), { component: "codex", connectionId: windows.connectionId });
+  windows.codexVersion = "0.180.0";
+  await refresh();
+  await codexUpdate.waitFor({ state: "hidden" });
   await button("Add new computer").click();
   assert(await platform("Windows").isChecked());
   await main.getByText(/no release for this platform/i).waitFor();
@@ -188,7 +243,9 @@ try {
   await main.getByText(/detects your processor/).waitFor();
   await main.getByText(/install or update the official OpenAI Codex CLI/).waitFor();
   await copyCommand(linuxInstall);
-  await copyCommand("~/.local/lib/ai-karilaa/update.sh");
+  await copyCommand("ai-karilaa status");
+  await copyCommand("ai-karilaa update");
+  await copyCommand("ai-karilaa codex update");
   await main.getByText("~/.ai-karilaa", { exact: true }).waitFor();
   await copyCommand(linuxAccess);
   assert.equal(await main.getByRole("radio").count(), 3);
@@ -199,6 +256,7 @@ try {
   await button("Get pairing code").click();
   const firstCode = main.getByText(codes[0], { exact: true });
   await firstCode.waitFor();
+  await copyCommand(codes[0]);
   await main.getByText(server.url.origin, { exact: true }).waitFor();
   assert(!page.url().includes(codes[0]));
   assert(!await page.evaluate(code => JSON.stringify([localStorage, sessionStorage]).includes(code), codes[0]));
@@ -206,13 +264,26 @@ try {
   await page.clock.fastForward(16_000);
   await firstCode.waitFor({ state: "hidden" });
   await main.getByText(/code expired/i).waitFor();
+  const legacy = main.getByRole("switch", { name: "Pair a v0.0.2 client" });
+  assert(!await legacy.isChecked());
+  await legacy.click();
+  await main.getByText(/This older client/).waitFor();
   await button("Get pairing code").click();
   await main.getByText(codes[1], { exact: true }).waitFor();
-  assert.equal(pairs, 2);
+  await legacy.click();
+  await main.getByText(codes[1], { exact: true }).waitFor({ state: "hidden" });
+  await button("Get pairing code").click();
+  await main.getByText(codes[2], { exact: true }).waitFor();
+  assert.equal(pairs, 3);
+  devices.push({ ...linux, id: fixtureUuid(115), online: true, name: "Legacy" });
+  await page.clock.runFor(2_200);
+  await main.getByText(/Install a newer client manually/).waitFor();
+  assert.equal(await button("Update Codex CLI on Legacy").count(), 0);
+  assert(await main.getByText(codes[2], { exact: true }).isVisible(), "Legacy devices cannot complete verified pairing");
   devices.push(mac);
   await page.clock.runFor(2_200);
   await main.getByText(/Connected “Laptop”/).waitFor();
-  assert.equal(await main.getByText(codes[1], { exact: true }).count(), 0);
+  assert.equal(await main.getByText(codes[2], { exact: true }).count(), 0);
   await main.getByRole("button", { name: "New chat", exact: true }).click();
   await page.setViewportSize({ width: 1280, height: 900 });
   assert.equal(await composer.inputValue(), "Check project");
@@ -276,14 +347,37 @@ try {
   assert.equal(await folderPicker.getAttribute("aria-label"), "Project folder · /Users/test/Work notes");
   assert.equal(await access.getAttribute("aria-label"), "Access mode · Auto");
   await access.click();
+  // The local switch changed after the menu was rendered but before the click.
+  // A stale list can neither start a countdown nor show stale setup instructions.
+  await item(/^Full access/).waitFor();
+  mac.fullEnabled = false;
+  await item(/^Full access/).click();
+  await locked.waitFor();
+  assert.equal(credentials.length, 2);
+  await button("Dismiss").click();
+  await dialog.waitFor({ state: "hidden" });
+  await access.click();
+  await page.locator('[role="menuitem"][aria-description*="not enabled"]').waitFor();
+  mac.fullEnabled = true;
   await item(/^Full access/).click();
   await allow.waitFor();
   assert(await allow.isDisabled());
-  await page.clock.runFor(3_000);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const actionLayout = () => dialog.locator(".chat-dialog-actions > button").evaluateAll(nodes =>
+    nodes.map(node => node instanceof HTMLButtonElement && [node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight]));
+  await page.clock.runFor(500);
+  const before = await actionLayout();
+  assert.equal(before.length, 2);
+  await page.clock.runFor(2_500);
   assert(await allow.isDisabled());
+  assert.deepEqual(await actionLayout(), before);
   await page.clock.runFor(2_200);
+  assert.deepEqual(await actionLayout(), before, "The buttons must stay put when the counter disappears");
   await allow.click();
   await dialog.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  assert.deepEqual(acknowledgements, [{}, {}, {}], "Cancel or losing access does not acknowledge the warning");
+  assert(!await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes("one-time-")));
   await button("Access mode · Full access").waitFor();
   await button("Send message").click();
   await page.getByText("Computer disconnected. Reconnect it to continue.").waitFor();
@@ -293,17 +387,23 @@ try {
   assert.equal(creations.length, 1);
   assert.equal(sent, 0);
   await dialog.getByText("/Users/test/Work notes").waitFor();
-  await allow.waitFor();
-  assert(await allow.isDisabled());
-  await page.clock.runFor(5_400);
-  await allow.click();
+  await allow.click({ timeout: 2_000 });
   await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(acknowledgements.at(-1), { acknowledged: true });
+  // An otherwise identical replacement connection invalidates the previous grant.
+  mac.connectionId = fixtureUuid(111);
+  await refresh();
+  await page.getByText(/Confirm full access again/).waitFor({ timeout: 2_000 });
+  await button("Send message").click();
+  await allow.click({ timeout: 2_000 });
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(creations.length, 1);
   await button("Send message").click();
   await page.locator(".chat-device-summary").click();
   await dialog.getByText("/Users/test/Work notes").waitFor();
   assert.deepEqual(creations[1], { deviceId: mac.id, mode: "full", folder: "/Users/test/Work notes", confirmation: credentials.at(-1) });
   assert.notEqual(creations[0]?.confirmation, creations[1]?.confirmation);
-  assert.equal(credentials.length, 4);
+  assert.equal(credentials.length, 5);
   await page.keyboard.press("Escape");
   await button("Chat actions").click();
   await page.getByRole("menuitem", { name: "Fork chat" }).waitFor();
@@ -314,6 +414,7 @@ try {
   await page.setViewportSize({ width: 320, height: 640 });
   devices.push({ ...linux, id: fixtureUuid(104), name: "Linux host", online: true });
   await workspace.click();
+  assert(await item(/Linux host/).locator(".chat-workspace-availability").evaluate(node => node.clientWidth > 20));
   await item(/Linux host/).click();
   await access.click();
   assert.equal(await page.getByText(linuxAccess, { exact: true }).count(), 0);
@@ -337,7 +438,7 @@ try {
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   assert.equal(await access.getAttribute("aria-label"), "Access mode · Auto");
-  assert.equal(credentials.length, 4, "No grant is requested for locally disabled Full access");
+  assert.equal(credentials.length, 5, "No grant is requested for locally disabled Full access");
   await editFolder();
   assert.equal(await folder.getAttribute("placeholder"), windows.defaultFolder);
   for (const bad of ["C:foo", "C:\\", "C:\\foo\\..\\bar", "\\\\server\\share", "/tmp"]) {
@@ -378,10 +479,24 @@ try {
   await button("Send message").click();
   await page.locator(".chat-device-summary").waitFor();
   assert.deepEqual(creations.at(-1), { deviceId: windows.id, mode: "auto" });
+  // A separate page load keeps the acknowledgement, never the actual grant.
+  await page.goto(new URL("/chat/", server.url).href);
+  await workspace.click();
+  await item(/Laptop.*Online/).click();
+  await access.click();
+  await fullItem.click();
+  await allow.click({ timeout: 2_000 });
+  assert.deepEqual(acknowledgements.at(-1), { acknowledged: true });
+  assert.equal(new Set(credentials).size, 6);
+  await dialog.waitFor({ state: "hidden" });
+  await workspace.click();
+  await item("Add new computer").click();
+  await button("Show setup · Legacy").click();
+  assert(await platform("Linux").isChecked(), "Legacy clients get the setup guide for their own platform");
   // A history refresh can still be reading its fixture response as the thread opens.
   await page.unrouteAll({ behavior: "wait" });
   assert.deepEqual(errors, []);
-  console.log("Computer menu, setup guides, downloads, pairing, access countdown and device routing passed");
+  console.log("Computer menu, setup guides, verified and legacy pairing, updates, access countdown and routing passed");
 } finally {
   await browser.close();
   await server.stop(true);

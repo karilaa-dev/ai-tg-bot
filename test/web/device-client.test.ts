@@ -86,8 +86,8 @@ async function fixture() {
     headers: { Cookie: cookies.get(user) ?? "", "X-Chat-User": String(user), Origin: telegramLoginConfig.WEB_PUBLIC_URL,
       "X-Chat-Request": "1", "Content-Type": "application/json" },
   });
-  async function pair() {
-    const result = await request("devices/pair", {});
+  async function pair(secure = false) {
+    const result = await request("devices/pair", secure ? { protocol: 2 } : {});
     expect(result.status).toBe(200);
     const body = await result.json() as { code: string; expiresAt: number };
     expect(body.expiresAt).toBeGreaterThan(Date.now());
@@ -219,17 +219,26 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
     await fs.mkdir(temporary);
     await fs.mkdir(codexHome, { mode: 0o700 });
     expect(await run(["status"]).exited).toBe(42);
-    const code = await f.pair();
+    const old = await f.enroll(await f.pair());
+    const previous = await old.json() as { id: string; token: string };
+    const configDir = path.join(home, windows ? "" : process.platform === "darwin" ? "Library/Application Support" : ".config", "AI Karilaa");
+    await fs.mkdir(configDir, { recursive: true });
+    await fs.writeFile(path.join(configDir, "connection.json"), JSON.stringify({ Origin: f.origin, Folder: f.folder, Token: previous.token }));
+    expect(await run(["status"]).exited).toBe(42);
+    const code = await f.pair(true);
     const setup = run(["setup"], [f.origin, code, "Fixture PC", f.folder, ""].join("\n"));
     expect(await setup.exited).toBe(0);
     expect(await run(["status"]).exited).toBe(0);
     // Simulate the saved setup choice. Windows must actually enforce MXC during the turn.
     if (windows) await fs.writeFile(path.join(home, "AI Karilaa", "sandbox.txt"), "mxc");
-    expect((await f.enroll(code)).status).toBe(403);
+    expect((await f.enroll(code.split(".")[1]!)).status).toBe(403);
     client = run(["run"]);
     await vi.waitFor(async () => expect((await f.list())[0]?.online).toBe(true), { timeout: 5_000, interval: 75 });
-    const [pc] = await f.list();
-    expect(pc).toMatchObject({ name: "Fixture PC", online: true, autoEnabled: true, fullEnabled: false, defaultFolder: f.folder });
+    const registered = await f.list();
+    expect(registered).toHaveLength(1);
+    expect(registered[0]?.id).toBe(previous.id);
+    const [pc] = registered;
+    expect(pc).toMatchObject({ verified: true, connectionId: expect.any(String), codexVersion: expect.stringMatching(/^\d+\./), name: "Test computer", online: true, autoEnabled: true, fullEnabled: false, defaultFolder: f.folder });
     const deviceId = pc!.id;
     expect(await f.list(other)).toEqual([]);
     expect((await f.request("threads", { device: { deviceId } }, other)).status).toBe(404);

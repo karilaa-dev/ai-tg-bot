@@ -1,3 +1,5 @@
+import { stableVersion } from "./device-versions.js";
+
 // Only offer installers from the public desktop release. CI artifacts can be unsigned.
 const installerNames = new Set([
   "ai-karilaa-windows-x64-setup.exe",
@@ -31,5 +33,35 @@ export function clientDownloadCatalog() {
       });
     }
     return pending;
+  };
+}
+
+async function stableRelease(repo: string, prefix: string) {
+  try {
+    const response = await fetch("https://api.github.com/repos/" + repo + "/releases/latest", {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "AI-KaRiLaA" },
+      redirect: "error", signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return;
+    const release = await response.json() as { draft: boolean; prerelease: boolean; tag_name: string };
+    if (release.draft !== false || release.prerelease !== false || !release.tag_name.startsWith(prefix)) return;
+    if (prefix === "v" && publishedInstallers(release).length !== installerNames.size) return;
+    const version = release.tag_name.slice(prefix.length);
+    if (stableVersion.test(version)) return version;
+  } catch { /* A missing version disables the corresponding action. */ }
+}
+
+// Cache only release metadata. A client still resolves and verifies the
+// installer itself. The API accepts no download URL, script or target version.
+export function deviceVersionCatalog() {
+  let cache: { until: number; result: Promise<{ client?: string; codex?: string }> } | undefined;
+  return () => {
+    if (!cache || Date.now() >= cache.until) {
+      const result = Promise.all([
+        stableRelease("karilaa-dev/ai-karilaa-client", "v"), stableRelease("openai/codex", "rust-v"),
+      ]).then(([client, codex]) => ({ client, codex }));
+      cache = { until: Date.now() + 300_000, result };
+    }
+    return cache.result;
   };
 }

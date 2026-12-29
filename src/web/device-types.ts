@@ -9,6 +9,14 @@ export interface ClientDevice {
   autoEnabled: boolean;
   fullEnabled: boolean;
   defaultFolder: string;
+  protocol?: 1 | 2;
+  connectionId?: string;
+  verified?: boolean;
+  clientVersion?: string;
+  codexVersion?: string;
+  clientUpdate?: boolean;
+  codexUpdate?: boolean;
+  busy?: boolean;
 }
 
 export interface DeviceTarget {

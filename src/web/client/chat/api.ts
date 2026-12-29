@@ -145,10 +145,16 @@ export const chatApi = {
   createThread: (title?: string, device?: DeviceTarget) => chatJson<ChatThread>("/api/chat/threads", json("POST", { title: title || undefined, device })),
   clientDownloads: (signal: AbortSignal) => chatJson<{ downloads: string[] }>("/api/chat/client-downloads", { signal }),
   devices: (signal: AbortSignal) => chatJson<{ devices: ClientDevice[] }>("/api/chat/devices", { signal }),
-  pairDevice: (signal: AbortSignal) => chatJson<{ code: string; expiresAt: number }>("/api/chat/devices/pair", { ...json("POST", {}), signal }),
+  pairDevice: (signal: AbortSignal, legacy = false) => chatJson<{ code: string; expiresAt: number }>("/api/chat/devices/pair",
+    { ...json("POST", legacy ? {} : { protocol: 2 }), signal }),
+  deviceVersions: (signal: AbortSignal) => chatJson<{ client?: string; codex?: string }>("/api/chat/device-versions", { signal }),
+  updateDevice: (id: string, component: "client" | "codex", connectionId: string) =>
+    chatJson<{ requested: true }>(`/api/chat/devices/${encodeURIComponent(id)}/update`, json("POST", { component, connectionId })),
   renameDevice: (id: string, name: string) => chatJson<{ ok: true }>(`/api/chat/devices/${encodeURIComponent(id)}/rename`, json("POST", { name })),
   revokeDevice: (id: string) => chatJson<{ ok: true }>(`/api/chat/devices/${encodeURIComponent(id)}/revoke`, json("POST", {})),
-  fullAccess: (id: string, signal: AbortSignal) => chatJson<{ confirmation: string; expiresAt: number }>(`/api/chat/devices/${encodeURIComponent(id)}/full-access`, { ...json("POST", {}), signal }),
+  fullAccess: (id: string, signal: AbortSignal, acknowledged: boolean) =>
+    chatJson<{ confirmation: string; expiresAt: number }>(`/api/chat/devices/${encodeURIComponent(id)}/full-access`,
+      { ...json("POST", acknowledged ? { acknowledged: true } : {}), signal }),
   transcribe: (audio: Blob, signal: AbortSignal) => chatJson<{ text: string }>("/api/chat/transcribe", { method: "POST", body: audio, signal }),
   history: (threadId: string, cursor: HistoryCursor, signal: AbortSignal) => {
     const query = cursor === null ? "" : "before" in cursor ? `?before=${cursor.before}` : `?after=${cursor.after}`;

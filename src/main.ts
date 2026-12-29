@@ -1,3 +1,4 @@
+import { loadDeviceIdentity } from "./devices/channel.js";
 import { DeviceHub } from "./devices/hub.js";
 import { locales } from "./locales.js";
 import { maxStoredFileBytes } from "./files/limits.js";
@@ -63,7 +64,8 @@ try {
   const repos = createRepos(db.db, db.search);
   const fileResolver = new FileResolver(repos.files, undefined, new LocalFileStore(config.FILE_STORAGE_PATH, maxStoredFileBytes(config)));
   fileResolver.registry.register(new WebFileSourceAdapter(db.db));
-  const devices = new DeviceHub(db.db, access, logger);
+  const devices = new DeviceHub(db.db, access, logger, config.WEB_ENABLED
+    ? loadDeviceIdentity(config.DEVICE_IDENTITY_FILE ?? config.FILE_STORAGE_PATH.replace(/[\\/]+$/, "") + ".device-key.pem") : undefined);
   sandboxRuntime = await createCommandRuntime({ config, repos, logger, fileResolver }, devices);
   // Uploads abandoned by a crash are reclaimed now and then periodically, so their quota and bytes come back.
   const recovery = uploadRecovery = new UploadRecovery({

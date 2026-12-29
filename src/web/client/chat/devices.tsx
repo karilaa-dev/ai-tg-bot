@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useReducer, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
@@ -6,7 +6,7 @@ import { Input } from "@cloudflare/kumo/components/input";
 import { IconAlertTriangle, IconChevronDown, IconCloud, IconDeviceDesktop, IconFolder, IconFolderPlus, IconLock, IconPlus, IconShieldCheck } from "@tabler/icons-react";
 import type { ClientDevice, DeviceTarget, DeviceWorkspace } from "../../device-types.js";
 import { useUiLanguage } from "../i18n.js";
-import { chatApi, describeError } from "./api.js";
+import { chatApi, chatUserId, describeError } from "./api.js";
 import { Composer } from "./composer.js";
 import { linuxCommands, SetupCode } from "./computer-command.js";
 import { useChatStrings } from "./strings.js";
@@ -30,6 +30,18 @@ function validFolder(folder: string, platform: ClientDevice["platform"]) {
 export function useComputers(enabled: boolean, intervalMs = 6_000) {
   const [devices, setDevices] = useState<ClientDevice[]>();
   const [failure, setFailure] = useState<unknown>();
+  const [revision, refresh] = useReducer(n => n + 1, 0);
+  const [checked, setChecked] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const resume = () => { if (!document.hidden) refresh(); };
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [enabled]);
   useEffect(() => {
     if (!enabled) {
       setDevices(undefined);
@@ -41,19 +53,21 @@ export function useComputers(enabled: boolean, intervalMs = 6_000) {
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const result = await chatApi.devices(signal);
+        const result = await chatApi.devices(AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
         if (signal.aborted) return;
         setDevices(result.devices);
         setFailure(undefined);
       } catch (error) {
         if (!signal.aborted) setFailure(error);
       }
-      if (!signal.aborted) timer = setTimeout(poll, intervalMs);
+      if (signal.aborted) return;
+      setChecked(revision);
+      timer = setTimeout(poll, intervalMs);
     };
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [enabled, intervalMs]);
-  return { devices, failure, setDevices };
+  }, [enabled, intervalMs, revision]);
+  return { devices, failure, setDevices, refresh, refreshing: checked !== revision };
 }
 
 /** Device changes always start in Auto. A grant belongs only to the reviewed draft. */
@@ -65,9 +79,11 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
   const language = useUiLanguage();
   const [menu, setMenu] = useState(false);
   const [accessMenu, setAccessMenu] = useState(false);
-  const [accessDialog, setAccessDialog] = useState<"setup" | "confirm">();
+  const [reviewing, setReviewing] = useState<string>();
+  const [accessDialog, setAccessDialog] = useState({ open: false, confirm: false });
   const accessButton = useRef<HTMLButtonElement>(null);
-  const { devices, failure } = useComputers(menu || !!choice, accessMenu || accessDialog ? 2_000 : 6_000);
+  const { devices, failure, refresh, refreshing } = useComputers(menu || !!choice,
+    accessMenu || reviewing || accessDialog.open ? 2_000 : 6_000);
   const current = choice && devices?.find(item => item.id === choice.device.id);
   const selected = current ?? choice?.device;
   const online = !!current?.online && failure == null;
@@ -75,16 +91,33 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
   const canAuto = online && !!current?.autoEnabled;
   const full = choice?.target.mode === "full";
   const blocked = !!choice && !(full ? canFull : canAuto);
-  const needsConfirmation = () => full && (!choice.target.confirmation || Date.now() >= (choice.expiresAt ?? 0));
-  const disabled = !!composer.disabled;
+  const needsConfirmation = () => full && (!choice.target.confirmation || Date.now() >= (choice.expiresAt ?? 0)
+    || choice.device.connectionId !== current?.connectionId);
+  const disabled = !!composer.disabled || !!reviewing;
   const error = failure != null ? describeError(failure, t.failed, language)
     : !devices ? t.loading : !current?.online ? copy.offline : full ? copy.fullDisabled : t.autoDisabled;
 
-  // Reconnecting or switching Full access back on must not restart an interrupted grant request.
+  // Recheck on the click itself. A previous poll can still be in flight while
+  // the owner toggles access in the desktop app.
+  const reviewAccess = () => {
+    if (!selected) return;
+    setReviewing(selected.id);
+    refresh();
+  };
+  const closeAccess = () => {
+    setReviewing(undefined);
+    // Keep the warning intact through the dialog's exit animation.
+    setAccessDialog(previous => ({ ...previous, open: false }));
+  };
   useEffect(() => {
-    if (!online) setAccessDialog(undefined);
-    else if (!canFull && accessDialog === "confirm") setAccessDialog("setup");
-  }, [online, canFull, accessDialog]);
+    if (reviewing && !refreshing) {
+      setReviewing(undefined);
+      if (reviewing === current?.id && online) setAccessDialog({ open: true, confirm: canFull });
+    }
+    if (!accessDialog.open) return;
+    if (!online) setAccessDialog(previous => ({ ...previous, open: false }));
+    else if (!canFull && accessDialog.confirm) setAccessDialog({ open: true, confirm: false });
+  }, [online, canFull, current?.id, reviewing, refreshing, accessDialog]);
 
   const choose = (device: ClientDevice) => {
     if (device.id !== selected?.id) onChange({ device, target: { deviceId: device.id, mode: "auto" } });
@@ -98,18 +131,18 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
     onChange({ device: current, expiresAt: grant?.expiresAt, target: {
       deviceId: current.id, folder: choice?.target.folder, mode: grant ? "full" : "auto", confirmation: grant?.confirmation,
     } });
-    setAccessDialog(undefined);
+    closeAccess();
   };
 
   return <>
-    <Composer {...composer} autoFocus placeholder={askAnything} sendDisabled={blocked}
+    <Composer {...composer} autoFocus placeholder={askAnything} sendDisabled={blocked || !!reviewing}
       onSubmit={draft => {
-        if (blocked) return;
-        if (needsConfirmation()) setAccessDialog("confirm");
+        if (blocked || reviewing) return;
+        if (needsConfirmation()) reviewAccess();
         else composer.onSubmit(draft);
       }}
       accessControl={selected && <DropdownMenu open={accessMenu} onOpenChange={setAccessMenu}>
-        <DropdownMenu.Trigger disabled={disabled} render={<Button type="button" variant="ghost" ref={accessButton}
+        <DropdownMenu.Trigger disabled={disabled} render={<Button type="button" variant="ghost" ref={accessButton} loading={!!reviewing}
           className="chat-access-choice" data-access={full ? "full" : "auto"} aria-label={`${copy.access} · ${full ? t.full : t.auto}`}>
           {full ? <IconAlertTriangle size={17} aria-hidden="true" /> : <IconShieldCheck size={17} aria-hidden="true" />}
           <span>{full ? t.full : t.auto}</span>
@@ -123,8 +156,7 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
           <DropdownMenu.Item icon={<IconAlertTriangle size={17} aria-hidden="true" />} selected={full} aria-current={full || undefined}
             data-access="full" aria-haspopup="dialog" disabled={!online}
             aria-description={online && !canFull ? copy.fullDisabled : undefined} onClick={() => {
-              if (!canFull) setAccessDialog("setup");
-              else if (!full || needsConfirmation()) setAccessDialog("confirm");
+              if (!canFull || !full || needsConfirmation()) reviewAccess();
             }}>
             <span className="chat-workspace-option">{t.full}<span className="chat-muted">{copy.fullHint}</span></span>
             {online && !canFull && <IconLock size={16} className="chat-muted" aria-hidden="true" />}
@@ -147,12 +179,16 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
           </DropdownMenu.Item>
           {devices?.map(device => {
             const active = device.id === selected?.id;
+            const software = [device.clientVersion && `AI KaRiLaA ${device.clientVersion}`,
+              device.codexVersion && `Codex CLI ${device.codexVersion}`].filter(Boolean).join(" · ") || undefined;
             return <DropdownMenu.Item key={device.id} icon={<IconDeviceDesktop size={17} aria-hidden="true" />}
+              title={software} aria-description={software}
               disabled={!device.online || failure != null} selected={active} aria-current={active || undefined}
               onClick={() => choose(device)}>
               <span className="chat-workspace-name"><bdi title={device.name}>{device.name}</bdi>
                 <span className="chat-muted">{platforms[device.platform]}</span>
-                <span className="chat-workspace-status" data-online={device.online} title={device.online ? t.online : t.offline}>
+                <span className="chat-workspace-availability chat-muted" title={device.online ? t.online : t.offline}>
+                  <span className="chat-workspace-status" data-online={device.online} />
                   <span className="sr-only">{device.online ? t.online : t.offline}</span>
                 </span>
               </span>
@@ -167,13 +203,13 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
       {selected && <FolderPicker key={selected.id} device={selected} folder={choice?.target.folder} onChange={changeFolder} disabled={disabled} />}
     </div>
     {blocked && <p className="chat-workspace-note" role="status">{error}</p>}
-    {!blocked && !accessDialog && needsConfirmation() && <p role="status" className="chat-workspace-note">{t.expired}</p>}
-    <Dialog.Root open={!!accessDialog} onOpenChange={open => { if (!open) setAccessDialog(undefined); }}>
+    {!blocked && !accessDialog.open && needsConfirmation() && <p role="status" className="chat-workspace-note">{t.expired}</p>}
+    <Dialog.Root open={accessDialog.open} onOpenChange={open => { if (!open) closeAccess(); }}>
       <Dialog className="chat-dialog chat-device-dialog" size="lg" finalFocus={accessButton}>
-        {selected && (accessDialog === "confirm" && canFull ?
-          <FullAccess key={selected.id} device={selected} folder={choice?.target.folder ?? ""}
-            onCancel={() => setAccessDialog(undefined)} onAccept={chooseMode} />
-          : <AccessInstructions device={selected} enabled={canFull} onReview={() => setAccessDialog("confirm")} />)}
+        {selected && (accessDialog.confirm ?
+          <FullAccess key={selected.connectionId ?? selected.id} active={accessDialog.open && canFull} device={selected} folder={choice?.target.folder ?? ""}
+            onCancel={closeAccess} onAccept={chooseMode} onFailure={refresh} />
+          : <AccessInstructions device={selected} enabled={canFull} onReview={reviewAccess} />)}
       </Dialog>
     </Dialog.Root>
   </>;
@@ -255,34 +291,48 @@ function FolderEditor({ device, folder, onChange }: FolderProps) {
   </>;
 }
 
-function FullAccess({ device, folder, onCancel, onAccept }: {
-  device: ClientDevice; folder: string; onCancel: () => void;
+function FullAccess({ device, folder, onCancel, onAccept, onFailure, active }: {
+  device: ClientDevice; folder: string; active: boolean; onCancel: () => void;
   onAccept: (grant: Grant) => void;
+  onFailure: () => void;
 }) {
   const { device: t, cancel } = useChatStrings();
   const language = useUiLanguage();
+  // Only remember the warning acknowledgement. Each use still needs a
+  // separate, short-lived grant from the current computer connection.
+  const [warningKey] = useState(() => `chat-full-access-warning-v1:${chatUserId()}`);
+  const [acknowledged] = useState(() => {
+    try { return localStorage.getItem(warningKey) === "1"; } catch { return false; }
+  });
   const [grant, setGrant] = useState<Grant>();
-  const [seconds, setSeconds] = useState(5);
+  const [seconds, setSeconds] = useState(acknowledged ? 0 : 5);
+  const countdown = grant && seconds > 0;
   const [error, setError] = useState<unknown>();
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setInterval>;
     let expiry: ReturnType<typeof setTimeout>;
-    chatApi.fullAccess(device.id, controller.signal).then(value => {
+    chatApi.fullAccess(device.id, controller.signal, acknowledged).then(value => {
       if (controller.signal.aborted) return;
       setGrant(value);
       expiry = setTimeout(() => {
         setGrant(undefined); setError(new Error());
       }, Math.max(0, value.expiresAt - Date.now()));
+      if (acknowledged) return;
       const ready = performance.now() + 5_000;
       timer = setInterval(() => {
         const remaining = Math.max(0, Math.ceil((ready - performance.now()) / 1_000));
         setSeconds(remaining);
         if (!remaining) clearInterval(timer);
       }, 250);
-    }, reason => { if (!controller.signal.aborted) setError(reason); });
+    }, reason => {
+      if (controller.signal.aborted) return;
+      setError(reason);
+      onFailure();
+    });
     return () => { controller.abort(); clearInterval(timer); clearTimeout(expiry); };
-  }, [device.id]);
+  }, [device.id, acknowledged, onFailure, active]);
   return <>
     <Dialog.Title className="chat-danger-title"><IconAlertTriangle size={21} aria-hidden="true" />{t.fullTitle(device.name)}</Dialog.Title>
     <Dialog.Description>{t.warning}</Dialog.Description>
@@ -290,9 +340,15 @@ function FullAccess({ device, folder, onCancel, onAccept }: {
     {error != null && <p role="alert" className="chat-error-text">{describeError(error, t.expired, language)}</p>}
     <div className="chat-dialog-actions">
       <Button variant="secondary" autoFocus onClick={onCancel}>{cancel}</Button>
-      <Button variant="destructive" icon={<IconAlertTriangle size={16} aria-hidden="true" />} disabled={!grant || seconds > 0}
-        onClick={() => { if (grant && !seconds && Date.now() < grant.expiresAt) onAccept(grant); }}>
-        {t.accept}{seconds > 0 && ` (${seconds})`}
+      <Button variant="destructive" disabled={!active || !grant || seconds > 0}
+        aria-label={countdown ? `${t.accept} (${seconds})` : t.accept}
+        onClick={() => {
+          if (!active || !grant || seconds || Date.now() >= grant.expiresAt) return;
+          try { localStorage.setItem(warningKey, "1"); } catch { /* Repeat the warning if storage is disabled. */ }
+          onAccept(grant);
+        }}>
+        <span className="chat-access-indicator" aria-hidden="true">{countdown ? seconds : <IconAlertTriangle size={16} />}</span>
+        {t.accept}
       </Button>
     </div>
   </>;

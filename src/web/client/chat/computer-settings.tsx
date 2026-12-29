@@ -4,6 +4,7 @@ import { Button, LinkButton } from "@cloudflare/kumo/components/button";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { Input } from "@cloudflare/kumo/components/input";
 import { LayerCard } from "@cloudflare/kumo/components/layer-card";
+import { Switch } from "@cloudflare/kumo/components/switch";
 import { IconAlertTriangle, IconArrowLeft, IconBrandApple, IconBrandLinux, IconBrandWindows, IconCheck, IconDownload, IconFlask, IconKey, IconLinkOff, IconPencil, IconPlus } from "@tabler/icons-react";
 import type { ClientDevice, DevicePlatform } from "../../device-types.js";
 import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
@@ -12,6 +13,7 @@ import type { RequestState } from "../request-state.js";
 import { chatApi, ChatApiError, describeError } from "./api.js";
 import { linuxCommands, SetupCode } from "./computer-command.js";
 import { useComputerStrings } from "./computer-strings.js";
+import { ComputerVersions, useDeviceVersions } from "./computer-versions.js";
 import { useComputers } from "./devices.js";
 import { MobileNavButton, PageHeader, PageTitle } from "./shell-parts.js";
 import { chatFormat, useChatStrings } from "./strings.js";
@@ -36,16 +38,17 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
   const t = useChatStrings();
   const copy = useComputerStrings();
   const language = useUiLanguage();
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<DevicePlatform>();
   const [connected, setConnected] = useState<string>();
   const [renaming, setRenaming] = useState<ClientDevice>();
   const [disconnecting, setDisconnecting] = useState<ClientDevice>();
   const [notice, setNotice] = useState("");
-  const { devices, failure, setDevices } = useComputers(true, adding ? 2_000 : 6_000);
+  const { devices, failure, setDevices, refresh } = useComputers(true, adding ? 2_000 : 6_000);
+  const versions = useDeviceVersions(!!devices?.some(device => device.online && device.verified));
   const joined = devices?.find(device => device.id === connected);
   const finish = useCallback((id: string) => {
     setConnected(id);
-    setAdding(false);
+    setAdding(undefined);
   }, []);
 
   return <div className="chat-view">
@@ -54,8 +57,8 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
       <div className="computers-title">
         <PageTitle title={t.device.computers} />
         <Button variant={adding ? "secondary" : "primary"} icon={adding ? undefined : <IconPlus size={16} aria-hidden="true" />}
-          aria-expanded={adding} aria-controls="computer-setup" onClick={() => {
-            setAdding(!adding);
+          aria-expanded={!!adding} aria-controls="computer-setup" onClick={() => {
+            setAdding(adding ? undefined : browserPlatform());
             setConnected(undefined);
           }}>{adding ? t.cancel : t.device.add}</Button>
       </div>
@@ -65,7 +68,7 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
       </div>
       {failure != null && <Banner variant="error" role="alert" description={describeError(failure, t.device.failed, language)} />}
       <div id="computer-setup" hidden={!adding}>
-        {adding && <ComputerSetup devices={failure ? undefined : devices} onConnected={finish} />}
+        {adding && <ComputerSetup initialPlatform={adding} devices={failure ? undefined : devices} onConnected={finish} />}
       </div>
       {joined && <div className="computer-success" role="status">
         <IconCheck size={18} aria-hidden="true" />
@@ -83,7 +86,8 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
               <span className="computer-icon"><Icon size={20} aria-hidden="true" /></span>
               <div className="chat-setting-copy">
                 <strong><bdi>{device.name}</bdi></strong>
-                <p className="chat-muted">{name} · <span className={device.online ? "computer-online" : undefined}>{device.online ? t.device.online : t.device.offline}</span></p>
+                <p className="chat-muted">{name} · <span className={device.online ? "computer-online" : undefined}>{device.online ? t.device.online : t.device.offline}</span>
+                  {device.online && device.verified && <> · {copy.verified}</>}</p>
                 <bdi className="chat-muted">{device.defaultFolder}</bdi>
               </div>
               <div className="computer-actions">
@@ -92,6 +96,15 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
                 <Button variant="ghost" shape="square" title={t.device.revokeName(device.name)} aria-label={t.device.revokeName(device.name)}
                   onClick={() => setDisconnecting(device)}><IconLinkOff size={18} aria-hidden="true" /></Button>
               </div>
+              {device.online && !device.verified && <div className="computer-legacy">
+                <p className="chat-muted">{copy.legacyDevice}</p>
+                {!adding && <Button variant="secondary" aria-label={`${copy.setup} · ${device.name}`} onClick={() => {
+                  setConnected(undefined);
+                  setAdding(device.platform);
+                  requestAnimationFrame(() => document.getElementById("computer-setup")?.scrollIntoView({ block: "start" }));
+                }}>{copy.setup}</Button>}
+              </div>}
+              <ComputerVersions device={device} versions={versions} stale={failure != null} refresh={refresh} />
             </div>;
           })}
         </LayerCard>
@@ -99,10 +112,12 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
       </section>
       <RenameComputer device={renaming} onClose={() => setRenaming(undefined)} onSaved={(id, name) => {
         setDevices(list => list?.map(item => item.id === id ? { ...item, name } : item));
+        refresh();
         setNotice(copy.renamed(name));
       }} />
       <DisconnectComputer device={disconnecting} onClose={() => setDisconnecting(undefined)} onRemoved={device => {
         setDevices(list => list?.filter(item => item.id !== device.id));
+        refresh();
         setNotice(copy.disconnected(device.name));
       }} />
     </div></div>
@@ -111,9 +126,9 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
 
 type SetupProps = { devices?: ClientDevice[]; onConnected: (id: string) => void };
 
-function ComputerSetup(props: SetupProps) {
+function ComputerSetup({ initialPlatform, ...props }: SetupProps & { initialPlatform: DevicePlatform }) {
   const copy = useComputerStrings();
-  const [platform, setPlatform] = useState(browserPlatform);
+  const [platform, setPlatform] = useState(initialPlatform);
   return <LayerCard className="chat-settings-card computer-setup">
     <InstallGuide platform={platform} setPlatform={setPlatform} />
     <PairComputer {...props} />
@@ -144,8 +159,13 @@ function InstallGuide({ platform, setPlatform }: { platform: DevicePlatform; set
     {platform === "linux" ? <SetupCode text={linuxCommands.install} /> : <InstallerDownload platform={platform} />}
     <p className="chat-muted">{copy.codex}</p>
     <p className="chat-muted">{copy.defaultFolder} <code>{platforms[platform].folder}</code></p>
-    <p className="chat-muted">{platform === "linux" ? copy.linuxUpdate : copy.update}</p>
-    {platform === "linux" && <SetupCode text={linuxCommands.update} />}
+    {platform === "linux" ? <>
+      <p className="chat-muted">{copy.linuxStatus}</p>
+      <SetupCode text={linuxCommands.status} />
+      <p className="chat-muted">{copy.linuxUpdate}</p>
+      <SetupCode text={linuxCommands.update} />
+      <SetupCode text={linuxCommands.codexUpdate} />
+    </> : <p className="chat-muted">{copy.update}</p>}
   </section>;
 }
 
@@ -186,6 +206,7 @@ type Pairing =
   | { kind: "pending"; previous: Set<string> }
   | { kind: "ready"; previous: Set<string>; token: Awaited<ReturnType<typeof chatApi.pairDevice>> }
   | { kind: "failed"; error: unknown }
+  | { kind: "wrongCode" }
   | { kind: "expired" };
 
 function PairComputer({ devices, onConnected }: SetupProps) {
@@ -193,38 +214,55 @@ function PairComputer({ devices, onConnected }: SetupProps) {
   const { device: t } = useChatStrings();
   const language = useUiLanguage();
   const [pairing, setPairing] = useState<Pairing>();
+  const [legacy, setLegacy] = useState(false);
   // Request a code only on demand, so downloading and installing never consumes its lifetime.
   useEffect(() => {
     if (pairing?.kind === "pending") {
       const controller = new AbortController();
-      chatApi.pairDevice(controller.signal).then(token => {
-        if (!controller.signal.aborted) setPairing({ kind: "ready", previous: pairing.previous, token });
+      chatApi.pairDevice(controller.signal, legacy).then(token => {
+        if (controller.signal.aborted) return;
+        // Never silently present an old server's code as a verified pairing.
+        const expected = legacy ? /^[A-F0-9]{20}$/ : /^K2\.[A-F0-9]{32}\.[A-Za-z0-9+/]{43}=$/;
+        if (!expected.test(token.code)) {
+          setPairing({ kind: "wrongCode" });
+          return;
+        }
+        setPairing({ kind: "ready", previous: pairing.previous, token });
       }, error => { if (!controller.signal.aborted) setPairing({ kind: "failed", error }); });
       return () => controller.abort();
     }
     if (pairing?.kind !== "ready") return;
     const timer = setTimeout(() => setPairing({ kind: "expired" }), Math.max(0, pairing.token.expiresAt - Date.now()));
     return () => clearTimeout(timer);
-  }, [pairing]);
+  }, [pairing, legacy]);
   useEffect(() => {
     if (pairing?.kind !== "ready") return;
-    const added = devices?.find(device => !pairing.previous.has(device.id));
+    const added = devices?.find(device => !pairing.previous.has(device.id) && device.online && !!device.verified !== legacy);
     if (added) onConnected(added.id);
-  }, [devices, onConnected, pairing]);
+  }, [devices, onConnected, pairing, legacy]);
 
   return <section className="computer-step">
     <h2>{copy.pair}</h2>
     <p className="chat-muted">{location.origin === defaultSite ? copy.checkAddress : copy.replaceAddress(defaultSite)}</p>
     <SetupCode text={location.origin} />
     <p className="chat-muted">{copy.details}</p>
+    <div className="computer-legacy-mode">
+      <Switch aria-label={copy.legacy} checked={legacy} disabled={pairing?.kind === "pending"} onCheckedChange={checked => {
+        setPairing(undefined);
+        setLegacy(checked);
+      }} />
+      {copy.legacy}
+    </div>
+    {legacy ? <Banner variant="alert" description={copy.legacyWarning} /> : <p className="chat-muted">{copy.secure}</p>}
     {pairing?.kind === "ready" ? <div className="computer-token" role="status">
       <SetupCode text={pairing.token.code} />
       <p className="chat-muted">{t.expires(chatFormat(language).time(pairing.token.expiresAt))}</p>
     </div> : <>
       {pairing?.kind === "expired" && <p role="status">{copy.expired}</p>}
+      {pairing?.kind === "wrongCode" && <p role="alert" className="chat-error-text">{copy.wrongCode}</p>}
       {pairing?.kind === "failed" && <p role="alert" className="chat-error-text">{describeError(pairing.error, t.failed, language)}</p>}
       <Button variant="secondary" icon={<IconKey size={16} aria-hidden="true" />} disabled={!devices || pairing?.kind === "pending"}
-        loading={pairing?.kind === "pending"} onClick={() => setPairing({ kind: "pending", previous: new Set(devices?.map(device => device.id)) })}>
+        loading={pairing?.kind === "pending"} onClick={() => setPairing({ kind: "pending", previous: new Set(devices?.filter(device => legacy || device.protocol !== 1).map(device => device.id)) })}>
         {copy.getCode}
       </Button>
     </>}

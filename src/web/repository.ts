@@ -12,6 +12,7 @@ import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import type { WebThread, WebThreadActivity, WebUser, WebPage, WebUserProfile } from "./types.js";
 import { userOffsetMinutes } from "../bot/timezone.js";
 import type { ChatThread } from "./chat-types.js";
+import type { DeviceRegistration } from "./admin-types.js";
 
 import { attachmentDeliveryTurnId, messageView, type SavedAttachment, type SavedTranscript } from "./message-view.js";
 import { UsageRepository, type UsageScope } from "./usage.js";
@@ -68,19 +69,32 @@ export class ConversationRepository {
       user: user ? { id: user.id, name: user.name, username: user.username } : null };
   }
 
-  async users(search: string, offset: number, limit = 50): Promise<WebPage<WebUser>> {
+  private async directoryFilter(search: string, includeDevice = false) {
     const visibleUser = this.botUserId === undefined ? sql`true` : sql`u.tg_id <> ${this.botUserId}`;
-    let matches = sql`true`;
-    if (search) {
-      if (this.db.dialect === "postgres") await refreshPostgresUserSearch(this.db);
-      const normalized = search.toLowerCase();
-      const pattern = `%${normalized.replace(/[\\%_]/g, "\\$&")}%`;
-      const name = this.db.dialect === "postgres" ? sql`u.first_name_search` : sql`unicode_lower(coalesce(u.first_name, ''))`;
-      const username = this.db.dialect === "postgres" ? sql`u.username_search` : sql`unicode_lower(coalesce(u.username, ''))`;
-      matches = sql`${name} like ${pattern} escape ${"\\"}
-        or ${username} like ${pattern} escape ${"\\"}
-        or cast(u.tg_id as text) like ${pattern} escape ${"\\"}`;
-    }
+    if (!search) return visibleUser;
+    if (this.db.dialect === "postgres") await refreshPostgresUserSearch(this.db);
+    const pattern = `%${search.toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+    const name = this.db.dialect === "postgres" ? sql`u.first_name_search` : sql`unicode_lower(coalesce(u.first_name, ''))`;
+    const username = this.db.dialect === "postgres" ? sql`u.username_search` : sql`unicode_lower(coalesce(u.username, ''))`;
+    const device = this.db.dialect === "postgres" ? sql`lower(d.name)` : sql`unicode_lower(d.name)`;
+    return sql`${visibleUser} and (${name} like ${pattern} escape ${"\\"}
+      or ${username} like ${pattern} escape ${"\\"}
+      or cast(u.tg_id as text) like ${pattern} escape ${"\\"}
+      ${includeDevice ? sql`or ${device} like ${pattern} escape ${"\\"} or d.platform like ${pattern} escape ${"\\"}` : sql``})`;
+  }
+
+  async devices(search: string, offset: number, limit = 50): Promise<WebPage<DeviceRegistration>> {
+    const rows = await this.db.query<DeviceRegistration>(sql`
+      select d.id, d.name, d.platform, d.created_at as "pairedAt",
+        u.tg_id as "ownerId", u.first_name as "ownerName", u.username as "ownerUsername"
+      from client_devices d join users u on u.tg_id = d.user_id
+      where ${await this.directoryFilter(search, true)}
+      order by d.created_at desc, d.id limit ${limit + 1} offset ${offset}
+    `);
+    return page(rows, offset, limit);
+  }
+
+  async users(search: string, offset: number, limit = 50): Promise<WebPage<WebUser>> {
     const messageActivity = sql`max((select max(m.created_at) from messages m where m.thread_id = t.id and m.kind <> 'idle_compaction'))`;
     const rows = await this.db.query<WebUser>(sql`
       select u.tg_id as id, u.first_name as name, u.username,
@@ -88,7 +102,7 @@ export class ConversationRepository {
           else coalesce(max(t.created_at), u.created_at) end as "lastActivity",
         count(distinct t.id) as "threadCount"
       from users u left join threads t on t.user_id = u.tg_id
-      where ${visibleUser} and (${matches})
+      where ${await this.directoryFilter(search)}
       group by u.tg_id, u.first_name, u.username, u.created_at
       order by "lastActivity" desc, u.tg_id desc limit ${limit + 1} offset ${offset}
     `);

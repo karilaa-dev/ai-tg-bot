@@ -7,6 +7,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { checkPwaUpdate } from "./pwa-update-browser.js";
 import type { WebHistory } from "../../src/web/types.js";
+import type { AdminDevice } from "../../src/web/admin-types.js";
 import { chromium, type BrowserContext } from "playwright-core";
 
 /** Exercise both website routes with service workers disabled and a real HTTP cache. */
@@ -167,6 +168,25 @@ try {
   await main.getByText("Awaiting /start").waitFor();
   await main.getByRole("button", { name: "Remove Telegram ID 7654321 from allowed users" }).click();
   await main.getByText("Awaiting /start").waitFor({ state: "detached" });
+  await openNavigation.click();
+  await navigation.getByRole("button", { name: "Devices" }).click();
+  await main.getByText("No paired computers yet").waitFor();
+  const deviceRoute = "**/api/admin/devices?*";
+  const device: AdminDevice = {
+    id: "fixture", name: "Alice’s laptop", platform: "macos", pairedAt: Date.now(), ownerId: 1001, ownerName: "Alice Morgan",
+    ownerUsername: "alice_m", online: true, autoEnabled: true, fullEnabled: false, verified: true, clientVersion: "0.1.0", codexVersion: "0.180.0",
+  };
+  await page.route(deviceRoute, route => route.fulfill({ json: { items: [device], nextOffset: null } }));
+  await main.getByRole("button", { name: "Refresh devices" }).click();
+  await main.getByText("Client 0.1.0 · Codex 0.180.0").waitFor();
+  await main.getByText("Authenticated connection · Auto on · Full access off").waitFor();
+  for (const width of [320, 1000]) {
+    await resizeAdmin(width);
+    assert(await main.locator(".admin-device").evaluate(el => el.scrollWidth <= el.clientWidth), `Device details fit at ${width}px`);
+  }
+  await main.getByRole("button", { name: /Open profile for Alice Morgan/ }).click();
+  await main.getByRole("heading", { name: "Profile", exact: true }).waitFor();
+  await page.unroute(deviceRoute);
   await resizeAdmin(768);
   await navigation.getByRole("button", { name: "Codex" }).click();
   await main.getByRole("button", { name: "Connect Codex" }).click();

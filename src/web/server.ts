@@ -16,7 +16,7 @@ import { maxChatBodyBytes } from "./chat-upload.js";
 import type { Logger } from "../logger.js";
 import { ConversationRepository, WebNotFound } from "./repository.js";
 import { WebHttpError as HttpError, requireAdminMutation } from "./auth.js";
-import type { AdminSession, CodexStatus } from "./admin-types.js";
+import type { AdminDevice, AdminSession, CodexStatus } from "./admin-types.js";
 import type { ChatService } from "./chat-types.js";
 import { readBoundedBody, WebChatAuth, type TelegramAuthDependencies } from "./chat-auth.js";
 import { browserSocket, type BrowserSocket } from "./browser-socket.js";
@@ -68,6 +68,13 @@ const headers = {
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 };
 const AllowedUserInput = z.object({ telegramId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
+
+function directoryQuery(request: Request) {
+  const query = new URL(request.url).searchParams;
+  const search = (query.get("q") ?? "").trim().replace(/^@/, "");
+  if (search.length > 200) throw new HttpError(400, "Search is too long.");
+  return { search, offset: integer(query.get("offset"), 0, true) };
+}
 
 // The same wrappers protect every API method and track work that outlives a closed socket.
 export function createWebRoutes(options: WebServerOptions, shutdownSignal: AbortSignal) {
@@ -201,6 +208,17 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         const response = Response.json(session, { headers });
         return session.authenticated ? auth.refreshSession(request, response) : response;
       }, true),
+      "/api/admin/devices": read(async request => {
+        const { search, offset } = directoryQuery(request);
+        const page = await options.repository.devices(search, offset);
+        const items = page.items.map((registration): AdminDevice => {
+          const live = options.devices?.status(registration.id);
+          if (!live?.online) return { ...registration, online: false };
+          const { autoEnabled, fullEnabled, verified, clientVersion, codexVersion } = live;
+          return { ...registration, online: true, autoEnabled, fullEnabled, verified, clientVersion, codexVersion };
+        });
+        return Response.json({ items, nextOffset: page.nextOffset }, { headers });
+      }),
       "/api/admin/allowed-users": {
         ...read(async () => Response.json({ users: await options.access.list() }, { headers })),
         POST: guard(async request => {
@@ -273,10 +291,8 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         }, AbortSignal.any([request.signal, shutdownSignal])), { headers });
       }),
       "/api/users": read(async request => {
-        const query = new URL(request.url).searchParams;
-        const search = (query.get("q") ?? "").trim().replace(/^@/, "");
-        if (search.length > 200) throw new HttpError(400, "Search is too long.");
-        return Response.json(await options.repository.users(search, integer(query.get("offset"), 0, true)), { headers });
+        const { search, offset } = directoryQuery(request);
+        return Response.json(await options.repository.users(search, offset), { headers });
       }),
       "/api/users/:userId/memories": read<"/api/users/:userId/memories">(async request => {
         const query = new URL(request.url).searchParams;

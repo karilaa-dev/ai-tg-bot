@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Badge } from "@cloudflare/kumo/components/badge";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { cn } from "@cloudflare/kumo/utils";
-import { IconArchive, IconArrowDown, IconBrain, IconChartBar, IconChevronRight, IconFingerprint, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconShieldCheck, IconSun, IconUser, IconUsers, IconX } from "@tabler/icons-react";
+import { IconArchive, IconArrowDown, IconBrain, IconBrandApple, IconBrandLinux, IconBrandWindows, IconChartBar, IconChevronRight, IconDevices, IconFingerprint, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconShieldCheck, IconSun, IconUser, IconUsers, IconX } from "@tabler/icons-react";
 import { AdminHeader, AdminPage } from "./admin-page.js";
 import { WorkspaceShell, WorkspaceSidebarHeader } from "./chat/shell-parts.js";
 import { ThreadPreview } from "./chat/thread-list.js";
@@ -16,6 +17,7 @@ import { CodexConnection, CodexNotice } from "./codex-connection.js";
 import { AllowedUsers } from "./allowed-users.js";
 import { AdminPasskeyOffer, AdminSignIn, useAdminPasskeys } from "./admin-passkeys.js";
 import { userLabel, type WebMessage, type WebPage, type WebThread, type WebUser } from "../types.js";
+import type { AdminDevice } from "../admin-types.js";
 import type { ChatHistory, ChatThread } from "../chat-types.js";
 import { adminAttachmentSource } from "./attachments.js";
 import { mergeMessages, TranscriptContent, useLiveChain, useTranscriptScroll } from "./chat/transcript.js";
@@ -39,7 +41,7 @@ function Failure({ message, retry }: { message: string; retry?: () => void }) {
 function selection() {
   const params = new URLSearchParams(location.search);
   const view = params.get("view");
-  if (view === "codex" || view === "allowed-users" || view === "sign-in") return { view, userId: null, threadId: null } as const;
+  if (view === "codex" || view === "allowed-users" || view === "devices" || view === "sign-in") return { view, userId: null, threadId: null } as const;
   const user = Number(params.get("user"));
   const userId = Number.isSafeInteger(user) && user > 0 ? user : null;
   const threadId = params.get("thread");
@@ -51,7 +53,9 @@ function selection() {
   return { view: view === "memories" || view === "profile" ? view : "threads", userId, threadId: null } as const;
 }
 
-function usePages<T extends WebUser | WebThread>(url: string | null) {
+type DirectoryItem = WebUser | WebThread | AdminDevice;
+
+function usePages<T extends DirectoryItem>(url: string | null) {
   const [items, setItems] = useState<T[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [poll, setPoll] = useState<PollState<string>>({ kind: "loading" });
@@ -102,15 +106,34 @@ const sections = [
   { id: "conversations", label: "Conversations", icon: IconMessage },
   { id: "usage", label: "Usage", icon: IconChartBar },
   { id: "allowed-users", label: "Allowed users", icon: IconUsers },
+  { id: "devices", label: "Devices", icon: IconDevices },
   { id: "codex", label: "Codex", icon: IconKey },
   { id: "sign-in", label: "Sign-in", icon: IconFingerprint },
 ] as const;
 
-function App() {
-  const [selected, setSelected] = useState(selection);
+function useDirectorySearch(id: "user-search" | "device-search") {
   const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
+  const people = id === "user-search";
+  useEffect(() => {
+    const timeout = setTimeout(() => setQuery(search.trim()), 250);
+    return () => clearTimeout(timeout);
+  }, [search]);
+  const field = <div className="admin-search">
+    <label htmlFor={id}><IconSearch size={18} aria-hidden="true" /></label>
+    <input ref={searchInput} id={id} type="search" aria-label={people ? "Find a person" : "Find a device"}
+      placeholder={people ? "Name, username or Telegram ID" : "Device, OS, owner or Telegram ID"} maxLength={200} value={search} onChange={e => setSearch(e.target.value)} />
+    {search ? <Button variant="ghost" shape="square" aria-label="Clear search" onClick={() => {
+      setSearch(""); setQuery(""); searchInput.current?.focus();
+    }}><IconX size={17} aria-hidden="true" /></Button> : people && <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>}
+  </div>;
+  return { field, query };
+}
+
+function App() {
+  const [selected, setSelected] = useState(selection);
+  const { field, query } = useDirectorySearch("user-search");
   const { isMobile, openMobile, setOpenMobile, open } = useSidebar();
   const account = useAdminAccount();
   const theme = useTheme();
@@ -124,10 +147,6 @@ function App() {
   const name = user ? userLabel(user) : `Telegram ID ${userId}`;
   const themeLabel = `Switch to ${theme.dark ? "light" : "dark"} theme`;
 
-  useEffect(() => {
-    const timeout = setTimeout(() => setQuery(search.trim()), 250);
-    return () => clearTimeout(timeout);
-  }, [search]);
   useEffect(() => {
     const pop = () => { setSelected(selection()); setOpenMobile(false); };
     window.addEventListener("popstate", pop);
@@ -163,6 +182,7 @@ function App() {
     switch (view) {
       case "codex": return <CodexConnection />;
       case "allowed-users": return <AllowedUsers />;
+      case "devices": return <AdminDevices openProfile={openProfile} />;
       case "sign-in": return <AdminSignIn passkeys={passkeys} />;
       case "usage": return <UsageDashboard key={userId} userId={userId} title={userId ? name : "All conversations"} back={back} all={() => visit("/admin?view=usage")} openThread={openThread} />;
       case "profile": return <UserProfile key={userId} userId={userId} back={back} openThread={id => openThread(userId, id)} openMemories={openMemories} openUsage={openUsage} />;
@@ -181,13 +201,7 @@ function App() {
       case "users": return <div className="chat-view chat-home">
         <AdminHeader title="Conversations" icon={IconMessage} refresh={users.retry} busy={users.loading} refreshLabel="Refresh people" />
         <div className="chat-home-body admin-directory">
-          <div className="admin-search">
-            <label htmlFor="user-search"><IconSearch size={18} aria-hidden="true" /></label>
-            <input ref={searchInput} id="user-search" type="search" aria-label="Find a person" placeholder="Name, username or Telegram ID" maxLength={200} value={search} onChange={e => setSearch(e.target.value)} />
-            {search ? <Button variant="ghost" shape="square" aria-label="Clear search" onClick={() => {
-              setSearch(""); setQuery(""); searchInput.current?.focus();
-            }}><IconX size={17} aria-hidden="true" /></Button> : <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>}
-          </div>
+          {field}
           {people}
         </div>
       </div>;
@@ -243,10 +257,10 @@ function ActivityDate({ time }: { time: number }) {
   </time>;
 }
 
-type Pages<T extends WebUser | WebThread> = ReturnType<typeof usePages<T>>;
+type Pages<T extends DirectoryItem> = ReturnType<typeof usePages<T>>;
 
 function DirectoryList({ title, pages, children, empty }: {
-  title: string; pages: Pages<WebUser | WebThread>; children: ReactNode; empty: ReactNode;
+  title: string; pages: Pages<DirectoryItem>; children: ReactNode; empty: ReactNode;
 }) {
   const { items, error, retry, loading, next, more } = pages;
   return <section className="admin-list" aria-label={title}>
@@ -256,6 +270,49 @@ function DirectoryList({ title, pages, children, empty }: {
     <ul className="chat-thread-list">{children}</ul>
     {next !== null && <div className="chat-sidebar-more"><Button variant="ghost" disabled={loading} onClick={more}>Load more {title.toLowerCase()}</Button></div>}
   </section>;
+}
+
+const platforms = {
+  windows: { label: "Windows", Icon: IconBrandWindows },
+  macos: { label: "macOS", Icon: IconBrandApple },
+  linux: { label: "Linux", Icon: IconBrandLinux },
+};
+
+function AdminDevices({ openProfile }: { openProfile: (id: number) => void }) {
+  const { field, query } = useDirectorySearch("device-search");
+  const devices = usePages<AdminDevice>(`/api/admin/devices?q=${encodeURIComponent(query)}`);
+  return <div className="chat-view chat-home">
+    <AdminHeader title="Devices" icon={IconDevices} refresh={devices.retry} busy={devices.loading} refreshLabel="Refresh devices" />
+    <div className="chat-home-body admin-directory">
+      {field}
+      <DirectoryList title="Paired computers" pages={devices} empty={query
+        ? <Notice title="No matching devices" description="Try another computer name, operating system or owner." />
+        : <Notice title="No paired computers yet" />}>
+        {devices.items.map(device => {
+          const { label, Icon } = platforms[device.platform];
+          const owner = [device.ownerName, device.ownerUsername && `@${device.ownerUsername}`, `ID ${device.ownerId}`].filter(Boolean).join(" · ");
+          return <li key={device.id} className="admin-device">
+            <span className={cn("admin-thread-icon", !device.online && "is-archived")}><Icon size={19} aria-hidden="true" /></span>
+            <div className="admin-row-copy">
+              <div className="admin-device-heading">
+                <strong><bdi>{device.name}</bdi></strong>
+                {devices.error ? <Badge variant="neutral">Status unavailable</Badge>
+                  : <Badge variant={device.online ? "success" : "neutral"} appearance="dot">{device.online ? "Online" : "Offline"}</Badge>}
+              </div>
+              <div><button type="button" className="admin-profile-link" aria-label={`Open profile for ${owner}`} onClick={() => openProfile(device.ownerId)}>
+                <bdi>{owner}</bdi>
+              </button></div>
+              <div className="chat-muted">{label} · <time dateTime={new Date(device.pairedAt).toISOString()} title={dates.full(device.pairedAt)}>Paired {dates.day(device.pairedAt)}</time></div>
+              {device.online && !devices.error && <>
+                <div>Client {device.clientVersion || "unknown"} · Codex {device.codexVersion || "unknown"}</div>
+                <div className="chat-muted">{device.verified ? "Authenticated connection" : "Legacy connection"} · {device.autoEnabled ? "Auto on" : "Auto off"} · {device.fullEnabled ? "Full access on" : "Full access off"}</div>
+              </>}
+            </div>
+          </li>;
+        })}
+      </DirectoryList>
+    </div>
+  </div>;
 }
 
 function PeopleList({ users, activeId, filtered, onSelect }: {

@@ -51,6 +51,12 @@
 
 .admin-directory { align-content: start; padding-top: 24px; }
 .admin-directory .chat-thread-preview { white-space: normal; }
+.admin-device { display: flex; align-items: flex-start; gap: 14px; padding: 14px 10px; font-size: 14px; overflow-wrap: anywhere; }
+.admin-device + .admin-device { border-top: 1px solid var(--color-kumo-line); }
+.admin-device-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.admin-device-heading strong { font-weight: 550; }
+.admin-device .admin-profile-link { max-width: 100%; text-align: left; vertical-align: top; }
+.admin-device .chat-muted { font-size: inherit; }
 .admin-person-id { white-space: nowrap; }
 .admin-search { display: flex; gap: 10px; align-items: center; min-height: 46px; padding: 4px 8px 4px 14px; border-radius: 12px; box-shadow: 0 0 0 1px var(--color-kumo-line); color: var(--chat-subtle); }
 .admin-search label { cursor: text; }

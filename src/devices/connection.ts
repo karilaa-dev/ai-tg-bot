@@ -1,3 +1,4 @@
+import { Capabilities, type liveChannel } from "./channel.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { serve, type ServerWebSocket } from "bun";
 import { raceWithAbort } from "../files/cancel.js";
@@ -5,10 +6,12 @@ import type { Logger } from "../logger.js";
 import type { DeviceWorkspace } from "../web/device-types.js";
 import { DeviceError } from "./errors.js";
 
-export const DEVICE_FRAME_BYTES = 16 * 1024 * 1024;
+const MESSAGE_BYTES = 16 * 1024 * 1024;
+export const DEVICE_FRAME_BYTES = Math.ceil((MESSAGE_BYTES + 16) / 3) * 4;
 type Reply = { id: string; ok: boolean; size?: number; folder?: string; data?: string; end?: boolean; packet?: unknown; executorError?: unknown };
 type Operation = { action: "prepare" | "open" | "write" | "stat" | "key" | "preview" | "upload"; mode: DeviceWorkspace["mode"]; folder: string;
   session?: string; peer?: string; path?: string; data?: string; offset?: number; end?: boolean; limit?: number };
+type Control = { action: "refresh" | "update-client" | "update-codex" };
 type Session = { packet(value: unknown): void; fail(error: DeviceError): void };
 type CloseReason = "heartbeat" | "transport" | "access" | "revoked" | "replaced" | "protocol" | "shutdown" | "peer" | "authorization";
 
@@ -22,9 +25,33 @@ export class DeviceConnection {
   private lastSeen = Date.now();
   private missed = 0;
 
-  constructor(readonly id: string, readonly userId: number, readonly autoEnabled: boolean,
-    readonly windowsSandbox?: DeviceWorkspace["windowsSandbox"], readonly fullEnabled = false,
-    private readonly logger?: Pick<Logger, "debug" | "warn">) {}
+  constructor(readonly id: string, readonly userId: number, public autoEnabled: boolean,
+    public windowsSandbox?: DeviceWorkspace["windowsSandbox"], public fullEnabled = false,
+    private readonly logger?: Pick<Logger, "debug" | "warn">,
+    private readonly auth?: ReturnType<typeof liveChannel> & { platform?: DeviceWorkspace["platform"] }) {}
+
+  readonly connectionId = randomUUID();
+  private onReady?: () => void;
+  private handshakeTimeout?: ReturnType<typeof setTimeout>;
+  private capabilities?: ReturnType<typeof Capabilities.parse>;
+  get verified() { return !!this.auth && !!this.capabilities; }
+  get busy() { return !!(this.streams.size || this.pending.size); }
+
+  status() {
+    const caps = this.capabilities;
+    return { online: true, autoEnabled: this.autoEnabled, fullEnabled: this.fullEnabled, verified: this.verified,
+      connectionId: this.connectionId, busy: this.busy, clientVersion: caps?.clientVersion, codexVersion: caps?.codexVersion || undefined,
+      clientUpdate: !!caps?.clientUpdate, codexUpdate: !!caps?.codexUpdate };
+  }
+
+  // Only a client which answered this fresh challenge may replace an existing connection.
+  authenticate(socket: NonNullable<DeviceConnection["socket"]>, ready: () => void) {
+    if (!this.auth) return ready();
+    this.socket = socket;
+    this.onReady = ready;
+    this.handshakeTimeout = setTimeout(() => this.close(1008, "protocol"), 15_000);
+    if (!socket.sendText(this.auth.challenge)) this.close(1011, "transport");
+  }
 
   connect(socket: NonNullable<DeviceConnection["socket"]>, allowed: () => Promise<boolean>) {
     this.socket = socket;
@@ -48,7 +75,11 @@ export class DeviceConnection {
 
   close(code = 1001, reason: CloseReason = "shutdown") {
     if (this.signal.aborted) return;
+    clearTimeout(this.handshakeTimeout);
     clearInterval(this.timer);
+    if (reason === "revoked" && this.verified) {
+      try { this.socket?.sendText(this.auth!.channel.encode('{"action":"revoke"}')); } catch { /* peer has gone */ }
+    }
     // No peer-provided text, commands, credentials, filenames or user identifiers.
     this.logger?.[this.pending.size || this.streams.size || reason === "heartbeat" || reason === "protocol" ? "warn" : "debug"](
       "computer connection closed", { reason, code, idleMs: Date.now() - this.lastSeen, missed: this.missed,
@@ -60,7 +91,27 @@ export class DeviceConnection {
   }
 
   receive(raw: string) {
-    const reply: Reply = JSON.parse(raw);
+    this.signal.throwIfAborted();
+    if (this.onReady && raw.length > 2048) throw new DeviceError("invalid");
+    const plain = this.auth ? this.auth.channel.decode(raw) : raw;
+    if (Buffer.byteLength(plain) > MESSAGE_BYTES) throw new DeviceError("oversized");
+    const message = JSON.parse(plain);
+    if (this.auth && (this.onReady || message.action === "capabilities")) {
+      const caps = Capabilities.parse(message);
+      const windows = this.auth.platform === "windows";
+      if (this.id && windows !== !!caps.sandbox) throw new DeviceError("invalid");
+      this.capabilities = caps;
+      this.autoEnabled = true;
+      this.windowsSandbox = caps.sandbox || undefined;
+      this.fullEnabled = caps.full;
+      this.pong();
+      clearTimeout(this.handshakeTimeout);
+      const ready = this.onReady;
+      this.onReady = undefined;
+      ready?.();
+      return;
+    }
+    const reply: Reply = message;
     if (typeof reply.id !== "string") throw new Error("Malformed device reply.");
     this.pong();
     if (reply.executorError !== undefined) {
@@ -76,16 +127,16 @@ export class DeviceConnection {
   private send(message: object) {
     this.signal.throwIfAborted();
     const frame = JSON.stringify(message);
-    if (Buffer.byteLength(frame) > DEVICE_FRAME_BYTES) throw new DeviceError("oversized");
+    if (Buffer.byteLength(frame) > MESSAGE_BYTES) throw new DeviceError("oversized");
     try {
       // Bun returns -1 when a message entered the backpressure queue.
-      if (this.socket?.sendText(frame)) return;
+      if (this.socket?.sendText(this.auth ? this.auth.channel.encode(frame) : frame)) return;
     } catch { /* Treat transport failures like a dropped frame. */ }
     this.close(1011, "transport");
     this.signal.throwIfAborted();
   }
 
-  async request(op: Operation, signal?: AbortSignal) {
+  async request(op: Operation | Control, signal?: AbortSignal) {
     const id = randomUUID();
     const timeout = AbortSignal.timeout(30_000);
     const active = AbortSignal.any([this.signal, timeout, ...(signal ? [signal] : [])]);
@@ -94,6 +145,7 @@ export class DeviceConnection {
     try {
       this.send({ id, ...op });
       const reply = await raceWithAbort(result, active);
+      if (!reply.ok && op.action.startsWith("update-")) throw new DeviceError("busy");
       if (!reply.ok) throw new DeviceError(op.action === "open" ? "startup" : "folder");
       return reply;
     } catch (error) {
@@ -169,7 +221,7 @@ export class DeviceConnection {
       },
       websocket: {
         data: {} as RelayData,
-        maxPayloadLength: DEVICE_FRAME_BYTES, backpressureLimit: DEVICE_FRAME_BYTES * 2,
+        maxPayloadLength: MESSAGE_BYTES, backpressureLimit: MESSAGE_BYTES * 2,
         closeOnBackpressureLimit: true, idleTimeout: 0,
         open(socket) { socket.data.bind(socket); },
         message(socket, raw) {

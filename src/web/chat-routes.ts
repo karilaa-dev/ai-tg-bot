@@ -1,5 +1,5 @@
 import { ComputerFiles } from "./device-files.js";
-import { clientDownloadCatalog } from "./client-downloads.js";
+import { clientDownloadCatalog, deviceVersionCatalog } from "./client-downloads.js";
 import { DeviceTargetSchema } from "../devices/workspace.js";
 import { locales } from "../locales.js";
 import { FileTooLargeError, MAX_CHAT_UPLOAD_FILES, MAX_TRANSCRIPTION_BYTES, webFileLimits } from "../files/limits.js";
@@ -40,6 +40,7 @@ const responseHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options":
 export function createChatRoutes(options: WebServerOptions, shutdownSignal: AbortSignal,
   attachment: (request: Request & { params: { threadId: string; fileId: string } }) => Promise<Response>, auth: WebChatAuth, passkeys: WebPasskeys) {
   const downloads = clientDownloadCatalog();
+  const versions = deviceVersionCatalog();
   const enrollments = new ChatRateLimit(30);
   const devices = () => {
     if (!options.devices) throw new WebHttpError(503, "Computer connections are unavailable.");
@@ -233,13 +234,17 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           throw new WebHttpError(502, "Could not transcribe the recording. Try again.");
         } finally { transcribing.delete(userId); }
       }) },
+      "/api/chat/device-versions": read(async () => Response.json(await versions())),
       "/api/chat/client-downloads": read(async () => {
         try { return Response.json({ downloads: await downloads() }); }
         catch { throw new WebHttpError(503, "Client downloads are temporarily unavailable."); }
       }),
       "/api/chat/devices": read(async (_request, userId) =>
         Response.json({ devices: await options.devices?.list(userId) ?? [] })),
-      "/api/chat/devices/pair": { POST: user(async (_request, userId) => Response.json(devices().pair(userId))) },
+      "/api/chat/devices/pair": { POST: user(async (request, userId) => {
+        const { protocol } = z.strictObject({ protocol: z.literal(2).optional() }).parse(await json(request));
+        return Response.json(devices().pair(userId, protocol === 2));
+      }) },
       "/api/chat/devices/:id/rename": {
         POST: user<"/api/chat/devices/:id/rename">(async (request, userId) => {
           await devices().rename(userId, uuid(request.params.id), await json(request));
@@ -252,14 +257,21 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           return Response.json({ ok: true });
         }),
       },
+      "/api/chat/devices/:id/update": {
+        POST: user<"/api/chat/devices/:id/update">(async (request, userId) =>
+          Response.json(await devices().update(userId, uuid(request.params.id), await json(request), versions, request.signal))),
+      },
       "/api/chat/devices/:id/full-access": {
         POST: user<"/api/chat/devices/:id/full-access">(async (request, userId) =>
-          Response.json(await devices().warn(userId, uuid(request.params.id)))),
+          Response.json(await devices().warn(userId, uuid(request.params.id),
+            z.strictObject({ acknowledged: z.boolean().optional() }).parse(await json(request)).acknowledged))),
       },
       "/api/device/pair": { POST: guard(async (request, server) => {
-        if (request.headers.has("origin") || request.headers.get("x-client-protocol") !== "1") throw new WebHttpError(403, "Client required.");
+        const protocol = request.headers.get("x-client-protocol");
+        if (request.headers.has("origin") || (protocol !== "1" && protocol !== "2")) throw new WebHttpError(403, "Client required.");
         enrollments.take(address(request, server));
-        return Response.json(await devices().enroll(await json(request)));
+        const body = await json(request);
+        return Response.json(protocol === "2" ? await devices().secureEnroll(body) : await devices().enroll(body));
       }) },
       "/api/chat/threads": {
         ...read(async (request, userId, chat) => {

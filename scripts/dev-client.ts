@@ -13,6 +13,7 @@ import { CodexRuntimeManager } from "../src/codex/runtime.js";
 import { loadConfig } from "../src/config.js";
 import { createDatabase } from "../src/db/index.js";
 import { createRepos } from "../src/db/repos/index.js";
+import { loadDeviceIdentity } from "../src/devices/channel.js";
 import { DeviceHub } from "../src/devices/hub.js";
 import { RoutedRuntime } from "../src/devices/runtime.js";
 import { maxStoredFileBytes } from "../src/files/limits.js";
@@ -140,7 +141,7 @@ async function main() {
     const sessions = new WebSessionStore(db.db);
     const signIn = localSignIn(new WebChatAuth(config, access, sessions), website);
     cleanup.push(() => signIn.stop());
-    const devices = new DeviceHub(db.db, access);
+    const devices = new DeviceHub(db.db, access, logger, loadDeviceIdentity(path.join(data, "device-key.pem")));
     const fileResolver = new FileResolver(repos.files, undefined, new LocalFileStore(config.FILE_STORAGE_PATH, maxStoredFileBytes(config)));
     const commandRuntime = new RoutedRuntime({ config, repos, fileResolver }, {
       execute: disabled, withCodex: disabled, materializeFiles: disabled, readWorkspaceFile: disabled,
