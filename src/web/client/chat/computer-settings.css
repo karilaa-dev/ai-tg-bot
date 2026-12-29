@@ -53,6 +53,14 @@
 .computer-version { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .computer-version { justify-content: space-between; font-variant-numeric: tabular-nums; }
 .computer-version button { font-size: 14px; }
+.computer-update-status { display: grid; justify-items: start; gap: 8px; }
+.computer-update-status a, .chat-dialog-actions .computer-download {
+  max-width: 100%;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+  text-align: start;
+}
 .computer-rename { display: grid; gap: 12px; margin-top: 12px; }
 .computer-setup { counter-reset: setup; }
 .computer-step {

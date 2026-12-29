@@ -13,6 +13,7 @@ import { useUiLanguage } from "../i18n.js";
 import type { RequestState } from "../request-state.js";
 import { chatApi, ChatApiError, describeError } from "./api.js";
 import { linuxCommands, SetupCode } from "./computer-command.js";
+import { clientReleases, installerNames } from "./computer-installer.js";
 import { useComputerStrings } from "./computer-strings.js";
 import { ComputerVersions, useDeviceVersions } from "./computer-versions.js";
 import { useComputers } from "./devices.js";
@@ -177,14 +178,11 @@ function InstallerDownload({ platform }: { platform: Exclude<DevicePlatform, "li
   }, [revision]);
 
   // The manifest controls availability only. Never use a server-supplied URL or path.
-  const filename = {
-    windows: "ai-karilaa-windows-x64-setup.exe",
-    macos: "ai-karilaa-macos-arm64.dmg",
-  }[platform];
+  const filename = installerNames[platform];
   const available = downloads?.includes(filename);
   return <>
     <LinkButton variant="primary" icon={<IconDownload size={16} aria-hidden="true" />} disabled={!available}
-      href={available ? `https://github.com/karilaa-dev/ai-karilaa-client/releases/latest/download/${filename}` : undefined}
+      href={available ? `${clientReleases}/latest/download/${filename}` : undefined}
       target="_blank" rel="noopener noreferrer">{copy.download(platforms[platform].name)}</LinkButton>
     {downloads && !available && <p role="status" className="chat-muted">{copy.unavailable}</p>}
     {failed && <div role="alert" className="computer-retry">
