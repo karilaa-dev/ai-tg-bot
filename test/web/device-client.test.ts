@@ -1,6 +1,6 @@
 import { enrollment } from "../helpers/device.js";
 import { previewComputerFile, uploadComputerFile } from "../../src/web/client/chat/device-files.js";
-import { recordComputerFile } from "../../src/devices/files.js";
+import { recordComputerFile, uploadPath } from "../../src/devices/files.js";
 import { WebNotFound } from "../../src/web/repository.js";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
@@ -69,15 +69,17 @@ async function fixture() {
   chat.service.send = async (userId, threadId, input) => {
     const device = (await repository.computer(threadId))!;
     const claim = await input.claimUploads?.();
+    let accepted = false;
     try {
+      await claim?.publish();
       const message = await repos.messages.insert({ threadId, role: "user", textPlain: input.text, content: { text: input.text } });
       for (const data of claim?.files ?? []) {
         const row = await recordComputerFile(repos.files, userId, threadId, device, data);
         await repos.files.setMessageId(row.id, message.id);
       }
-      await claim?.publish();
+      accepted = true;
       return { messageId: message.id, turnId: 1, queued: false };
-    } finally { claim?.release(); }
+    } finally { claim?.release(accepted); }
   };
   const hub = new DeviceHub(db.db, access);
   const modal = workspaceRuntime();
@@ -437,10 +439,30 @@ it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated fo
     expect(await fs.readdir(staged)).toEqual([".karilaa-" + session + ".part"]);
     const payload = { text: "", requestId: crypto.randomUUID(), deviceUploads: [session] };
     expect((await f.request(`threads/${auto.id}/messages`, payload)).status).toBe(409);
+    // A directory at the second destination makes the desktop's final rename
+    // fail. Retry the same request, reusing the confirmed first file only.
+    const secondFile = new File(["second"], "second.txt", { type: "text/plain" });
+    const startFile = async (input: File, resume?: string) => {
+      const response = await f.request(transfers, { name: input.name, type: input.type, size: input.size, resume });
+      expect(response.status).toBe(200);
+      return await response.json() as { key: string; session: string; ready?: boolean };
+    };
+    const extra = await startFile(secondFile);
+    const sendChunk = (options: RequestInit) => f.relay(transfers, options);
+    await uploadComputerFile(secondFile, extra, sendChunk);
+    await fs.mkdir(path.join(project, uploadPath(custom.id, extra.session, secondFile.name)));
+    payload.deviceUploads.push(extra.session);
+    expect((await f.request(messages, payload)).status).toBe(409);
+    expect(await startFile(file, session)).toEqual({ session, ready: true });
+    const replacement = await startFile(secondFile, extra.session);
+    expect(replacement.session).not.toBe(extra.session);
+    payload.deviceUploads[1] = await uploadComputerFile(secondFile, replacement, sendChunk);
     const accepted = await f.request(messages, payload);
     expect(accepted.status).toBe(202);
     const { messageId } = await accepted.json() as { messageId: number };
-    const [stored] = await f.repos.files.listForMessage(messageId);
+    const attached = await f.repos.files.listForMessage(messageId);
+    expect(attached).toHaveLength(2);
+    const stored = attached.find(item => item.name === file.name);
     expect(stored).toMatchObject({ name: file.name, size: bytes.length, content_sha256: null, content_md: null });
     const sources = await f.repos.files.listSources(stored!.id);
     expect(sources.map(s => s.transport)).toEqual(["device"]);

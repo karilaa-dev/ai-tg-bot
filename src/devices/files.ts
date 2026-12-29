@@ -45,10 +45,6 @@ export async function recordComputerFile(repo: FilesRepo, userId: number, thread
   }
 }
 
-// A worker may start as soon as the message transaction commits, even
-// before accept() returns. Join the very same final write on a racing read.
-export const pendingComputerFiles = new Map<FileRow["id"], () => Promise<void>>();
-
 export const missingFile = () => new DeviceError("fileMissing", 404);
 
 export async function computerFilePath(repo: FilesRepo, file: FileRow, device: DeviceWorkspace) {
@@ -56,7 +52,6 @@ export async function computerFilePath(repo: FilesRepo, file: FileRow, device: D
   if (!source) throw missingFile();
   const loc = JSON.parse(source.locator_json);
   if (loc?.deviceId !== device.deviceId || loc?.folder !== device.folder || typeof loc?.path !== "string") throw missingFile();
-  if (file.message_id != null) await pendingComputerFiles.get(file.id)?.();
   return transferPath(loc.path);
 }
 

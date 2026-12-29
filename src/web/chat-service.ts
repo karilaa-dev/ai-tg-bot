@@ -1,4 +1,4 @@
-import { recordComputerFile, pendingComputerFiles } from "../devices/files.js";
+import { recordComputerFile } from "../devices/files.js";
 import { chatFileMarker } from "../files/contextMarker.js";
 import { workspace } from "../devices/workspace.js";
 import type { ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
@@ -147,9 +147,12 @@ export class BotChatService implements ChatService {
     if (thread.archived) throw new WebHttpError(409, "Fork this archived conversation to continue it.");
     // Replays resolve above, even after the desktop connection and upload tickets expire.
     const claim = await input.claimUploads?.();
+    let accepted = false;
     try {
-      return await this.submit(userId, threadId, input, device, claim);
-    } finally { claim?.release(); }
+      const result = await this.submit(userId, threadId, input, device, claim);
+      accepted = true;
+      return result;
+    } finally { claim?.release(accepted); }
   }
 
   private async submit(userId: number, threadId: ThreadRow["id"], input: ChatSendInput, device: ReturnType<typeof workspace>,
@@ -174,7 +177,6 @@ export class BotChatService implements ChatService {
       if (device) for (const file of computerFiles) {
         const row = await recordComputerFile(this.repos.files, userId, threadId, device, file);
         createdIds.push(row.id);
-        if (claim) pendingComputerFiles.set(row.id, claim.publish);
         prepared.push({ fileId: row.id, name: row.name, type: row.type, inline: false,
           card: `${chatFileMarker(row.id)} File on the computer: ${row.name} (${row.size} bytes). Use materialize_chat_files for the path.` });
       }
@@ -203,18 +205,19 @@ export class BotChatService implements ChatService {
       const { kind, text, content } = uploadMessage(prepared, input.text);
       // Acceptance must not outlive the lease that owns these files.
       await budget?.assertActive();
+      // Acceptance makes the message immediately runnable. Confirm all desktop
+      // writes first, without holding a database transaction across the network.
+      await claim?.publish();
       const accepted = await this.conversations.accept({
         userId, threadId, source: { kind: "web", requestId: input.requestId },
         kind, text, content: { ...content, webText: input.text.trim(), browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers },
         attachments: prepared.map(file => ({ fileId: file.fileId })),
       });
-      if (accepted.created) await claim?.publish();
       return sendResult(accepted);
     } catch (error) {
       if (error instanceof QuestionClosedError) throw new WebHttpError(409, error.message);
       throw error;
     } finally {
-      if (claim) for (const id of createdIds) pendingComputerFiles.delete(id);
       let cleanup: "checking" | "release" | "recover" = "checking";
       try {
         // Failed preparations and losing retries never leave unreferenced upload blobs. A removal that fails

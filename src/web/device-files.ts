@@ -11,7 +11,9 @@ import type { WebServerOptions } from "./server.js";
 
 const chunk = 1024 * 1024;
 const previewHeaders = { "Cache-Control": "private, no-store", "X-Karilaa-Computer": "1" };
-const uploadSchema = z.strictObject({ name: z.string().min(1).max(512), type: z.string().max(255), size: z.number().int().positive() });
+const uploadSchema = z.strictObject({
+  name: z.string().min(1).max(512), type: z.string().max(255), size: z.number().int().positive(), resume: z.uuid().optional(),
+});
 const peerSchema = z.string().regex(/^[\w+/]{43}=$/);
 const offsetSchema = z.string().regex(/^(0|[1-9]\d{0,14})$/).transform(Number);
 const offline = () => new DeviceError("fileOffline");
@@ -20,7 +22,7 @@ const invalid = () => new WebHttpError(409, "This file transfer expired. Please 
 type Pending = {
   client: DeviceConnection; threadId: string; file: ComputerFile; offset: number;
   peer?: string; busy: boolean; expires: ReturnType<typeof setTimeout>;
-  tail?: Buffer; claimed?: boolean; expired?: boolean; onDisconnect: () => void;
+  tail?: Buffer; published?: boolean; claimed?: boolean; expired?: boolean; onDisconnect: () => void;
 };
 
 // Only metadata, tickets and bounded ciphertext enter the relay. The browser
@@ -33,14 +35,14 @@ export class ComputerFiles {
 
   clear() { for (const id of this.pending.keys()) this.forget(id); }
 
-  private forget(id: string, committed = false) {
+  private forget(id: string) {
     const item = this.pending.get(id);
     if (!item) return;
     clearTimeout(item.expires);
     item.client.signal.removeEventListener("abort", item.onDisconnect);
     this.pending.delete(id);
     if (item.tail) this.stagedBytes -= item.tail.length;
-    if (!committed) {
+    if (!item.published) {
       try { item.client.cancel(id); } catch { /* The client also removes partial files on disconnect. */ }
     }
   }
@@ -70,8 +72,18 @@ export class ComputerFiles {
       let body: unknown;
       const raw = await readBoundedBody(request, 4096);
       try { body = JSON.parse(raw); } catch { throw new WebHttpError(400, "Invalid JSON."); }
-      const { name, type, size } = uploadSchema.parse(body);
+      const { name, type, size, resume } = uploadSchema.parse(body);
       if (size > this.options.config.WEB_FILE_MAX_BYTES) throw new WebHttpError(413, "Upload exceeds the file size limit.");
+      if (resume) {
+        const previous = this.pending.get(resume);
+        if (previous && previous.client === client && previous.threadId === threadId && !previous.claimed && !previous.busy
+          && previous.file.path === uploadPath(threadId, resume, name) && previous.file.size === size && previous.file.type === type) {
+          // Only a confirmed file can be reused. A failed final write may have
+          // removed the desktop's .part, so restart that transfer from byte zero.
+          if (previous.published) return Response.json({ session: resume, ready: true });
+          this.forget(resume);
+        }
+      }
       const key = await this.key(client, device, request.signal);
       if (this.pending.size >= 512 || [...this.pending.values()].filter(p => p.client === client).length >= MAX_CHAT_UPLOAD_FILES * 3) {
         throw new WebHttpError(429, "Too many pending transfers. Please try again later.");
@@ -104,7 +116,7 @@ export class ComputerFiles {
       const end = offset + count === item.file.size;
       if (end) {
         // The desktop renames .part on the authenticated final frame. Hold
-        // only that opaque frame in bounded RAM until the message commits.
+        // only that opaque frame in bounded RAM until a send claims the file.
         if (this.stagedBytes + data.length > 64 * chunk) throw new WebHttpError(429, "Too many pending transfers. Please try again later.");
         item.tail = data;
         this.stagedBytes += data.length;
@@ -127,27 +139,39 @@ export class ComputerFiles {
     const items = ids.map(session => {
       const item = this.pending.get(session);
       if (!item || item.claimed || item.busy || item.client !== client || item.threadId !== threadId ||
-        !item.tail || !item.peer || item.offset !== item.file.size) throw invalid();
-      return { session, item, tail: item.tail, peer: item.peer };
+        (!item.published && !item.tail) || !item.peer || item.offset !== item.file.size) throw invalid();
+      return { session, item, peer: item.peer };
     });
     for (const { item } of items) item.claimed = true;
     const commit = async () => {
-      for (const { session, item, peer, tail } of items) {
+      for (const { session, item, peer } of items) {
         if (!this.pending.has(session) || this.connection(userId, device) !== client) throw invalid();
+        if (item.published) {
+          // A later file or the database may have failed. The desktop has
+          // already closed this upload, so verify its result instead of replaying it.
+          try {
+            if (await computerFileSize(client, device, item.file.path) !== item.file.size) throw missingFile();
+          } catch (error) { this.forget(session); throw error; }
+          continue;
+        }
+        const tail = item.tail!;
         await client.request({ action: "upload", session, mode: device.mode, folder: device.folder, path: item.file.path,
           peer, offset: item.offset - (tail.length - 28), end: true, data: tail.toString("base64") });
-        this.forget(session, true);
+        if (!this.pending.has(session)) throw invalid();
+        item.published = true;
+        this.stagedBytes -= tail.length;
+        item.tail = undefined;
       }
     };
     let publication: Promise<void> | undefined;
     return {
       files: items.map(({ item }) => item.file),
       publish: () => publication ??= commit(),
-      release: () => {
+      release: (accepted: boolean) => {
         for (const { session, item } of items) {
           item.claimed = false;
           // Before acceptance the same tickets can be reclaimed for retry.
-          if (publication || item.expired) this.forget(session);
+          if (accepted || item.expired) this.forget(session);
         }
       },
     };

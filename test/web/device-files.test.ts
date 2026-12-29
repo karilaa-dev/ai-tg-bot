@@ -39,7 +39,11 @@ function fixture() {
     }
     return session;
   };
-  return { request, cancel, upload, claim: (...ids: string[]) => transfers.claim(owner, thread, ids) };
+  const resume = async (session: string, size: number) => {
+    const result = await send(JSON.stringify({ name: "input.txt", type: "text/plain", size, resume: session }));
+    return await result.json() as { session: string; ready?: boolean };
+  };
+  return { request, cancel, upload, resume, claim: (...ids: string[]) => transfers.claim(owner, thread, ids) };
 }
 
 it("releases a rejected claim for retry and forwards the final encrypted frame exactly once", async () => {
@@ -48,10 +52,10 @@ it("releases a rejected claim for retry and forwards the final encrypted frame e
   expect(request).toHaveBeenCalledTimes(2); // key and non-final frame
   const initial = await claim(session);
   await expect(claim(session)).rejects.toMatchObject({ status: 409 });
-  initial.release();
+  initial.release(false);
   const retry = await claim(session);
   await Promise.all([retry.publish(), retry.publish()]);
-  retry.release();
+  retry.release(true);
   expect(request).toHaveBeenCalledTimes(3);
   expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ session, end: true, offset: 1024 * 1024 }));
   expect(cancel).not.toHaveBeenCalled();
@@ -69,4 +73,24 @@ it("cancels both complete and partial unclaimed transfers without publishing the
   expect(cancel).toHaveBeenCalledWith(partial);
   expect(request.mock.calls.some(([op]) => op.action === "upload" && op.end)).toBe(false);
   await expect(claim(complete)).rejects.toMatchObject({ status: 409 });
+});
+
+it("rechecks the first confirmed attachment on retry after the second write fails", async () => {
+  const { request, upload, resume, claim } = fixture();
+  const first = await upload(7), second = await upload(9);
+  request.mockClear().mockResolvedValueOnce({ id: "1", ok: true }).mockRejectedValueOnce(new Error("Disk full"));
+  const batch = await claim(first, second);
+  await expect(batch.publish()).rejects.toThrow("Disk full");
+  batch.release(false);
+
+  expect(await resume(first, 7)).toEqual({ ready: true, session: first });
+  const retry = await claim(first, second);
+  request.mockResolvedValueOnce({ id: "3", ok: true, size: 7 });
+  await retry.publish();
+  retry.release(true);
+  expect(request.mock.calls.map(([op]) => op.action === "upload" ? op.session : op.action)).toEqual([
+    first, second, "stat", second,
+  ]);
+  await expect(claim(first)).rejects.toMatchObject({ status: 409 });
+  await expect(claim(second)).rejects.toMatchObject({ status: 409 });
 });

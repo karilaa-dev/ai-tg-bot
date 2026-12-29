@@ -70,7 +70,7 @@ export const ChatSendSchema = z.object({
 export interface ComputerUploadClaim {
   files: import("../devices/files.js").ComputerFile[];
   publish(): Promise<void>;
-  release(): void;
+  release(accepted: boolean): void;
 }
 export type ChatSendInput = z.infer<typeof ChatSendSchema> & {
   files?: ChatUploadFile[];

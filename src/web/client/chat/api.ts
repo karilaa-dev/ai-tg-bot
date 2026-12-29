@@ -14,6 +14,9 @@ type RequestSession =
 
 let requestSession: RequestSession = { kind: "unbound" };
 const maxHistoryCopies = 16;
+// Only the original File object in this login can suggest resuming an upload.
+// A failed send keeps its files in memory, never in browser storage.
+const previousUploads = new WeakMap<File, { session: RequestSession; threadId: string; requestId: string; ticket: string }>();
 export function bindChatRequests(userId: number) {
   invalidateChatRequests();
   const attachments: AttachmentSource = {
@@ -179,12 +182,18 @@ export const chatApi = {
       const deviceUploads: string[] = [];
       for (const file of input.files) {
         checkSession();
-        const ticket = await chatJson<{ key: string; session: string }>(transfer,
-          json("POST", { name: file.name, size: file.size, type: file.type }));
-        deviceUploads.push(await uploadComputerFile(file, ticket, options => {
+        const previous = previousUploads.get(file);
+        const resume = previous?.session === session && previous.threadId === threadId && previous.requestId === input.requestId
+          && !deviceUploads.includes(previous.ticket) ? previous.ticket : undefined;
+        const ticket = await chatJson<{ key: string; session: string; ready?: false } | { session: string; ready: true }>(transfer,
+          json("POST", { name: file.name, size: file.size, type: file.type, resume }));
+        checkSession();
+        if (!ticket.ready) await uploadComputerFile(file, ticket, options => {
           checkSession();
           return chatFetch(transfer, options);
-        }));
+        });
+        previousUploads.set(file, { session, threadId, requestId: input.requestId, ticket: ticket.session });
+        deviceUploads.push(ticket.session);
       }
       checkSession();
       return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, deviceUploads }));

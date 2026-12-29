@@ -153,6 +153,41 @@ describe("shared web and Telegram conversations", () => {
     expect(await env.repos.turnRuns.listForThread(thread.id)).toEqual([]);
   });
 
+  it("keeps the turn out of the queue until the desktop confirms every file and permits same-ID retry", async () => {
+    const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "linux" as const,
+      name: "PC", folder: "/home/pc/Project" };
+    const hub = new DeviceHub(env.db.db, env.services.access);
+    vi.spyOn(hub, "connection").mockReturnValue(testConnection(device.deviceId, env.user.id));
+    chat = new BotChatService({ devices: hub, services: env.services, api: env.bot.api,
+      repository: new ConversationRepository(env.db.db, env.repos) });
+    const { id } = await chat.createThread(env.user.id, "On PC", device);
+    const accept = vi.spyOn(env.services.turnCoordinator, "accept");
+    const secondWrite = deferred<void>();
+    const started = deferred<void>();
+    const claim = {
+      files: ["one", "two"].map(name => ({ name, path: ".karilaa-files/" + name, type: "text/plain", size: 3 })),
+      publish: vi.fn(async () => {}).mockImplementationOnce(() => { started.resolve(); return secondWrite.promise; }),
+      release: vi.fn(),
+    };
+    const request = { text: "Inspect both", requestId: randomUUID(), claimUploads: vi.fn(async () => claim) };
+    const send = () => chat.send(env.user.id, id, request);
+    const failed = expect(send()).rejects.toThrow("Disk full");
+    await started.promise;
+    const acceptedEarly = accept.mock.calls.length;
+    secondWrite.reject(new Error("Disk full"));
+    await failed;
+    expect(acceptedEarly).toBe(0);
+    expect(await env.repos.turnRuns.webRequest(env.user.id, id, request.requestId)).toBeFalsy();
+    expect(await env.db.db.query(sql`select id from messages where thread_id = ${id}`)).toEqual([]);
+    expect(await env.db.db.query(sql`select id from files where thread_id = ${id}`)).toEqual([]);
+    const sent = await send();
+    expect((await send()).messageId).toBe(sent.messageId);
+    expect(await env.repos.files.listForMessage(sent.messageId)).toHaveLength(2);
+    expect(accept).toHaveBeenCalledOnce();
+    expect(claim.publish).toHaveBeenCalledTimes(2);
+    expect(claim.release).toHaveBeenCalledTimes(2);
+  });
+
   it("accepts metadata-only computer attachments without a server file, index, Telegram mirror, or byte fallback", async () => {
     const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "linux" as const,
       name: "PC", folder: "/home/pc/Project" };

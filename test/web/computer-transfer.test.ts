@@ -46,3 +46,34 @@ it("never falls back to multipart when the destination is unknown or a computer 
   expect(fetch).toHaveBeenCalledTimes(3);
   for (const [, init] of fetch.mock.calls) expect(init.body).not.toBeInstanceOf(FormData);
 });
+
+it("resumes only confirmed files when retrying a failed computer send", async () => {
+  bindChatRequests(42);
+  const thread = crypto.randomUUID(), requestId = crypto.randomUUID();
+  const first = crypto.randomUUID(), failed = crypto.randomUUID(), replacement = crypto.randomUUID();
+  const keys = await crypto.subtle.generateKey("X25519", false, ["deriveBits"]) as CryptoKeyPair;
+  const key = Buffer.from(await crypto.subtle.exportKey("raw", keys.publicKey)).toString("base64");
+  const uploads: string[] = [];
+  const messages: string[][] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (!init.body) return Response.json({ computer: true });
+    if (init.body instanceof Blob) {
+      uploads.push(new Headers(init.headers).get("X-File-Session")!);
+      return new Response(null, { status: 204 });
+    }
+    const body = JSON.parse(String(init.body));
+    if (url.endsWith("/messages")) {
+      messages.push(body.deviceUploads);
+      if (messages.length === 1) return Response.json({ error: "Disk full" }, { status: 409 });
+      return Response.json({ messageId: 11, turnId: 12, queued: false });
+    }
+    if (body.resume === first) return Response.json({ session: first, ready: true });
+    if (body.resume === failed) return Response.json({ session: replacement, key });
+    return Response.json({ session: body.name === "a" ? first : failed, key });
+  });
+  const input = { requestId, text: "Both", files: [new File(["a"], "a"), new File(["b"], "b")] };
+  await expect(chatApi.send(thread, input)).rejects.toThrow("Disk full");
+  expect((await chatApi.send(thread, input)).messageId).toBe(11);
+  expect(uploads).toEqual([first, failed, replacement]);
+  expect(messages).toEqual([[first, failed], [first, replacement]]);
+});
