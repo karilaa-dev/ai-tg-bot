@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos, type Repos } from "../../src/db/repos/index.js";
 import { MIN_SCHEDULE_INTERVAL_MS as HOUR } from "../../src/scheduling/types.js";
+import { DeviceHub } from "../../src/devices/hub.js";
+import { registerComputer } from "../helpers/device.js";
 
 describe("durable scheduled chats", () => {
   let db: AppDatabase;
@@ -113,6 +115,38 @@ describe("durable scheduled chats", () => {
     expect(await repos.schedules.enqueue(42, saved.id)).toBeNull();
     await repos.schedules.update(42, saved.id, { enabled: false });
     await expect(repos.schedules.create(42, input())).rejects.toThrow("archived");
+  });
+
+  it("binds scheduled runs to the paired owner, folder and mode and pauses only that computer on removal", async () => {
+    const hub = new DeviceHub(db.db, { isAllowed: async () => true });
+    const machine = { name: "Laptop", platform: "linux" as const, defaultFolder: "/home/test/Desktop" };
+    const { id: deviceId } = await registerComputer(hub, 42, machine);
+    const device = { deviceId, name: machine.name, platform: machine.platform, folder: "/project", mode: "full" as const };
+    const local = await repos.threads.create({ userId: 42, topicId: null, title: "Local", device, origin: "web" });
+    const other = await repos.threads.create({ userId: 84, topicId: null, title: "Invalid", device, origin: "web" });
+    const create = { ...input(), threadId: local.id };
+    const injected = { device: { ...device, deviceId: randomUUID(), folder: "/elsewhere" } };
+    await expect(repos.schedules.create(84, { ...input(), threadId: other.id })).rejects.toMatchObject({ status: 409 });
+    await expect(repos.schedules.create(42, { ...create, ...injected })).rejects.toThrow();
+    const cloud = await repos.schedules.create(42, input());
+    const saved = await repos.schedules.create(42, create);
+    expect(saved.device).toEqual({ name: "Laptop", mode: "full" });
+    await expect(repos.schedules.update(42, saved.id, { title: "Change", ...injected })).rejects.toThrow();
+    await hub.rename(42, deviceId, { name: "Home" });
+    expect((await repos.schedules.update(42, saved.id, { title: "Local" })).device).toEqual({ name: "Home", mode: "full" });
+    advance(HOUR);
+    expect(await repos.schedules.enqueue(42, saved.id)).toBeNull();
+    const ready = vi.fn(() => true);
+    expect(await repos.schedules.enqueue(42, saved.id, now, ready)).toMatchObject({ threadId: local.id });
+    expect(ready).toHaveBeenCalledWith(42, { ...device, name: "Home" });
+    await hub.revoke(42, deviceId);
+    const items = await repos.schedules.list(42);
+    expect(items.find(s => s.id === saved.id)).toMatchObject({ enabled: false, device: { name: "Home" } });
+    expect(items.find(s => s.id === cloud.id)?.enabled).toBe(true);
+    await expect(repos.schedules.update(42, saved.id, { enabled: true })).rejects.toMatchObject({ status: 409 });
+    await repos.schedules.delete(42, saved.id);
+    expect(await repos.schedules.list(42)).toEqual([cloud]);
+    hub.close();
   });
 
   it("rolls back the queued message and turn when schedule advancement fails", async () => {

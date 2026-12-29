@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
 import { Button } from "@cloudflare/kumo/components/button";
 import { LayerCard } from "@cloudflare/kumo/components/layer-card";
-import { IconBrain, IconChartBar, IconLoader2, IconUser } from "@tabler/icons-react";
+import { IconBrain, IconChartBar, IconDevices, IconLoader2, IconUser } from "@tabler/icons-react";
 import { AdminPage } from "./admin-page.js";
 import { ProfileUsage } from "./usage.js";
 import { apiJson } from "./api.js";
@@ -26,12 +26,13 @@ function interval(minutes: number | null) {
 }
 
 /** A read-only view of one person's account, saved settings and activity. */
-export function UserProfile({ userId, back, openThread, openMemories, openUsage }: {
+export function UserProfile({ userId, back, openThread, openMemories, openUsage, openDevices }: {
   userId: number;
   back: () => void;
   openThread: (threadId: string) => void;
   openMemories: () => void;
   openUsage: () => void;
+  openDevices: () => void;
 }) {
   const [data, setData] = useState<WebUserProfile | null>(null);
   const [error, setError] = useState("");
@@ -88,6 +89,7 @@ export function UserProfile({ userId, back, openThread, openMemories, openUsage 
         <div className="profile-card-heading">
           <h2 id="profile-activity">Activity</h2>
           <div className="profile-badges">
+            <Button variant="ghost" size="sm" onClick={openDevices}><IconDevices size={16} aria-hidden="true" /> Devices</Button>
             <Button variant="ghost" size="sm" onClick={openMemories}><IconBrain size={16} aria-hidden="true" /> Memories</Button>
             <Button variant="ghost" size="sm" onClick={openUsage}><IconChartBar size={16} aria-hidden="true" /> Usage</Button>
           </div>

@@ -22,6 +22,22 @@ describe("SQLite schema initialization", () => {
     expect(await database.db.query<{ tg_id: number }>(sql`select tg_id from users`)).toEqual([{ tg_id: 42 }]);
   });
 
+  it("adds optional computer icons without changing existing registrations or resetting choices", async () => {
+    database = createDatabase(loadTestConfig({ DB_URL: "sqlite::memory:" }));
+    await database.initialize();
+    const { db, search } = database;
+    await createRepos(db, search).users.ensure({ tgId: 42 });
+    await db.execute(sql`alter table client_devices drop column icon`);
+    await db.execute(sql`insert into client_devices(id, user_id, token_hash, name, platform, default_folder, created_at)
+      values ('test', 42, 'device', 'Home PC', 'linux', '/home/pc/chats', 1)`);
+    await database.initialize();
+    expect(await db.query(sql`select id, name, icon from client_devices`))
+      .toEqual([{ id: "test", name: "Home PC", icon: null }]);
+    await db.execute(sql`update client_devices set icon = 'laptop'`);
+    await database.initialize();
+    expect(await db.query(sql`select icon from client_devices`)).toEqual([{ icon: "laptop" }]);
+  });
+
   it("adds independent Codex checkpoints to a pre-Codex chat without importing its history", async () => {
     database = createDatabase(loadTestConfig({ DB_URL: "sqlite::memory:" }));
     await database.initialize();

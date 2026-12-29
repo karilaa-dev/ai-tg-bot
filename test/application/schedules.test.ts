@@ -5,6 +5,8 @@ import { ConversationRepository } from "../../src/web/repository.js";
 import { testTools } from "../helpers/codexTools.js";
 import { deferred } from "../helpers/async.js";
 import { ChatScheduler } from "../../src/scheduling/runner.js";
+import { DeviceHub } from "../../src/devices/hub.js";
+import { registerComputer, testCapabilities, testConnection } from "../helpers/device.js";
 
 let env: GrammyEmulator;
 beforeEach(async () => {
@@ -49,6 +51,68 @@ it("pauses scheduled checks for revoked accounts before enqueueing any work", as
   expect(await env.repos.turnRuns.listForThread(thread.id)).toEqual([]);
   expect((await env.repos.schedules.list(env.user.id))[0]?.enabled).toBe(false);
   await scheduler.stop();
+});
+
+it.each(["auto", "full"] as const)("waits for the paired computer in %s mode and delivers only to the web chat", async mode => {
+  const { config, db, repos, services } = env;
+  const user = (await repos.users.get(env.user.id))!;
+  const userId = user.tg_id;
+  const hub = new DeviceHub(db.db, services.access);
+  const { id: deviceId } = await registerComputer(hub, userId, { name: "My PC", platform: "linux", defaultFolder: "/home/test" });
+  const device = { deviceId, name: "My PC", folder: "/custom/project", mode, platform: "linux" as const };
+  const thread = await repos.threads.create({ userId, topicId: null, origin: "web", device, title: "Local" });
+  const tool = testTools({ buildInput: () => ({ config, db, repos, user, thread, device }) }).find(t => t.name === "schedule_chat")!;
+  const nextRunAt = Date.now() + 60_000;
+  const response = await tool.execute("local", { request: { action: "create", title: "Build", prompt: "Run the tests", nextRunAt,
+    intervalMinutes: mode === "auto" ? null : 60 } });
+  expect(response.isError).toBe(false);
+  const [schedule] = await repos.schedules.list(userId);
+  expect(schedule).toMatchObject({ enabled: true, threadId: thread.id, device: { name: "My PC", mode } });
+  const cloud = await repos.threads.activeForUserTopic(userId, null);
+  const other = testTools({ buildInput: () => ({ config, db, repos, user, thread: cloud }) }).find(t => t.name === "schedule_chat")!;
+  expect(JSON.stringify((await other.execute("list", { request: { action: "list" } })).content)).not.toContain(schedule!.id);
+  await other.execute("edit", { request: { action: "update", id: schedule!.id, patch: { prompt: "Other task" } } });
+  expect((await repos.schedules.list(userId))[0]?.prompt).toBe("Run the tests");
+  const wake = vi.fn((id: string) => services.turnCoordinator.wake(id));
+  const scheduler = new ChatScheduler({ schedules: repos.schedules, access: services.access, logger: services.logger,
+    wake, deviceReady: (owner, workspace) => hub.readyForSchedule(owner, workspace) });
+  const telegram = vi.fn();
+  env.bot.api.config.use(async (prev, method, data, signal) => {
+    if (method === "sendMessage") telegram();
+    return prev(method, data, signal);
+  });
+  try {
+    await scheduler.tick(nextRunAt);
+    expect(await repos.schedules.list(userId)).toEqual([schedule]);
+    expect(await repos.turnRuns.listForThread(thread.id)).toEqual([]);
+    const client = testConnection(deviceId, userId);
+    hub.attach(client, { sendText: () => 1, close() {}, ping: () => 1 });
+    await scheduler.tick(nextRunAt);
+    expect(wake).not.toHaveBeenCalled();
+    client.receive(testCapabilities);
+    if (mode === "full") {
+      await scheduler.tick(nextRunAt);
+      expect(wake).not.toHaveBeenCalled();
+      client.receive(JSON.stringify({ ...JSON.parse(testCapabilities), full: true }));
+    }
+    const resumed = nextRunAt + 12 * 3_600_000;
+    await scheduler.tick(resumed);
+    await services.turnCoordinator.waitForIdle(thread.id);
+    await scheduler.tick(resumed);
+    expect(wake).toHaveBeenCalledExactlyOnceWith(thread.id);
+    expect(await repos.turnRuns.listForThread(thread.id)).toEqual([expect.objectContaining({
+      status: "succeeded", origin: "web", message_thread_id: null,
+    })]);
+    const last = (await repos.messages.listThread(thread.id)).at(-1);
+    expect(last).toMatchObject({ role: "assistant", text_plain: expect.stringContaining("Run the tests"), tg_message_id: null });
+    expect(telegram).not.toHaveBeenCalled();
+    expect((await repos.schedules.list(userId))[0]).toMatchObject({
+      lastRunAt: resumed, enabled: mode === "full", nextRunAt: mode === "full" ? resumed + 3_600_000 : nextRunAt,
+    });
+  } finally {
+    await scheduler.stop();
+    hub.close();
+  }
 });
 
 it("drains the active scan once and never schedules a scan after stop", async () => {

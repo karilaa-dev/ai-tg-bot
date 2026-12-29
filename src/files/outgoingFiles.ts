@@ -1,3 +1,5 @@
+import { workspace } from "../devices/workspace.js";
+import { recordComputerFile, withComputerFiles, uploadPath } from "../devices/files.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { officeFormat, type OfficeValidation } from "../office/validation.js";
@@ -65,7 +67,9 @@ export class OutgoingFiles {
     if (new Set(paths).size !== paths.length) throw new Error("File paths must be unique.");
     this.assertCapacity(added.length);
     for (const key of added) this.slots.set(key, { phase: "reserved" });
-    const results = await prepareWithTwoWorkers(files, (file, index) => this.prepare(async () => {
+    const results = await prepareWithTwoWorkers(files, (file, index) => this.input.thread.device_workspace
+      ? this.computerAttachment(file, paths[index]!, signal)
+      : this.prepare(async () => {
       if (!this.input.commandRuntime) throw new Error("Sandbox command runtime is unavailable.");
       const virtualPath = paths[index]!;
       const name = file.name ?? path.posix.basename(virtualPath);
@@ -116,13 +120,44 @@ export class OutgoingFiles {
     this.assertCapacity(1);
     this.pendingBytes++;
     try {
-      const attachment = await this.prepare(async () => ({ file: await load() }), signal);
+      const attachment = this.input.thread.device_workspace
+        ? await this.generatedOnComputer(await load(), signal)
+        : await this.prepare(async () => ({ file: await load() }), signal);
       this.items.push(attachment);
       this.slots.set(fileKey(attachment), { phase: "ready" });
       return attachment;
     } finally {
       this.pendingBytes--;
     }
+  }
+
+  private async generatedOnComputer(file: DirectFile, signal?: AbortSignal) {
+    const { commandRuntime: runtime, thread, user } = this.input;
+    if (!runtime?.writeWorkspaceFile) throw new Error("Computer storage is unavailable.");
+    if (file.bytes.length > MAX_FILE_BYTES) throw new Error("Generated file exceeds the size limit.");
+    const virtualPath = "/" + uploadPath(thread.id, randomUUID(), file.name);
+    await runtime.writeWorkspaceFile({ userId: user.tg_id, threadId: thread.id, virtualPath, bytes: file.bytes, signal });
+    return this.computerAttachment(file, virtualPath, signal);
+  }
+
+  private async computerAttachment(file: FileOptions | DirectFile, virtualPath: string, signal?: AbortSignal): Promise<CreatedFileAttachment> {
+    const { commandRuntime: runtime, thread, user, repos } = this.input;
+    const device = workspace(thread);
+    if (!device || !runtime?.computerFileSize) throw new Error("Computer storage is unavailable.");
+    const stat = runtime.computerFileSize.bind(runtime);
+    return withComputerFiles(device.deviceId, async () => {
+      const size = await stat({ userId: user.tg_id, threadId: thread.id, virtualPath, maxBytes: MAX_FILE_BYTES, signal });
+      signal?.throwIfAborted();
+      const name = normalizeCreatedFileName(file.name ?? path.posix.basename(virtualPath));
+      const type = file.mime ?? Bun.file(name).type.split(";")[0] ?? "";
+      const stored = await recordComputerFile(repos.files, user.tg_id, thread.id, device, { name, type, size, path: virtualPath });
+      return {
+        fileId: stored.id, name, type: stored.type, size, mimeType: stored.mime_type, inline: false,
+        card: `${chatFileMarker(stored.id)} File on the computer: ${name}`, caption: file.caption,
+        delivery: file.delivery === "voice" ? "voice" : stored.type === "image" && file.delivery !== "document" ? "photo" : "document",
+        origin: "origin" in file ? file.origin : "created_file",
+      };
+    });
   }
 
   async retainDrafts(paths: string[]): Promise<void> {
@@ -289,7 +324,7 @@ export class OutgoingFiles {
     this.buffers.release(attachment);
     try {
       if (await this.input.repos.files.deleteFileIfUnattached(attachment.fileId)) {
-        await this.fileResolver.removeLocalFile(attachment.fileId);
+        if (!this.input.thread.device_workspace) await this.fileResolver.removeLocalFile(attachment.fileId);
       }
     } catch (error) {
       this.input.logger?.warn("failed to remove unqueued created file", { fileId: attachment.fileId, error: String(error) });

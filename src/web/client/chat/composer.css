@@ -9,6 +9,8 @@
 .chat-composer-input:focus-visible { outline: none; }
 .chat-composer-input::placeholder { color: var(--chat-subtle); opacity: 1; }
 .chat-composer-bar { display: flex; align-items: flex-end; gap: 7px; }
+.chat-composer-bar.has-access { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
+.chat-composer-bar.has-access .chat-composer-field { grid-column: 1 / -1; grid-row: 1; padding-inline: 8px; }
 .chat-composer-bar .chat-composer-tool, .chat-composer-bar .chat-composer-send { height: 36px; width: 36px; flex-shrink: 0; }
 .chat-composer-tool { color: var(--chat-subtle); }
 .chat-composer-tool:not(:disabled):hover { color: var(--text-color-kumo-default); }

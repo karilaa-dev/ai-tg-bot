@@ -47,12 +47,14 @@ export async function readAudioSource(input: ToolBuildInput, source: AudioSource
       if (!detected?.mime.startsWith("video/") || webmAudio || mp4Audio) {
         const actual = mp4Audio ? "m4a" : detected && audioFormat("audio." + detected.ext, detected.mime);
         const format = source.format ?? actual ?? audioFormat(name, file?.mime_type ?? undefined);
-        if (!format) return { error: "Unrecognized audio. Inspect the file with ffprobe and convert its audio track in the workspace." };
+        if (!format) return { error: input.device ? "Unrecognized audio. Convert the recording to MP3 or WAV first."
+          : "Unrecognized audio. Inspect the file with ffprobe and convert its audio track in the workspace." };
         return { bytes, format, warning: false };
       }
     }
   }
 
+  if (input.device) return { error: "Extract or split the audio with software available on the computer and supply the resulting clip." };
   if (!runtime) return { error: "Extracting an audio track requires a sandbox." };
   let path: string;
   if (file) {

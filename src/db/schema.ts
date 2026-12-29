@@ -42,6 +42,15 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
     }
     await tx.execute(sql`create index if not exists turn_runs_schedule_thread_idx on turn_runs(thread_id, accepted_at) where schedule_id is not null`);
     const timeType = dialect === "postgres" ? sql`bigint` : sql`integer`;
+    await tx.execute(sql`
+      create table if not exists client_devices (
+        id text primary key, user_id ${timeType} not null references users(tg_id) on delete cascade,
+        token_hash text not null unique, name text not null,
+        platform text not null check(platform in ('macos', 'windows', 'linux')),
+        default_folder text not null, created_at ${timeType} not null
+      )
+    `);
+    await tx.execute(sql`create index if not exists client_devices_user_idx on client_devices(user_id)`);
     // Toybox is website-only. Its histories never enter the main thread, search or turn tables.
     await tx.execute(sql`
       create table if not exists toybox_threads (
@@ -102,10 +111,12 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
     await tx.execute(sql`create index if not exists chat_schedules_user_idx on chat_schedules(user_id)`);
     await tx.execute(sql`create unique index if not exists turn_runs_web_request_idx on turn_runs(user_id, thread_id, web_request_id) where web_request_id is not null`);
     for (const [table, name, definition] of [
+      ["client_devices", "icon", "icon text check(icon in ('laptop', 'desktop', 'server', 'mini', 'workstation'))"],
       ["toybox_threads", "start_request_id", "start_request_id text"],
       ["browser_use_profiles", "session_id", "session_id text"],
       ["browser_use_profiles", "session_timeout_at", "session_timeout_at bigint"],
       // The legacy Pi columns remain untouched until a separate history migration.
+      ["threads", "device_workspace", "device_workspace text"],
       ["threads", "codex_thread_id", "codex_thread_id text"],
       ["threads", "codex_memory_revision", "codex_memory_revision integer"],
       ["messages", "codex_turn_id", "codex_turn_id text"],

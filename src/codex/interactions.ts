@@ -118,6 +118,7 @@ export class Interactions {
       });
       if (telegramId) await withdraw(telegramId);
     };
+    if (input.thread.device_workspace) return { id: message.id, dismiss, item: question ? question.items[0] : cleaned[0] };
     // Persist first so the web client can answer even if its Telegram mirror is offline.
     try {
       signal.throwIfAborted();

@@ -39,6 +39,7 @@ export interface ChatSettings {
 export type ChatSettingsPatch = Partial<Omit<ChatSettings, "timezoneOffsetMinutes">>;
 
 export interface ChatThread extends WebThread {
+  device?: import("./device-types.js").DeviceWorkspace;
   preview?: string;
   searchMatch?: { messageId: number; text: string } | null;
   origin: "telegram" | "web";
@@ -66,7 +67,15 @@ export const ChatSendSchema = z.object({
   questionAnswers: z.array(z.string().min(1).max(32_000)).min(1).max(512).optional(),
 }).refine(input => !input.questionAnswers || (input.questionId && input.questionAnswers.join(", ") === input.text.trim()));
 
-export type ChatSendInput = z.infer<typeof ChatSendSchema> & { files?: ChatUploadFile[] };
+export interface ComputerUploadClaim {
+  files: import("../devices/files.js").ComputerUpload[];
+  publish(): Promise<void>;
+  release(accepted: boolean): void;
+}
+export type ChatSendInput = z.infer<typeof ChatSendSchema> & {
+  files?: ChatUploadFile[];
+  claimUploads?: () => Promise<ComputerUploadClaim>;
+};
 export type ChatUploadFile = Pick<File, "name" | "size" | "type" | "arrayBuffer">;
 
 /** User ids here always come from the verified session, never a request body. */
@@ -82,7 +91,7 @@ export interface ChatService {
   history(userId: number, threadId: string, before?: number, after?: number): Promise<ChatHistory>;
   requireThread(userId: number, threadId: string): Promise<void>;
   markRead(userId: number, threadId: string, messageId: number): Promise<{ readMessageId: number | null; unread: boolean }>;
-  createThread(userId: number, title?: string): Promise<ChatThread>;
+  createThread(userId: number, title?: string, device?: import("./device-types.js").DeviceWorkspace): Promise<ChatThread>;
   send(userId: number, threadId: string, input: ChatSendInput): Promise<ChatSendResult>;
   stop(userId: number, threadId: string): Promise<void>;
   fork(userId: number, threadId: string, messageId?: number): Promise<ChatThread>;

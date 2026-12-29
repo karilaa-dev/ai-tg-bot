@@ -1,7 +1,10 @@
+import { recordComputerFile } from "../devices/files.js";
+import { chatFileMarker } from "../files/contextMarker.js";
+import { workspace } from "../devices/workspace.js";
 import type { ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
 import type { Api } from "grammy";
 import { fileTypeFromBuffer } from "file-type";
-import { ChatSendSchema, type ChatSendInput } from "./chat-types.js";
+import { ChatSendSchema, type ChatSendInput, type ComputerUploadClaim } from "./chat-types.js";
 import type { SqlExecutor } from "../db/sql.js";
 import type { ApplicationServices } from "../application/services.js";
 import type { ConversationService } from "../application/conversations.js";
@@ -28,7 +31,7 @@ export class BotChatService implements ChatService {
   private readonly submitting = new Map<string, Promise<ChatSendResult>>();
   private readonly avatars = new Map<number, { expires: number; value: Promise<Avatar | null> }>();
   private readonly conversations: ConversationService;
-  constructor(private readonly input: { services: ApplicationServices & { conversations: ConversationService }; repository: ConversationRepository; api: Api; downloadFile?: TelegramFileDownloader; uploadRecovery?: UploadRecovery }) {
+  constructor(private readonly input: { devices?: import("../devices/hub.js").DeviceHub; services: ApplicationServices & { conversations: ConversationService }; repository: ConversationRepository; api: Api; downloadFile?: TelegramFileDownloader; uploadRecovery?: UploadRecovery }) {
     this.conversations = input.services.conversations;
   }
 
@@ -107,14 +110,15 @@ export class BotChatService implements ChatService {
     const history = await this.input.repository.history(threadId, before, after, {
       questionsEnabled: this.input.services.config.CODEX_QUESTIONS_ENABLED,
     });
-    return { ...history, thread: { ...history.thread, origin: thread.origin, topicId: thread.topic_id },
+    return { ...history, thread: { ...history.thread, device: await this.input.repository.chatDevice(thread), origin: thread.origin, topicId: thread.topic_id },
       draft: this.input.services.turnCoordinator.draft(threadId),
       ...webFileLimits(this.input.services.config) };
   }
 
-  async createThread(userId: number, title = "New conversation"): Promise<ChatThread> {
-    return threadView(await this.conversations.create({ userId, title, origin: "web",
-      link: telegramConversationLink(this.input.api, this.input.services.logger) }));
+  async createThread(userId: number, title = "New conversation", device?: import("./device-types.js").DeviceWorkspace): Promise<ChatThread> {
+    const thread = await this.conversations.create({ userId, title, device, origin: "web",
+      link: telegramConversationLink(this.input.api, this.input.services.logger) });
+    return threadView(thread, await this.input.repository.chatDevice(thread));
   }
 
   async send(userId: number, threadId: ThreadRow["id"], input: ChatSendInput): Promise<ChatSendResult> {
@@ -132,14 +136,34 @@ export class BotChatService implements ChatService {
     const thread = await this.thread(userId, threadId);
     const prior = await this.repos.turnRuns.webRequest(userId, threadId, input.requestId);
     if (prior) return sendResult(prior);
+    const device = workspace(thread);
+    if (device) {
+      if (!this.input.devices) throw new WebHttpError(409, "Computer connections are unavailable.");
+      this.input.devices.connection(userId, device);
+    }
     if (input.questionId && !this.input.services.config.CODEX_QUESTIONS_ENABLED) {
       throw new WebHttpError(409, "This question is closed.");
     }
     if (thread.archived) throw new WebHttpError(409, "Fork this archived conversation to continue it.");
+    // Replays resolve above, even after the desktop connection and upload tickets expire.
+    const claim = await input.claimUploads?.();
+    let accepted = false;
+    try {
+      const result = await this.submit(userId, threadId, input, device, claim);
+      accepted = true;
+      return result;
+    } finally { claim?.release(accepted); }
+  }
+
+  private async submit(userId: number, threadId: ThreadRow["id"], input: ChatSendInput, device: ReturnType<typeof workspace>,
+    claim?: ComputerUploadClaim) {
     const files = input.files ?? [];
-    if (!input.text.trim() && !files.length) throw new WebHttpError(400, "Write a message or attach a file.");
-    if (files.length > MAX_CHAT_UPLOAD_FILES) throw new WebHttpError(413, `Upload up to ${MAX_CHAT_UPLOAD_FILES} files.`);
-    if (files.some(file => !Number.isSafeInteger(file.size) || file.size <= 0 || file.size > this.input.services.config.WEB_FILE_MAX_BYTES)) {
+    const computerFiles = claim?.files ?? [];
+    if ((device && files.length) || (!device && computerFiles.length)) throw new WebHttpError(400, "Wrong upload destination.");
+    const uploads = [...files, ...computerFiles];
+    if (!input.text.trim() && !uploads.length) throw new WebHttpError(400, "Write a message or attach a file.");
+    if (uploads.length > MAX_CHAT_UPLOAD_FILES) throw new WebHttpError(413, `Upload up to ${MAX_CHAT_UPLOAD_FILES} files.`);
+    if (uploads.some(file => !Number.isSafeInteger(file.size) || file.size <= 0 || file.size > this.input.services.config.WEB_FILE_MAX_BYTES)) {
       throw new WebHttpError(413, "Upload exceeds the file size limit.");
     }
     await this.user(userId);
@@ -148,8 +172,15 @@ export class BotChatService implements ChatService {
     const budget = files.length ? await new UploadBudget(this.input.services.db.db, this.input.services.config)
       .reserve(userId, files.reduce((sum, file) => sum + file.size, 0)) : undefined;
     const prepared: UploadItem[] = [];
-    const createdIds: FileRow["id"][] = [];
+    const cloudFileIds: FileRow["id"][] = [];
     try {
+      if (device) for (const file of computerFiles) {
+        const row = await recordComputerFile(this.repos.files, userId, threadId, device, file);
+        // The ticket's unattached row is also the durable cleanup record. Keep it
+        // across failed sends until a retry attaches it or recovery removes it.
+        prepared.push({ fileId: row.id, name: row.name, type: row.type, inline: false,
+          card: `${chatFileMarker(row.id)} File on the computer: ${row.name} (${row.size} bytes). Use materialize_chat_files for the path.` });
+      }
       for (const file of files) {
         await budget!.beforeWrite(file.size);
         const bytes = Buffer.from(await file.arrayBuffer());
@@ -163,7 +194,7 @@ export class BotChatService implements ChatService {
           await own(ingested.fileId);
           return ingested;
         });
-        createdIds.push(result.fileId);
+        cloudFileIds.push(result.fileId);
         const stored = await this.repos.files.get(result.fileId);
         if (!stored) throw new Error("Upload record disappeared.");
         await this.input.services.fileResolver.persistFile(stored, bytes);
@@ -175,6 +206,9 @@ export class BotChatService implements ChatService {
       const { kind, text, content } = uploadMessage(prepared, input.text);
       // Acceptance must not outlive the lease that owns these files.
       await budget?.assertActive();
+      // Acceptance makes the message immediately runnable. Confirm all desktop
+      // writes first, without holding a database transaction across the network.
+      await claim?.publish();
       const accepted = await this.conversations.accept({
         userId, threadId, source: { kind: "web", requestId: input.requestId },
         kind, text, content: { ...content, webText: input.text.trim(), browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers },
@@ -189,7 +223,7 @@ export class BotChatService implements ChatService {
       try {
         // Failed preparations and losing retries never leave unreferenced upload blobs. A removal that fails
         // stays recorded in the database and is retried by recovery.
-        for (const id of createdIds) {
+        for (const id of cloudFileIds) {
           const deleted = await this.repos.files.deleteFileIfUnattached(id, tx => budget!.queueFileCleanup(tx, id));
           // An attached file belongs to an accepted message and is never removed.
           if (!deleted && await this.repos.files.get(id)) continue;
@@ -239,7 +273,7 @@ export class BotChatService implements ChatService {
     const created = await this.conversations.fork({ userId, threadId, messageId, origin: "web",
       link: telegramConversationLink(this.input.api, this.input.services.logger) });
     const reads = (await this.repos.threadReads.states(userId, [created.id])).get(created.id);
-    return { ...threadView(created), unread: reads?.unread ?? false, lastMessageId: reads?.lastMessageId ?? null };
+    return { ...threadView(created, await this.input.repository.chatDevice(created)), unread: reads?.unread ?? false, lastMessageId: reads?.lastMessageId ?? null };
   }
 
   async compact(userId: number, threadId: ThreadRow["id"]): Promise<{ messageId: number }> {
@@ -260,8 +294,8 @@ export class BotChatService implements ChatService {
   async usage(userId: number, days: number, signal?: AbortSignal) { await this.user(userId); return this.input.repository.usageReport({ userId, days }, signal); }
 }
 
-function threadView(thread: ThreadRow): ChatThread {
-  return { id: thread.id, userId: thread.user_id, title: thread.title, archived: Boolean(thread.archived),
+function threadView(thread: ThreadRow, device: ChatThread["device"]): ChatThread {
+  return { id: thread.id, device, userId: thread.user_id, title: thread.title, archived: Boolean(thread.archived),
     parentThreadId: thread.parent_thread_id, forkPointMessageId: thread.fork_point_message_id,
     lastActivity: thread.created_at, activity: null, origin: thread.origin, topicId: thread.topic_id,
     unread: false, lastMessageId: null };

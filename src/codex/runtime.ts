@@ -16,6 +16,8 @@ import { CodexCredentials, NoChatGPTLogin, type Login } from "./credentials.js";
 import { IDLE_COMPACTION_LEAD_MS } from "./cache-policy.js";
 import { additionalContext, startupMemory, userInput } from "./inputs.js";
 import { RpcError, type CodexRpc, type Params } from "./rpc.js";
+import type { DeviceWorkspace } from "../web/device-types.js";
+import { DeviceCodexRpc } from "./device.js";
 import { ThreadBridge } from "./threadBridge.js";
 import { buildThreadTitlePrompt, THREAD_TITLE_SYSTEM_PROMPT, type ThreadTitlePromptInput } from "./threadTitle.js";
 import { dynamicTools } from "./tools.js";
@@ -80,13 +82,14 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     }
   }
 
-  private async settings(imageGeneration: ImageGeneration, apps?: AppAccess) {
+  private async settings(imageGeneration: ImageGeneration, rpc: CodexRpc, apps?: AppAccess) {
     const { config } = this.deps;
+    const device = rpc instanceof DeviceCodexRpc ? rpc.device : undefined;
     return {
       // Codex rebuilds the developer message from this configuration when compacting.
-      developerInstructions: await renderSystemPrompt(config),
-      model: config.CODEX_MODEL, cwd: SANDBOX_WORKSPACE,
-      permissions: "chat",
+      developerInstructions: await renderSystemPrompt(config, device),
+      model: config.CODEX_MODEL,
+      ...(device ? {} : { cwd: SANDBOX_WORKSPACE, permissions: "chat" }),
       approvalPolicy: apps ? { granular: {
         sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true,
       } } : "never",
@@ -115,7 +118,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
         // connector uses codex_apps and is independent of this namespace.
         "features.code_mode.excluded_tool_namespaces": imageGeneration === "api"
           ? ["video_understanding"] : ["video_understanding", "images"],
-        skills: { config: [
+        skills: device ? { include_instructions: false } : { config: [
           { path: "/etc/codex/skills/video-understanding/SKILL.md", enabled: false },
           ...(apps?.sound ? [] : [{ name: "generate-audio", enabled: false }]),
           // The bundled skill describes native imagegen and a standalone CLI.
@@ -132,7 +135,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     options: { retryStartup?: boolean } = {},
   ) {
     const { config, commandRuntime, logger } = this.deps;
-    if (!commandRuntime?.withCodex) throw new Error("Codex requires the Modal app-server runtime.");
+    if (!commandRuntime?.withCodex) throw new Error("Codex requires an App Server runtime.");
     const signal = AbortSignal.any([external, this.shutdown.signal]);
     signal.throwIfAborted();
     const apiKey = config.OPENAI_API_KEY;
@@ -146,6 +149,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     });
     const scope = { userId: thread.user_id, threadId: thread.id, signal, retryStartup: options.retryStartup };
     const run = (login: Login) => commandRuntime.withCodex!(scope, async rpc => {
+      if (!!thread.device_workspace !== (rpc instanceof DeviceCodexRpc)) throw new Error("Unexpected Codex workspace.");
       let current = login;
       let refreshing: Promise<typeof current> | undefined;
       let refreshFailed = false;
@@ -212,7 +216,10 @@ export class CodexRuntimeManager implements CodexRuntimeService {
 
   async runtime(thread: ThreadRow, user: UserRow, origin?: ThreadRow["origin"]): Promise<ThreadRuntime> {
     const current = await this.owned(thread, user);
-    const bridge = new ThreadBridge({ ...this.deps, browserRuntime: this.browserRuntime, user, thread: current, origin });
+    const device: DeviceWorkspace | undefined = current.device_workspace
+      ? await this.deps.commandRuntime?.deviceWorkspace?.(current.user_id, current.id) : undefined;
+    if (current.device_workspace && !device) throw new Error("The connected computer is unavailable.");
+    const bridge = new ThreadBridge({ ...this.deps, device, browserRuntime: this.browserRuntime, user, thread: current, origin });
     return { bridge, run: async (input, message, emit) => {
       if (this.active.has(thread.id)) throw new Error("This conversation already has an active turn.");
       const controller = new AbortController();
@@ -225,8 +232,8 @@ export class CodexRuntimeManager implements CodexRuntimeService {
         let memory: Awaited<ReturnType<typeof startupMemory>> | undefined;
         return await this.connect(current, signal, async connection => {
           const { rpc, signal, provider, imageGeneration } = connection;
-          const apps = provider === "openai-codex" ? await appAccess(rpc, signal, path => bridge.canUseReadOnlyPath(path)) : undefined;
-          const settings = await this.settings(imageGeneration, apps);
+          const apps = !device && provider === "openai-codex" ? await appAccess(rpc, signal, path => bridge.canUseReadOnlyPath(path)) : undefined;
+          const settings = await this.settings(imageGeneration, rpc, apps);
           const response = saved
             ? await rpc.request("thread/resume", { ...settings, threadId: saved, excludeTurns: true }, signal)
             : await rpc.request("thread/start", {
@@ -274,7 +281,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     const timeoutMs = config.CODEX_TURN_TIMEOUT_MS || (idle ? IDLE_COMPACTION_LEAD_MS : 0);
     return this.connect(current, timeout(signal, timeoutMs), async connection => {
       if (idle && connection.provider !== idle.provider) throw new Error("The cached provider changed.");
-      const resumed = await connection.rpc.request("thread/resume", { ...await this.settings(connection.imageGeneration), threadId: id, excludeTurns: true }, connection.signal);
+      const resumed = await connection.rpc.request("thread/resume", { ...await this.settings(connection.imageGeneration, connection.rpc), threadId: id, excludeTurns: true }, connection.signal);
       // Provisioning a fresh VM can outlast the remaining cache window.
       if (idle && (Date.now() >= idle.expiresAt || resumed.model !== config.CODEX_MODEL)) {
         throw new Error("The estimated prompt cache is no longer available.");
@@ -299,7 +306,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     }
     await this.connect(destination, timeout(signal, 0), async ({ rpc, signal, imageGeneration }) => {
       const response = await rpc.request("thread/fork", {
-        ...await this.settings(imageGeneration), threadId: current.codex_thread_id, lastTurnId, excludeTurns: true,
+        ...await this.settings(imageGeneration, rpc), threadId: current.codex_thread_id, lastTurnId, excludeTurns: true,
       }, signal);
       await this.deps.repos.threads.setCodexThread(destination.id, threadId(response));
     });
@@ -311,7 +318,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     const id = thread?.codex_thread_id;
     if (!thread || !id) throw new Error("No completed Codex conversation for a title.");
     return this.connect(thread, timeout(undefined, config.THREAD_TITLE_TIMEOUT_MS), async ({ rpc, signal, imageGeneration, recordAuth }) => {
-      await rpc.request("thread/resume", { ...await this.settings(imageGeneration), threadId: id, excludeTurns: true }, signal);
+      await rpc.request("thread/resume", { ...await this.settings(imageGeneration, rpc), threadId: id, excludeTurns: true }, signal);
       const page = await rpc.request("thread/turns/list", { threadId: id, limit: 1 }, signal);
       const last = Array.isArray(page.data) ? asRecord(page.data[0]) : undefined;
       if (!last?.id) throw new Error("No turn available for title generation.");

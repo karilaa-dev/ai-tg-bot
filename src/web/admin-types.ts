@@ -1,4 +1,18 @@
+import type { DevicePlatform } from "./device-types.js";
 export type { AllowedUser } from "../access/control.js";
+
+/** The user is selected by the route. Keep paths and credentials private. */
+export interface DeviceRegistration {
+  id: string;
+  name: string;
+  platform: DevicePlatform;
+  pairedAt: number;
+}
+
+export type AdminDevice = DeviceRegistration & (
+  | { online: false }
+  | { online: true; autoEnabled: boolean; fullEnabled: boolean; verified: boolean; clientVersion?: string; codexVersion?: string }
+);
 
 export type AdminSession =
   | { authenticated: false; loginAvailable: boolean; passkeyAvailable?: boolean }

@@ -8,6 +8,7 @@ import type { ChatHistory, ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { routeChunk, useRoute } from "../route-chunk.js";
 import { chatApi, describeError, isAbort, MAX_SEARCH_LENGTH } from "./api.js";
+import { ComputerIcon } from "./computer-icon.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 import { threadPreview } from "./thread-groups.js";
 import { isUnread, isWorking, ThreadDate } from "./thread-list.js";
@@ -215,7 +216,9 @@ export function ChatSearch({ open, onOpenChange, recent, onOpen }: {
                 {(thread: ChatThread) => {
                   const snippet = shown && thread.searchMatch ? matchSnippet(thread.searchMatch.text, shownQuery) : threadPreview(thread.preview);
                   return <CommandPalette.Item key={thread.id} value={thread} disabled={pending} onClick={event => activate(thread, event.metaKey || event.ctrlKey)} className="chat-search-item">
-                    <span className="chat-search-icon" aria-hidden="true"><IconMessage size={16} /></span>
+                    <span className="chat-search-icon" aria-hidden="true">
+                      {thread.device ? <ComputerIcon device={thread.device} size={16} /> : <IconMessage size={16} />}
+                    </span>
                     <span className="chat-search-main">
                       <span className="chat-search-line">
                         <CommandPalette.HighlightedText className="chat-search-title" text={thread.title} highlights={matchRanges(thread.title, shownQuery)} />

@@ -11,7 +11,7 @@ export function createGenerateSpeechTool(input: ToolBuildInput) {
     inputSchema: z.object({
       text: z.string().trim().min(1).max(4000).describe("Words to speak in the requested language. Optional inline directions like [whispering] or [excited] control delivery."),
       voice: z.string().trim().min(1).max(128).optional().describe("Known Fish Audio voice ID. Omit for the default voice. Never invent IDs."),
-      delivery: z.enum(["voice", "document", "workspace"]).optional().describe("Default voice for a playable Telegram message, document for an MP3 file, workspace for editing or embedding."),
+      delivery: z.enum(["voice", "document", "workspace"]).optional().describe("Default voice for a playable message, document for an MP3 file, workspace for editing or embedding."),
     }),
     execute: async ({ text, voice, delivery = "voice" }, signal) => {
       try {
@@ -27,7 +27,7 @@ export function createGenerateSpeechTool(input: ToolBuildInput) {
           await input.commandRuntime.writeWorkspaceFile({
             userId: input.user.tg_id, threadId: input.thread.id, virtualPath, bytes, signal,
           });
-          return { ...metadata, attached: false, path: sandboxWorkspaceFile(virtualPath), size: bytes.length };
+          return { ...metadata, attached: false, path: input.device ? virtualPath : sandboxWorkspaceFile(virtualPath), size: bytes.length };
         }
         if (!input.outgoingFiles) return { error: "Attachment queue is unavailable." };
         const file = await input.outgoingFiles.bytes(async () => ({

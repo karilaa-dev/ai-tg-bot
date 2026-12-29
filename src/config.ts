@@ -23,6 +23,7 @@ const ConfigSchema = z.object({
         && (url.protocol === "https:" || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)));
     } catch { return false; }
   }, "WEB_PUBLIC_URL must be an HTTPS origin (HTTP is permitted only on loopback).").transform(value => new URL(value).origin).optional()),
+  DEVICE_IDENTITY_FILE: OptionalStringSchema,
   WEB_HOST: z.string().trim().min(1).default("0.0.0.0"),
   WEB_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   // File sizes must fit the PostgreSQL files.size integer column.

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, loadTestConfig } from "../../src/config.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos, type Repos } from "../../src/db/repos/index.js";
+import { DeviceHub } from "../../src/devices/hub.js";
 import { SandboxConsentRequired } from "../../src/files/source.js";
 import { FileResolver } from "../../src/files/resolver.js";
 import { createLogger } from "../../src/logger.js";
@@ -28,6 +29,7 @@ const telegram = fakeTelegramLogin();
 describe("conversation browser", () => {
   let database: AppDatabase;
   let access: AccessControl;
+  let devices: DeviceHub;
   let repos: Repos;
   let repository: ConversationRepository;
   const fetchPrices = vi.fn<() => Promise<Response>>();
@@ -43,6 +45,7 @@ describe("conversation browser", () => {
     await database.initialize();
     access = new AccessControl(database.db);
     await access.initialize();
+    devices = new DeviceHub(database.db, access);
     repos = createRepos(database.db, database.search);
     fetchPrices.mockReset().mockImplementation(async () => Response.json({
       "gpt-test": { input_cost_per_token: 2 / 1e6, output_cost_per_token: 10 / 1e6,
@@ -52,7 +55,7 @@ describe("conversation browser", () => {
     resolver = new FileResolver(repos.files);
     controller = new AbortController();
     const login = await telegram;
-    api = createWebRoutes({ db: database.db, config, access, repository, fileResolver: resolver, logger: createLogger(config), chat: signInOnlyChat(), telegramAuth: login.dependencies }, controller.signal);
+    api = createWebRoutes({ db: database.db, config, access, devices, repository, fileResolver: resolver, logger: createLogger(config), chat: signInOnlyChat(), telegramAuth: login.dependencies }, controller.signal);
     server = serve({ hostname: "127.0.0.1", port: 0, development: false, routes: api.routes, fetch: api.fetch });
     const cookie = await login.signIn(server.url, ADMIN_ID);
     request = (url, init) => {
@@ -64,9 +67,53 @@ describe("conversation browser", () => {
   });
   afterEach(async () => {
     controller.abort();
+    devices.close();
     await server.stop(true);
     await api.drain();
     await database.destroy();
+  });
+
+  it("lists devices only for the selected user, excluding private paths and pairing credentials", async () => {
+    await thread(1);
+    await thread(2);
+    await thread(99);
+    for (const [id, name] of [[1, "Офис 100%"], [2, "Studio"], [99, "Bot"]] as const) {
+      await database.db.execute(sql`insert into client_devices(id,user_id,token_hash,name,platform,default_folder,created_at)
+        values (${fixtureUuid(id)}, ${id}, ${`private-${id}`}, ${name}, 'macos', '/private/path', ${id})`);
+    }
+    const live = { online: true, autoEnabled: true, fullEnabled: false, verified: true, clientVersion: "0.1.0", codexVersion: "0.180.0" };
+    const status = vi.spyOn(devices, "status").mockImplementation(id => ({
+      ...live, online: id === fixtureUuid(1), connectionId: crypto.randomUUID(), busy: false, clientUpdate: false, codexUpdate: false,
+    }));
+    const response = await request("/api/users/1/devices");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({ items: [
+      { id: fixtureUuid(1), name: "Офис 100%", platform: "macos", pairedAt: 1, ...live },
+    ], nextOffset: null });
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledWith(fixtureUuid(1));
+    expect(await (await request("/api/users/2/devices")).json()).toEqual({ items: [
+      { id: fixtureUuid(2), name: "Studio", platform: "macos", pairedAt: 2, online: false },
+    ], nextOffset: null });
+    status.mockRestore();
+    for (const q of ["офис", "100%", "macOS"]) {
+      const filtered = await request(`/api/users/1/devices?q=${encodeURIComponent(q)}`);
+      expect(await filtered.json()).toMatchObject({ items: [{ name: "Офис 100%", online: false }], nextOffset: null });
+    }
+    for (const q of ["_", "Studio", "alice"]) {
+      expect(await repository.devices(1, q, 0)).toEqual({ items: [], nextOffset: null });
+    }
+    await database.db.execute(sql`insert into client_devices(id,user_id,token_hash,name,platform,default_folder,created_at)
+      values (${fixtureUuid(3)}, 1, 'private-3', 'Office', 'linux', '/private/path', 3)`);
+    expect(await repository.devices(1, "", 0, 1)).toMatchObject({ items: [{ name: "Office" }], nextOffset: 1 });
+    expect(await repository.devices(1, "", 1, 1)).toMatchObject({ items: [{ name: "Офис 100%" }], nextOffset: null });
+    expect((await request("/api/admin/devices")).status).toBe(404);
+    expect((await request("/api/users/99/devices")).status).toBe(404);
+    expect((await request("/api/users/999/devices")).status).toBe(404);
+    expect((await request("/api/users/1/devices?offset=-1")).status).toBe(400);
+    expect((await request("/api/users/1/devices?q=" + "a".repeat(201))).status).toBe(400);
+    expect((await request("/api/users/1/devices", { method: "DELETE" })).status).toBe(405);
+    expect((await request("/api/users/1/devices", { method: "POST" })).status).toBe(405);
   });
 
   it("searches only visible thread messages across pagination and nested forks", async () => {

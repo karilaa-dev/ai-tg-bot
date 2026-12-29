@@ -1,4 +1,6 @@
 import path from "node:path";
+import { z } from "zod";
+import { nativePath } from "../../devices/workspace.js";
 import type { Repos } from "../../db/repos/index.js";
 import type { FileRow } from "../../db/types.js";
 import { threadChainScope } from "../../memory/retrieval.js";
@@ -20,6 +22,24 @@ export async function getScopedFile(input: ToolBuildInput, fileId: string): Prom
   const isCurrentTurnAttachment = input.outgoingFiles?.ready.some((attachment) => attachment.fileId === fileId) ?? false;
   if (!scope.fileIds.includes(fileId) && !isCurrentTurnAttachment) return undefined;
   return input.repos.files.get(fileId, scope.messageScopes);
+}
+
+// Device file transfers always use virtual slash-separated paths underneath
+// the selected folder, even for Full access. Accept a native path from a tool
+// result too (e.g. a file just restored by materialize_chat_files).
+export function workspacePath(input: ToolBuildInput) {
+  const device = input.device;
+  if (!device) return z.string().regex(/^\//, "path must be an absolute workspace path");
+  const paths = nativePath(device.platform);
+  return z.string().min(1).max(4096).describe("Use /filename relative to the selected folder, or an absolute path inside it.").transform((value, ctx) => {
+    const relative = paths.isAbsolute(value) ? paths.relative(device.folder, value) : undefined;
+    const within = relative && !paths.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + paths.sep);
+    const virtual = within ? "/" + relative.split(paths.sep).join("/") : value;
+    if (virtual.startsWith("/") && !/[\\:\x00-\x1f]/u.test(virtual) && !value.split(/[\\/]/u).includes("..")
+      && virtual.slice(1).split("/").every(part => part && part !== "." && part !== "..")) return virtual;
+    ctx.addIssue({ code: "custom", message: "Use /filename inside the selected folder." });
+    return z.NEVER;
+  });
 }
 
 export function normalizeBashCwd(value: string): string {

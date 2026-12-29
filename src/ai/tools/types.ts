@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { DeviceWorkspace } from "../../web/device-types.js";
 import type { AppConfig } from "../../config.js";
 import type { AppDatabase } from "../../db/index.js";
 import type { Repos } from "../../db/repos/index.js";
@@ -16,6 +17,7 @@ export type CodexProvider = "openai" | "openai-codex";
 export type ImageGeneration = "native" | "api" | "off";
 
 export interface ToolBuildInput {
+  device?: DeviceWorkspace;
   config: AppConfig;
   db: AppDatabase;
   repos: Repos;

@@ -1,3 +1,4 @@
+import { deviceErrors } from "../../devices/errors.js";
 import { uk } from "./i18n.uk.js";
 import { localeFromTag, type Locale } from "../../locales.js";
 import { createContext, useContext } from "react";
@@ -210,6 +211,20 @@ export function useSharedStrings(): SharedStrings { return shared[useUiLanguage(
 
 /** Translate actionable server messages and fall back by status for unknown errors. */
 const serverErrors = new Map<string, Record<Exclude<UiLanguage, "en">, string>>([
+  ...Object.values(deviceErrors).map(entry => [entry.en, entry] as const),
+  ["Computer connections are unavailable.", { ru: "Подключение компьютеров недоступно.", uk: "Підключення комп’ютерів недоступне." }],
+  ["This file transfer expired. Please try again.", { ru: "Время передачи файла истекло. Повторите попытку.", uk: "Час передавання файлу минув. Спробуйте ще раз." }],
+  ["Use a current browser over HTTPS to open computer files.", { ru: "Для файлов с компьютера нужен современный браузер и HTTPS.", uk: "Для файлів із комп’ютера потрібні сучасний браузер і HTTPS." }],
+  ["Computer disconnected. Reconnect it to continue.", { ru: "Компьютер отключился. Подключите его снова, чтобы продолжить.", uk: "Комп’ютер відключився. Щоб продовжити, підключіть його знову." }],
+  ["This computer is no longer connected to your account.", { ru: "Этот компьютер больше не привязан к вашей учётной записи.", uk: "Цей комп’ютер більше не прив’язаний до вашого облікового запису." }],
+  ["This chat already has a schedule. Edit it instead.", { ru: "В этом чате уже есть расписание. Измените его.", uk: "У цьому чаті вже є розклад. Змініть його." }],
+  ["Fork this archived conversation to schedule it.", { ru: "Создайте ветку архивного чата, чтобы настроить расписание.", uk: "Створіть відгалуження архівного чату, щоб налаштувати розклад." }],
+  ["Choose a future time for the next run.", { ru: "Выберите время следующего запуска в будущем.", uk: "Виберіть майбутній час для наступного запуску." }],
+  ["Schedule not found.", { ru: "Расписание не найдено.", uk: "Розклад не знайдено." }],
+  ["Computer not found.", { ru: "Компьютер не найден.", uk: "Комп’ютер не знайдено." }],
+  ["Pairing or permission expired. Start again from the website.", { ru: "Срок действия кода или разрешения истёк. Начните заново на сайте.", uk: "Термін дії коду або дозволу минув. Почніть знову на сайті." }],
+  ["Read the Full Access warning for five seconds first.", { ru: "Прочитайте предупреждение о полном доступе и подождите пять секунд.", uk: "Прочитайте попередження про повний доступ і зачекайте п’ять секунд." }],
+  ["Choose an absolute folder on the computer, below the drive root.", { ru: "Укажите полный путь к папке на компьютере. Корень диска выбрать нельзя.", uk: "Вкажіть повний шлях до папки на комп’ютері. Корінь диска вибрати не можна." }],
   ["This passkey is not registered here. Sign in with Telegram, then add a new passkey in Settings.", { ru: "Этот ключ доступа здесь не зарегистрирован. Войдите через Telegram и добавьте новый ключ в настройках.", uk: "Цей ключ доступу тут не зареєстровано. Увійдіть через Telegram і додайте новий ключ у налаштуваннях." }],
   ["This passkey could not be verified. Try again.", { ru: "Не удалось проверить ключ доступа. Попробуйте ещё раз.", uk: "Не вдалося перевірити ключ доступу. Спробуйте ще раз." }],
   ["The passkey request expired. Try again.", { ru: "Время запроса ключа доступа истекло. Попробуйте ещё раз.", uk: "Час очікування ключа доступу минув. Спробуйте ще раз." }],

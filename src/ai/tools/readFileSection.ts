@@ -27,6 +27,7 @@ export function createReadFileSectionTool(input: ToolBuildInput) {
         return { error: "file not found in this thread" };
       }
       if (file.extraction_status === "source_only") {
+        if (input.device) return { error: "not_indexed", file_id, message: "Use materialize_chat_files to inspect the original on the computer." };
         const media = mediaGuidance(file);
         if (media) return { error: "media_not_indexed", file_id, message: media.hint };
         return {

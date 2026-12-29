@@ -5,6 +5,7 @@ import { Sidebar } from "@cloudflare/kumo/components/sidebar";
 import { IconClock } from "@tabler/icons-react";
 import type { ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
+import { ComputerIcon } from "./computer-icon.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 import { groupLabel, groupThreads, threadPreviewParts } from "./thread-groups.js";
 
@@ -52,6 +53,9 @@ export function ThreadList({ threads, activeId, scheduled, onSelect }: {
             <button type="button" className={cn("chat-thread", active && "is-active", isUnread(thread) && "is-unread")} aria-current={active ? "page" : undefined} onClick={() => onSelect(thread)}>
               <span className="chat-thread-line">
                 <span className="chat-thread-title">{thread.title}</span>
+                {thread.device && <span className="chat-thread-scheduled" title={thread.device.name}>
+                  <ComputerIcon device={thread.device} size={14} /><span className="sr-only">, {thread.device.name}, {t.device[thread.device.mode]}</span>
+                </span>}
                 {timed && <span className="chat-thread-scheduled" title={t.scheduled} aria-hidden="true"><IconClock size={14} /></span>}
                 <ThreadDate thread={thread} format={format} now={now} />
               </span>

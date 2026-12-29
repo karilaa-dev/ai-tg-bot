@@ -24,7 +24,7 @@ export async function resolveThreadFiles(input: FileScopeInput, signal?: AbortSi
   const [files, refs, sourceIds] = await Promise.all([
     input.repos.files.listByIds(selected, scope.messageScopes),
     input.repos.files.listTelegramFileRefs(selected),
-    input.repos.files.listIdsWithSources(selected, ["web", "local"], "default"),
+    input.repos.files.listIdsWithSources(selected, input.thread.device_workspace ? ["device"] : ["web", "local"], "default"),
   ]);
   signal?.throwIfAborted();
   const storedIds = new Set(sourceIds);

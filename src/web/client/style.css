@@ -6,6 +6,7 @@
 @import "./chat/transcript.css";
 @import "./chat/browser-preview.css";
 @import "./chat/composer.css";
+@import "./chat/devices.css";
 @import "./chat/pages.css";
 @import "./chat/search.css";
 @import "./chat/replies.css";

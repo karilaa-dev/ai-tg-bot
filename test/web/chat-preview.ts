@@ -203,6 +203,9 @@ export const server = serve({
         return json(created, 201);
       },
     },
+    "/api/chat/threads/:id/device-files": {
+      GET: request => find(request.params.id) ? json({ computer: false }) : json({ error: "Not found." }, 404),
+    },
     "/api/chat/threads/:id/messages": {
       GET: request => {
         const target = find(request.params.id);

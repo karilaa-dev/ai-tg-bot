@@ -285,3 +285,23 @@ it("keeps valid attachments when another exceeds the size or count limit", () =>
   expect(total.problem).toEqual({ kind: "total-too-large", names: ["big.zip"], maxBytes: 10 });
   expect(fileProblemText(total.problem!, "ru")).toContain("big.zip");
 });
+
+it("restores a computer destination with its text but requires fresh capabilities and Full access", () => {
+  const store = new DraftStore(1);
+  const id = fixtureUuid(4);
+  const draft = { ...emptyDraft, text: "Use this computer" };
+  store.write("new", draft);
+  store.write("new", draft, {
+    device: { id, name: "Office", platform: "windows", defaultFolder: "private", online: true,
+      verified: true, autoEnabled: true, fullEnabled: true, connectionId: "previous" },
+    target: { mode: "full", deviceId: id, folder: "C:\Work", confirmation: "sensitive" }, expiresAt: Date.now() + 10000,
+  });
+  expect(sessionStorage.getItem("chat-draft:1:new")).toBeNull();
+  expect(sessionStorage.getItem("chat-draft:1:computer:new")).not.toMatch(/sensitive|previous|private|expiresAt/);
+  const reloaded = new DraftStore(1);
+  expect(reloaded.read("new")).toEqual(draft);
+  expect(reloaded.restoredComputer?.device.online).toBe(false);
+  expect(reloaded.restoredComputer?.target).toEqual({ mode: "full", deviceId: id, folder: "C:\Work" });
+  reloaded.write("new", draft);
+  expect(new DraftStore(1).restoredComputer).toBeUndefined();
+});

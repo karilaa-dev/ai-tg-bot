@@ -1,6 +1,7 @@
 import { sha256Hex } from "../files/hash.js";
 
 import type { Api } from "grammy";
+import type { DeviceWorkspace } from "../web/device-types.js";
 import type { AppConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import type { Repos } from "../db/repos/index.js";
@@ -38,6 +39,7 @@ export class ThreadBridge {
   user: UserRow;
   thread: ThreadRow;
   origin: ThreadRow["origin"];
+  readonly device?: DeviceWorkspace;
   readonly config: AppConfig;
   readonly db: AppDatabase;
   readonly repos: Repos;
@@ -62,6 +64,7 @@ export class ThreadBridge {
 
   constructor(input: {
     config: AppConfig;
+    device?: DeviceWorkspace;
     db: AppDatabase;
     repos: Repos;
     logger: Logger;
@@ -72,6 +75,7 @@ export class ThreadBridge {
     browserRuntime?: BrowserUseRuntimeManager;
   }) {
     this.user = input.user;
+    this.device = input.device;
     this.thread = input.thread;
     this.origin = input.origin ?? input.thread.origin;
     this.config = input.config;
@@ -224,9 +228,10 @@ export class ThreadBridge {
   }
 
   buildInput(imageGeneration?: ToolBuildInput["imageGeneration"]): ToolBuildInput {
-    const stage = this.commandRuntime?.stageWorkspaceFile?.bind(this.commandRuntime);
+    const stage = this.device ? undefined : this.commandRuntime?.stageWorkspaceFile?.bind(this.commandRuntime);
     return {
       imageGeneration,
+      device: this.device,
       config: this.config,
       db: this.db,
       repos: this.repos,
@@ -267,6 +272,7 @@ export class ThreadBridge {
 
   async resolveFile(file: FileRow, signal?: AbortSignal): Promise<ResolvedChatFile> {
     signal?.throwIfAborted();
+    if (this.device || this.thread.device_workspace) throw new Error("Computer files stay on the computer. Use materialize_chat_files for the native path.");
     const turn = this.turn;
     const cached = turn?.fileCache.get(file.id);
     if (cached && (!file.content_sha256 || cached.contentSha256 === file.content_sha256)) return cached;

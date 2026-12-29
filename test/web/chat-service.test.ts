@@ -1,3 +1,6 @@
+import { DeviceHub } from "../../src/devices/hub.js";
+import { testConnection } from "../helpers/device.js";
+import { computerFilePath, uploadPath } from "../../src/devices/files.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
@@ -148,6 +151,91 @@ describe("shared web and Telegram conversations", () => {
     expect(env.services.routerState.pendingTextBursts.size).toBe(0);
     await new Promise(resolve => setTimeout(resolve, 1_100));
     expect(await env.repos.turnRuns.listForThread(thread.id)).toEqual([]);
+  });
+
+  it("keeps the turn out of the queue until the desktop confirms every file and permits same-ID retry", async () => {
+    const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "linux" as const,
+      name: "PC", folder: "/home/pc/Project" };
+    const hub = new DeviceHub(env.db.db, env.services.access);
+    vi.spyOn(hub, "connection").mockReturnValue(testConnection(device.deviceId, env.user.id));
+    chat = new BotChatService({ devices: hub, services: env.services, api: env.bot.api,
+      repository: new ConversationRepository(env.db.db, env.repos) });
+    const { id } = await chat.createThread(env.user.id, "On PC", device);
+    const accept = vi.spyOn(env.services.turnCoordinator, "accept");
+    const secondWrite = deferred<void>();
+    const started = deferred<void>();
+    const claim = {
+      files: ["one", "two"].map(name => {
+        const session = randomUUID();
+        return { session, name, path: uploadPath(id, session, name), type: "text/plain", size: 3 };
+      }),
+      publish: vi.fn(async () => {}).mockImplementationOnce(() => { started.resolve(); return secondWrite.promise; }),
+      release: vi.fn(),
+    };
+    const request = { text: "Inspect both", requestId: randomUUID(), claimUploads: vi.fn(async () => claim) };
+    const send = () => chat.send(env.user.id, id, request);
+    const failed = expect(send()).rejects.toThrow("Disk full");
+    await started.promise;
+    const acceptedEarly = accept.mock.calls.length;
+    secondWrite.reject(new Error("Disk full"));
+    await failed;
+    expect(acceptedEarly).toBe(0);
+    expect(await env.repos.turnRuns.webRequest(env.user.id, id, request.requestId)).toBeFalsy();
+    expect(await env.db.db.query(sql`select id from messages where thread_id = ${id}`)).toEqual([]);
+    const rows = () => env.db.db.query(sql`select id from files where thread_id = ${id} order by id`);
+    const staged = await rows();
+    expect(staged).toHaveLength(2);
+    accept.mockRejectedValueOnce(new Error("Transaction rolled back"));
+    await expect(send()).rejects.toThrow("Transaction rolled back");
+    expect(claim.release).toHaveBeenLastCalledWith(false);
+    expect(await rows()).toEqual(staged);
+    const sent = await send();
+    expect(await rows()).toEqual(staged);
+    expect((await send()).messageId).toBe(sent.messageId);
+    expect(await env.repos.files.listForMessage(sent.messageId)).toHaveLength(2);
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(claim.publish).toHaveBeenCalledTimes(3);
+    expect(claim.release).toHaveBeenCalledTimes(3);
+  });
+
+  it("accepts metadata-only computer attachments without a server file, index, Telegram mirror, or byte fallback", async () => {
+    const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "linux" as const,
+      name: "PC", folder: "/home/pc/Project" };
+    const hub = new DeviceHub(env.db.db, env.services.access);
+    vi.spyOn(hub, "connection").mockReturnValue(testConnection(device.deviceId, env.user.id));
+    chat = new BotChatService({ devices: hub, services: env.services, api: env.bot.api,
+      repository: new ConversationRepository(env.db.db, env.repos) });
+    const thread = await chat.createThread(env.user.id, "On PC", device);
+    const plain = new File(["private"], "note.txt", { type: "text/plain" });
+    const bytes = vi.spyOn(plain, "arrayBuffer");
+    await expect(chat.send(env.user.id, thread.id, { text: "", requestId: randomUUID(), files: [plain] }))
+      .rejects.toThrow("Wrong upload destination");
+    expect(bytes).not.toHaveBeenCalled();
+    const session = randomUUID();
+    const claim = {
+      files: [{ session, name: "note.txt", type: "text/plain", size: 7, path: uploadPath(thread.id, session, "note.txt") }],
+      publish: vi.fn(async () => {}), release: vi.fn(),
+    };
+    const request = { text: "", requestId: randomUUID(), claimUploads: vi.fn(async () => claim) };
+    const persist = vi.spyOn(env.services.fileResolver, "persistFile");
+    const resolve = vi.spyOn(env.services.fileResolver, "resolveFile");
+    const sent = await chat.send(env.user.id, thread.id, request);
+    expect((await chat.send(env.user.id, thread.id, request)).messageId).toBe(sent.messageId);
+    expect(persist).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    const files = await env.repos.files.listForMessage(sent.messageId);
+    expect(files).toHaveLength(1);
+    const row = files[0]!;
+    expect(row).toMatchObject({ name: "note.txt", size: 7, extraction_status: "source_only", content_sha256: null, content_md: null });
+    expect(request.claimUploads).toHaveBeenCalledOnce();
+    expect(claim.publish).toHaveBeenCalledOnce();
+    expect(claim.release).toHaveBeenCalledOnce();
+    expect(await computerFilePath(env.repos.files, row, device)).toBe(claim.files[0]!.path);
+    await expect(computerFilePath(env.repos.files, row, { ...device, folder: "/home/elsewhere" })).rejects.toThrow("original location");
+    await expect(env.services.fileResolver.resolveFile(row)).rejects.toThrow("only available on the computer");
+    await expect(env.services.fileResolver.persistFile(row, Buffer.from("private"))).rejects.toThrow("cannot be persisted");
+    expect(calls.filter(call => ["sendDocument", "sendPhoto", "createForumTopic"].includes(call.method))).toHaveLength(0);
+    hub.close();
   });
 
   it("creates and uses website conversations when Telegram topic creation fails", async () => {

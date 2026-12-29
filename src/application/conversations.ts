@@ -1,3 +1,5 @@
+import { workspace } from "../devices/workspace.js";
+import type { DeviceWorkspace } from "../web/device-types.js";
 import { clearMemoryRevisions } from "../db/repos/users.js";
 import { locales } from "../locales.js";
 import { sql } from "drizzle-orm";
@@ -54,6 +56,7 @@ export class ConversationService {
 
   async create(input: {
     userId: number; title: string; origin: ThreadRow["origin"]; link?: ConversationLink;
+    device?: DeviceWorkspace;
     parent?: { threadId: ThreadRow["id"]; messageId: number | null };
     signal?: AbortSignal;
   }): Promise<ThreadRow> {
@@ -62,12 +65,12 @@ export class ConversationService {
     const title = input.title.trim() || "New conversation";
     if (Array.from(title).length > 128) throw new ConversationError(400, "Use a conversation title of at most 128 characters.");
     input.signal?.throwIfAborted();
-    const topicId = await input.link?.create(input.userId, title, input.signal) ?? null;
+    const topicId = input.device ? null : await input.link?.create(input.userId, title, input.signal) ?? null;
     try {
       input.signal?.throwIfAborted();
       await this.user(input.userId);
       return await this.services.repos.threads.create({
-        userId: input.userId, title, topicId, origin: input.origin,
+        userId: input.userId, title, topicId, origin: input.origin, device: input.device,
         titleSource: title === "New conversation" ? "placeholder" : "explicit",
         parentThreadId: input.parent?.threadId, forkPointMessageId: input.parent?.messageId,
       });
@@ -84,6 +87,7 @@ export class ConversationService {
   }) {
     const thread = await this.thread(input.userId, input.threadId);
     const user = await this.user(input.userId);
+    if (thread.device_workspace && input.source.kind !== "web") throw new ConversationError(403, "Use the website for computer chats.");
     if (thread.archived) throw new ConversationError(409, "Fork this archived conversation to continue it.");
     input.signal?.throwIfAborted();
     return this.services.turnCoordinator.accept({
@@ -125,7 +129,7 @@ export class ConversationService {
       }
       signal.throwIfAborted();
       const created = await this.create({ userId: user.tg_id, title: Array.from(`Fork: ${thread.title}`).slice(0, 128).join(""),
-        origin: input.origin, link: input.link, parent: { threadId: thread.id, messageId: point }, signal });
+        origin: input.origin, device: workspace(thread), link: input.link, parent: { threadId: thread.id, messageId: point }, signal });
       try {
         signal.throwIfAborted();
         await this.services.codex.fork(thread, created, user, visible?.role === "assistant" ? visible.codex_turn_id : null, signal);
@@ -157,7 +161,7 @@ export class ConversationService {
       if (this.compactions.has(threadId)) continue;
       void turnCoordinator.tryIdleCompaction(due, async signal => {
         const thread = await repos.threads.get(threadId);
-        if (!thread?.codex_thread_id || thread.archived || thread.user_id !== userId || !await access.isAllowed(userId)) return;
+        if (!thread?.codex_thread_id || thread.device_workspace || thread.archived || thread.user_id !== userId || !await access.isAllowed(userId)) return;
         const user = await repos.users.get(userId);
         if (!user || await repos.turnRuns.hasUnfinished(threadId) || this.compactions.has(threadId) || Date.now() >= expiresAt) return;
         signal.throwIfAborted();

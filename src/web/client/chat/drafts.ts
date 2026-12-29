@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ComputerChoice } from "./devices.js";
 import { ChatSendSchema, type ChatSendInput } from "../../chat-types.js";
 
 /** `requestId` is kept while the content is unchanged so a retried send cannot post twice. */
@@ -16,6 +17,12 @@ const noPendingSends: readonly PendingSend[] = [];
 const storagePrefix = "chat-draft:";
 const TextSend = ChatSendSchema.refine(input => input.text.length > 0);
 const PendingText = z.array(z.unknown());
+// Persist the destination and text as one value. No grant, live capability,
+// connection ID or default folder belongs in a restored draft.
+const ComputerDraft = z.object({
+  text: z.string(), deviceId: z.uuid(), name: z.string(), platform: z.enum(["linux", "windows", "macos"]),
+  mode: z.enum(["auto", "full"]), folder: z.string().optional(),
+});
 
 export function clearStoredDrafts(keepPrefix?: string) {
   try {
@@ -55,10 +62,22 @@ export class DraftStore {
   private listeners = new Set<() => void>();
   private closed = false;
   private prefix: string;
+  readonly restoredComputer?: ComputerChoice;
 
   constructor(readonly userId: number) {
     this.prefix = `${storagePrefix}${userId}:`;
     clearStoredDrafts(this.prefix);
+    try {
+      const saved = ComputerDraft.safeParse(JSON.parse(sessionStorage.getItem(this.prefix + "computer:new") ?? "null"));
+      if (saved.success) {
+        const { text, deviceId, name, platform, mode, folder } = saved.data;
+        this.drafts.set("new", { ...emptyDraft, text });
+        this.restoredComputer = {
+          device: { id: deviceId, name, platform, defaultFolder: "", online: false, autoEnabled: false, fullEnabled: false },
+          target: { deviceId, mode, folder },
+        };
+      }
+    } catch { /* No usable draft in this tab. */ }
   }
 
   get active() { return !this.closed; }
@@ -76,10 +95,22 @@ export class DraftStore {
     return { ...emptyDraft, text };
   }
 
-  write(key: DraftKey, draft: Draft) {
+  write(key: DraftKey, draft: Draft, computer?: ComputerChoice) {
     if (this.closed) return;
     if (isEmptyDraft(draft)) this.drafts.delete(key); else this.drafts.set(key, draft);
     try {
+      if (key === "new") {
+        const storageKey = this.prefix + "computer:new";
+        if (computer && draft.text) {
+          sessionStorage.removeItem(this.prefix + key);
+          sessionStorage.removeItem(this.prefix + "retry:" + key);
+          const { deviceId, mode, folder } = computer.target;
+          const { name, platform } = computer.device;
+          sessionStorage.setItem(storageKey, JSON.stringify({ text: draft.text, deviceId, name, platform, mode, folder }));
+          return;
+        }
+        sessionStorage.removeItem(storageKey);
+      }
       if (draft.text) sessionStorage.setItem(this.prefix + key, draft.text); else sessionStorage.removeItem(this.prefix + key);
       const retryKey = this.prefix + "retry:" + key;
       if (draft.text && draft.requestId && !draft.files.length) {

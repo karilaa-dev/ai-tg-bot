@@ -2,13 +2,17 @@ import { z } from "zod";
 import type { FileRow } from "../../db/types.js";
 import { MAX_FILE_BYTES } from "../../files/limits.js";
 import { isVideoFile } from "../../files/mediaType.js";
-import { getScopedFile, normalizeBashCwd } from "./helpers.js";
+import { getScopedFile, normalizeBashCwd, workspacePath } from "./helpers.js";
 import type { ToolBuildInput } from "./types.js";
 
 export const mediaSource = {
   file_id: z.string().uuid().optional(),
   path: z.string().startsWith("/").max(4096).optional(),
 };
+
+export function mediaSourceSchema(input: ToolBuildInput) {
+  return input.device ? { ...mediaSource, path: workspacePath(input).optional() } : mediaSource;
+}
 
 export function mediaGuidance(file: FileRow) {
   if (file.type === "other" && isVideoFile(file.name, file.mime_type)) {
@@ -30,6 +34,7 @@ export async function readMediaSource(
 ): Promise<Buffer> {
   signal?.throwIfAborted();
   const { file_id, path } = source;
+  if (input.device || input.thread.device_workspace) throw new Error("Computer files cannot be sent to media tools.");
   let bytes: Buffer;
   if (file_id) {
     const file = await getScopedFile(input, file_id);

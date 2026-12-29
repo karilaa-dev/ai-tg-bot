@@ -1,3 +1,5 @@
+import type { DeviceHub } from "../devices/hub.js";
+import { liveSockets, type LiveSocket } from "./device-socket.js";
 import { webFileLimits } from "../files/limits.js";
 import path from "node:path";
 import { readdir } from "node:fs/promises";
@@ -14,7 +16,7 @@ import { maxChatBodyBytes } from "./chat-upload.js";
 import type { Logger } from "../logger.js";
 import { ConversationRepository, WebNotFound } from "./repository.js";
 import { WebHttpError as HttpError, requireAdminMutation } from "./auth.js";
-import type { AdminSession, CodexStatus } from "./admin-types.js";
+import type { AdminDevice, AdminSession, CodexStatus } from "./admin-types.js";
 import type { ChatService } from "./chat-types.js";
 import { readBoundedBody, WebChatAuth, type TelegramAuthDependencies } from "./chat-auth.js";
 import { browserSocket, type BrowserSocket } from "./browser-socket.js";
@@ -34,6 +36,7 @@ import type { WebUserProfile } from "./types.js";
 
 export interface WebServerOptions {
   db: SqlExecutor;
+  devices?: DeviceHub;
   config: Pick<AppConfig, "WEB_ENABLED" | "WEB_ADMIN_USER_IDS" | "WEB_HOST" | "WEB_PORT" | "WEB_AUTOLOAD_MAX_BYTES" | "WEB_FILE_MAX_BYTES"
     | "KASHKA_BASE_URL" | "KASHKA_API_KEY" | "SPEECH_TIMEOUT_MS"
     | "OPENROUTER_API_KEY" | "OPENROUTER_TRANSCRIPTION_MODEL" | "TRANSCRIPTION_TIMEOUT_MS"
@@ -65,6 +68,13 @@ const headers = {
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 };
 const AllowedUserInput = z.object({ telegramId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
+
+function directoryQuery(request: Request) {
+  const query = new URL(request.url).searchParams;
+  const search = (query.get("q") ?? "").trim().replace(/^@/, "");
+  if (search.length > 200) throw new HttpError(400, "Search is too long.");
+  return { search, offset: integer(query.get("offset"), 0, true) };
+}
 
 // The same wrappers protect every API method and track work that outlives a closed socket.
 export function createWebRoutes(options: WebServerOptions, shutdownSignal: AbortSignal) {
@@ -136,6 +146,9 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
     const fetchSite = request.headers.get("Sec-Fetch-Site");
     if (sandboxConsent && (request.headers.get("X-Conversation-Sandbox-Consent") !== "start"
       || (fetchSite && fetchSite !== "same-origin"))) throw new HttpError(403, "Sandbox consent must come from this website.");
+    if (await options.repository.computer?.(uuid(request.params.threadId))) {
+      throw new HttpError(403, "Open this file from the computer chat.");
+    }
     const file = await options.repository.file(uuid(request.params.threadId), uuid(request.params.fileId));
     const mode = url.searchParams.get("mode") ?? "download";
     if (mode !== "auto" && mode !== "download") throw new HttpError(400, "Invalid file mode.");
@@ -267,10 +280,19 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         }, AbortSignal.any([request.signal, shutdownSignal])), { headers });
       }),
       "/api/users": read(async request => {
-        const query = new URL(request.url).searchParams;
-        const search = (query.get("q") ?? "").trim().replace(/^@/, "");
-        if (search.length > 200) throw new HttpError(400, "Search is too long.");
-        return Response.json(await options.repository.users(search, integer(query.get("offset"), 0, true)), { headers });
+        const { search, offset } = directoryQuery(request);
+        return Response.json(await options.repository.users(search, offset), { headers });
+      }),
+      "/api/users/:userId/devices": read<"/api/users/:userId/devices">(async request => {
+        const { search, offset } = directoryQuery(request);
+        const page = await options.repository.devices(integer(request.params.userId), search, offset);
+        const items = page.items.map((registration): AdminDevice => {
+          const live = options.devices?.status(registration.id);
+          if (!live?.online) return { ...registration, online: false };
+          const { autoEnabled, fullEnabled, verified, clientVersion, codexVersion } = live;
+          return { ...registration, online: true, autoEnabled, fullEnabled, verified, clientVersion, codexVersion };
+        });
+        return Response.json({ items, nextOffset: page.nextOffset }, { headers });
       }),
       "/api/users/:userId/memories": read<"/api/users/:userId/memories">(async request => {
         const query = new URL(request.url).searchParams;
@@ -354,7 +376,8 @@ export async function startWebServer(options: WebServerOptions) {
     });
     return { GET: respond, HEAD: respond };
   };
-  let server: Server<BrowserSocket>;
+  const live = liveSockets(api.browser.websocket, options.devices, controller.signal, options.config.WEB_TRUSTED_PROXY_IPS);
+  let server: Server<LiveSocket>;
   try {
     server = serve({
       hostname: options.config.WEB_HOST,
@@ -364,9 +387,14 @@ export async function startWebServer(options: WebServerOptions) {
       maxRequestBodySize: maxChatBodyBytes(options.config.WEB_FILE_MAX_BYTES),
       development: options.development ? { hmr: true, console: false } : false,
       routes: { ...assets, ...api.routes, "/admin/": redirect("/admin"), "/chat": redirect("/chat/") },
-      websocket: api.browser.websocket,
-      fetch: (request, server) => new URL(request.url).pathname === "/api/chat/browser/live"
-        ? api.browser.upgrade(request, server) : api.fetch(request as BunRequest),
+      websocket: live.websocket,
+      fetch(request, server) {
+        switch (new URL(request.url).pathname) {
+          case "/api/chat/browser/live": return api.browser.upgrade(request, server as Server<BrowserSocket>);
+          case "/api/device/live": return live.upgrade(request, server);
+          default: return api.fetch(request as BunRequest);
+        }
+      },
       error(error) {
         options.logger.error("website response failed", { error: error.name });
         return new Response("Could not load this page.", { status: 500, headers });

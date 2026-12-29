@@ -1,3 +1,7 @@
+import { computerFilePath } from "../devices/files.js";
+import { nativePath, workspace } from "../devices/workspace.js";
+import { isUuid } from "../utils/uuid.js";
+import type { DeviceIcon, DeviceWorkspace } from "./device-types.js";
 import { unfinishedTurnStatuses, activeTurnStatuses } from "../db/turnLifecycle.js";
 import { sql } from "drizzle-orm";
 import type { SqlExecutor } from "../db/sql.js";
@@ -10,6 +14,7 @@ import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import type { WebThread, WebThreadActivity, WebUser, WebPage, WebUserProfile } from "./types.js";
 import { userOffsetMinutes } from "../bot/timezone.js";
 import type { ChatThread } from "./chat-types.js";
+import type { DeviceRegistration } from "./admin-types.js";
 
 import { attachmentDeliveryTurnId, messageView, type SavedAttachment, type SavedTranscript } from "./message-view.js";
 import { UsageRepository, type UsageScope } from "./usage.js";
@@ -66,19 +71,32 @@ export class ConversationRepository {
       user: user ? { id: user.id, name: user.name, username: user.username } : null };
   }
 
-  async users(search: string, offset: number, limit = 50): Promise<WebPage<WebUser>> {
+  private async directoryFilter(search: string) {
     const visibleUser = this.botUserId === undefined ? sql`true` : sql`u.tg_id <> ${this.botUserId}`;
-    let matches = sql`true`;
-    if (search) {
-      if (this.db.dialect === "postgres") await refreshPostgresUserSearch(this.db);
-      const normalized = search.toLowerCase();
-      const pattern = `%${normalized.replace(/[\\%_]/g, "\\$&")}%`;
-      const name = this.db.dialect === "postgres" ? sql`u.first_name_search` : sql`unicode_lower(coalesce(u.first_name, ''))`;
-      const username = this.db.dialect === "postgres" ? sql`u.username_search` : sql`unicode_lower(coalesce(u.username, ''))`;
-      matches = sql`${name} like ${pattern} escape ${"\\"}
-        or ${username} like ${pattern} escape ${"\\"}
-        or cast(u.tg_id as text) like ${pattern} escape ${"\\"}`;
-    }
+    if (!search) return visibleUser;
+    if (this.db.dialect === "postgres") await refreshPostgresUserSearch(this.db);
+    const pattern = `%${search.toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+    const name = this.db.dialect === "postgres" ? sql`u.first_name_search` : sql`unicode_lower(coalesce(u.first_name, ''))`;
+    const username = this.db.dialect === "postgres" ? sql`u.username_search` : sql`unicode_lower(coalesce(u.username, ''))`;
+    return sql`${visibleUser} and (${name} like ${pattern} escape ${"\\"}
+      or ${username} like ${pattern} escape ${"\\"}
+      or cast(u.tg_id as text) like ${pattern} escape ${"\\"})`;
+  }
+
+  async devices(userId: number, search: string, offset: number, limit = 50): Promise<WebPage<DeviceRegistration>> {
+    await this.user(userId);
+    const pattern = `%${search.toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+    const name = this.db.dialect === "postgres" ? sql`lower(name)` : sql`unicode_lower(name)`;
+    const filter = search ? sql`and (${name} like ${pattern} escape ${"\\"} or platform like ${pattern} escape ${"\\"})` : sql``;
+    const rows = await this.db.query<DeviceRegistration>(sql`
+      select id, name, platform, created_at as "pairedAt" from client_devices
+      where user_id = ${userId} ${filter}
+      order by created_at desc, id limit ${limit + 1} offset ${offset}
+    `);
+    return page(rows, offset, limit);
+  }
+
+  async users(search: string, offset: number, limit = 50): Promise<WebPage<WebUser>> {
     const messageActivity = sql`max((select max(m.created_at) from messages m where m.thread_id = t.id and m.kind <> 'idle_compaction'))`;
     const rows = await this.db.query<WebUser>(sql`
       select u.tg_id as id, u.first_name as name, u.username,
@@ -86,7 +104,7 @@ export class ConversationRepository {
           else coalesce(max(t.created_at), u.created_at) end as "lastActivity",
         count(distinct t.id) as "threadCount"
       from users u left join threads t on t.user_id = u.tg_id
-      where ${visibleUser} and (${matches})
+      where ${await this.directoryFilter(search)}
       group by u.tg_id, u.first_name, u.username, u.created_at
       order by "lastActivity" desc, u.tg_id desc limit ${limit + 1} offset ${offset}
     `);
@@ -132,6 +150,37 @@ export class ConversationRepository {
     const user = await this.user(userId);
     const owner = await this.repos.users.get(userId);
     return { ...await readUserMemories(this.db, userId, offset, 50), user, enabled: owner?.memory_enabled === 1 };
+  }
+
+  async chatDevice(thread: ThreadRow) {
+    if (thread.device_workspace == null) return undefined;
+    return (await this.chatDevices(thread.user_id, [thread])).get(thread.id);
+  }
+
+  // Resolve presentation details only for the website. The stored workspace,
+  // command runtime and agent keep the original, validated execution fields.
+  private async chatDevices(userId: number, rows: ThreadRow[]) {
+    const devices = new Map<string, DeviceWorkspace>();
+    for (const row of rows) {
+      const device = workspace(row);
+      if (device) devices.set(row.id, device);
+    }
+    if (!devices.size) return devices;
+    const ids = [...new Set(Array.from(devices.values(), device => device.deviceId))];
+    const registered = await this.db.query<{ id: string; icon: DeviceIcon | null; default_folder: string }>(sql`
+      select id, icon, default_folder from client_devices where user_id = ${userId} and id in (${valueList(ids)})`);
+    const byId = new Map(registered.map(row => [row.id, row]));
+    for (const device of devices.values()) {
+      const registration = byId.get(device.deviceId);
+      if (!registration) continue;
+      if (registration.icon) device.icon = registration.icon;
+      // DeviceHub.prepare verifies the exact <default folder>/<session UUID>
+      // layout on each platform. This also covers chats created before icons.
+      const paths = nativePath(device.platform);
+      const session = paths.basename(device.folder);
+      if (isUuid(session) && paths.join(registration.default_folder, session) === device.folder) device.defaultLocation = true;
+    }
+    return devices;
   }
 
   async threads(userId: number, offset: number, limit = 50, search = ""): Promise<WebPage<ChatThread>> {
@@ -182,8 +231,9 @@ export class ConversationRepository {
     }));
     const activities = await this.threadActivities(rows.map(row => row.id));
     const reads = await this.repos.threadReads.states(userId, rows.map(row => row.id));
+    const devices = await this.chatDevices(userId, rows);
     return page(rows.map(row => ({ ...threadView(row, activities.get(row.id)),
-      origin: row.origin, topicId: row.topic_id,
+      origin: row.origin, topicId: row.topic_id, device: devices.get(row.id),
       // Saved attachment cards contain internal file references, not conversational text.
       preview: row.preview?.split("[[chat-file:")[0]?.replace(/\s+/g, " ").trim() ?? "",
       searchMatch: row.searchMessageId === null ? null : matchesById.get(row.searchMessageId) ?? null,
@@ -317,6 +367,63 @@ export class ConversationRepository {
       join threads t on t.id = m.thread_id
       where m.id in (${valueList(messageIds)}) and a.thread_id = m.thread_id and a.user_id = t.user_id
     `);
+  }
+
+  // Browser upload tickets use a separate source key. AI outputs and files
+  // already attached to any message must never be candidates for rollback.
+  abandonedComputerUploads(before: number, after: string) {
+    return this.db.query<{ id: string; thread_id: string; user_id: number; name: string; size: number; created_at: number;
+      remote_key: string; locator_json: string; device_workspace: string; device_id: string }>(sql`
+      select f.id, f.thread_id, f.user_id, f.name, f.size, f.created_at, s.remote_key, s.locator_json,
+        t.device_workspace, d.id as device_id
+      from files f join file_sources s on s.file_id = f.id
+        join threads t on t.id = f.thread_id and t.user_id = f.user_id
+        join client_devices d on d.user_id = f.user_id and s.connection_key = 'upload:' || d.id
+      where f.id > ${after} and f.created_at < ${before} and s.transport = 'device'
+        and f.message_id is null and f.requires_message = 1 and t.device_workspace is not null
+        and not exists (select 1 from message_files mf where mf.file_id = f.id)
+      order by f.id limit 25`);
+  }
+
+  // create_file may register the very same desktop path under another ID
+  // (including a pending outgoing attachment or a different project root).
+  // Called while holding the device's file registration lock.
+  async computerUploadReferenced(fileId: string, userId: number, device: DeviceWorkspace, path: string, session: string) {
+    if (!isUuid(session)) return true;
+    const rows = await this.db.query<{ file_id: string; locator_json: string; attached: number }>(sql`
+      select s.file_id, s.locator_json, case when f.message_id is not null or
+        exists (select 1 from message_files mf where mf.file_id = f.id) then 1 else 0 end as attached
+      from file_sources s join files f on f.id = s.file_id
+      where s.transport = 'device' and f.user_id = ${userId}
+        and (f.id = ${fileId} or lower(s.locator_json) like ${"%" + session + "-%"})`);
+    const key = (folder: string, relative: string) => {
+      const full = nativePath(device.platform).join(folder, relative);
+      return device.platform === "linux" ? full : full.normalize("NFC").toLowerCase();
+    };
+    const expected = key(device.folder, path);
+    let owned = false;
+    for (const row of rows) {
+      const loc = JSON.parse(row.locator_json);
+      if (loc.deviceId !== device.deviceId || key(loc.folder, loc.path) !== expected) continue;
+      if (row.file_id !== fileId || row.attached) return true;
+      owned = true;
+    }
+    return !owned;
+  }
+
+  forgetComputerUpload(fileId: string) { return this.repos.files.deleteFileIfUnattached(fileId); }
+
+  async computer(threadId: string) {
+    const thread = await this.repos.threads.get(threadId);
+    if (!thread) throw new WebNotFound();
+    return workspace(thread);
+  }
+
+  async computerFile(userId: number, threadId: string, fileId: string, device: NonNullable<ReturnType<typeof workspace>>) {
+    const file = await this.file(threadId, fileId);
+    if (file.user_id !== userId) throw new WebNotFound();
+    const path = await computerFilePath(this.repos.files, file, device);
+    return { path, file };
   }
 
   async file(threadId: string, fileId: string) {

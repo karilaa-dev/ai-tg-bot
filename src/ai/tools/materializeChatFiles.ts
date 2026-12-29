@@ -9,13 +9,18 @@ import { defineBotTool, type ToolBuildInput } from "./types.js";
 const MAX_FILES_PER_CALL = 5;
 
 export function createMaterializeChatFilesTool(input: ToolBuildInput) {
-  return defineBotTool({
-    description:
-      "Restore chat attachments by file_ids for sandbox use. Alternatively, give one workspace_path to make a temporary read-only copy for tools such as Video Understanding. This does not send the file to the user. Use the exact returned path.",
-    inputSchema: z.object({
-      file_ids: z.array(z.string().uuid()).min(1).max(MAX_FILES_PER_CALL).optional(),
+  const fileIds = z.array(z.string().uuid()).min(1).max(MAX_FILES_PER_CALL);
+  const schema: z.ZodType<{ file_ids?: string[]; workspace_path?: string }> = input.device
+    ? z.object({ file_ids: fileIds })
+    : z.object({
+      file_ids: fileIds.optional(),
       workspace_path: z.string().startsWith("/").max(4096).optional(),
-    }).refine(value => !!value.file_ids !== !!value.workspace_path, "Supply file_ids or workspace_path."),
+    }).refine(value => !!value.file_ids !== !!value.workspace_path, "Supply file_ids or workspace_path.");
+  return defineBotTool({
+    description: input.device
+      ? "Locate selected chat attachments by file_ids on the connected computer. Use the exact paths returned for commands."
+      : "Restore chat attachments by file_ids for sandbox use. Alternatively, give one workspace_path to make a temporary read-only copy for tools such as Video Understanding. This does not send the file to the user. Use the exact returned path.",
+    inputSchema: schema,
     execute: async ({ file_ids, workspace_path }, signal) => {
       if (workspace_path) {
         if (!input.stageWorkspaceFile) return { error: "Read-only staging unavailable. Use the original workspace path locally." };
@@ -33,7 +38,7 @@ export function createMaterializeChatFilesTool(input: ToolBuildInput) {
             files: descriptors,
             signal,
           })
-        : { directory: "/home/user/telegram-files", available: 0, files: [] };
+        : { directory: input.device?.folder ?? "/home/user/telegram-files", available: 0, files: [] };
       const restored = new Map(sync.files.map((file) => [file.fileId, file]));
       const fileById = new Map(scopedFiles.map((file) => [file.id, file]));
       const files = requestedIds.map((fileId) => {
@@ -56,7 +61,7 @@ export function createMaterializeChatFilesTool(input: ToolBuildInput) {
           mime_type: file.mime_type,
           path: materialized?.path ?? null,
           status: materialized?.status ?? "source_unavailable" as const,
-          recommended_tools: recommendedTools(file),
+          recommended_tools: input.device ? [] : recommendedTools(file),
           ...(materialized?.errorCode
             ? { error_code: materialized.errorCode }
             : materialized ? {} : { error_code: "restorable_source_missing" }),

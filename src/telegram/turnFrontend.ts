@@ -68,7 +68,7 @@ export function telegramTurnFrontend(options: {
             tgMessageId: current?.tg_message_id ?? null });
         }
       };
-      if (run.origin === "web") {
+      if (run.origin === "web" && !thread.device_workspace) {
         await mirror(api, { run, message });
         const mirrored = await options.repos.messages.get(message.id);
         if (mirrored?.tg_message_id) replyToWebMessage(api, run.chat_id, mirrored.tg_message_id);
@@ -94,7 +94,7 @@ export function telegramTurnFrontend(options: {
               // Telegram edits and mirrors must not delay the native RPC reply.
               delivery = delivery.then(async () => {
                 await closeQuestion(item);
-                if (item.run.origin === "web") await mirror(quietTelegramApi(options.api), item);
+                if (item.run.origin === "web" && !thread.device_workspace) await mirror(quietTelegramApi(options.api), item);
               }).catch(error => options.logger.warn("Could not sync accepted reply to Telegram", { turnRunId: id, error: String(error) }));
             },
           },

@@ -1,3 +1,5 @@
+import { workspace } from "../devices/workspace.js";
+import { computerFilePath } from "../devices/files.js";
 import type { InlineKeyboardMarkup } from "grammy/types";
 import { numberedQuestion } from "../application/question.js";
 import { telegramQuestion } from "../telegram/question.js";
@@ -63,7 +65,8 @@ export async function sendFinalVisible(
     throw input.signal?.reason ?? new Error("Turn cancellation won the delivery race.");
   }
   const outboundAttachments = attachments.slice(0, MAX_CREATED_FILES_PER_ANSWER);
-  normalizeTelegramAttachmentDeliveries(outboundAttachments);
+  const webOnly = !!input.thread.device_workspace;
+  if (!webOnly) normalizeTelegramAttachmentDeliveries(outboundAttachments);
   if (attachments.length > outboundAttachments.length) {
     input.logger.warn("created file attachment limit exceeded before final send; sending capped subset", {
       threadId: input.thread.id,
@@ -72,7 +75,7 @@ export async function sendFinalVisible(
       limit: MAX_CREATED_FILES_PER_ANSWER,
     });
   }
-  const thinkingMessages = input.origin === "web" || thinkingDelivery?.handled
+  const thinkingMessages = webOnly || input.origin === "web" || thinkingDelivery?.handled
     ? []
     : renderFinalThinking({
         thinkingLog: visibleThinking,
@@ -108,6 +111,31 @@ export async function sendFinalVisible(
     codexTurnId: codexTurnId ?? null,
   });
   onPersisted?.();
+  await persistRecoverableAttachments(input, assistantMessage, outboundAttachments);
+  await input.onAwaitingDelivery?.({
+    assistantMessageId: assistantMessage.id,
+    provider: inference?.provider,
+    model: inference?.model,
+    usage: inference?.usage,
+  });
+  input.signal?.throwIfAborted();
+  if (webOnly) {
+    // This message only links to the computer. The file stays in the selected folder.
+    // Do not start Telegram uploads, create placeholders or synthesize receipts.
+    const files = outboundAttachments.filter(file => !file.telegramDeliveryFailure);
+    const text = [initialPersistedText || attachmentPersistedText(files),
+      ...(files.length < outboundAttachments.length ? [input.t("files-withheld")] : [])].filter(Boolean).join("\n\n");
+    if (outboundAttachments.length) {
+      await retryFinalizedAssistantContentWrite(input, assistantMessage.id, () =>
+        writeVisibleDelivery(input, repos => repos.messages.setDeliveryContent({
+          messageId: assistantMessage.id, tgMessageId: null, textPlain: text,
+          content: { text, question, browserHandoff, ...visualContent, files: files.map(deliveredFile),
+            ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}) },
+        })));
+    }
+    await input.onDeliveryConfirmed?.({ assistantMessageId: assistantMessage.id });
+    return { assistantMessageId: assistantMessage.id, thinkingMessageIds: [] };
+  }
   const card = question && telegramQuestion(assistantMessage.id, question, input.t);
   const browserButton = browserHandoff && input.config.WEB_PUBLIC_URL ? {
     inline_keyboard: [[{ text: input.t(browserHandoff.signIn ? "browser-sign-in" : "browser-open"),
@@ -126,14 +154,6 @@ export async function sendFinalVisible(
     persistedChars: initialPersistedText.length,
     thinkingChars: visibleThinking.length,
   });
-  await persistRecoverableAttachments(input, assistantMessage, outboundAttachments);
-  await input.onAwaitingDelivery?.({
-    assistantMessageId: assistantMessage.id,
-    provider: inference?.provider,
-    model: inference?.model,
-    usage: inference?.usage,
-  });
-  input.signal?.throwIfAborted();
   const thinkingIds = [...(thinkingDelivery?.messageIds ?? [])];
   const answerIds: number[] = [];
   const ownsBuffers = !input.outgoingBuffers;
@@ -209,13 +229,7 @@ export async function sendFinalVisible(
   const persistedText = deliveredAnswer.trim() ? deliveredAnswer : attachmentPersistedText(retainedAttachments);
   const persistedContent: Record<string, unknown> = { text: persistedText, question, browserHandoff, ...visualContent, ...(inference?.toolActivity ? { toolActivity: inference.toolActivity } : {}) };
   if (retainedAttachments.length) {
-    persistedContent.files = retainedAttachments.map((file) => ({
-      id: file.fileId,
-      type: file.type,
-      name: file.name,
-      inline: file.inline,
-      delivery: file.delivery ?? "document",
-    }));
+    persistedContent.files = retainedAttachments.map(deliveredFile);
   }
   if (attachmentFailures.length) {
     // This operational record is intentionally not rendered to Telegram. The product
@@ -767,24 +781,30 @@ async function persistRecoverableAttachments(
     }
     let loaded = false;
     try {
-      const load = async () => {
-        if (input.resolveFile) return (await input.resolveFile(stored, input.signal)).bytes;
-        if (input.fileResolver) return (await input.fileResolver.resolveFile(stored, input.signal)).bytes;
-        throw new Error("Chat file resolution is unavailable.");
-      };
-      if (!attachment.data && input.outgoingBuffers) {
-        await input.outgoingBuffers.load(attachment, load, input.signal);
-        loaded = true;
+      const device = workspace(input.thread);
+      if (device) {
+        if (stored.user_id !== input.user.tg_id || stored.thread_id !== input.thread.id) throw new Error("Unexpected file owner.");
+        await computerFilePath(input.repos.files, stored, device);
+      } else {
+        const load = async () => {
+          if (input.resolveFile) return (await input.resolveFile(stored, input.signal)).bytes;
+          if (input.fileResolver) return (await input.fileResolver.resolveFile(stored, input.signal)).bytes;
+          throw new Error("Chat file resolution is unavailable.");
+        };
+        if (!attachment.data && input.outgoingBuffers) {
+          await input.outgoingBuffers.load(attachment, load, input.signal);
+          loaded = true;
+        }
+        const bytes = attachment.data ?? await input.outgoingBuffers?.readSpool(attachment, input.signal) ?? await load();
+        if (bytes.length > MAX_FILE_BYTES) throw new Error("Attachment exceeds the local storage limit.");
+        if (bytes.length !== stored.size || (stored.content_sha256 && sha256Hex(bytes) !== stored.content_sha256)) {
+          throw new Error(`Attachment #${attachment.fileId} did not match its recorded bytes.`);
+        }
+        await retryAttachmentMetadataWrite(input, attachment, "durable source", async () => {
+          const resolver = input.fileResolver ?? new FileResolver(input.repos.files, undefined, new LocalFileStore(input.config.FILE_STORAGE_PATH));
+          await resolver.persistFile(stored, bytes, input.signal);
+        });
       }
-      const bytes = attachment.data ?? await input.outgoingBuffers?.readSpool(attachment, input.signal) ?? await load();
-      if (bytes.length > MAX_FILE_BYTES) throw new Error("Attachment exceeds the local storage limit.");
-      if (bytes.length !== stored.size || (stored.content_sha256 && sha256Hex(bytes) !== stored.content_sha256)) {
-        throw new Error(`Attachment #${attachment.fileId} did not match its recorded bytes.`);
-      }
-      await retryAttachmentMetadataWrite(input, attachment, "durable source", async () => {
-        const resolver = input.fileResolver ?? new FileResolver(input.repos.files, undefined, new LocalFileStore(input.config.FILE_STORAGE_PATH));
-        await resolver.persistFile(stored, bytes, input.signal);
-      });
     } catch (error) {
       input.signal?.throwIfAborted();
       if (isAbortError(error)) throw error;
@@ -1111,6 +1131,10 @@ function attachmentInput(attachment: CreatedFileAttachment): InputFile {
 function documentFallbackCaption(title: string, attachment: CreatedFileAttachment): string {
   const text = prefixPlainForThreadFallback(title, attachment.caption || attachment.name);
   return text.length <= TG_CAPTION_LIMIT ? text : `${text.slice(0, TG_CAPTION_LIMIT - 3)}...`;
+}
+
+function deliveredFile(file: CreatedFileAttachment) {
+  return { id: file.fileId, type: file.type, name: file.name, inline: file.inline, delivery: file.delivery ?? "document" };
 }
 
 function attachmentPersistedText(attachments: CreatedFileAttachment[]): string {
