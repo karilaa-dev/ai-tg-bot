@@ -64,7 +64,11 @@ try {
   const credentials: string[] = [];
   const acknowledgements: unknown[] = [];
   const creations: (DeviceTarget | undefined)[] = [];
-  const assignments = new Map<string, DeviceWorkspace>();
+  // Keep an existing chat in the sidebar while its computer is edited in Settings.
+  const assignments = new Map<string, DeviceWorkspace>([[fixtureUuid(1), {
+    deviceId: windows.id, platform: windows.platform, name: windows.name, mode: "auto", folder: windows.defaultFolder,
+  }]]);
+  const edits: unknown[] = [];
   const schedules: ChatSchedule[] = [];
   await page.route("**/api/chat/schedules", async route => {
     const request = route.request();
@@ -148,8 +152,14 @@ try {
     }
     if (url.pathname.endsWith("/rename")) {
       assert(url.pathname.includes(windows.id));
-      assert.deepEqual(request.postDataJSON(), { name: "Workstation home", icon: "mini" });
-      devices = devices.map(device => device.id === windows.id ? { ...device, ...request.postDataJSON() } : device);
+      assert.equal(request.method(), "POST");
+      const body = request.postDataJSON();
+      edits.push(body);
+      const changed = { name: body.name, icon: body.icon ?? undefined };
+      devices = devices.map(device => device.id === windows.id ? { ...device, ...changed } : device);
+      for (const workspace of assignments.values()) {
+        if (workspace.deviceId === windows.id) Object.assign(workspace, changed);
+      }
       return route.fulfill({ json: { ok: true } });
     }
     if (url.pathname.endsWith("/revoke")) {
@@ -167,6 +177,12 @@ try {
     credentials.push(confirmation);
     return route.fulfill({ json: { confirmation, expiresAt: Date.now() + 600_000 } });
   });
+  await page.route("**/api/chat/threads?*", async route => {
+    const response = await route.fetch();
+    const result = await response.json();
+    for (const thread of result.items) thread.device = assignments.get(thread.id);
+    return route.fulfill({ response, json: result });
+  });
   await page.route("**/api/chat/threads", async route => {
     if (route.request().method() !== "POST") return route.continue();
     const target: DeviceTarget | undefined = route.request().postDataJSON().device;
@@ -178,7 +194,7 @@ try {
     const thread = await response.json();
     if (target && !dropTarget) {
       const device = devices.find(item => item.id === target.deviceId)!;
-      thread.device = { deviceId: device.id, platform: device.platform, name: device.name, mode: target.mode,
+      thread.device = { deviceId: device.id, platform: device.platform, name: device.name, icon: device.icon, mode: target.mode,
         folder: target.folder ?? device.defaultFolder + "\\" + thread.id };
       assignments.set(thread.id, thread.device);
     }
@@ -193,6 +209,16 @@ try {
   });
 
   await page.goto(new URL("/chat/", server.url).href);
+  const existingThread = page.locator(".chat-thread-list .chat-thread").filter({ hasText: "Planning the autumn trip" });
+  const recent = main.locator(".chat-recents a").filter({ hasText: "Planning the autumn trip" });
+  await existingThread.locator(".tabler-icon-brand-windows").waitFor();
+  await recent.locator(".tabler-icon-brand-windows").waitFor();
+  await page.getByRole("button", { name: "Search chats", exact: true }).click();
+  const search = page.getByRole("dialog", { name: "Search chats", exact: true });
+  await search.getByRole("option", { name: /Planning the autumn trip/ }).locator(".tabler-icon-brand-windows").waitFor();
+  await search.getByRole("option", { name: /Weekly grocery list/ }).locator(".tabler-icon-message").waitFor();
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "hidden" });
   await composer.fill("Check project");
   await workspace.click();
   assert.equal(await item("Cloud").getAttribute("aria-current"), "true");
@@ -207,6 +233,8 @@ try {
   assert.equal(await computerMenu.getByRole("separator").count(), 1);
   assert(await item(/Old PC.*Offline/).isDisabled());
   assert(await item(/Workstation.*Online/).isEnabled());
+  await item(/Workstation.*Online/).locator(".tabler-icon-brand-windows").waitFor();
+  await item(/Old PC.*Offline/).locator(".tabler-icon-brand-linux").waitFor();
   assert.equal(await item(/Workstation.*Online/).getAttribute("aria-description"), "AI KaRiLaA 0.0.3");
   assert.equal(await dialog.count(), 0);
   assert.equal(await item("Add new computer").count(), 0);
@@ -374,17 +402,33 @@ try {
   assert.equal(await iconOptions.getByRole("radio").count(), 6);
   const automatic = iconOptions.getByRole("radio", { name: "Automatic", exact: true });
   assert(await automatic.isChecked());
+  await iconOptions.locator("label").filter({ has: page.getByRole("radio", { name: "Automatic", exact: true }) })
+    .locator(".tabler-icon-brand-windows").waitFor();
   await iconOptions.getByRole("radio", { name: "Mini PC", exact: true }).click();
   assert(await button("Save").isEnabled());
   await name.fill(" ");
   assert(await button("Save").isDisabled());
   await name.fill("Workstation home");
   await button("Save").click();
+  await existingThread.locator(".tabler-icon-cpu").waitFor();
   await button("Rename Workstation home").click();
   assert(await dialog.getByRole("radio", { name: "Mini PC", exact: true }).isChecked());
   assert(await button("Save").isDisabled());
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
+  const workstation = main.locator(".computer-row").filter({ hasText: "Workstation home" });
+  // Change only the icon, then reset it without leaving the page or changing the thread.
+  for (const [choice, icon] of [["Server", "server"], ["Automatic", "brand-windows"]]) {
+    await button("Rename Workstation home").click();
+    assert.equal(await name.inputValue(), "Workstation home");
+    assert(await button("Save").isDisabled());
+    await iconOptions.getByRole("radio", { name: choice, exact: true }).click();
+    await button("Save").click();
+    await dialog.waitFor({ state: "hidden" });
+    await workstation.locator(`.computer-icon .tabler-icon-${icon}`).waitFor();
+    await existingThread.locator(`.tabler-icon-${icon}`).waitFor();
+  }
+  assert.deepEqual(edits, ["mini", "server", null].map(icon => ({ name: "Workstation home", icon })));
   await button("Disconnect Old PC").click();
   await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
   await button("Disconnect Old PC").waitFor({ state: "hidden" });
@@ -447,6 +491,8 @@ try {
   devices.push(linuxReady);
   await workspace.click();
   assert.equal(await item("Cloud").getAttribute("aria-current"), "true", "Pairing must not switch the draft's target");
+  await item(/Laptop.*Online/).locator(".tabler-icon-brand-apple").waitFor();
+  await item(/Workstation home/).locator(".tabler-icon-brand-windows").waitFor();
   // A Linux target gets the same explicit warning and a new grant, without
   // sharing the first-use delay or browser acknowledgement with other PCs.
   await item(/Linux desktop/).click();
@@ -687,7 +733,7 @@ try {
   assert.equal(sent, 1);
   dropTarget = false;
   await button("Send message").click();
-  await page.locator(".chat-device-summary").waitFor();
+  await page.locator(".chat-device-summary .tabler-icon-brand-windows").waitFor();
   assert.deepEqual(creations.at(-1), { deviceId: windows.id, mode: "auto" });
   // A separate page load keeps the acknowledgement, never the actual grant.
   await page.goto(new URL("/chat/", server.url).href);

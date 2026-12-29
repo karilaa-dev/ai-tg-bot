@@ -4,7 +4,7 @@ import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
-import { IconAlertCircle, IconArrowLeft, IconArrowUpRight, IconBrain, IconCalendarClock, IconDeviceDesktop, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
+import { IconAlertCircle, IconArrowLeft, IconArrowUpRight, IconBrain, IconCalendarClock, IconEdit, IconMessage, IconSearch, IconSettings } from "@tabler/icons-react";
 import type { ChatThread, ToyHistory } from "../../chat-types.js";
 import { MAX_FILE_BYTES } from "../../../files/limits.js";
 import { BrandMark } from "../brand.js";
@@ -13,6 +13,7 @@ import { Memories } from "../memories.js";
 import { AccountMenu } from "./account-menu.js";
 import { ChatApiError, chatApi, chatPasskeyApi, describeError } from "./api.js";
 import { NewChatComposer, type ComputerChoice } from "./devices.js";
+import { ComputerIcon } from "./computer-icon.js";
 import { ComputersSettings } from "./computer-settings.js";
 import { Conversation } from "./conversation.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore } from "./drafts.js";
@@ -206,7 +207,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
         computer={computer} setComputer={setComputer} onOpenComputers={openComputers} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
       {route.view === "schedules" && <SchedulesView schedules={schedules} threads={threads.threads} onOpenThread={threadId => navigate({ view: "thread", threadId })} />}
       {route.view === "settings" && <ChatSettingsView onOpenComputers={openComputers} onOpenMemories={() => navigate({ view: "memories" })} passkeys={passkeysAvailable ? passkeyApi : null} onPasskeyAdded={passkeyOffer.answered} passkeysRevision={passkeyOffer.created} />}
-      {route.view === "computers" && <ComputersSettings onSettings={() => navigate({ view: "settings" })}
+      {route.view === "computers" && <ComputersSettings onDeviceChange={threads.refresh} onSettings={() => navigate({ view: "settings" })}
         adding={!!route.setup} onSetup={setup => navigate({ view: "computers", setup }, !setup)} />}
       {route.view === "memories" && <div className="chat-view chat-memories"><Memories byTopic load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
         describeError={(error, fallback) => describeError(error, fallback, language)} leading={<MobileNavButton />} /></div>}
@@ -270,13 +271,13 @@ function Home({ recent, scheduled, name, drafts, maxFileBytes, computer, setComp
       {recent.length > 0 && <section className="chat-recents">
         <h2>{t.searchRecent}</h2>
         {recent.map(thread => {
-          const Icon = thread.device ? IconDeviceDesktop : scheduled.has(thread.id) ? IconCalendarClock : IconMessage;
+          const Icon = scheduled.has(thread.id) ? IconCalendarClock : IconMessage;
           return <a key={thread.id} href={routeUrl({ view: "thread", threadId: thread.id })} onClick={event => {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
             event.preventDefault();
             onStarted(thread);
           }}>
-            <Icon size={20} aria-hidden="true" />
+            {thread.device ? <ComputerIcon device={thread.device} size={20} /> : <Icon size={20} aria-hidden="true" />}
             <span><span className="chat-thread-title">{thread.title}</span>
               {thread.preview && <span className="chat-thread-preview"><ThreadPreview text={thread.preview} /></span>}</span>
             <IconArrowUpRight size={17} aria-hidden="true" />

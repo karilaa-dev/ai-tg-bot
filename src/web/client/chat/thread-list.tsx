@@ -2,9 +2,10 @@ import { Fragment, memo, useId, useMemo } from "react";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { cn } from "@cloudflare/kumo/utils";
 import { Sidebar } from "@cloudflare/kumo/components/sidebar";
-import { IconClock, IconDeviceDesktop } from "@tabler/icons-react";
+import { IconClock } from "@tabler/icons-react";
 import type { ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
+import { ComputerIcon } from "./computer-icon.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 import { groupLabel, groupThreads, threadPreviewParts } from "./thread-groups.js";
 
@@ -53,7 +54,7 @@ export function ThreadList({ threads, activeId, scheduled, onSelect }: {
               <span className="chat-thread-line">
                 <span className="chat-thread-title">{thread.title}</span>
                 {thread.device && <span className="chat-thread-scheduled" title={thread.device.name}>
-                  <IconDeviceDesktop size={14} aria-hidden="true" /><span className="sr-only">, {thread.device.name}, {t.device[thread.device.mode]}</span>
+                  <ComputerIcon device={thread.device} size={14} /><span className="sr-only">, {thread.device.name}, {t.device[thread.device.mode]}</span>
                 </span>}
                 {timed && <span className="chat-thread-scheduled" title={t.scheduled} aria-hidden="true"><IconClock size={14} /></span>}
                 <ThreadDate thread={thread} format={format} now={now} />

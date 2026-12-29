@@ -11,9 +11,9 @@ const icons = {
 
 const logos = { macos: IconBrandApple, linux: IconBrandLinux, windows: IconBrandWindows };
 
-export function ComputerIcon({ device, size, platformLogo = false }: {
-  device: Pick<ClientDevice, "platform" | "icon">; size: number; platformLogo?: boolean;
+export function ComputerIcon({ device, size }: {
+  device: Pick<ClientDevice, "platform" | "icon">; size: number;
 }) {
-  const Icon = device.icon ? icons[device.icon] : platformLogo ? logos[device.platform] : IconDeviceDesktop;
+  const Icon = device.icon ? icons[device.icon] : logos[device.platform];
   return <Icon size={size} aria-hidden="true" />;
 }

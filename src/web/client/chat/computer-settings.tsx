@@ -39,8 +39,8 @@ function browserPlatform(): DevicePlatform {
   return "windows";
 }
 
-export function ComputersSettings({ onSettings, adding, onSetup }: {
-  onSettings: () => void; adding: boolean; onSetup: (adding: boolean) => void;
+export function ComputersSettings({ onSettings, adding, onSetup, onDeviceChange }: {
+  onSettings: () => void; onDeviceChange: () => void; adding: boolean; onSetup: (adding: boolean) => void;
 }) {
   const t = useChatStrings();
   const copy = useComputerStrings();
@@ -69,7 +69,7 @@ export function ComputersSettings({ onSettings, adding, onSetup }: {
       {failure != null && <Banner variant="error" role="alert" description={describeError(failure, t.device.failed, language)} />}
       {link ? <ComputerConfirmation link={link} devices={failure ? undefined : devices} onConnected={finish} />
         : adding ? <ComputerSetup devices={failure ? undefined : devices} onConnected={finish} />
-        : <PairedComputers computers={computers} connected={connected} onAdd={() => {
+        : <PairedComputers computers={computers} connected={connected} onDeviceChange={onDeviceChange} onAdd={() => {
             setConnected(undefined);
             onSetup(true);
           }} />}
@@ -77,8 +77,8 @@ export function ComputersSettings({ onSettings, adding, onSetup }: {
   </div>;
 }
 
-function PairedComputers({ computers, connected, onAdd }: {
-  computers: ReturnType<typeof useComputers>; connected?: string; onAdd: () => void;
+function PairedComputers({ computers, connected, onAdd, onDeviceChange }: {
+  computers: ReturnType<typeof useComputers>; connected?: string; onAdd: () => void; onDeviceChange: () => void;
 }) {
   const t = useChatStrings();
   const copy = useComputerStrings();
@@ -107,7 +107,7 @@ function PairedComputers({ computers, connected, onAdd }: {
           const { name } = platforms[device.platform];
           const invalid = failure != null || (device.online && !device.verified);
           return <div key={device.id} className="chat-setting computer-row">
-            <span className="computer-icon"><ComputerIcon device={device} size={20} platformLogo /></span>
+            <span className="computer-icon"><ComputerIcon device={device} size={20} /></span>
             <div className="chat-setting-copy">
               <div className="computer-identity">
                 <strong><bdi>{device.name}</bdi></strong>
@@ -132,11 +132,13 @@ function PairedComputers({ computers, connected, onAdd }: {
     <RenameComputer device={renaming} onClose={() => setRenaming(undefined)} onSaved={(id, name, icon) => {
       setDevices(list => list?.map(item => item.id === id ? { ...item, name, icon } : item));
       refresh();
+      onDeviceChange();
       setNotice(copy.renamed(name));
     }} />
     <DisconnectComputer device={disconnecting} onClose={() => setDisconnecting(undefined)} onRemoved={device => {
       setDevices(list => list?.filter(item => item.id !== device.id));
       refresh();
+      onDeviceChange();
       setNotice(copy.disconnected(device.name));
     }} />
   </>;
@@ -325,7 +327,7 @@ function RenameComputer({ device, onClose, onSaved }: {
                     setIcon(choice);
                     if (request.kind === "failed") setRequest({ kind: "idle" });
                   }} />} />
-                <span><ComputerIcon device={{ platform: device.platform, icon: choice }} size={20} platformLogo /></span>
+                <span><ComputerIcon device={{ platform: device.platform, icon: choice }} size={20} /></span>
               </label>;
             })}
           </div>

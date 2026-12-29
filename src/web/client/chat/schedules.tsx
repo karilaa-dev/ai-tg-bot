@@ -11,6 +11,7 @@ import { SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Select } from "@cloudflare/kumo/components/select";
 import { Switch } from "@cloudflare/kumo/components/switch";
 import { IconAlertCircle, IconCalendarClock, IconDeviceDesktop, IconDots, IconMessage, IconPencil, IconPlayerPause, IconPlayerPlay, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { ComputerIcon } from "./computer-icon.js";
 import type { ChatSchedule, ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { chatApi, ChatApiError, describeError, type ChatSchedulePatch } from "./api.js";
@@ -105,10 +106,11 @@ function initialForm(schedule: ChatSchedule | null, threadTitle: string): Form {
     hours: schedule.intervalMinutes === null ? "24" : String(schedule.intervalMinutes / 60), enabled: schedule.enabled };
 }
 
-function ScheduleComputer({ device }: { device: NonNullable<ChatSchedule["device"]> }) {
+function ScheduleComputer({ device, workspace }: { device: NonNullable<ChatSchedule["device"]>; workspace?: ChatThread["device"] }) {
   const t = useChatStrings();
   return <span className="chat-schedule-computer" data-access={device.mode}>
-    <IconDeviceDesktop size={15} aria-hidden="true" /><bdi>{device.name}</bdi>
+    {workspace ? <ComputerIcon device={workspace} size={15} /> : <IconDeviceDesktop size={15} aria-hidden="true" />}
+    <bdi>{device.name}</bdi>
     <span className="chat-device-mode">{t.device[device.mode]}</span>
   </span>;
 }
@@ -230,7 +232,7 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
       </> : <>
         <Dialog.Title>{schedule ? t.editScheduleTitle : t.newScheduleTitle}</Dialog.Title>
         <Dialog.Description>
-          {device ? <><ScheduleComputer device={device} />{t.scheduleComputerDescription}</> : t.scheduleDialogDescription}
+          {device ? <><ScheduleComputer device={device} workspace={thread?.device} />{t.scheduleComputerDescription}</> : t.scheduleDialogDescription}
         </Dialog.Description>
         <form className="chat-schedule-form" noValidate onSubmit={event => { event.preventDefault(); void save(); }}>
           <Input label={t.scheduleName} value={form.title} maxLength={MAX_TITLE} required autoComplete="off" error={problems.title}
@@ -325,7 +327,7 @@ export function SchedulesView({ schedules, threads, onOpenThread }: {
             </time>
             <div className="chat-schedule-copy">
               <span className="chat-setting-label chat-schedule-title">{schedule.title}</span>
-              {schedule.device && <ScheduleComputer device={schedule.device} />}
+              {schedule.device && <ScheduleComputer device={schedule.device} workspace={thread?.device} />}
               <p className="chat-schedule-prompt">{schedule.prompt}</p>
               <p className="chat-schedule-meta">
                 <span>{t.scheduleRepeatLabel(schedule.intervalMinutes)}</span>
