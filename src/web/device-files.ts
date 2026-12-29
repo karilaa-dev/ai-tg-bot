@@ -247,7 +247,7 @@ export class ComputerFiles {
     const client = this.connection(userId, device);
     // Older clients ignore unknown fields. Never let one substitute today's
     // file for a snapshot taken before that file was overwritten.
-    if (snapshot && !client.toolImageSnapshots) throw missingFile();
+    if (snapshot && !client.verifiedToolImageSnapshots) throw missingFile();
     const policy = new URL(request.url).searchParams.get("mode") ?? "download";
     if (policy !== "auto" && policy !== "download") throw new WebHttpError(400, "Invalid file mode.");
     const { maxFileBytes, autoLoadMaxBytes } = webFileLimits(this.options.config);

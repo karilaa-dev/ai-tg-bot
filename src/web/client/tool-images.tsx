@@ -53,26 +53,34 @@ function ToolThumbnail(props: PictureProps) {
   const manual = error === "Load this attachment manually.";
   const action = manual ? t.loadImage : t.retry;
   const title = error ? localizeServerError(error, props.language) : t.previewUnavailable;
+  const caption = props.id.startsWith("pc-snapshot-") ? t.savedComputerImage
+    : props.id.startsWith("pc-file-") ? t.currentComputerImage : undefined;
   // Only cloud previews have a separate full-sized image. Decrypted PC bytes
   // already contain the original and stay available only while subscribed.
   const name = `${props.name}.${picture?.mime.split("/")[1] ?? "webp"}`;
-  return <div className="tool-thumbnail" ref={ref}>
-    <PreviewImage {...props} name={name} url={url} verify={picture?.verify} save={picture?.save}
-      expanded={url && !picture?.verify ? <ExpandedPicture {...props} name={name} /> : undefined}>
-      {url ? <img src={url} alt={props.alt} decoding="async" onError={() => setFailedUrl(url)} />
-        : failed || picture ? <button type="button" aria-label={action} title={title} onClick={retry}>
-          {manual ? <IconDownload size={18} /> : <IconRefresh size={18} />}
-        </button>
-        : <IconPhoto size={18} aria-label={t.loadingImage} />}
-    </PreviewImage>
-  </div>;
+  let expanded;
+  if (url && !picture?.verify) expanded = <ExpandedPicture {...props} name={name} />;
+  else if (url && caption) expanded = <>
+    <FullImage {...props} name={name} url={url} save={picture?.save} />
+    <p className="px-3 pt-2 text-center text-sm">{caption}</p>
+  </>;
+  return <>
+    <div className="tool-thumbnail" ref={ref}>
+      <PreviewImage {...props} name={name} url={url} verify={picture?.verify} save={picture?.save} expanded={expanded}>
+        {url ? <img src={url} alt={props.alt} decoding="async" onError={() => setFailedUrl(url)} />
+          : failed || picture ? <button type="button" aria-label={action} title={title} onClick={retry}>
+            {manual ? <IconDownload size={18} /> : <IconRefresh size={18} />}
+          </button>
+          : <IconPhoto size={18} aria-label={t.loadingImage} />}
+      </PreviewImage>
+    </div>
+    {caption && <span className="min-w-28 flex-1 self-center text-xs text-kumo-subtle">{caption}</span>}
+  </>;
 }
 
 export function ToolPictures({ ids, label, language }: { ids: string[]; label: string; language: UiLanguage }) {
-  const current = ids.some(id => id.startsWith("pc-file-"));
   return <div className="tool-pictures">
     {ids.map((id, index) => <ToolThumbnail key={id} id={id} language={language}
       alt={`${label} · ${index + 1}`} name={`preview-${index + 1}`} />)}
-    {current && <span className="self-center text-xs text-kumo-subtle">{sharedStrings(language).currentComputerImage}</span>}
   </div>;
 }

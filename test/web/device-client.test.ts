@@ -493,16 +493,21 @@ it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated fo
     const imagePath = path.join(project, "screen.png");
     await fs.writeFile(imagePath, TEST_PNG);
     const snapshot = crypto.randomUUID();
-    const capable = f.hub.connection(owner, device).toolImageSnapshots;
-    const size = await f.runtime.snapshotComputerImage({ ...scope, virtualPath: "screen.png", snapshot, maxBytes: TEST_PNG.length });
+    const capable = f.hub.connection(owner, device).verifiedToolImageSnapshots;
+    const capture = { ...scope, virtualPath: "screen.png", snapshot, maxBytes: TEST_PNG.length };
+    if (capable) {
+      await expect(f.runtime.snapshotComputerImage({ ...capture, snapshotSha256: "f".repeat(64) })).rejects.toThrow();
+    }
+    const size = await f.runtime.snapshotComputerImage({ ...capture, snapshotSha256: createHash("sha256").update(TEST_PNG).digest("hex") });
     expect(size).toBe(capable ? TEST_PNG.length : undefined);
     if (capable) await fs.writeFile(imagePath, "overwritten");
     const collector = new ToolActivityCollector();
     collector.onEvent({ type: "tool_execution_end", toolName: "view_image", toolCallId: "image", args: { path: imagePath },
-      result: { details: { status: "completed" } }, isError: false, computerSnapshot: capable ? snapshot : undefined });
+      result: { details: { status: "completed" } }, isError: false, computerSnapshot: capable ? snapshot : undefined, computerSnapshotVerified: capable });
     const content = { toolActivity: collector.snapshot()! };
     const reply = await f.repos.messages.insert({ threadId: custom.id, role: "assistant", textPlain: "Viewed", content });
     const id = withComputerImages(content, device, reply.id).toolActivity.calls[0]!.imageIds![0]!;
+    expect(id).toMatch(capable ? /^pc-verified-/ : /^pc-file-/);
     const route = `threads/${custom.id}/tool-images/${id}/thumbnail`;
     expect((await f.request(route, undefined, other)).status).toBe(404);
     const picture = await previewComputerFile(await f.request(route), options => f.relay(route, options));

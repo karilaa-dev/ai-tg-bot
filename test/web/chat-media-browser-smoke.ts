@@ -463,6 +463,9 @@ if (process.argv.includes("--preview")) {
     const large = toolsPage.locator(".image-viewer img");
     await large.waitFor();
     assert.equal(await large.evaluate(image => (image as HTMLImageElement).naturalWidth), 720);
+    const currentFile = "Current file on the computer";
+    const savedCopy = "Copy saved after viewing. It may differ from what the agent saw.";
+    assert.equal(await toolsPage.getByText(currentFile).count() + await toolsPage.getByText(savedCopy).count(), 0);
     assert.deepEqual(variants, ["thumbnail", "full"]);
     await toolsPage.keyboard.press("Escape");
     await large.waitFor({ state: "hidden" });
@@ -509,7 +512,7 @@ if (process.argv.includes("--preview")) {
     await toolsPage.locator(".chain-trigger").click();
     assert.deepEqual(deviceRequests, []);
     await toolsPage.locator(".tool-call summary").click();
-    await toolsPage.getByText("Current file on the computer").waitFor();
+    await toolsPage.locator(".tool-pictures").getByText(currentFile).waitFor();
     await toolsPage.getByRole("button", { name: "Load image" }).click();
     const retryToolImage = toolsPage.locator(".tool-thumbnail").getByRole("button", { name: "Retry" });
     await retryToolImage.waitFor();
@@ -527,6 +530,8 @@ if (process.argv.includes("--preview")) {
     await thumb.click();
     await large.waitFor();
     assert.equal(await large.getAttribute("src"), await thumb.getAttribute("src"));
+    await toolsPage.locator(".image-viewer").getByText(currentFile).waitFor();
+    assert.equal(await toolsPage.getByText(savedCopy).count(), 0);
     assert.deepEqual(deviceRequests.slice(-3), ["GET?mode=download", "POST?mode=download", "HEAD"]);
     const saved = toolsPage.waitForEvent("download");
     await toolsPage.locator(".image-viewer-save").click();
@@ -538,6 +543,31 @@ if (process.argv.includes("--preview")) {
     await toolsPage.locator(".tool-call summary").click();
     await toolsPage.getByRole("button", { name: "Load image" }).waitFor();
     assert.equal(deviceRequests.at(-1), "GET?mode=auto", "Reopening never reuses decrypted PC blobs");
+
+    // A historical post-view copy may not be the version the agent inspected.
+    // Its caption stays visible even when the dialog covers the conversation.
+    for (const kind of ["snapshot", "verified"]) {
+      toolImageId = `pc-${kind}-320-` + "b".repeat(64);
+      await toolsPage.reload();
+      await toolsPage.locator(".chain-trigger").click();
+      await toolsPage.locator(".tool-call summary").click();
+      await toolsPage.getByRole("button", { name: "Load image" }).click();
+      await thumb.waitFor();
+      if (kind === "snapshot") await toolsPage.locator(".tool-pictures").getByText(savedCopy).waitFor();
+      await thumb.click();
+      await large.waitFor();
+      assert.equal(await toolsPage.getByText(currentFile).count(), 0);
+      if (kind === "snapshot") {
+        const caption = toolsPage.locator(".image-viewer").getByText(savedCopy);
+        await caption.waitFor();
+        assert(await caption.evaluate(node => {
+          const rect = node.getBoundingClientRect();
+          return rect.top >= document.querySelector(".image-viewer-frame")!.getBoundingClientRect().bottom
+            && rect.bottom <= innerHeight && node.scrollWidth <= node.clientWidth;
+        }), "The copy notice fits below the image on a narrow screen");
+      } else assert.equal(await toolsPage.getByText(savedCopy).count(), 0);
+      await toolsPage.keyboard.press("Escape");
+    }
 
     // Model a browser that leaves volume control to the hardware, as on iOS.
     const audioPage = await filesContext.newPage();

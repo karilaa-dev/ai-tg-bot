@@ -2,6 +2,8 @@ import { serve } from "bun";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { ToolActivityCollector } from "../../src/ai/toolActivity.js";
 import { ThreadBridge } from "../../src/codex/threadBridge.js";
+import { sha256Hex } from "../../src/files/hash.js";
+import { ComputerImageReads } from "../../src/devices/imageReads.js";
 import { computerImage } from "../../src/devices/files.js";
 import { DeviceHub } from "../../src/devices/hub.js";
 import { RoutedRuntime } from "../../src/devices/runtime.js";
@@ -42,7 +44,7 @@ async function fixture() {
   const repository = new ConversationRepository(db.db, repos);
   const devices = new DeviceHub(db.db, access);
   const client = testConnection(device.deviceId, env.user.id);
-  const capabilities = (enabled: boolean) => client.receive(JSON.stringify({ ...JSON.parse(testCapabilities), full: true, toolImageSnapshots: enabled }));
+  const capabilities = (enabled: boolean) => client.receive(JSON.stringify({ ...JSON.parse(testCapabilities), full: true, verifiedToolImageSnapshots: enabled }));
   capabilities(true);
   vi.spyOn(devices, "connection").mockReturnValue(client);
   const key = Buffer.alloc(32).toString("base64");
@@ -63,25 +65,53 @@ async function fixture() {
   return { env, repository, devices, owner, thread, bridge, client, capabilities, request, key, access, fileResolver, logger };
 }
 
+it("matches native image reads by session and request and drops ambiguous versions", () => {
+  const reads = new ComputerImageReads(device);
+  const request = { id: 1, method: "fs/readFile", params: { path: "file:///C%3A/Work/images/screen.png" } };
+  const reply = (data: string) => ({ id: 1, result: { dataBase64: Buffer.from(data).toString("base64") } });
+  reads.request("one", request);
+  reads.reply("two", reply("unrelated"));
+  expect(reads.take(screenshot)).toBeUndefined();
+  reads.reply("one", reply("first"));
+  expect(reads.take("other.png")).toBeUndefined();
+  expect(reads.take(screenshot)).toBe(sha256Hex("first"));
+  expect(reads.take(screenshot)).toBeUndefined();
+  for (const same of [false, true]) {
+    reads.request("one", request);
+    reads.request("two", request);
+    reads.reply("two", reply(same ? "first" : "replacement"));
+    reads.reply("one", reply("first"));
+    for (let n = 0; n < 2; n++) expect(reads.take(screenshot)).toBe(same ? sha256Hex("first") : undefined);
+  }
+  reads.request("one", request);
+  reads.reply("one", { id: 1, error: { code: 123 } });
+  expect(reads.take(screenshot)).toBeUndefined();
+  reads.request("one", request);
+  reads.reply("one", reply("final"));
+  expect(reads.take(screenshot)).toBe(sha256Hex("final"));
+});
+
 it("keeps separate local captures when a screenshot is overwritten and bounds the per-turn budget", async () => {
   const { bridge, capabilities, request, env } = await fixture();
   const images = bridge.toolImages!;
   const signal = new AbortController().signal;
+  const digest = sha256Hex("first");
   capabilities(false);
-  expect(await images.preview(screenshot, signal)).toEqual({});
+  expect(await images.preview(screenshot, signal, digest)).toEqual({});
   capabilities(true);
   expect(await images.preview("D:\\Other\\photo.png", signal)).toEqual({});
   expect(await images.preview(screenshot, AbortSignal.abort())).toEqual({});
+  expect(await images.preview(screenshot, signal)).toEqual({});
   expect(request).not.toHaveBeenCalled();
   request.mockRejectedValueOnce(new Error("missing"));
-  expect(await images.preview(screenshot, signal)).toEqual({});
+  expect(await images.preview(screenshot, signal, digest)).toEqual({});
   request.mockResolvedValue({ ok: true, id: "", size: 12 * 1024 * 1024 });
-  const snapshots = await Promise.all([1, 2, 3].map(() => images.preview(screenshot, signal)));
-  expect(snapshots).toEqual([{ computerSnapshot: expect.any(String) }, { computerSnapshot: expect.any(String) }, {}]);
+  const snapshots = await Promise.all([1, 2, 3].map(n => images.preview(screenshot, signal, sha256Hex(String(n)))));
+  expect(snapshots).toEqual([{ computerSnapshot: expect.any(String), computerSnapshotVerified: true }, { computerSnapshot: expect.any(String), computerSnapshotVerified: true }, {}]);
   expect(snapshots[0]).not.toEqual(snapshots[1]);
   expect(request).toHaveBeenCalledTimes(3);
   expect(request).toHaveBeenLastCalledWith(expect.objectContaining({
-    action: "snapshot", folder: device.folder, mode: "full", path: "images/screen.png", limit: 12 * 1024 * 1024,
+    action: "snapshot", snapshotSha256: sha256Hex("2"), folder: device.folder, mode: "full", path: "images/screen.png", limit: 12 * 1024 * 1024,
   }), expect.any(AbortSignal));
   expect(env.repos.messages.liveToolImages.size).toBe(0);
 });

@@ -16,7 +16,8 @@ function reference(device: DeviceWorkspace, source: Source, call: ToolCallDetail
   if (!image) return;
   const snapshot = call.computerSnapshot;
   const digest = sha256Hex(JSON.stringify([device.deviceId, device.folder, device.mode, call.id, image.path, snapshot]));
-  const id = `pc-${snapshot ? "snapshot" : "file"}-${source}-${digest}`;
+  const kind = !snapshot ? "file" : call.computerSnapshotVerified ? "verified" : "snapshot";
+  const id = `pc-${kind}-${source}-${digest}`;
   return { id, ...image, snapshot };
 }
 
@@ -28,13 +29,13 @@ export function withComputerImages<T extends { toolActivity?: ToolActivity }>(it
   const calls = activity.calls.map(call => {
     const ref = reference(device, source, call);
     if (!ref) return call;
-    return { ...call, computerSnapshot: undefined, imageIds: [ref.id] };
+    return { ...call, computerSnapshot: undefined, computerSnapshotVerified: undefined, imageIds: [ref.id] };
   });
   return { ...item, toolActivity: { ...activity, calls } };
 }
 
 export function computerImageSource(id: string): Source | undefined {
-  const match = /^pc-(?:snapshot|file)-(live|[1-9]\d{0,15})-[\da-f]{64}$/.exec(id);
+  const match = /^pc-(?:verified|snapshot|file)-(live|[1-9]\d{0,15})-[\da-f]{64}$/.exec(id);
   if (!match) return;
   if (match[1] === "live") return "live";
   const source = Number(match[1]);

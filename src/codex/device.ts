@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import type { AppConfig } from "../config.js";
+import type { ComputerImageReads } from "../devices/imageReads.js";
 import { DeviceError } from "../devices/errors.js";
 import { sha256Hex } from "../files/hash.js";
 import { asRecord } from "../util/records.js";
@@ -20,6 +21,7 @@ type DeviceSession = {
   signal?: AbortSignal;
   execServerUrl: string;
   authBearerToken: string;
+  imageReads?: ComputerImageReads;
   turnStarted?: (notifyOffline: () => void) => void;
 };
 
@@ -75,7 +77,8 @@ ${device.platform === "windows" && device.mode === "auto" ? `[windows]\nsandbox 
 /** Bind the target at the RPC boundary, including after a cold resume and
  * secondary turns (e.g. file reuse). Never use a PC path as the server cwd. */
 export class DeviceCodexRpc extends CodexRpc {
-  constructor(process: StdioProcess, readonly device: DeviceWorkspace, private readonly turnStarted?: DeviceSession["turnStarted"]) { super(process); }
+  constructor(process: StdioProcess, readonly device: DeviceWorkspace, private readonly turnStarted?: DeviceSession["turnStarted"],
+    readonly imageReads?: ComputerImageReads) { super(process); }
 
   override async request(method: string, params: Params = {}, signal?: AbortSignal, timeoutMs?: number) {
     if (/^(?:fs|command|process)\//.test(method)) {
@@ -153,7 +156,7 @@ export async function withDeviceCodex<T>(session: DeviceSession, operation: (rpc
       stdout: Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>,
       stderr: Readable.toWeb(child.stderr) as unknown as ReadableStream<Uint8Array>,
       wait: () => exit, kill: async () => { child.kill("SIGKILL"); },
-    }, device, session.turnStarted);
+    }, device, session.turnStarted, session.imageReads);
     const stop = () => { void rpc.close().catch(() => undefined); };
     signal?.addEventListener("abort", stop, { once: true });
     try {

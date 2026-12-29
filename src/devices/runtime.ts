@@ -7,22 +7,46 @@ import type { RuntimeInput } from "../sandbox/files.js";
 import type { CommandRuntime, SandboxFileReadRequest, SandboxFileWriteRequest, SandboxFileMaterializeRequest,
   SandboxThreadFileSyncResult, SandboxCommandRequest, SandboxSourceFileReadRequest } from "../sandbox/types.js";
 import type { DeviceWorkspace } from "../web/device-types.js";
+import type { DeviceConnection } from "./connection.js";
 import type { DeviceHub } from "./hub.js";
 import { nativePath, workspace } from "./workspace.js";
 
 type Scope = { userId: number; threadId: string; signal?: AbortSignal; retryStartup?: boolean };
+type DeviceTurn = { userId: number; threadId: string; workspace: string; client?: DeviceConnection };
 const CHUNK = 1024 * 1024;
 
 export class RoutedRuntime implements CommandRuntime {
-  constructor(private readonly input: RuntimeInput, private readonly modal: CommandRuntime, private readonly hub: DeviceHub) {}
+  constructor(private readonly input: RuntimeInput, private readonly modal: CommandRuntime, private readonly hub: DeviceHub,
+    private readonly turn?: DeviceTurn) {}
 
   private async owned(userId: number, threadId: string) {
     const thread = await this.input.repos.threads.get(threadId);
     if (!thread || thread.user_id !== userId) throw new Error("Invalid workspace owner.");
+    if (this.turn && (userId !== this.turn.userId || threadId !== this.turn.threadId || thread.device_workspace !== this.turn.workspace)) {
+      throw new DeviceError("access");
+    }
     return thread;
   }
 
-  async deviceWorkspace(userId: number, threadId: string) {
+  // A bridge serves one turn. Share its binding with every dynamic tool,
+  // including callbacks that run outside the RPC transport's async context.
+  async deviceTurn(userId: number, threadId: string) {
+    const thread = await this.owned(userId, threadId);
+    const device = workspace(thread);
+    if (!device) return;
+    const commandRuntime = new RoutedRuntime(this.input, this.modal, this.hub, { userId, threadId, workspace: thread.device_workspace! });
+    return { device, commandRuntime };
+  }
+
+  private fileClient(userId: number, device: DeviceWorkspace) {
+    // The hub also checks current access mode. Never use a replacement socket.
+    if (this.turn && (!this.turn.client || this.turn.client.signal.aborted)) throw new DeviceError("disconnected");
+    const client = this.hub.connection(userId, device);
+    if (this.turn && this.turn.client !== client) throw new DeviceError("disconnected");
+    return client;
+  }
+
+  private async deviceWorkspace(userId: number, threadId: string) {
     return workspace(await this.owned(userId, threadId));
   }
 
@@ -37,6 +61,7 @@ export class RoutedRuntime implements CommandRuntime {
         scope.signal?.throwIfAborted();
         const client = attempt === 0 ? this.hub.connection(scope.userId, device)
           : await this.hub.reconnected(scope.userId, device, scope.signal);
+        if (this.turn?.client && this.turn.client !== client) throw new DeviceError("disconnected");
         return await client.withExecutor(device, scope.signal, endpoint => withDeviceCodex({
           config: this.input.config, ...scope, familyId: root.id, ...endpoint,
           device: { ...device, windowsSandbox: client.windowsSandbox },
@@ -45,11 +70,12 @@ export class RoutedRuntime implements CommandRuntime {
           // a command or touch a rollout. Never replay anything past it.
           endpoint.signal.throwIfAborted();
           entered = true;
+          if (this.turn) this.turn.client = client;
           return operation(rpc);
         }));
       } catch (error) {
         scope.signal?.throwIfAborted();
-        const retry = scope.retryStartup === true && attempt === 0 && !entered && error instanceof DeviceError
+        const retry = scope.retryStartup === true && !this.turn?.client && attempt === 0 && !entered && error instanceof DeviceError
           && (error.reason === "closed" || error.reason === "disconnected" || error.reason === "offline" || error.reason === "timeout");
         if (error instanceof DeviceError) {
           this.input.logger?.warn("computer session interrupted", { threadId: thread.id, platform: device.platform,
@@ -82,18 +108,18 @@ export class RoutedRuntime implements CommandRuntime {
   async computerFileSize(request: SandboxFileReadRequest) {
     const device = await this.deviceWorkspace(request.userId, request.threadId);
     if (!device) throw new Error("Not a computer chat.");
-    const size = await computerFileSize(this.hub.connection(request.userId, device), device, request.virtualPath, request.signal);
+    const size = await computerFileSize(this.fileClient(request.userId, device), device, request.virtualPath, request.signal);
     if (size > request.maxBytes) throw new Error("Computer file exceeds the size limit.");
     return size;
   }
 
-  async snapshotComputerImage(request: SandboxFileReadRequest & { snapshot: string }) {
+  async snapshotComputerImage(request: SandboxFileReadRequest & { snapshot: string; snapshotSha256: string }) {
     const device = await this.deviceWorkspace(request.userId, request.threadId);
     if (!device) return;
-    const client = this.hub.connection(request.userId, device);
-    if (!client.toolImageSnapshots) return;
+    const client = this.fileClient(request.userId, device);
+    if (!client.verifiedToolImageSnapshots) return;
     const { size } = await client.request({ action: "snapshot", mode: device.mode, folder: device.folder,
-      path: transferPath(request.virtualPath), snapshot: request.snapshot, limit: request.maxBytes }, request.signal);
+      path: transferPath(request.virtualPath), snapshot: request.snapshot, snapshotSha256: request.snapshotSha256, limit: request.maxBytes }, request.signal);
     return size;
   }
 
@@ -105,7 +131,7 @@ export class RoutedRuntime implements CommandRuntime {
   }
 
   private async upload(device: DeviceWorkspace, request: SandboxFileWriteRequest) {
-    const client = this.hub.connection(request.userId, device);
+    const client = this.fileClient(request.userId, device);
     const path = transferPath(request.virtualPath);
     const session = randomUUID();
     try {
@@ -140,7 +166,7 @@ export class RoutedRuntime implements CommandRuntime {
         const file = await this.input.repos.files.get(fileId);
         if (!file || file.user_id !== request.userId) throw new Error("Unknown chat file.");
         const path = await computerFilePath(this.input.repos.files, file, device);
-        await computerFileSize(this.hub.connection(request.userId, device), device, path, request.signal);
+        await computerFileSize(this.fileClient(request.userId, device), device, path, request.signal);
         result.files.push({ ...meta, status: "available", path: paths.join(directory, path) });
         result.available++;
       } catch {

@@ -8,6 +8,7 @@ import { raceWithAbort } from "../files/cancel.js";
 import { detectImageMediaType } from "../files/mediaType.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
 import { asRecord, numberField, stringArrayField, stringField } from "../util/records.js";
+import { DeviceCodexRpc } from "./device.js";
 import { Interactions } from "./interactions.js";
 import { RpcError, type CodexRpc, type Params } from "./rpc.js";
 import type { ThreadBridge } from "./threadBridge.js";
@@ -336,10 +337,14 @@ async function runNativeTurn(options: TurnOptions) {
       const isError = !!item.failure || item.status === "failed" || item.status === "declined";
       const details = kind === "commandExecution" ? { exit_code: item.exitCode, stdout: item.aggregatedOutput }
         : { status: item.status ?? "completed" };
+      // Consume the evidence immediately, before the capture queue can
+      // observe another read of this filename. Discard failed views too.
+      const digest = kind === "imageView" && typeof item.path === "string" && rpc instanceof DeviceCodexRpc
+        ? rpc.imageReads?.take(item.path) : undefined;
       if (kind === "imageView" && !isError && !["cancelled", "canceled", "error"].includes(String(item.status))
         && typeof item.path === "string" && bridge?.toolImages) {
         const filePath = item.path;
-        track(bridge.toolImages.preview(filePath, active).then(preview => {
+        track(bridge.toolImages.preview(filePath, active, digest).then(preview => {
           if (!active.aborted) emit?.({ ...common, type: "tool_execution_end", isError, args: { path: filePath },
             result: { details }, ...preview });
         }));

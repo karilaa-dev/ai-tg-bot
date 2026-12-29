@@ -1,3 +1,4 @@
+import { sha256Hex } from "../../src/files/hash.js";
 import { DeviceError } from "../../src/devices/errors.js";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -32,7 +33,7 @@ import { CodexRpc, type Params } from "../../src/codex/rpc.js";
 // native sandbox and a fresh App Server on resume. Inference and the desktop
 // transport are local fixtures. No provider network connection is required.
 type Drop = "before acknowledgement" | "after acknowledgement" | "during inference";
-async function pairedRuntime(drop?: Drop) {
+async function pairedRuntime(drop?: Drop, afterDisconnect?: () => Promise<void>) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "device-test-"));
   const pc = path.join(root, "User project");
   const controller = path.join(root, "storage");
@@ -67,6 +68,7 @@ async function pairedRuntime(drop?: Drop) {
         if (n === 1 && drop === "during inference") {
           connection.close(1006, "peer");
           await notice.promise;
+          await afterDisconnect?.();
         }
         // Do not issue a real restart. The marker tests that the same command
         // is never replayed, even if its result was lost.
@@ -101,7 +103,7 @@ async function pairedRuntime(drop?: Drop) {
   const user = await repos.users.ensure({ tgId: 123 });
   const hub = new DeviceHub(db.db, { isAllowed: async () => true });
   const connection = testConnection(device.deviceId, user.tg_id);
-  connection.receive(JSON.stringify({ ...JSON.parse(testCapabilities), full: true, toolImageSnapshots: true }));
+  connection.receive(JSON.stringify({ ...JSON.parse(testCapabilities), full: true, verifiedToolImageSnapshots: true }));
   const children = new Map<string, ReturnType<typeof spawn>>();
   let injectedFailure: "closed" | "sandbox" | undefined = drop ? undefined : "closed";
   let pendingStart: number | string | undefined;
@@ -196,7 +198,7 @@ async function pairedRuntime(drop?: Drop) {
     await server.stop(true);
     await fs.rm(root, { recursive: true, force: true });
   });
-  return { repos, user, device, run, payloads, executorMessages, reconnect, confirmed, modal, telegram, controller,
+  return { hub, repos, user, device, run, payloads, executorMessages, reconnect, confirmed, modal, telegram, controller,
     pc, root, connection, signal, config, codex, workspaceRead, workerPreview, commandRuntime, draft,
     fullStarted, finishFull, histories, concurrentHistories: () => concurrentHistories,
     injectSandboxFailure: () => { injectedFailure = "sandbox"; } };
@@ -220,10 +222,10 @@ it.runIf(process.platform === "linux")("binds native commands and view_image sna
   // The model sees the picture. The draft and saved call reference the snapshot on the PC.
   expect(JSON.stringify(payloads[1]!.input)).toContain("input_image");
   const snapshots = executorMessages.map(raw => JSON.parse(raw)).filter(message => message.action === "snapshot");
-  expect(snapshots).toMatchObject([{ folder: pc, mode: "auto", path: "scene.png", limit: 12 * 1024 * 1024 }]);
+  expect(snapshots).toMatchObject([{ folder: pc, mode: "auto", path: "scene.png", snapshotSha256: sha256Hex(TEST_PNG), limit: 12 * 1024 * 1024 }]);
   const { snapshot } = snapshots[0];
   expect(isUuid(snapshot)).toBe(true);
-  const viewed = expect.objectContaining({ name: "view_image", status: "succeeded", computerSnapshot: snapshot });
+  const viewed = expect.objectContaining({ name: "view_image", status: "succeeded", computerSnapshot: snapshot, computerSnapshotVerified: true });
   expect(draft).toHaveBeenCalledWith(expect.objectContaining({ toolActivity: expect.objectContaining({
     calls: expect.arrayContaining([viewed]),
   }) }));
@@ -231,6 +233,7 @@ it.runIf(process.platform === "linux")("binds native commands and view_image sna
   const activity = savedToolActivity(JSON.parse(reply.content_json).toolActivity);
   expect(activity?.calls).toContainEqual(viewed);
   expect(reply.content_json).not.toMatch(/base64|imageIds/);
+  expect(reply.content_json).not.toContain(sha256Hex(TEST_PNG));
   expect(workspaceRead).not.toHaveBeenCalled();
   expect(workerPreview).not.toHaveBeenCalled();
   expect(reconnect).toHaveBeenCalledTimes(1);
@@ -327,6 +330,39 @@ it.runIf(process.platform === "linux").each(["before acknowledgement", "after ac
     expect(messages[0]!.codex_turn_id).toBe(messages[1]!.codex_turn_id);
     expect(confirmed).toHaveBeenCalledOnce();
   }, 25_000);
+
+it.runIf(process.platform === "linux")("pins host-side tools to the original PC even when it reconnects during inference", async () => {
+  const offline = deferred<void>();
+  const resume = deferred<void>();
+  const { user, repos, device, hub, run, commandRuntime, codex } = await pairedRuntime("during inference", () => {
+    offline.resolve();
+    return resume.promise;
+  });
+  const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Offline", origin: "web", device });
+  const runtimes = vi.spyOn(codex, "runtime");
+  const finished = run(thread.id);
+  try {
+    await Promise.race([offline.promise, finished.then(() => { throw new Error("Expected the PC to drop during inference"); })]);
+    const { bridge } = await runtimes.mock.results[0]!.value;
+    const runtime = bridge.commandRuntime!;
+    const scope = { userId: user.tg_id, threadId: thread.id };
+    const next = testConnection(device.deviceId, user.tg_id);
+    const request = vi.spyOn(next, "request").mockResolvedValue({ ok: true, size: 1, id: "new" });
+    vi.mocked(hub.connection).mockReturnValue(next);
+    const file = { ...scope, virtualPath: "clip.wav", maxBytes: 10, bytes: Buffer.from("test") };
+    await expect(runtime.writeWorkspaceFile!(file)).rejects.toMatchObject({ reason: "disconnected" });
+    await expect(runtime.computerFileSize!(file)).rejects.toMatchObject({ reason: "disconnected" });
+    await expect(runtime.snapshotComputerImage!({ ...file, virtualPath: "screen.png", snapshot: crypto.randomUUID(),
+      snapshotSha256: sha256Hex(TEST_PNG) })).rejects.toMatchObject({ reason: "disconnected" });
+    expect(request).not.toHaveBeenCalled();
+    // Independent uploads can still use the new connection.
+    await commandRuntime.writeWorkspaceFile(file);
+    expect(request).toHaveBeenCalledOnce();
+  } finally {
+    resume.resolve();
+    await finished;
+  }
+}, 15_000);
 
 it.each([
   { platform: "macos", label: "macOS", folder: "/Users/test/Code", native: "/Users/test/Code/docs/report.txt" },

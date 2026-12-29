@@ -47,7 +47,7 @@ export class ToolImages {
     return [...ids];
   }
 
-  async preview(filePath: string, signal: AbortSignal) {
+  async preview(filePath: string, signal: AbortSignal, snapshotSha256?: string) {
     const { device, commandRuntime, thread, user } = this.bridge;
     if (!device) {
       const imageIds = await this.fromPath(filePath, signal);
@@ -56,7 +56,7 @@ export class ToolImages {
     // A PC can overwrite the same screenshot many times. Keep a bounded
     // copy on that computer, never a copy of its bytes on the worker.
     const image = computerImage(device, filePath);
-    if (!image || !commandRuntime?.snapshotComputerImage || this.disposed || signal.aborted) return {};
+    if (!image || !snapshotSha256 || !commandRuntime?.snapshotComputerImage || this.disposed || signal.aborted) return {};
     // Include time spent waiting behind other images. A slow desktop should
     // not block the end of the turn for a full timeout per queued call.
     const active = AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
@@ -65,13 +65,13 @@ export class ToolImages {
       const snapshot = randomUUID();
       const maxBytes = Math.min(maxInput, this.remaining);
       const size = await commandRuntime.snapshotComputerImage!({
-        userId: user.tg_id, threadId: thread.id, virtualPath: image.path, snapshot, maxBytes,
+        userId: user.tg_id, threadId: thread.id, virtualPath: image.path, snapshot, snapshotSha256, maxBytes,
         signal: active,
       });
       if (this.disposed || active.aborted || !size || !Number.isSafeInteger(size) || size < 0 || size > maxBytes) return {};
       this.snapshots++;
       this.remaining -= size;
-      return { computerSnapshot: snapshot };
+      return { computerSnapshot: snapshot, computerSnapshotVerified: true };
     }).catch(() => ({}));
     this.tail = task.then(() => {});
     return task;

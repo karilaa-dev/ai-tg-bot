@@ -145,6 +145,86 @@ it.each(["access", "revoked", "shutdown", "protocol", "authorization", "replaced
     expect(notify).not.toHaveBeenCalled();
   });
 
+// Hold inference open independently of the transport, as App Server does.
+function runningTurn(client: DeviceConnection) {
+  const offline = vi.fn();
+  const done = deferred<void>();
+  let signal!: AbortSignal;
+  const task = client.withExecutor({ ...device, deviceId: client.id }, undefined, async endpoint => {
+    signal = endpoint.signal;
+    endpoint.turnStarted(offline);
+    signal.addEventListener("abort", () => done.resolve(), { once: true });
+    await done.promise;
+  });
+  return { task, signal, offline, finish: done.resolve };
+}
+
+it("releases completed offline turns without dropping other cancellation handles", async () => {
+  const { client } = desktop();
+  const completed = runningTurn(client);
+  const pending = runningTurn(client);
+  client.close(1011, "transport");
+  completed.finish();
+  await completed.task;
+  client.close(1008, "access");
+  expect(completed.signal.aborted).toBe(false);
+  await expect(pending.task).rejects.toMatchObject({ reason: "access" });
+});
+
+it.each(["access", "revoked", "shutdown", "protocol", "authorization", "replaced"] as const)(
+  "honors a late %s cancellation after transport loss", async reason => {
+    const { client, close } = desktop();
+    const turn = runningTurn(client);
+    client.close(1006, "peer");
+    expect(turn.offline).toHaveBeenCalledOnce();
+    expect(turn.signal.aborted).toBe(false);
+    client.close(1001, reason);
+    expect(turn.signal.aborted).toBe(true);
+    await expect(turn.task).rejects.toBeInstanceOf(DeviceError);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+it.each([false, true])("revokes all offline turns for only the unpaired computer (reconnected = %s)", async reconnect => {
+  const db = createDatabase(loadTestConfig());
+  onTestFinished(() => db.destroy());
+  await db.initialize();
+  await createRepos(db.db, db.search).users.ensure({ tgId: owner });
+  const hub = new DeviceHub(db.db, { isAllowed: async () => true });
+  onTestFinished(() => hub.close());
+  async function attach(id?: string) {
+    const deviceId = id ?? (await registerComputer(hub, owner,
+      { name: device.name, platform: device.platform, defaultFolder: device.folder })).id;
+    const ready = hub.reconnected(owner, { ...device, deviceId });
+    const client = testConnection(deviceId, owner);
+    hub.attach(client, { sendText: () => 1, close() {}, ping: () => 1 });
+    client.receive(testCapabilities);
+    return ready;
+  }
+  const first = await attach();
+  const other = await attach();
+  const turns = [runningTurn(first), runningTurn(first)];
+  const unaffected = runningTurn(other);
+  first.close(1006, "peer");
+  other.close(1001, "heartbeat");
+  expect(hub.status(first.id).online).toBe(false);
+  const next = reconnect ? await attach(first.id) : undefined;
+  await expect(hub.revoke(owner + 1, first.id)).rejects.toMatchObject({ status: 404 });
+  for (const turn of turns) {
+    expect(turn.offline).toHaveBeenCalledOnce();
+    expect(turn.signal.aborted).toBe(false);
+  }
+  await hub.revoke(owner, first.id);
+  if (next) expect(next.signal.reason).toMatchObject({ reason: "revoked" });
+  for (const turn of turns) {
+    expect(turn.signal.reason).toMatchObject({ reason: "revoked" });
+    await expect(turn.task).rejects.toMatchObject({ reason: "revoked" });
+  }
+  expect(unaffected.signal.aborted).toBe(false);
+  hub.close();
+  expect(unaffected.signal.aborted).toBe(true);
+  await expect(unaffected.task).rejects.toMatchObject({ reason: "disconnected" });
+});
+
 it("requires unanswered heartbeat probes before dropping a connection, even after a timer pause", async () => {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });

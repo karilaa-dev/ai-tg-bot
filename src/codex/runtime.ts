@@ -16,7 +16,6 @@ import { CodexCredentials, NoChatGPTLogin, type Login } from "./credentials.js";
 import { IDLE_COMPACTION_LEAD_MS } from "./cache-policy.js";
 import { additionalContext, startupMemory, userInput } from "./inputs.js";
 import { RpcError, type CodexRpc, type Params } from "./rpc.js";
-import type { DeviceWorkspace } from "../web/device-types.js";
 import { DeviceCodexRpc } from "./device.js";
 import { ThreadBridge } from "./threadBridge.js";
 import { buildThreadTitlePrompt, THREAD_TITLE_SYSTEM_PROMPT, type ThreadTitlePromptInput } from "./threadTitle.js";
@@ -132,9 +131,10 @@ export class CodexRuntimeManager implements CodexRuntimeService {
 
   private async connect<T>(
     thread: ThreadRow, external: AbortSignal, operation: (connection: Connection) => Promise<T>,
-    options: { retryStartup?: boolean } = {},
+    options: { retryStartup?: boolean; commandRuntime?: CommandRuntime } = {},
   ) {
-    const { config, commandRuntime, logger } = this.deps;
+    const { config, logger } = this.deps;
+    const commandRuntime = options.commandRuntime ?? this.deps.commandRuntime;
     if (!commandRuntime?.withCodex) throw new Error("Codex requires an App Server runtime.");
     const signal = AbortSignal.any([external, this.shutdown.signal]);
     signal.throwIfAborted();
@@ -216,10 +216,11 @@ export class CodexRuntimeManager implements CodexRuntimeService {
 
   async runtime(thread: ThreadRow, user: UserRow, origin?: ThreadRow["origin"]): Promise<ThreadRuntime> {
     const current = await this.owned(thread, user);
-    const device: DeviceWorkspace | undefined = current.device_workspace
-      ? await this.deps.commandRuntime?.deviceWorkspace?.(current.user_id, current.id) : undefined;
-    if (current.device_workspace && !device) throw new Error("The connected computer is unavailable.");
-    const bridge = new ThreadBridge({ ...this.deps, device, browserRuntime: this.browserRuntime, user, thread: current, origin });
+    const paired = current.device_workspace
+      ? await this.deps.commandRuntime?.deviceTurn?.(current.user_id, current.id) : undefined;
+    if (current.device_workspace && !paired) throw new Error("The connected computer is unavailable.");
+    const device = paired?.device;
+    const bridge = new ThreadBridge({ ...this.deps, ...paired, browserRuntime: this.browserRuntime, user, thread: current, origin });
     return { bridge, run: async (input, message, emit) => {
       if (this.active.has(thread.id)) throw new Error("This conversation already has an active turn.");
       const controller = new AbortController();
@@ -264,7 +265,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
             await repos.threads.setCodexMemoryRevision(current.id, memory.revision);
           }
           return { turnId, text, model, provider, idleCompactionExpiresAt };
-        }, { retryStartup: true });
+        }, { retryStartup: true, commandRuntime: bridge.commandRuntime });
       } finally {
         this.active.delete(thread.id);
       }

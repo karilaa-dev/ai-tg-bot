@@ -15,6 +15,7 @@ export const uk: SharedStrings = {
   openImage: "Відкрити зображення",
   imagePreview: "Перегляд зображення",
   currentComputerImage: "Поточна версія файлу на комп’ютері",
+  savedComputerImage: "Копію збережено після перегляду. Агент міг бачити іншу версію.",
   closePreview: "Закрити перегляд",
   zoomIn: "Збільшити",
   zoomOut: "Зменшити",
