@@ -183,7 +183,8 @@ try {
   };
   await page.route(deviceRoute, route => route.fulfill({ json: { items: [device], nextOffset: null } }));
   await main.getByRole("button", { name: "Refresh devices" }).click();
-  await main.getByText("Client 0.1.0 · Codex 0.180.0").waitFor();
+  await main.getByText("Client 0.1.0", { exact: true }).waitFor();
+  assert.doesNotMatch(await main.locator(".admin-device").innerText(), /Codex|0\.180\.0/i);
   await main.getByText("Authenticated connection · Auto on · Full access off").waitFor();
   for (const width of [320, 1000]) {
     await resizeAdmin(width);

@@ -203,7 +203,7 @@ try {
   assert.equal(await computerMenu.getByRole("separator").count(), 1);
   assert(await item(/Old PC.*Offline/).isDisabled());
   assert(await item(/Workstation.*Online/).isEnabled());
-  assert.equal(await item(/Workstation.*Online/).getAttribute("aria-description"), "AI KaRiLaA 0.0.3 · Codex CLI 0.179.9");
+  assert.equal(await item(/Workstation.*Online/).getAttribute("aria-description"), "AI KaRiLaA 0.0.3");
   assert.equal(await dialog.count(), 0);
   assert.equal(await item("Add new computer").count(), 0);
   devices = [linux];
@@ -224,7 +224,9 @@ try {
   const codexUpdate = button("Update Codex CLI on Workstation");
   const confirmUpdate = dialog.getByRole("button", { name: "Update", exact: true });
   const pinned = "https://github.com/karilaa-dev/ai-karilaa-client/releases/download/v0.0.10/";
-  await main.getByText("0.179.9", { exact: true }).waitFor();
+  await clientUpdate.waitFor();
+  assert.equal(await codexUpdate.count(), 0);
+  assert.equal(await main.getByText("0.179.9", { exact: true }).count(), 0);
   const identity = main.locator(".computer-identity").filter({ hasText: "Workstation" });
   assert.deepEqual(await identity.locator(":scope > *").allTextContents(), ["Workstation", "Windows"]);
   const identityBox = await identity.boundingBox();
@@ -261,11 +263,7 @@ try {
   await refresh();
   await button("Cancel").click();
   await dialog.waitFor({ state: "hidden" });
-  await button("Update Codex CLI on Laptop").click();
-  await confirmUpdate.waitFor();
-  assert.equal(await dmg.count(), 0);
-  await button("Cancel").click();
-  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await button("Update Codex CLI on Laptop").count(), 0);
   oldMac.clientVersion = "0.0.7";
   await refresh();
   await main.getByText("0.0.7", { exact: true }).waitFor();
@@ -290,7 +288,7 @@ try {
   await refresh();
   await main.getByText(/In use/).waitFor();
   assert(await clientUpdate.isDisabled());
-  assert(await codexUpdate.isDisabled());
+  assert.equal(await codexUpdate.count(), 0);
   assert.equal(updates.length, 0);
   windows.busy = false;
   await refresh();
@@ -328,14 +326,8 @@ try {
   await download.waitFor({ state: "hidden" });
   assert.equal(await main.getByText(/Couldn’t confirm AI KaRiLaA/).count(), 0);
   assert.equal(await clientUpdate.count(), 0);
-  await codexUpdate.click();
-  await dialog.getByText(/official OpenAI installer/).waitFor();
-  await confirmUpdate.click();
-  await main.getByText(/Update requested for Codex CLI/).waitFor();
-  assert.deepEqual(updates.at(-1), { component: "codex", connectionId: windows.connectionId });
-  windows.codexVersion = "0.180.0";
-  await refresh();
-  await codexUpdate.waitFor({ state: "hidden" });
+  assert.equal(await codexUpdate.count(), 0);
+  assert.equal(await main.getByText(/Codex CLI/).count(), 0);
   assert.equal(await main.locator(".chat-setting").first().innerText(), "Add new computer");
   await button("Add new computer").click();
   const setupScreen = main.getByRole("heading", { name: "Add new computer", level: 1 });
