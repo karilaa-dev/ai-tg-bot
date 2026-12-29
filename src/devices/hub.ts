@@ -7,7 +7,7 @@ import type { AccessControl } from "../access/control.js";
 import { ConversationError } from "../application/errors.js";
 import { queryOne, type SqlExecutor } from "../db/sql.js";
 import { sha256Hex } from "../files/hash.js";
-import { fullAccessDelaySeconds, type ClientDevice, type DeviceTarget, type DeviceWorkspace } from "../web/device-types.js";
+import { deviceIcons, fullAccessDelaySeconds, type ClientDevice, type DeviceTarget, type DeviceWorkspace } from "../web/device-types.js";
 import { raceWithAbort } from "../files/cancel.js";
 import type { Logger } from "../logger.js";
 import { DeviceError } from "./errors.js";
@@ -19,7 +19,7 @@ type Grant = { userId: number; at: number; deviceId?: string; acknowledged?: boo
 const Enrollment = z.strictObject({
   code: z.string().regex(/^[0-9A-F]{32}$/), name: DeviceName, platform: Platform, defaultFolder: z.string().min(1).max(2048),
 });
-const Rename = z.strictObject({ name: DeviceName });
+const Rename = z.strictObject({ name: DeviceName, icon: z.enum(deviceIcons).nullable().optional() });
 const denied = () => new ConversationError(403, "Pairing or permission expired. Start again from the website.");
 const offline = () => new DeviceError("offline");
 
@@ -125,16 +125,18 @@ export class DeviceHub {
   }
 
   async list(userId: number): Promise<ClientDevice[]> {
-    const devices = await this.db.query<Registration>(sql`select id, name, platform, default_folder from client_devices
+    const devices = await this.db.query<Registration & { icon: ClientDevice["icon"] | null }>(sql`
+      select id, name, icon, platform, default_folder from client_devices
       where user_id = ${userId} order by created_at, id`);
     return devices.map(row => ({ id: row.id, name: row.name, platform: row.platform, defaultFolder: row.default_folder,
-      ...this.status(row.id) }));
+      ...(row.icon && { icon: row.icon }), ...this.status(row.id) }));
   }
 
   async rename(userId: number, id: string, input: unknown) {
-    const { name } = Rename.parse(input);
+    const { name, icon } = Rename.parse(input);
+    const changeIcon = icon === undefined ? sql`` : sql`, icon = ${icon}`;
     await this.db.transaction(async tx => {
-      const renamed = await queryOne(tx, sql`update client_devices set name = ${name}
+      const renamed = await queryOne(tx, sql`update client_devices set name = ${name}${changeIcon}
         where id = ${id} and user_id = ${userId} returning id`);
       if (!renamed) throw new ConversationError(404, "Computer not found.");
 

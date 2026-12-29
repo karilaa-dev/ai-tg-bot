@@ -1,5 +1,7 @@
 export type DevicePlatform = "windows" | "macos" | "linux";
 export type DeviceMode = "auto" | "full";
+export const deviceIcons = ["laptop", "desktop", "server", "mini", "workstation"] as const;
+export type DeviceIcon = typeof deviceIcons[number];
 
 // Full access always requires a fresh grant. Only the initial reading
 // delay depends on the platform of the selected computer.
@@ -10,6 +12,7 @@ export function fullAccessDelaySeconds(platform: DevicePlatform): number {
 export interface ClientDevice {
   id: string;
   name: string;
+  icon?: DeviceIcon;
   platform: DevicePlatform;
   online: boolean;
   autoEnabled: boolean;
@@ -34,8 +37,10 @@ export interface DeviceTarget {
 export interface DeviceWorkspace {
   deviceId: string;
   name: string;
+  icon?: DeviceIcon;
   platform: DevicePlatform;
   folder: string;
   mode: DeviceMode;
+  defaultLocation?: true;
   windowsSandbox?: "mxc" | "elevated";
 }

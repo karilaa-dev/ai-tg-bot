@@ -1,0 +1,29 @@
+.computer-icon-picker { min-width: 0; }
+.computer-icon-picker legend { width: 100%; margin-bottom: 6px; font-weight: 500; }
+.computer-icon-picker legend span { float: right; color: var(--chat-subtle); font-weight: 400; }
+.computer-icon-choices {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  background: var(--chat-hover);
+  border-radius: 12px;
+}
+.computer-icon-choices label { position: relative; }
+.computer-icon-choices input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; opacity: 0; }
+.computer-icon-choices span {
+  display: grid;
+  place-items: center;
+  height: 40px;
+  border-radius: 8px;
+  color: var(--chat-subtle);
+}
+.computer-icon-choices input:enabled:not(:checked):hover + span { background: var(--chat-hover); color: var(--text-color-kumo-default); }
+.computer-icon-choices input:checked + span {
+  background: var(--color-kumo-base);
+  box-shadow: 0 0 0 1px var(--color-kumo-line);
+  color: var(--text-color-kumo-brand);
+}
+.computer-icon-choices input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 1px; }
+.computer-icon-choices input:disabled { cursor: default; }
+.computer-icon-choices input:disabled + span { opacity: 0.6; }

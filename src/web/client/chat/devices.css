@@ -46,8 +46,26 @@
 .chat-workspace-menu > p { line-height: 1.5; padding: 8px 10px; }
 .chat-workspace-name { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; }
 .chat-workspace-name bdi { flex: 1; }
-.chat-workspace-availability { display: inline-flex; align-items: center; gap: 6px; }
-.chat-workspace-status { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--chat-subtle); }
+.chat-commands.chat-computer-menu { width: min(218px, var(--chat-safe-width) - 16px); }
+.chat-computer-menu .chat-cloud-option {
+  background: color-mix(in srgb, var(--text-color-kumo-link) 9%, transparent);
+  font-weight: 500;
+}
+.chat-computer-menu .chat-cloud-option svg:first-child { color: var(--text-color-kumo-link); }
+.chat-computer-menu .chat-cloud-option:is(:hover, [data-highlighted]) {
+  background: color-mix(in srgb, var(--text-color-kumo-link) 17%, transparent);
+}
+.chat-computer-icon { display: inline-flex; position: relative; }
+.chat-workspace-status {
+  position: absolute;
+  bottom: -1px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--color-kumo-base);
+  border-radius: 50%;
+  background: var(--chat-subtle);
+}
 .chat-workspace-status[data-online="true"] { background: var(--text-color-kumo-success); }
 .chat-workspace-status[data-error] { background: var(--text-color-kumo-danger); }
 .chat-workspace-option { display: grid; gap: 2px; flex: 1; min-width: 0; overflow-wrap: anywhere; }

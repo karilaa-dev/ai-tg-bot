@@ -1,9 +1,10 @@
+import { ComputerIcon } from "./computer-icon.js";
 import { useEffect, useReducer, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
 import { Input } from "@cloudflare/kumo/components/input";
-import { IconAlertTriangle, IconChevronDown, IconCloud, IconDeviceDesktop, IconFolder, IconFolderPlus, IconLock, IconPlus, IconShieldCheck } from "@tabler/icons-react";
+import { IconAlertTriangle, IconChevronDown, IconCloud, IconFolder, IconFolderPlus, IconLock, IconPlus, IconShieldCheck } from "@tabler/icons-react";
 import { fullAccessDelaySeconds, type ClientDevice, type DeviceTarget, type DeviceWorkspace } from "../../device-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { chatApi, chatUserId, describeError } from "./api.js";
@@ -170,35 +171,35 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
       <DropdownMenu open={menu} onOpenChange={setMenu}>
         <DropdownMenu.Trigger disabled={disabled} render={<Button variant="ghost" className="chat-workspace-choice"
           aria-label={`${t.choose} · ${selected?.name ?? t.cloud}`} title={selected?.name ?? t.choose}>
-          {selected ? <IconDeviceDesktop size={16} aria-hidden="true" /> : <IconCloud size={16} aria-hidden="true" />}
+          {selected ? <ComputerIcon size={16} device={selected} /> : <IconCloud size={16} aria-hidden="true" />}
           <bdi>{selected?.name ?? t.cloud}</bdi>
           <IconChevronDown size={14} aria-hidden="true" />
         </Button>} />
-        <DropdownMenu.Content className="chat-commands chat-workspace-menu" align="start" sideOffset={5}>
+        <DropdownMenu.Content className="chat-commands chat-workspace-menu chat-computer-menu" align="start" sideOffset={5}>
           {devices?.length === 0 && <>
             <DropdownMenu.Item icon={<IconPlus size={17} aria-hidden="true" />} onClick={onOpenComputers}>{t.add}</DropdownMenu.Item>
             <DropdownMenu.Separator />
           </>}
-          <DropdownMenu.Item icon={<IconCloud size={17} aria-hidden="true" />} selected={!choice} aria-current={!choice || undefined}
+          <DropdownMenu.Item className="chat-cloud-option" icon={<IconCloud size={17} aria-hidden="true" />} selected={!choice} aria-current={!choice || undefined}
             aria-description={t.cloudHint} onClick={() => onChange(undefined)}>
             <span className="chat-workspace-option">{t.cloud}</span>
           </DropdownMenu.Item>
+          {!!devices?.length && <DropdownMenu.Separator />}
           {devices?.map(device => {
             const active = device.id === selected?.id;
             const invalid = failure != null || (device.online && !device.verified);
             const status = invalid ? connectionError : device.online ? t.online : t.offline;
             const software = [device.clientVersion && `AI KaRiLaA ${device.clientVersion}`,
               device.codexVersion && `Codex CLI ${device.codexVersion}`].filter(Boolean).join(" · ") || undefined;
-            return <DropdownMenu.Item key={device.id} icon={<IconDeviceDesktop size={17} aria-hidden="true" />}
+            return <DropdownMenu.Item key={device.id} icon={<span className="chat-computer-icon" title={status}>
+              <ComputerIcon device={device} size={17} />
+              <span className="chat-workspace-status" data-online={device.online && !invalid} data-error={invalid || undefined} />
+            </span>}
               title={software} aria-description={software}
               disabled={!device.online || invalid} selected={active} aria-current={active || undefined}
               onClick={() => choose(device)}>
               <span className="chat-workspace-name"><bdi title={device.name}>{device.name}</bdi>
-                <span className="chat-muted">{platforms[device.platform]}</span>
-                <span className="chat-workspace-availability chat-muted" title={status}>
-                  <span className="chat-workspace-status" data-online={device.online && !invalid} data-error={invalid || undefined} />
-                  <span className="sr-only">{status}</span>
-                </span>
+                <span className="sr-only">{status}</span>
               </span>
             </DropdownMenu.Item>;
           })}
@@ -250,7 +251,7 @@ function FolderPicker({ device, folder, onChange, disabled }: FolderProps & { di
   return <>
     <DropdownMenu>
       <DropdownMenu.Trigger disabled={disabled} render={<Button ref={trigger} variant="ghost" className="chat-workspace-choice"
-        aria-label={`${copy.folder} · ${folder ?? copy.defaultFolder}`} title={folder ?? device.defaultFolder}>
+        aria-label={`${copy.folder} · ${folder ?? copy.defaultFolder}`} title={folder ?? copy.defaultFolder}>
         <IconFolder size={16} aria-hidden="true" />
         <bdi>{name ?? copy.defaultFolder}</bdi>
         <IconChevronDown size={14} aria-hidden="true" />
@@ -258,7 +259,7 @@ function FolderPicker({ device, folder, onChange, disabled }: FolderProps & { di
       <DropdownMenu.Content className="chat-commands chat-workspace-menu chat-folder-menu" align="start" sideOffset={5}>
         <DropdownMenu.Item icon={<IconFolder size={17} aria-hidden="true" />} selected={!folder} aria-current={!folder || undefined}
           onClick={() => onChange(undefined)}>
-          <span className="chat-workspace-option">{copy.defaultFolder}<bdi className="chat-muted">{device.defaultFolder}</bdi></span>
+          <span className="chat-workspace-option">{copy.defaultFolder}</span>
         </DropdownMenu.Item>
         {folder && <DropdownMenu.Item icon={<IconFolder size={17} aria-hidden="true" />} selected aria-current="true" aria-haspopup="dialog"
           onClick={() => setEditing(true)}>
@@ -287,7 +288,7 @@ function FolderEditor({ device, folder, onChange }: FolderProps) {
     <Dialog.Title>{copy.custom}</Dialog.Title>
     <Dialog.Description>{copy.enterPath(device.name)}</Dialog.Description>
     <form className="chat-folder-editor" onSubmit={event => { event.preventDefault(); if (!invalid) onChange(path || undefined); }}>
-      <Input label={t.folder} value={value} placeholder={device.defaultFolder} autoComplete="off" autoCapitalize="off" spellCheck={false}
+      <Input label={t.folder} value={value} autoComplete="off" autoCapitalize="off" spellCheck={false}
         onChange={event => setValue(event.target.value)} error={invalid ? t.folderError : undefined} description={t.folderHint} maxLength={2048} />
       <div className="chat-dialog-actions">
         <Dialog.Close render={<Button type="button" variant="ghost">{cancel}</Button>} />
@@ -344,7 +345,7 @@ function FullAccess({ device, folder, onCancel, onAccept, onFailure, active }: {
   return <>
     <Dialog.Title className="chat-danger-title"><IconAlertTriangle size={21} aria-hidden="true" />{t.fullTitle(device.name)}</Dialog.Title>
     <Dialog.Description>{t.warning}</Dialog.Description>
-    <p className="chat-dialog-quote"><bdi>{folder || device.defaultFolder}</bdi></p>
+    {folder && <p className="chat-dialog-quote"><bdi>{folder}</bdi></p>}
     {error != null && <p role="alert" className="chat-error-text">{describeError(error, t.expired, language)}</p>}
     <div className="chat-dialog-actions">
       <Button variant="secondary" autoFocus onClick={onCancel}>{cancel}</Button>
@@ -368,7 +369,7 @@ export function ComputerDetails({ device }: { device: DeviceWorkspace }) {
   const { device: t, dismiss } = useChatStrings();
   return <Dialog.Root>
     <Dialog.Trigger render={<Button variant="ghost" className="chat-device-summary" data-access={device.mode} aria-label={`${device.name} · ${t[device.mode]}`}>
-      <IconDeviceDesktop size={17} aria-hidden="true" /><bdi>{device.name}</bdi><span className="chat-device-mode">
+      <ComputerIcon device={device} size={17} /><bdi>{device.name}</bdi><span className="chat-device-mode">
         {device.mode === "full" ? <IconAlertTriangle size={16} aria-hidden="true" /> : <IconShieldCheck size={16} aria-hidden="true" />}
         {t[device.mode]}
       </span>
@@ -376,7 +377,7 @@ export function ComputerDetails({ device }: { device: DeviceWorkspace }) {
     <Dialog className="chat-dialog">
       <Dialog.Title><bdi>{device.name}</bdi></Dialog.Title>
       <Dialog.Description>{platforms[device.platform]} · {t[device.mode]}</Dialog.Description>
-      <p className="chat-dialog-quote"><bdi>{device.folder}</bdi></p>
+      {!device.defaultLocation && <p className="chat-dialog-quote"><bdi>{device.folder}</bdi></p>}
       <p>{device.mode === "full" ? t.warning : t.autoHint}</p>
       <p>{t.webOnly}</p>
       <div className="chat-dialog-actions"><Dialog.Close render={<Button variant="secondary">{dismiss}</Button>} /></div>

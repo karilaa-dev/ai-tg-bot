@@ -43,7 +43,6 @@
 }
 .computer-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 .computer-identity strong { min-width: 0; }
-.computer-identity > span + span::before { content: "·"; margin-inline-end: 8px; color: var(--chat-subtle); }
 .computer-actions { display: flex; gap: 4px; color: var(--chat-subtle); }
 .computer-actions > button:last-child:hover { color: var(--text-color-kumo-danger); }
 .computer-versions {

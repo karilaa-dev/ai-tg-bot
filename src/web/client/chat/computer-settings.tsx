@@ -5,15 +5,17 @@ import { Button, LinkButton } from "@cloudflare/kumo/components/button";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { Input } from "@cloudflare/kumo/components/input";
 import { LayerCard } from "@cloudflare/kumo/components/layer-card";
+import { Tooltip } from "@cloudflare/kumo/components/tooltip";
 import { computerLink, watchComputerLink, clearComputerLink } from "./computer-link.js";
 import { ComputerConfirmation, isPairingCode } from "./computer-confirmation.js";
 import { IconAlertTriangle, IconArrowLeft, IconBrandApple, IconBrandLinux, IconBrandWindows, IconCheck, IconChevronRight, IconDownload, IconKey, IconLinkOff, IconPencil, IconPlus, IconRefresh } from "@tabler/icons-react";
-import type { ClientDevice, DevicePlatform } from "../../device-types.js";
+import { deviceIcons, type ClientDevice, type DeviceIcon, type DevicePlatform } from "../../device-types.js";
 import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
 import { useUiLanguage } from "../i18n.js";
 import type { RequestState } from "../request-state.js";
 import { chatApi, ChatApiError, describeError } from "./api.js";
 import { linuxCommands, SetupCode } from "./computer-command.js";
+import { ComputerIcon } from "./computer-icon.js";
 import { clientReleases, installerNames } from "./computer-installer.js";
 import { useComputerStrings } from "./computer-strings.js";
 import { ComputerVersions, useDeviceVersions } from "./computer-versions.js";
@@ -21,6 +23,7 @@ import { useComputers } from "./devices.js";
 import { MobileNavButton, PageHeader, PageTitle } from "./shell-parts.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 import "./computer-settings.css";
+import "./computer-icon.css";
 
 const platforms = {
   windows: { name: "Windows", Icon: IconBrandWindows },
@@ -101,18 +104,18 @@ function PairedComputers({ computers, connected, onAdd }: {
         </button>
         {!devices && !failure && <div className="chat-setting" role="status">{t.device.loading}</div>}
         {devices?.map(device => {
-          const { name, Icon } = platforms[device.platform];
+          const { name } = platforms[device.platform];
+          const invalid = failure != null || (device.online && !device.verified);
           return <div key={device.id} className="chat-setting computer-row">
-            <span className="computer-icon"><Icon size={20} aria-hidden="true" /></span>
+            <span className="computer-icon"><ComputerIcon device={device} size={20} platformLogo /></span>
             <div className="chat-setting-copy">
               <div className="computer-identity">
                 <strong><bdi>{device.name}</bdi></strong>
                 <span className="chat-muted">{name}</span>
-                <span className={failure || (device.online && !device.verified) ? "chat-error-text" : device.online ? "computer-online" : "chat-muted"}>
-                  {failure || (device.online && !device.verified) ? copy.connectionError : device.online ? t.device.online : t.device.offline}
-                </span>
               </div>
-              <bdi className="chat-muted">{device.defaultFolder}</bdi>
+              <span className={invalid ? "chat-error-text" : device.online ? "computer-online" : "chat-muted"}>
+                {invalid ? copy.connectionError : device.online ? t.device.online : t.device.offline}
+              </span>
             </div>
             <div className="computer-actions">
               <Button variant="ghost" shape="square" title={copy.renameName(device.name)} aria-label={copy.renameName(device.name)}
@@ -126,8 +129,8 @@ function PairedComputers({ computers, connected, onAdd }: {
       </LayerCard>
       <span className="sr-only" role="status">{notice}</span>
     </section>
-    <RenameComputer device={renaming} onClose={() => setRenaming(undefined)} onSaved={(id, name) => {
-      setDevices(list => list?.map(item => item.id === id ? { ...item, name } : item));
+    <RenameComputer device={renaming} onClose={() => setRenaming(undefined)} onSaved={(id, name, icon) => {
+      setDevices(list => list?.map(item => item.id === id ? { ...item, name, icon } : item));
       refresh();
       setNotice(copy.renamed(name));
     }} />
@@ -270,27 +273,30 @@ function PairComputer({ devices, onConnected, platform }: SetupProps & { platfor
 }
 
 function RenameComputer({ device, onClose, onSaved }: {
-  device?: ClientDevice; onClose: () => void; onSaved: (id: string, name: string) => void;
+  device?: ClientDevice; onClose: () => void; onSaved: (id: string, name: string, icon?: DeviceIcon) => void;
 }) {
   const t = useChatStrings();
   const copy = useComputerStrings();
   const language = useUiLanguage();
   const [name, setName] = useState("");
+  const [icon, setIcon] = useState<DeviceIcon>();
   const [request, setRequest] = useState<RequestState>({ kind: "idle" });
   const busy = request.kind === "pending";
   useEffect(() => {
     if (!device) return;
     setName(device.name);
+    setIcon(device.icon);
     setRequest({ kind: "idle" });
   }, [device]);
   const trimmed = name.trim();
   const invalid = !trimmed || trimmed.length > 80 || /[\x00-\x1f\x7f]/.test(trimmed);
+  const unchanged = trimmed === device?.name && icon === device?.icon;
   const save = async () => {
-    if (!device || busy || invalid || trimmed === device.name) return;
+    if (!device || busy || invalid || unchanged) return;
     setRequest({ kind: "pending" });
     try {
-      await chatApi.renameDevice(device.id, trimmed);
-      onSaved(device.id, trimmed);
+      await chatApi.renameDevice(device.id, trimmed, icon ?? null);
+      onSaved(device.id, trimmed, icon);
       setRequest({ kind: "idle" });
       onClose();
     } catch (error) {
@@ -307,10 +313,27 @@ function RenameComputer({ device, onClose, onSaved }: {
             setName(event.target.value);
             if (request.kind === "failed") setRequest({ kind: "idle" });
           }} />
+        {device && <fieldset className="computer-icon-picker" disabled={busy}>
+          <legend>{copy.icon}<span aria-hidden="true">{copy.icons[icon ?? "automatic"]}</span></legend>
+          <div className="computer-icon-choices">
+            {[undefined, ...deviceIcons].map(choice => {
+              const key = choice ?? "automatic";
+              const label = copy.icons[key];
+              return <label key={key}>
+                <Tooltip content={label} render={<input type="radio" name="computer-icon" aria-label={label} value={key}
+                  checked={choice === icon} onChange={() => {
+                    setIcon(choice);
+                    if (request.kind === "failed") setRequest({ kind: "idle" });
+                  }} />} />
+                <span><ComputerIcon device={{ platform: device.platform, icon: choice }} size={20} platformLogo /></span>
+              </label>;
+            })}
+          </div>
+        </fieldset>}
         {request.kind === "failed" && <p className="chat-error-text" role="alert">{describeError(request.error, copy.renameFailed, language)}</p>}
         <div className="chat-dialog-actions">
           <Dialog.Close render={<Button type="button" variant="secondary" disabled={busy}>{t.cancel}</Button>} />
-          <Button type="submit" variant="primary" loading={busy} disabled={busy || invalid || trimmed === device?.name}>{t.save}</Button>
+          <Button type="submit" variant="primary" loading={busy} disabled={busy || invalid || unchanged}>{t.save}</Button>
         </div>
       </form>
     </Dialog>

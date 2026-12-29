@@ -110,14 +110,15 @@ export class BotChatService implements ChatService {
     const history = await this.input.repository.history(threadId, before, after, {
       questionsEnabled: this.input.services.config.CODEX_QUESTIONS_ENABLED,
     });
-    return { ...history, thread: { ...history.thread, device: workspace(thread), origin: thread.origin, topicId: thread.topic_id },
+    return { ...history, thread: { ...history.thread, device: await this.input.repository.chatDevice(thread), origin: thread.origin, topicId: thread.topic_id },
       draft: this.input.services.turnCoordinator.draft(threadId),
       ...webFileLimits(this.input.services.config) };
   }
 
   async createThread(userId: number, title = "New conversation", device?: import("./device-types.js").DeviceWorkspace): Promise<ChatThread> {
-    return threadView(await this.conversations.create({ userId, title, device, origin: "web",
-      link: telegramConversationLink(this.input.api, this.input.services.logger) }));
+    const thread = await this.conversations.create({ userId, title, device, origin: "web",
+      link: telegramConversationLink(this.input.api, this.input.services.logger) });
+    return threadView(thread, await this.input.repository.chatDevice(thread));
   }
 
   async send(userId: number, threadId: ThreadRow["id"], input: ChatSendInput): Promise<ChatSendResult> {
@@ -257,7 +258,7 @@ export class BotChatService implements ChatService {
     const created = await this.conversations.fork({ userId, threadId, messageId, origin: "web",
       link: telegramConversationLink(this.input.api, this.input.services.logger) });
     const reads = (await this.repos.threadReads.states(userId, [created.id])).get(created.id);
-    return { ...threadView(created), unread: reads?.unread ?? false, lastMessageId: reads?.lastMessageId ?? null };
+    return { ...threadView(created, await this.input.repository.chatDevice(created)), unread: reads?.unread ?? false, lastMessageId: reads?.lastMessageId ?? null };
   }
 
   async compact(userId: number, threadId: ThreadRow["id"]): Promise<{ messageId: number }> {
@@ -278,8 +279,8 @@ export class BotChatService implements ChatService {
   async usage(userId: number, days: number, signal?: AbortSignal) { await this.user(userId); return this.input.repository.usageReport({ userId, days }, signal); }
 }
 
-function threadView(thread: ThreadRow): ChatThread {
-  return { id: thread.id, device: workspace(thread), userId: thread.user_id, title: thread.title, archived: Boolean(thread.archived),
+function threadView(thread: ThreadRow, device: ChatThread["device"]): ChatThread {
+  return { id: thread.id, device, userId: thread.user_id, title: thread.title, archived: Boolean(thread.archived),
     parentThreadId: thread.parent_thread_id, forkPointMessageId: thread.fork_point_message_id,
     lastActivity: thread.created_at, activity: null, origin: thread.origin, topicId: thread.topic_id,
     unread: false, lastMessageId: null };

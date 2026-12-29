@@ -1,7 +1,7 @@
 import { previewComputerFile, uploadComputerFile } from "./device-files.js";
 import { AttachmentCache, type AttachmentSource } from "../attachments.js";
 import type { ToyHistory, ToyThread, ChatHistory, ChatPasskeyPrompt, ChatPasskeys, ChatSchedule, ChatScheduleInput, ChatSchedulePatch, ChatSendResult, ChatSession, ChatSettings, ChatSettingsPatch, ChatThread } from "../../chat-types.js";
-import type { ClientDevice, DeviceTarget } from "../../device-types.js";
+import type { ClientDevice, DeviceIcon, DeviceTarget } from "../../device-types.js";
 import type { WebMemories, WebMessage, WebPage } from "../../types.js";
 import { localizeServerError, type UiLanguage } from "../i18n.js";
 import type { Reply } from "./drafts.js";
@@ -152,7 +152,7 @@ export const chatApi = {
   deviceVersions: (signal: AbortSignal) => chatJson<{ client?: string; codex?: string }>("/api/chat/device-versions", { signal }),
   updateDevice: (id: string, component: "client" | "codex", connectionId: string) =>
     chatJson<{ requested: true }>(`/api/chat/devices/${encodeURIComponent(id)}/update`, json("POST", { component, connectionId })),
-  renameDevice: (id: string, name: string) => chatJson<{ ok: true }>(`/api/chat/devices/${encodeURIComponent(id)}/rename`, json("POST", { name })),
+  renameDevice: (id: string, name: string, icon: DeviceIcon | null) => chatJson<{ ok: true }>(`/api/chat/devices/${encodeURIComponent(id)}/rename`, json("POST", { name, icon })),
   revokeDevice: (id: string) => chatJson<{ ok: true }>(`/api/chat/devices/${encodeURIComponent(id)}/revoke`, json("POST", {})),
   fullAccess: (id: string, signal: AbortSignal, acknowledged: boolean) =>
     chatJson<{ confirmation: string; expiresAt: number }>(`/api/chat/devices/${encodeURIComponent(id)}/full-access`,

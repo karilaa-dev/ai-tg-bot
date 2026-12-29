@@ -111,6 +111,7 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
     await tx.execute(sql`create index if not exists chat_schedules_user_idx on chat_schedules(user_id)`);
     await tx.execute(sql`create unique index if not exists turn_runs_web_request_idx on turn_runs(user_id, thread_id, web_request_id) where web_request_id is not null`);
     for (const [table, name, definition] of [
+      ["client_devices", "icon", "icon text check(icon in ('laptop', 'desktop', 'server', 'mini', 'workstation'))"],
       ["toybox_threads", "start_request_id", "start_request_id text"],
       ["browser_use_profiles", "session_id", "session_id text"],
       ["browser_use_profiles", "session_timeout_at", "session_timeout_at bigint"],

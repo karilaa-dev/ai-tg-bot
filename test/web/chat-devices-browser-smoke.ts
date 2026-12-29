@@ -148,8 +148,8 @@ try {
     }
     if (url.pathname.endsWith("/rename")) {
       assert(url.pathname.includes(windows.id));
-      assert.deepEqual(request.postDataJSON(), { name: "Workstation home" });
-      devices = devices.map(device => device.id === windows.id ? { ...device, name: request.postDataJSON().name } : device);
+      assert.deepEqual(request.postDataJSON(), { name: "Workstation home", icon: "mini" });
+      devices = devices.map(device => device.id === windows.id ? { ...device, ...request.postDataJSON() } : device);
       return route.fulfill({ json: { ok: true } });
     }
     if (url.pathname.endsWith("/revoke")) {
@@ -196,6 +196,11 @@ try {
   await composer.fill("Check project");
   await workspace.click();
   assert.equal(await item("Cloud").getAttribute("aria-current"), "true");
+  const computerMenu = page.locator(".chat-computer-menu");
+  assert(await computerMenu.evaluate(node => node.clientWidth <= 224 && node.scrollWidth <= node.clientWidth));
+  assert(!/Windows|Linux|macOS/.test(await computerMenu.innerText()));
+  assert(await item("Cloud").evaluate(node => getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)"));
+  assert.equal(await computerMenu.getByRole("separator").count(), 1);
   assert(await item(/Old PC.*Offline/).isDisabled());
   assert(await item(/Workstation.*Online/).isEnabled());
   assert.equal(await item(/Workstation.*Online/).getAttribute("aria-description"), "AI KaRiLaA 0.0.3 · Codex CLI 0.179.9");
@@ -221,7 +226,11 @@ try {
   const pinned = "https://github.com/karilaa-dev/ai-karilaa-client/releases/download/v0.0.10/";
   await main.getByText("0.179.9", { exact: true }).waitFor();
   const identity = main.locator(".computer-identity").filter({ hasText: "Workstation" });
-  assert.deepEqual(await identity.locator(":scope > *").allTextContents(), ["Workstation", "Windows", "Online"]);
+  assert.deepEqual(await identity.locator(":scope > *").allTextContents(), ["Workstation", "Windows"]);
+  const identityBox = await identity.boundingBox();
+  const statusBox = await main.locator(".computer-row").filter({ hasText: "Workstation" }).getByText("Online", { exact: true }).boundingBox();
+  assert(identityBox && statusBox && statusBox.y >= identityBox.y + identityBox.height);
+  assert(!await main.getByText(windows.defaultFolder, { exact: true }).count());
   assert(!await main.getByText("Verified connection").count());
   const versionLabel = main.locator(".computer-version > span:first-child").filter({ hasText: "AI KaRiLaA 0.0.3" });
   const versionRect = await versionLabel.boundingBox();
@@ -358,11 +367,21 @@ try {
   const name = dialog.getByRole("textbox", { name: "Computer name" });
   assert.equal(await name.inputValue(), "Workstation");
   assert(await button("Save").isDisabled());
+  const iconOptions = dialog.getByRole("group", { name: "Computer icon" });
+  assert.equal(await iconOptions.getByRole("radio").count(), 6);
+  const automatic = iconOptions.getByRole("radio", { name: "Automatic", exact: true });
+  assert(await automatic.isChecked());
+  await iconOptions.getByRole("radio", { name: "Mini PC", exact: true }).click();
+  assert(await button("Save").isEnabled());
   await name.fill(" ");
   assert(await button("Save").isDisabled());
   await name.fill("Workstation home");
   await button("Save").click();
-  await button("Rename Workstation home").waitFor();
+  await button("Rename Workstation home").click();
+  assert(await dialog.getByRole("radio", { name: "Mini PC", exact: true }).isChecked());
+  assert(await button("Save").isDisabled());
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
   await button("Disconnect Old PC").click();
   await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
   await button("Disconnect Old PC").waitFor({ state: "hidden" });
@@ -588,7 +607,11 @@ try {
   await page.setViewportSize({ width: 320, height: 640 });
   devices.push({ ...linux, id: fixtureUuid(104), name: "Linux host", online: true, verified: true });
   await workspace.click();
-  assert(await item(/Linux host/).locator(".chat-workspace-availability").evaluate(node => node.clientWidth > 20));
+  const linuxHost = item(/Linux host/);
+  const dot = await linuxHost.locator('.chat-workspace-status[data-online="true"]').boundingBox();
+  const hostName = await linuxHost.locator("bdi").boundingBox();
+  assert(dot && hostName && dot.width >= 7 && dot.x + dot.width <= hostName.x);
+  assert.equal(await linuxHost.locator("bdi").innerText(), "Linux host");
   await item(/Linux host/).click();
   await access.click();
   assert.equal(await page.getByText(linuxAccess, { exact: true }).count(), 0);
@@ -614,7 +637,7 @@ try {
   assert.equal(await access.getAttribute("aria-label"), "Access mode · Auto");
   assert.equal(credentials.length, 5, "No grant is requested for locally disabled Full access");
   await editFolder();
-  assert.equal(await folder.getAttribute("placeholder"), windows.defaultFolder);
+  assert.notEqual(await folder.getAttribute("placeholder"), windows.defaultFolder);
   for (const bad of ["C:foo", "C:\\", "C:\\foo\\..\\bar", "\\\\server\\share", "/tmp"]) {
     await folder.fill(bad);
     assert(await button("Use folder").isDisabled(), bad);
@@ -624,8 +647,9 @@ try {
   await button("Use folder").click();
   assert.equal(await folderPicker.innerText(), "Demo");
   await folderPicker.click();
-  await item(/^Default/).click();
+  await item(/^Default$/).click();
   assert.equal(await folderPicker.innerText(), "Default");
+  assert.notEqual(await folderPicker.getAttribute("title"), windows.defaultFolder);
   await workspace.click();
   assert.equal(await item(/Workstation/).getAttribute("aria-current"), "true");
   await item("Cloud").click();

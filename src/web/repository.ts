@@ -1,5 +1,7 @@
 import { computerFilePath } from "../devices/files.js";
-import { workspace } from "../devices/workspace.js";
+import { nativePath, workspace } from "../devices/workspace.js";
+import { isUuid } from "../utils/uuid.js";
+import type { DeviceIcon, DeviceWorkspace } from "./device-types.js";
 import { unfinishedTurnStatuses, activeTurnStatuses } from "../db/turnLifecycle.js";
 import { sql } from "drizzle-orm";
 import type { SqlExecutor } from "../db/sql.js";
@@ -150,6 +152,37 @@ export class ConversationRepository {
     return { ...await readUserMemories(this.db, userId, offset, 50), user, enabled: owner?.memory_enabled === 1 };
   }
 
+  async chatDevice(thread: ThreadRow) {
+    if (thread.device_workspace == null) return undefined;
+    return (await this.chatDevices(thread.user_id, [thread])).get(thread.id);
+  }
+
+  // Resolve presentation details only for the website. The stored workspace,
+  // command runtime and agent keep the original, validated execution fields.
+  private async chatDevices(userId: number, rows: ThreadRow[]) {
+    const devices = new Map<string, DeviceWorkspace>();
+    for (const row of rows) {
+      const device = workspace(row);
+      if (device) devices.set(row.id, device);
+    }
+    if (!devices.size) return devices;
+    const ids = [...new Set(Array.from(devices.values(), device => device.deviceId))];
+    const registered = await this.db.query<{ id: string; icon: DeviceIcon | null; default_folder: string }>(sql`
+      select id, icon, default_folder from client_devices where user_id = ${userId} and id in (${valueList(ids)})`);
+    const byId = new Map(registered.map(row => [row.id, row]));
+    for (const device of devices.values()) {
+      const registration = byId.get(device.deviceId);
+      if (!registration) continue;
+      if (registration.icon) device.icon = registration.icon;
+      // DeviceHub.prepare verifies the exact <default folder>/<session UUID>
+      // layout on each platform. This also covers chats created before icons.
+      const paths = nativePath(device.platform);
+      const session = paths.basename(device.folder);
+      if (isUuid(session) && paths.join(registration.default_folder, session) === device.folder) device.defaultLocation = true;
+    }
+    return devices;
+  }
+
   async threads(userId: number, offset: number, limit = 50, search = ""): Promise<WebPage<ChatThread>> {
     await this.user(userId);
     const pattern = `%${search.toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
@@ -198,8 +231,9 @@ export class ConversationRepository {
     }));
     const activities = await this.threadActivities(rows.map(row => row.id));
     const reads = await this.repos.threadReads.states(userId, rows.map(row => row.id));
+    const devices = await this.chatDevices(userId, rows);
     return page(rows.map(row => ({ ...threadView(row, activities.get(row.id)),
-      origin: row.origin, topicId: row.topic_id, device: workspace(row),
+      origin: row.origin, topicId: row.topic_id, device: devices.get(row.id),
       // Saved attachment cards contain internal file references, not conversational text.
       preview: row.preview?.split("[[chat-file:")[0]?.replace(/\s+/g, " ").trim() ?? "",
       searchMatch: row.searchMessageId === null ? null : matchesById.get(row.searchMessageId) ?? null,
