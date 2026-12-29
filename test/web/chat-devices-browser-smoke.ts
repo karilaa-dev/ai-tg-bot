@@ -67,7 +67,10 @@ try {
   let sent = 0;
   let pairs = 0;
   let published = false;
-  const codes = [`K2.${"AB".repeat(16)}.${"A".repeat(43)}=`, "12345678AABBCCDDEEFF", `K2.${"CD".repeat(16)}.${"A".repeat(43)}=`];
+  const codes = [
+    `K2.${"AB".repeat(16)}.${"A".repeat(43)}=`, "12345678AABBCCDDEEFF",
+    `K2.${"CD".repeat(16)}.${"A".repeat(43)}=`, `K2.${"EF".repeat(16)}.+/${"A".repeat(41)}=`,
+  ];
   const updates: unknown[] = [];
   const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
   page.on("pageerror", error => errors.push(error.message));
@@ -230,7 +233,8 @@ try {
   await main.getByText(/choose “Update”/).waitFor();
   await main.getByText("Documents\\AI KaRiLaA", { exact: true }).waitFor();
   await main.getByText(/computer’s system name/).waitFor();
-  await main.getByText(/https:\/\/aitg\.karilaa\.dev/).waitFor();
+  await main.getByText(/Website field.*without a trailing slash/).waitFor();
+  assert.equal(await main.getByText(/https:\/\/aitg\.karilaa\.dev/).count(), 0, "Only show the address of the current site");
   await selectPlatform("macOS");
   assert.equal(await download.getAttribute("href"), release + downloads.macos);
   await main.getByText(/Applications/).waitFor();
@@ -256,6 +260,7 @@ try {
   await button("Get pairing code").click();
   const firstCode = main.getByText(codes[0], { exact: true });
   await firstCode.waitFor();
+  await copyCommand(server.url.origin);
   await copyCommand(codes[0]);
   await main.getByText(server.url.origin, { exact: true }).waitFor();
   assert(!page.url().includes(codes[0]));
@@ -275,15 +280,22 @@ try {
   await button("Get pairing code").click();
   await main.getByText(codes[2], { exact: true }).waitFor();
   assert.equal(pairs, 3);
+  await main.getByText(/new code replaces this one immediately/).waitFor();
+  await button("Get a new code").click();
+  await main.getByText(codes[2], { exact: true }).waitFor({ state: "hidden" });
+  await copyCommand(codes[3]);
+  assert.equal(pairs, 4);
+  assert(!await page.evaluate(code => JSON.stringify([localStorage, sessionStorage]).includes(code), codes[3]));
+  assert(await main.locator(".chat-page").evaluate(node => node.scrollWidth <= node.clientWidth));
   devices.push({ ...linux, id: fixtureUuid(115), online: true, name: "Legacy" });
   await page.clock.runFor(2_200);
   await main.getByText(/Install a newer client manually/).waitFor();
   assert.equal(await button("Update Codex CLI on Legacy").count(), 0);
-  assert(await main.getByText(codes[2], { exact: true }).isVisible(), "Legacy devices cannot complete verified pairing");
+  assert(await main.getByText(codes[3], { exact: true }).isVisible(), "Legacy devices cannot complete verified pairing");
   devices.push(mac);
   await page.clock.runFor(2_200);
   await main.getByText(/Connected “Laptop”/).waitFor();
-  assert.equal(await main.getByText(codes[2], { exact: true }).count(), 0);
+  assert.equal(await main.getByText(codes[3], { exact: true }).count(), 0);
   await main.getByRole("button", { name: "New chat", exact: true }).click();
   await page.setViewportSize({ width: 1280, height: 900 });
   assert.equal(await composer.inputValue(), "Check project");

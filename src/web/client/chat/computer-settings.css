@@ -97,7 +97,7 @@
   color: var(--text-color-kumo-default);
 }
 .computer-platforms input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 1px; }
-.computer-token { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 6px; }
+.computer-token { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; width: 100%; gap: 6px; }
 .computer-code {
   display: flex;
   align-items: center;
@@ -119,5 +119,5 @@
   .computer-step::before { top: 16px; left: 16px; }
   .computer-step h2 { padding-inline-start: 34px; }
   .computer-platforms span { gap: 4px; flex-direction: column; }
-  .computer-step > :is(a, button) { width: 100%; }
+  .computer-step > :is(a, button), .computer-token > button { width: 100%; }
 }

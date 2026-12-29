@@ -5,7 +5,7 @@ import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { Input } from "@cloudflare/kumo/components/input";
 import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { Switch } from "@cloudflare/kumo/components/switch";
-import { IconAlertTriangle, IconArrowLeft, IconBrandApple, IconBrandLinux, IconBrandWindows, IconCheck, IconDownload, IconFlask, IconKey, IconLinkOff, IconPencil, IconPlus } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowLeft, IconBrandApple, IconBrandLinux, IconBrandWindows, IconCheck, IconDownload, IconFlask, IconKey, IconLinkOff, IconPencil, IconPlus, IconRefresh } from "@tabler/icons-react";
 import type { ClientDevice, DevicePlatform } from "../../device-types.js";
 import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
 import { useUiLanguage } from "../i18n.js";
@@ -24,7 +24,6 @@ const platforms = {
   macos: { name: "macOS", Icon: IconBrandApple, folder: "~/Documents/AI KaRiLaA" },
   linux: { name: "Linux", Icon: IconBrandLinux, folder: "~/.ai-karilaa" },
 };
-const defaultSite = "https://aitg.karilaa.dev";
 
 function browserPlatform(): DevicePlatform {
   const hints = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
@@ -215,6 +214,11 @@ function PairComputer({ devices, onConnected }: SetupProps) {
   const language = useUiLanguage();
   const [pairing, setPairing] = useState<Pairing>();
   const [legacy, setLegacy] = useState(false);
+  const requestCode = () => {
+    if (!devices || pairing?.kind === "pending") return;
+    const previous = new Set(devices.filter(device => legacy || device.protocol !== 1).map(device => device.id));
+    setPairing({ kind: "pending", previous });
+  };
   // Request a code only on demand, so downloading and installing never consumes its lifetime.
   useEffect(() => {
     if (pairing?.kind === "pending") {
@@ -243,8 +247,6 @@ function PairComputer({ devices, onConnected }: SetupProps) {
 
   return <section className="computer-step">
     <h2>{copy.pair}</h2>
-    <p className="chat-muted">{location.origin === defaultSite ? copy.checkAddress : copy.replaceAddress(defaultSite)}</p>
-    <SetupCode text={location.origin} />
     <p className="chat-muted">{copy.details}</p>
     <div className="computer-legacy-mode">
       <Switch aria-label={copy.legacy} checked={legacy} disabled={pairing?.kind === "pending"} onCheckedChange={checked => {
@@ -254,15 +256,21 @@ function PairComputer({ devices, onConnected }: SetupProps) {
       {copy.legacy}
     </div>
     {legacy ? <Banner variant="alert" description={copy.legacyWarning} /> : <p className="chat-muted">{copy.secure}</p>}
+    <p className="chat-muted">{copy.checkAddress}</p>
+    <SetupCode text={location.origin} />
     {pairing?.kind === "ready" ? <div className="computer-token" role="status">
+      <strong>{copy.oneTimeCode}</strong>
       <SetupCode text={pairing.token.code} />
-      <p className="chat-muted">{t.expires(chatFormat(language).time(pairing.token.expiresAt))}</p>
+      <p className="chat-muted">{t.expires(chatFormat(language).time(pairing.token.expiresAt))} {copy.replaceCode}</p>
+      <Button variant="secondary" icon={<IconRefresh size={16} aria-hidden="true" />} disabled={!devices} onClick={requestCode}>
+        {copy.newCode}
+      </Button>
     </div> : <>
       {pairing?.kind === "expired" && <p role="status">{copy.expired}</p>}
       {pairing?.kind === "wrongCode" && <p role="alert" className="chat-error-text">{copy.wrongCode}</p>}
       {pairing?.kind === "failed" && <p role="alert" className="chat-error-text">{describeError(pairing.error, t.failed, language)}</p>}
       <Button variant="secondary" icon={<IconKey size={16} aria-hidden="true" />} disabled={!devices || pairing?.kind === "pending"}
-        loading={pairing?.kind === "pending"} onClick={() => setPairing({ kind: "pending", previous: new Set(devices?.filter(device => legacy || device.protocol !== 1).map(device => device.id)) })}>
+        loading={pairing?.kind === "pending"} onClick={requestCode}>
         {copy.getCode}
       </Button>
     </>}
