@@ -291,6 +291,31 @@ it.runIf(!!binary && process.platform === "linux" && !!Bun.which("/usr/bin/xdg-o
     }
     expect(await f.list()).toMatchObject([{ name: "Browser PC", defaultFolder: f.folder, fullEnabled: false }]);
     expect(await f.list(other)).toEqual([]);
+    // Retain the first test profile for a stale-worker reconnect attempt.
+    const stale = path.join(home, "before-disconnect");
+    await fs.cp(env.XDG_CONFIG_HOME, stale, { recursive: true });
+    const original = (await f.list())[0]!.id;
+    const run = (action: string, input = "") => Bun.spawn([binary, action], { cwd: home, env, timeout: 10_000,
+      stdin: input ? Buffer.from(input) : "ignore", stderr: "ignore", stdout: "pipe" });
+    const input = [f.origin, await f.pair(), "Linux PC", f.folder, ""].join("\n");
+    expect(await run("setup", input).exited).toBe(75);
+    expect((await f.list()).map(d => d.id)).toEqual([original]);
+    const disconnect = run("disconnect");
+    expect(await disconnect.exited).toBe(0);
+    expect(await new Response(disconnect.stdout).text()).toBe("");
+    expect(await run("status").exited).toBe(42);
+    expect(await f.list()).toEqual([]);
+    expect(await run("setup", input).exited).toBe(0);
+    const [replacement] = await f.list();
+    expect(replacement?.id).toBeTruthy();
+    expect(replacement!.id).not.toBe(original);
+    const old = Bun.spawn([binary, "run"], { cwd: home, env: { ...env, XDG_CONFIG_HOME: stale },
+      timeout: 8_000, stdout: "ignore", stderr: "ignore" });
+    expect(await old.exited).toBe(42);
+    expect((await f.list()).map(d => d.id)).toEqual([replacement!.id]);
+    expect(await run("status").exited).toBe(0);
+    expect(await run("disconnect").exited).toBe(0);
+    expect(await f.list()).toEqual([]);
   }, 30_000);
 
 it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated folders and permissions, streams files and revokes access", async () => {

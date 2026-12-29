@@ -10,7 +10,7 @@ const windows: ClientDevice = { id: fixtureUuid(101), name: "Workstation", platf
   connectionId: fixtureUuid(112), verified: true, clientVersion: "0.0.3", codexVersion: "0.179.9", clientUpdate: true, codexUpdate: true };
 const mac: ClientDevice = { id: fixtureUuid(102), name: "Laptop", platform: "macos", online: true, autoEnabled: false, fullEnabled: true, connectionId: fixtureUuid(110), verified: true, defaultFolder: "/Users/test/Chats" };
 const linux: ClientDevice = { id: fixtureUuid(103), name: "Old PC", platform: "linux", online: false, autoEnabled: true, fullEnabled: false, defaultFolder: "/home/test/chats" };
-const linuxReady = { ...linux, id: fixtureUuid(105), name: "Linux desktop", online: true, fullEnabled: true, connectionId: fixtureUuid(115) };
+const linuxReady = { ...linux, id: fixtureUuid(105), name: "Linux desktop", online: true, verified: true, fullEnabled: true, connectionId: fixtureUuid(115) };
 const downloads = {
   windows: "ai-karilaa-windows-x64-setup.exe",
   macos: "ai-karilaa-macos-arm64.dmg",
@@ -200,17 +200,40 @@ try {
   assert(await item(/Workstation.*Online/).isEnabled());
   assert.equal(await item(/Workstation.*Online/).getAttribute("aria-description"), "AI KaRiLaA 0.0.3 · Codex CLI 0.179.9");
   assert.equal(await dialog.count(), 0);
-  assert.equal(await page.getByRole("menuitem").first().innerText(), "Add new computer");
+  assert.equal(await item("Add new computer").count(), 0);
+  devices = [linux];
+  await refresh();
+  await item(/Workstation.*Online/).waitFor({ state: "hidden" });
+  assert.equal(await item("Add new computer").count(), 0);
+  devices = [];
+  await refresh();
+  await item("Add new computer").waitFor();
+  devices = [windows, linux];
   await item("Add new computer").click();
   await computers.waitFor();
   assert.equal(new URL(page.url()).searchParams.get("view"), "computers");
-  await main.getByText(/in beta/i).waitFor();
+  await main.locator(".computer-page-heading .computer-beta").waitFor();
+  assert.equal(await main.locator(".computer-page-heading .computer-beta").innerText(), "Beta");
   await main.getByText(/website owner/i).waitFor();
   const clientUpdate = button("Update AI KaRiLaA on Workstation");
   const codexUpdate = button("Update Codex CLI on Workstation");
   const confirmUpdate = dialog.getByRole("button", { name: "Update", exact: true });
   const pinned = "https://github.com/karilaa-dev/ai-karilaa-client/releases/download/v0.0.10/";
   await main.getByText("0.179.9", { exact: true }).waitFor();
+  const identity = main.locator(".computer-identity").filter({ hasText: "Workstation" });
+  assert.deepEqual(await identity.locator(":scope > *").allTextContents(), ["Workstation", "Windows", "Online"]);
+  assert(!await main.getByText("Verified connection").count());
+  const versionLabel = main.locator(".computer-version > span:first-child").filter({ hasText: "AI KaRiLaA 0.0.3" });
+  const versionRect = await versionLabel.boundingBox();
+  const updateRect = await clientUpdate.boundingBox();
+  assert(versionRect && updateRect && updateRect.x - versionRect.x - versionRect.width < 25);
+  devices.push({ ...mac, verified: false });
+  await refresh();
+  const unverified = main.locator(".computer-row").filter({ hasText: "Laptop" });
+  await unverified.getByText("Connection error", { exact: true }).waitFor();
+  assert.equal(await unverified.getByText("Online", { exact: true }).count(), 0);
+  assert.equal(await unverified.locator(".computer-version").count(), 0);
+  devices.pop();
   // This Mac's updater cannot validate the new app. Never ask it to run.
   const oldMac = { ...mac, clientVersion: "0.0.5", clientUpdate: true, codexVersion: "0.179.9", codexUpdate: true };
   devices.push(oldMac);
@@ -326,6 +349,7 @@ try {
   await computers.waitFor();
   // A new setup opened from Settings must also detect a different platform.
   await main.getByRole("button", { name: "Settings", exact: true }).click();
+  await main.locator(".chat-computers-link .computer-beta").waitFor();
   await page.evaluate(browserPlatform, "macOS");
   published = true;
   await button("Computers").click();
@@ -562,7 +586,7 @@ try {
   console.log("Computer schedule, saved access mode, waiting state, desktop and mobile controls passed");
   await button("New chat").click();
   await page.setViewportSize({ width: 320, height: 640 });
-  devices.push({ ...linux, id: fixtureUuid(104), name: "Linux host", online: true });
+  devices.push({ ...linux, id: fixtureUuid(104), name: "Linux host", online: true, verified: true });
   await workspace.click();
   assert(await item(/Linux host/).locator(".chat-workspace-availability").evaluate(node => node.clientWidth > 20));
   await item(/Linux host/).click();
@@ -640,7 +664,9 @@ try {
   assert.equal(new Set(credentials).size, 6);
   await dialog.waitFor({ state: "hidden" });
   await workspace.click();
-  await item("Add new computer").click();
+  await item(/Laptop.*Online/).waitFor();
+  assert.equal(await item("Add new computer").count(), 0);
+  await page.keyboard.press("Escape");
   // Confirm an app-initiated request only after explicit approval. The key
   // survives an in-page sign-in but never travels with the login request.
   const openLink = async (secret: string) => {

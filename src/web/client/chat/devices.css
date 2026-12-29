@@ -49,6 +49,7 @@
 .chat-workspace-availability { display: inline-flex; align-items: center; gap: 6px; }
 .chat-workspace-status { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--chat-subtle); }
 .chat-workspace-status[data-online="true"] { background: var(--text-color-kumo-success); }
+.chat-workspace-status[data-error] { background: var(--text-color-kumo-danger); }
 .chat-workspace-option { display: grid; gap: 2px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .chat-workspace-option .chat-muted, .chat-workspace-name .chat-muted { font-weight: 400; }
 .chat-commands.chat-access-menu, .chat-commands.chat-folder-menu { width: min(340px, var(--chat-safe-width) - 16px); max-width: none; }

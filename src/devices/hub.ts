@@ -90,7 +90,13 @@ export class DeviceHub {
   }
 
   attach(client: DeviceConnection, socket: Parameters<DeviceConnection["connect"]>[0]) {
-    client.authenticate(socket, () => this.activate(client, socket));
+    client.authenticate(socket, unlink => {
+      if (!unlink) return this.activate(client, socket);
+      // Authenticate before removing anything, then use only the identity
+      // associated with this channel. Already absent registrations are done.
+      const removed = client.id ? this.revoke(client.userId, client.id) : Promise.resolve();
+      void removed.then(() => client.confirmDisconnect()).catch(() => client.close(1011, "authorization"));
+    });
   }
 
   private activate(client: DeviceConnection, socket: Parameters<DeviceConnection["connect"]>[0]) {

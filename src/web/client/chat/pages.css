@@ -117,3 +117,17 @@
   .chat-schedule-actions .chat-schedule-delete { flex-basis: 100%; }
   .chat-schedule-when { grid-template-columns: minmax(0, 1fr); }
 }
+
+.computer-page-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.computer-beta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--text-color-kumo-link);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}

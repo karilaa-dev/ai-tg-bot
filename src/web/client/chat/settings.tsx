@@ -1,3 +1,4 @@
+import { ComputerBeta } from "./computer-beta.js";
 import { locales, nativeLanguageNames } from "../../../locales.js";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@cloudflare/kumo/components/banner";
@@ -75,7 +76,10 @@ export function ChatSettingsView({ onOpenComputers, onOpenMemories, passkeys, on
           aria-labelledby="settings-computers" aria-describedby="settings-computers-hint">
           <IconDeviceDesktop size={18} aria-hidden="true" />
           <span className="chat-setting-copy">
-            <span className="chat-setting-label" id="settings-computers">{t.device.computers}</span>
+            <span className="computer-page-heading">
+              <span className="chat-setting-label" id="settings-computers">{t.device.computers}</span>
+              <ComputerBeta />
+            </span>
             <span className="chat-muted" id="settings-computers-hint">{t.device.manage}</span>
           </span>
           <IconChevronRight size={18} aria-hidden="true" />

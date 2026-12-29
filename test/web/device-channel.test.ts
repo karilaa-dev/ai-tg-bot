@@ -121,8 +121,23 @@ it.each(["linux", "macos", "windows"])("keeps the %s owner online during a forge
     await expect(requested).resolves.toEqual({ requested: true });
   }
   expect(messages).toEqual([]);
-  sock!.close(1001, "peer");
-  await hub.revoke(owner, id);
+  const unlink = (await hub.authenticate(request))!;
+  const unlinkMessages: string[] = [];
+  hub.attach(unlink, { ...socket, sendText: frame => unlinkMessages.push(frame) });
+  expect(hub.status(id)).toMatchObject({ connectionId: sock!.connectionId });
+  const remove = new DeviceChannel(shared, `live/${key}/${peer}/${nonce}/${unlinkMessages.shift()}`, "client");
+  const encrypted = remove.encode('{"action":"disconnect"}');
+  const replay = (await hub.authenticate(request))!;
+  hub.attach(replay, { ...socket, sendText: () => 1 });
+  expect(() => replay.receive(encrypted)).toThrow();
+  replay.close(1008, "protocol");
+  expect(hub.status(id).online).toBe(true);
+  unlink.receive(encrypted);
+  await vi.waitFor(() => expect(unlinkMessages).toHaveLength(1));
+  expect(remove.decode(unlinkMessages[0]!)).toBe('{"action":"revoke"}');
+  expect(channel.decode(messages.shift()!)).toBe('{"action":"revoke"}');
+  expect(await hub.list(owner)).toEqual([]);
+  expect(hub.status(id).online).toBe(false);
   const revoked = (await hub.authenticate(request))!;
   hub.attach(revoked, socket);
   const last = new DeviceChannel(shared, `live/${key}/${peer}/${nonce}/${messages.shift()}`, "client");

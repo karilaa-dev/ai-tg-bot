@@ -1,3 +1,4 @@
+import { ComputerBeta } from "./computer-beta.js";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button, LinkButton } from "@cloudflare/kumo/components/button";
@@ -6,7 +7,7 @@ import { Input } from "@cloudflare/kumo/components/input";
 import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { computerLink, watchComputerLink, clearComputerLink } from "./computer-link.js";
 import { ComputerConfirmation, isPairingCode } from "./computer-confirmation.js";
-import { IconAlertTriangle, IconArrowLeft, IconBrandApple, IconBrandLinux, IconBrandWindows, IconCheck, IconChevronRight, IconDownload, IconFlask, IconKey, IconLinkOff, IconPencil, IconPlus, IconRefresh } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowLeft, IconBrandApple, IconBrandLinux, IconBrandWindows, IconCheck, IconChevronRight, IconDownload, IconKey, IconLinkOff, IconPencil, IconPlus, IconRefresh } from "@tabler/icons-react";
 import type { ClientDevice, DevicePlatform } from "../../device-types.js";
 import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
 import { useUiLanguage } from "../i18n.js";
@@ -55,9 +56,11 @@ export function ComputersSettings({ onSettings, adding, onSetup }: {
     <PageHeader leading={<><MobileNavButton /><Button variant="ghost" icon={<IconArrowLeft size={16} aria-hidden="true" />}
       onClick={adding ? () => onSetup(false) : onSettings}>{adding ? t.device.computers : t.settings}</Button></>} />
     <div key={adding ? "setup" : "list"} className="chat-page-scroll"><div className="chat-page computers-page">
-      <PageTitle title={adding ? t.device.add : t.device.computers} />
+      <div className="computer-page-heading">
+        <PageTitle title={adding ? t.device.add : t.device.computers} />
+        <ComputerBeta />
+      </div>
       <div className="computer-notices">
-        <Banner icon={<IconFlask size={18} aria-hidden="true" />} description={copy.beta} />
         <Banner variant="alert" icon={<IconAlertTriangle size={18} aria-hidden="true" />} description={copy.warning} />
       </div>
       {failure != null && <Banner variant="error" role="alert" description={describeError(failure, t.device.failed, language)} />}
@@ -102,9 +105,13 @@ function PairedComputers({ computers, connected, onAdd }: {
           return <div key={device.id} className="chat-setting computer-row">
             <span className="computer-icon"><Icon size={20} aria-hidden="true" /></span>
             <div className="chat-setting-copy">
-              <strong><bdi>{device.name}</bdi></strong>
-              <p className="chat-muted">{name} · <span className={device.online ? "computer-online" : undefined}>{device.online ? t.device.online : t.device.offline}</span>
-                {device.online && device.verified && <> · {copy.verified}</>}</p>
+              <div className="computer-identity">
+                <strong><bdi>{device.name}</bdi></strong>
+                <span className="chat-muted">{name}</span>
+                <span className={failure || (device.online && !device.verified) ? "chat-error-text" : device.online ? "computer-online" : "chat-muted"}>
+                  {failure || (device.online && !device.verified) ? copy.connectionError : device.online ? t.device.online : t.device.offline}
+                </span>
+              </div>
               <bdi className="chat-muted">{device.defaultFolder}</bdi>
             </div>
             <div className="computer-actions">

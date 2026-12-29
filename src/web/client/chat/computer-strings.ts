@@ -1,7 +1,7 @@
 import { useUiLanguage, type UiLanguage } from "../i18n.js";
 
 const en = {
-  beta: "Computer access is in beta. Back up important files.",
+  beta: "Beta",
   warning: "While the app runs, this site can run commands and access your files. The website owner may also have access.",
   rename: "Rename computer",
   renameName: (name: string) => `Rename ${name}`,
@@ -34,7 +34,7 @@ const en = {
   connectExpired: "This link is invalid or has expired. Start again in the app.",
   connectFailed: "Couldn’t finish pairing. Start again in the app.",
   wrongCode: "This server did not return the requested type of pairing code.",
-  verified: "Verified connection",
+  connectionError: "Connection error",
   busy: "In use. Wait for the computer to finish before updating.",
   latest: "Up to date",
   manual: "Update manually",
@@ -58,7 +58,7 @@ const en = {
 };
 
 const ru: typeof en = {
-  beta: "Доступ к компьютерам в бета-версии. Сохраните копии важных файлов.",
+  beta: "Бета",
   warning: "Пока приложение работает, сайт может выполнять команды и работать с вашими файлами. Такой доступ может быть и у владельца сайта.",
   rename: "Переименовать компьютер",
   renameName: name => `Переименовать ${name}`,
@@ -91,7 +91,7 @@ const ru: typeof en = {
   connectExpired: "Ссылка недействительна или устарела. Начните заново в приложении.",
   connectFailed: "Не удалось подключить компьютер. Начните заново в приложении.",
   wrongCode: "Сервер не вернул код подключения нужного типа.",
-  verified: "Подключение проверено",
+  connectionError: "Ошибка подключения",
   busy: "Компьютер занят. Дождитесь завершения работы перед обновлением.",
   latest: "Актуальная версия",
   manual: "Обновите вручную",
@@ -115,7 +115,7 @@ const ru: typeof en = {
 };
 
 const uk: typeof en = {
-  beta: "Доступ до комп’ютерів у бета-версії. Збережіть копії важливих файлів.",
+  beta: "Бета",
   warning: "Поки застосунок працює, сайт може виконувати команди й отримувати доступ до файлів. Такий доступ може мати й власник сайту.",
   rename: "Перейменувати комп’ютер",
   renameName: name => `Перейменувати ${name}`,
@@ -148,7 +148,7 @@ const uk: typeof en = {
   connectExpired: "Посилання недійсне або застаріле. Почніть знову в застосунку.",
   connectFailed: "Не вдалося під’єднати комп’ютер. Почніть знову в застосунку.",
   wrongCode: "Сервер не повернув код під’єднання потрібного типу.",
-  verified: "Під’єднання перевірено",
+  connectionError: "Помилка підключення",
   busy: "Комп’ютер зайнятий. Дочекайтеся завершення роботи перед оновленням.",
   latest: "Актуальна версія",
   manual: "Оновіть вручну",

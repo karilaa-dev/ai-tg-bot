@@ -9,6 +9,7 @@ import { useUiLanguage } from "../i18n.js";
 import { chatApi, chatUserId, describeError } from "./api.js";
 import { Composer } from "./composer.js";
 import { linuxCommands, SetupCode } from "./computer-command.js";
+import { useComputerStrings } from "./computer-strings.js";
 import { useChatStrings } from "./strings.js";
 import { useWorkspaceStrings } from "./workspace-strings.js";
 
@@ -82,11 +83,12 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
   const [reviewing, setReviewing] = useState<string>();
   const [accessDialog, setAccessDialog] = useState({ open: false, confirm: false });
   const accessButton = useRef<HTMLButtonElement>(null);
+  const { connectionError } = useComputerStrings();
   const { devices, failure, refresh, refreshing } = useComputers(menu || !!choice,
     accessMenu || reviewing || accessDialog.open ? 2_000 : 6_000);
   const current = choice && devices?.find(item => item.id === choice.device.id);
   const selected = current ?? choice?.device;
-  const online = !!current?.online && failure == null;
+  const online = !!current?.online && !!current.verified && failure == null;
   const canFull = online && !!current?.fullEnabled;
   const canAuto = online && !!current?.autoEnabled;
   const full = choice?.target.mode === "full";
@@ -95,7 +97,7 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
     || choice.device.connectionId !== current?.connectionId);
   const disabled = !!composer.disabled || !!reviewing;
   const error = failure != null ? describeError(failure, t.failed, language)
-    : !devices ? t.loading : !current?.online ? copy.offline : full ? copy.fullDisabled : t.autoDisabled;
+    : !devices ? t.loading : !current?.online ? copy.offline : !current.verified ? connectionError : full ? copy.fullDisabled : t.autoDisabled;
 
   // Recheck on the click itself. A previous poll can still be in flight while
   // the owner toggles access in the desktop app.
@@ -173,25 +175,29 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
           <IconChevronDown size={14} aria-hidden="true" />
         </Button>} />
         <DropdownMenu.Content className="chat-commands chat-workspace-menu" align="start" sideOffset={5}>
-          <DropdownMenu.Item icon={<IconPlus size={17} aria-hidden="true" />} onClick={onOpenComputers}>{t.add}</DropdownMenu.Item>
-          <DropdownMenu.Separator />
+          {devices?.length === 0 && <>
+            <DropdownMenu.Item icon={<IconPlus size={17} aria-hidden="true" />} onClick={onOpenComputers}>{t.add}</DropdownMenu.Item>
+            <DropdownMenu.Separator />
+          </>}
           <DropdownMenu.Item icon={<IconCloud size={17} aria-hidden="true" />} selected={!choice} aria-current={!choice || undefined}
             aria-description={t.cloudHint} onClick={() => onChange(undefined)}>
             <span className="chat-workspace-option">{t.cloud}</span>
           </DropdownMenu.Item>
           {devices?.map(device => {
             const active = device.id === selected?.id;
+            const invalid = failure != null || (device.online && !device.verified);
+            const status = invalid ? connectionError : device.online ? t.online : t.offline;
             const software = [device.clientVersion && `AI KaRiLaA ${device.clientVersion}`,
               device.codexVersion && `Codex CLI ${device.codexVersion}`].filter(Boolean).join(" · ") || undefined;
             return <DropdownMenu.Item key={device.id} icon={<IconDeviceDesktop size={17} aria-hidden="true" />}
               title={software} aria-description={software}
-              disabled={!device.online || failure != null} selected={active} aria-current={active || undefined}
+              disabled={!device.online || invalid} selected={active} aria-current={active || undefined}
               onClick={() => choose(device)}>
               <span className="chat-workspace-name"><bdi title={device.name}>{device.name}</bdi>
                 <span className="chat-muted">{platforms[device.platform]}</span>
-                <span className="chat-workspace-availability chat-muted" title={device.online ? t.online : t.offline}>
-                  <span className="chat-workspace-status" data-online={device.online} />
-                  <span className="sr-only">{device.online ? t.online : t.offline}</span>
+                <span className="chat-workspace-availability chat-muted" title={status}>
+                  <span className="chat-workspace-status" data-online={device.online && !invalid} data-error={invalid || undefined} />
+                  <span className="sr-only">{status}</span>
                 </span>
               </span>
             </DropdownMenu.Item>;

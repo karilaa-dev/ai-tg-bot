@@ -45,7 +45,7 @@ export class DeviceConnection {
     private readonly logger?: Pick<Logger, "debug" | "warn">) {}
 
   readonly connectionId = randomUUID();
-  private onReady?: () => void;
+  private onReady?: (unlink: boolean) => void;
   private handshakeTimeout?: ReturnType<typeof setTimeout>;
   private capabilities?: ReturnType<typeof Capabilities.parse>;
   get verified() { return !!this.capabilities; }
@@ -59,7 +59,7 @@ export class DeviceConnection {
   }
 
   // Only a client which answered this fresh challenge may replace an existing connection.
-  authenticate(socket: NonNullable<DeviceConnection["socket"]>, ready: () => void) {
+  authenticate(socket: NonNullable<DeviceConnection["socket"]>, ready: (unlink: boolean) => void) {
     this.socket = socket;
     this.onReady = ready;
     this.handshakeTimeout = setTimeout(() => this.close(1008, "protocol"), 15_000);
@@ -108,6 +108,14 @@ export class DeviceConnection {
     if (this.onReady && raw.length > 2048) throw new DeviceError("invalid");
     const plain = this.auth.channel.decode(raw);
     if (Buffer.byteLength(plain) > MESSAGE_BYTES) throw new DeviceError("oversized");
+    // A locally initiated disconnect proves ownership with the same fresh
+    // encrypted challenge. Never advertise that socket as a runnable PC.
+    if (this.onReady && plain === '{"action":"disconnect"}') {
+      const ready = this.onReady;
+      this.onReady = undefined;
+      ready(true);
+      return;
+    }
     const message = JSON.parse(plain);
     if (this.onReady || message.action === "capabilities") {
       const caps = Capabilities.parse(message);
@@ -121,7 +129,7 @@ export class DeviceConnection {
       clearTimeout(this.handshakeTimeout);
       const ready = this.onReady;
       this.onReady = undefined;
-      ready?.();
+      ready?.(false);
       return;
     }
     const reply: Reply = message;
@@ -135,6 +143,12 @@ export class DeviceConnection {
     } else if (reply.packet !== undefined) this.streams.get(reply.id)?.packet(reply.packet);
     else if (typeof reply.ok === "boolean") this.pending.get(reply.id)?.(reply);
     else throw new Error("Invalid computer response.");
+  }
+
+  confirmDisconnect() {
+    if (this.signal.aborted) return;
+    this.send({ action: "revoke" });
+    this.close(1000, "shutdown");
   }
 
   private send(message: object) {
