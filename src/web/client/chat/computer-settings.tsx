@@ -7,10 +7,10 @@ import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { IconAlertTriangle, IconArrowLeft, IconBrandApple, IconBrandLinux, IconBrandWindows, IconCheck, IconDownload, IconFlask, IconKey, IconLinkOff, IconPencil, IconPlus } from "@tabler/icons-react";
 import type { ClientDevice, DevicePlatform } from "../../device-types.js";
 import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
-import { CopyButton } from "../components/ui/copy-button.js";
 import { useUiLanguage } from "../i18n.js";
 import type { RequestState } from "../request-state.js";
 import { chatApi, ChatApiError, describeError } from "./api.js";
+import { linuxCommands, SetupCode } from "./computer-command.js";
 import { useComputerStrings } from "./computer-strings.js";
 import { useComputers } from "./devices.js";
 import { MobileNavButton, PageHeader, PageTitle } from "./shell-parts.js";
@@ -23,8 +23,6 @@ const platforms = {
   linux: { name: "Linux", Icon: IconBrandLinux, folder: "~/.ai-karilaa" },
 };
 const defaultSite = "https://aitg.karilaa.dev";
-const architectures = { x86_64: "x86_64", aarch64: "ARM64" };
-type Architecture = keyof typeof architectures;
 
 function browserPlatform(): DevicePlatform {
   const hints = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
@@ -123,19 +121,37 @@ function ComputerSetup(props: SetupProps) {
       <h2>{copy.start}</h2>
       <p className="chat-muted">{copy.choose}</p>
       <p className="chat-muted">{copy.full} {copy.enable[platform]}</p>
-      {platform === "linux" && <SetupCode text="~/.local/lib/ai-karilaa/access.sh" />}
+      {platform === "linux" && <SetupCode text={linuxCommands.access} />}
     </section>
   </LayerCard>;
 }
 
-function SetupCode({ text }: { text: string }) {
-  return <div className="computer-code"><code>{text}</code><CopyButton text={text} variant="icon" /></div>;
-}
-
 function InstallGuide({ platform, setPlatform }: { platform: DevicePlatform; setPlatform: (value: DevicePlatform) => void }) {
   const copy = useComputerStrings();
+  return <section className="computer-step">
+    <h2>{copy.install}</h2>
+    <fieldset className="computer-platforms">
+      <legend className="sr-only">{copy.operatingSystem}</legend>
+      {(Object.keys(platforms) as DevicePlatform[]).map(id => {
+        const { name, Icon } = platforms[id];
+        return <label key={id}>
+          <input type="radio" name="computer-platform" checked={platform === id} onChange={() => setPlatform(id)} />
+          <span><Icon size={18} aria-hidden="true" />{name}</span>
+        </label>;
+      })}
+    </fieldset>
+    <p className="chat-muted">{copy[platform]}</p>
+    {platform === "linux" ? <SetupCode text={linuxCommands.install} /> : <InstallerDownload platform={platform} />}
+    <p className="chat-muted">{copy.codex}</p>
+    <p className="chat-muted">{copy.defaultFolder} <code>{platforms[platform].folder}</code></p>
+    <p className="chat-muted">{platform === "linux" ? copy.linuxUpdate : copy.update}</p>
+    {platform === "linux" && <SetupCode text={linuxCommands.update} />}
+  </section>;
+}
+
+function InstallerDownload({ platform }: { platform: Exclude<DevicePlatform, "linux"> }) {
+  const copy = useComputerStrings();
   const t = useChatStrings();
-  const [arch, setArch] = useState<Architecture>(() => /aarch64|arm64/i.test(navigator.platform) ? "aarch64" : "x86_64");
   const [downloads, setDownloads] = useState<string[]>();
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -152,31 +168,9 @@ function InstallGuide({ platform, setPlatform }: { platform: DevicePlatform; set
   const filename = {
     windows: "ai-karilaa-windows-x64-setup.exe",
     macos: "ai-karilaa-macos-arm64.dmg",
-    linux: `ai-karilaa-linux-${arch}.tar.gz`,
   }[platform];
   const available = downloads?.includes(filename);
-  return <section className="computer-step">
-    <h2>{copy.install}</h2>
-    <fieldset className="computer-platforms">
-      <legend className="sr-only">{copy.operatingSystem}</legend>
-      {(Object.keys(platforms) as DevicePlatform[]).map(id => {
-        const { name, Icon } = platforms[id];
-        return <label key={id}>
-          <input type="radio" name="computer-platform" checked={platform === id} onChange={() => setPlatform(id)} />
-          <span><Icon size={18} aria-hidden="true" />{name}</span>
-        </label>;
-      })}
-    </fieldset>
-    {platform === "linux" && <fieldset className="computer-architectures">
-      <legend className="sr-only">{copy.architecture}</legend>
-      {(Object.keys(architectures) as Architecture[]).map(id => <label key={id}>
-        <input type="radio" name="linux-architecture" checked={arch === id} onChange={() => setArch(id)} />
-        {architectures[id]}
-      </label>)}
-    </fieldset>}
-    <p className="chat-muted">{copy[platform]}</p>
-    {platform === "linux" && <SetupCode text="./install.sh" />}
-    <p className="chat-muted">{copy.defaultFolder} <code>{platforms[platform].folder}</code></p>
+  return <>
     <LinkButton variant="primary" icon={<IconDownload size={16} aria-hidden="true" />} disabled={!available}
       href={available ? `https://github.com/karilaa-dev/ai-karilaa-client/releases/latest/download/${filename}` : undefined}
       target="_blank" rel="noopener noreferrer">{copy.download(platforms[platform].name)}</LinkButton>
@@ -185,7 +179,7 @@ function InstallGuide({ platform, setPlatform }: { platform: DevicePlatform; set
       <span className="chat-error-text">{copy.downloadFailed}</span>
       <Button variant="secondary" onClick={() => setRevision(value => value + 1)}>{t.retry}</Button>
     </div>}
-  </section>;
+  </>;
 }
 
 type Pairing =

@@ -35,7 +35,7 @@
 }
 .chat-workspace-menu {
   width: min(292px, var(--chat-safe-width) - 16px);
-  /* A changing local permission can expand the open menu and flip its placement. */
+  /* Keep the menu height stable when permission updates change its placement. */
   max-height: min(384px, 50dvh - 32px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -52,11 +52,10 @@
 .chat-workspace-option .chat-muted, .chat-workspace-name .chat-muted { font-weight: 400; }
 .chat-commands.chat-access-menu, .chat-commands.chat-folder-menu { width: min(340px, var(--chat-safe-width) - 16px); max-width: none; }
 .chat-access-menu [data-kumo-part="icon"], .chat-folder-menu [data-kumo-part="icon"] { align-self: flex-start; height: 1lh; }
-.chat-workspace-note, .chat-access-instructions { color: var(--chat-subtle); padding: 8px 10px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
-.chat-access-instructions { display: flex; gap: 10px; }
-.chat-access-instructions svg { flex-shrink: 0; margin-top: 2px; }
-.chat-access-instructions code { display: block; color: var(--text-color-kumo-default); user-select: text; }
-.chat-home-body > :is(.chat-workspace-note, .chat-access-instructions) { margin-top: -20px; }
+.chat-workspace-note { color: var(--chat-subtle); margin-top: -20px; padding: 8px 10px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.chat-permission-title { display: flex; gap: 10px; }
+.chat-permission-title svg { flex-shrink: 0; margin-top: 2px; color: var(--chat-subtle); }
+.chat-access-menu [data-access="full"] > svg { flex-shrink: 0; }
 .chat-folder-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .chat-danger-title { display: flex; gap: 8px; }
 .chat-danger-title svg { flex-shrink: 0; margin-top: 2px; color: var(--text-color-kumo-danger); }

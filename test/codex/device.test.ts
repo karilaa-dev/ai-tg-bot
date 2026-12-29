@@ -1,3 +1,4 @@
+import { DeviceError } from "../../src/devices/errors.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -67,12 +68,22 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
   const hub = new DeviceHub(db.db, { isAllowed: async () => true });
   const connection = new DeviceConnection(device.deviceId, user.tg_id, true);
   const children = new Map<string, ReturnType<typeof spawn>>();
+  let injectedFailure: "closed" | "sandbox" | undefined = "closed";
   // The only simulated client code is the desktop envelope around exec-server.
   connection.connect({
     sendText(raw) {
       executorMessages.push(raw);
       const { id, action, session, packet, folder, path: requested } = JSON.parse(raw);
       if (action === "open") {
+        if (injectedFailure) {
+          const executorError = injectedFailure;
+          injectedFailure = undefined;
+          // The first executor exits after its acknowledgement, before
+          // the local WebSocket upgrade completes or inference can start.
+          connection.receive(JSON.stringify({ id, ok: true }));
+          connection.receive(JSON.stringify({ id: session, executorError }));
+          return 1;
+        }
         const child = spawn(process.execPath, [cli, "exec-server", "--listen", "stdio"], {
           cwd: folder, env: { HOME: root, CODEX_HOME: root, PATH: process.env.PATH, AI_TEST_COMPUTER: "computer" },
         });
@@ -92,6 +103,7 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
     close() {}, ping: () => 1,
   }, async () => true);
   vi.spyOn(hub, "connection").mockReturnValue(connection);
+  const reconnect = vi.spyOn(hub, "reconnected").mockResolvedValue(connection);
   const logger = createLogger(config);
   const modal = workspaceRuntime();
   const commandRuntime = new RoutedRuntime({ config, repos }, modal, hub);
@@ -118,6 +130,7 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
     const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Computer", origin: "web", device });
     const id = await run(thread.id);
     expect(id).toBeTruthy();
+    expect(reconnect).toHaveBeenCalledTimes(1);
     expect(await fs.readFile(path.join(pc, "proof.txt"), "utf8")).toBe("computer");
     await expect(fs.access(path.join(root, "outside.txt"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await run(thread.id)).toBe(id);
@@ -149,6 +162,14 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
     expect(executorMessages.join("")).not.toContain("test-openai");
     expect(executorMessages.join("")).not.toContain(controller);
     expect(payloads).toHaveLength(7);
+    const operation = vi.fn(async () => { throw new DeviceError("closed"); });
+    await expect(commandRuntime.withCodex({ userId: user.tg_id, threadId: thread.id, signal, retryStartup: true }, operation))
+      .rejects.toMatchObject({ reason: "closed" });
+    injectedFailure = "sandbox";
+    await expect(commandRuntime.withCodex({ userId: user.tg_id, threadId: thread.id, signal, retryStartup: true }, operation))
+      .rejects.toMatchObject({ reason: "sandbox" });
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(reconnect).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(payloads[0])).toContain("Linux");
     expect(JSON.stringify(payloads[0])).not.toMatch(/schedule_chat|render_pdf_pages|office_files|\/home\/user\/workspace|generate-audio\/SKILL/);
     expect(draft).toHaveBeenCalled();

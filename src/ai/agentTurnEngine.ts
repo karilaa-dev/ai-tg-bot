@@ -1,3 +1,4 @@
+import { DeviceError } from "../devices/errors.js";
 import type { TurnInput, TurnRunner } from "./types.js";
 import { sendFinal, sendFinalVisible, refreshFinalThinkingVisible, normalizeTelegramAttachmentDeliveries, sendPlainWithThreadFallback } from "./responseDelivery.js";
 import { formatMarkdownListItem } from "./turnOutput.js";
@@ -274,7 +275,8 @@ export const runTurn: TurnRunner = async (input) => {
     const reference = input.turnRunId ? `#${input.turnRunId}` : "unavailable";
     const label = input.user.lang === "uk" ? "Код звернення" : input.user.lang === "ru" ? "Код обращения" : "Turn reference";
     const explanation = input.thread.device_workspace && err instanceof ConversationError
-      ? err.message : input.t(startupFailed ? "error-sandbox-startup" : "error-generic");
+      ? err instanceof DeviceError ? err.localized(input.user.lang) : err.message
+      : input.t(startupFailed ? "error-sandbox-startup" : "error-generic");
     await sendFinal(input, "", `${explanation}\n\n${label}: ${reference}`, 0, [], {
       toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries),
     });

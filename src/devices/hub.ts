@@ -6,6 +6,9 @@ import { ConversationError } from "../application/errors.js";
 import { queryOne, type SqlExecutor } from "../db/sql.js";
 import { sha256Hex } from "../files/hash.js";
 import type { ClientDevice, DeviceTarget, DeviceWorkspace } from "../web/device-types.js";
+import { raceWithAbort } from "../files/cancel.js";
+import type { Logger } from "../logger.js";
+import { DeviceError } from "./errors.js";
 import { DeviceConnection } from "./connection.js";
 import { checkFolder, DeviceName, nativePath, Platform } from "./workspace.js";
 
@@ -16,13 +19,17 @@ const Enrollment = z.strictObject({
 });
 const Rename = z.strictObject({ name: DeviceName });
 const denied = () => new ConversationError(403, "Pairing or permission expired. Start again from the website.");
-const offline = () => new ConversationError(409, "Computer offline. Open AI KaRiLaA on that computer and try again.");
+const offline = () => new DeviceError("offline");
 
 export class DeviceHub {
   private readonly clients = new Map<string, DeviceConnection>();
   private readonly grants = new Map<string, Grant>();
 
-  constructor(private readonly db: SqlExecutor, private readonly access: Pick<AccessControl, "isAllowed">) {}
+  private readonly arrivals = new EventTarget();
+  private readonly shutdown = new AbortController();
+
+  constructor(private readonly db: SqlExecutor, private readonly access: Pick<AccessControl, "isAllowed">,
+    private readonly logger?: Pick<Logger, "debug" | "warn">) {}
 
   private issue(userId: number, deviceId?: string) {
     const at = Date.now();
@@ -60,11 +67,12 @@ export class DeviceHub {
     const windowsSandbox = row.platform === "windows" && (win === "mxc" || win === "elevated") ? win : undefined;
     const auto = request.headers.get("x-device-auto") === "1" && (row.platform !== "windows" || !!windowsSandbox);
     // Older clients never opted into full access. Re-evaluate on every connection.
-    return new DeviceConnection(row.id, row.user_id, auto, windowsSandbox, auto && request.headers.get("x-device-full") === "1");
+    return new DeviceConnection(row.id, row.user_id, auto, windowsSandbox, auto && request.headers.get("x-device-full") === "1", this.logger);
   }
 
   attach(client: DeviceConnection, socket: Parameters<DeviceConnection["connect"]>[0]) {
-    this.clients.get(client.id)?.close();
+    if (this.shutdown.signal.aborted) return socket.close(1001);
+    this.clients.get(client.id)?.close(1001, "replaced");
     this.clients.set(client.id, client);
     client.signal.addEventListener("abort", () => {
       if (this.clients.get(client.id) !== client) return;
@@ -72,7 +80,14 @@ export class DeviceHub {
       for (const [key, grant] of this.grants) if (grant.deviceId === client.id) this.grants.delete(key);
     }, { once: true });
     client.connect(socket, () => this.access.isAllowed(client.userId));
-    void this.owned(client.userId, client.id).catch(() => client.close(4001));
+    void this.owned(client.userId, client.id).then(() => {
+      if (this.clients.get(client.id) === client) this.arrivals.dispatchEvent(new Event(client.id));
+    }).catch(error => {
+      // Code 4001 makes the desktop forget its credentials. Only a confirmed
+      // revocation can do that, never a temporary database outage.
+      if (error instanceof DeviceError && error.reason === "revoked") client.close(4001, "revoked");
+      else client.close(1011, "authorization");
+    });
   }
 
   async list(userId: number): Promise<ClientDevice[]> {
@@ -104,13 +119,14 @@ export class DeviceHub {
   async revoke(userId: number, id: string) {
     const removed = await queryOne(this.db, sql`delete from client_devices where id = ${id} and user_id = ${userId} returning id`);
     if (!removed) throw new ConversationError(404, "Computer not found.");
-    this.clients.get(id)?.close(4001);
+    this.clients.get(id)?.close(4001, "revoked");
+    this.arrivals.dispatchEvent(new Event(id));
   }
 
   private async owned(userId: number, deviceId: string) {
     const device = await queryOne<Registration>(this.db, sql`select id,user_id,name,platform,default_folder from client_devices
       where id = ${deviceId} and user_id = ${userId}`);
-    if (!device) throw new ConversationError(404, "Computer is no longer paired.");
+    if (!device) throw new DeviceError("revoked", 404);
     return device;
   }
 
@@ -124,11 +140,30 @@ export class DeviceHub {
   connection(userId: number, device: Pick<DeviceWorkspace, "deviceId" | "mode">) {
     const client = this.clients.get(device.deviceId);
     if (!client || client.userId !== userId) throw offline();
-    if (device.mode === "auto" && !client.autoEnabled) throw new ConversationError(409, "Auto is disabled on this computer.");
+    if (device.mode === "auto" && !client.autoEnabled) throw new DeviceError("auto");
     if (device.mode === "full" && !client.fullEnabled) {
-      throw new ConversationError(409, "Enable Full access mode on this computer first.");
+      throw new DeviceError("full");
     }
     return client;
+  }
+
+  // Only for a turn whose startup lost its previously authorized connection.
+  // Other requests (file access, grants, setup) keep failing closed immediately.
+  async reconnected(userId: number, device: DeviceWorkspace, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    this.shutdown.signal.throwIfAborted();
+    if (!this.clients.has(device.deviceId)) {
+      let arrived!: () => void;
+      const connected = new Promise<void>(resolve => { arrived = resolve; });
+      this.arrivals.addEventListener(device.deviceId, arrived, { once: true });
+      const timeout = AbortSignal.timeout(5_000);
+      const active = AbortSignal.any([timeout, this.shutdown.signal, ...(signal ? [signal] : [])]);
+      try { await raceWithAbort(connected, active); }
+      catch (error) { if (timeout.aborted && active.reason === timeout.reason) throw offline(); throw error; }
+      finally { this.arrivals.removeEventListener(device.deviceId, arrived); }
+    }
+    // Re-evaluate the current client's Auto / Full opt-in on every attempt.
+    return this.connection(userId, device);
   }
 
   async prepare(userId: number, target: DeviceTarget, signal?: AbortSignal): Promise<DeviceWorkspace> {
@@ -152,6 +187,7 @@ export class DeviceHub {
   }
 
   close() {
+    this.shutdown.abort(offline());
     this.grants.clear();
     for (const connection of this.clients.values()) connection.close();
   }

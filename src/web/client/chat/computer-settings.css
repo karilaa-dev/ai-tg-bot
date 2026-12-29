@@ -86,9 +86,6 @@
   color: var(--text-color-kumo-default);
 }
 .computer-platforms input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 1px; }
-.computer-architectures { display: flex; flex-wrap: wrap; gap: 4px 20px; min-width: 0; }
-.computer-architectures label { display: flex; align-items: center; gap: 8px; padding-block: 4px; cursor: pointer; }
-.computer-architectures input { width: 16px; height: 16px; accent-color: var(--color-kumo-brand); }
 .computer-token { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 6px; }
 .computer-code {
   display: flex;
@@ -101,7 +98,8 @@
   background: var(--chat-hover);
   border-radius: 10px;
 }
-.computer-step code { user-select: all; font-family: var(--font-utility); font-size: .93em; }
+.computer-code > button { flex-shrink: 0; }
+.computer-step code, .computer-code code { min-width: 0; overflow-wrap: anywhere; user-select: all; font-family: var(--font-utility); font-size: .93em; }
 .computer-token code { font-size: 14px; font-weight: 500; }
 @media (max-width: 520px) {
   .computer-row.chat-setting { gap: 8px; }

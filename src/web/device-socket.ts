@@ -15,7 +15,9 @@ export function liveSockets(browser: WebSocketHandler<BrowserSocket>, hub: Devic
     }
     try { attempts.take("all"); } catch { return new Response(null, { status: 429 }); }
     const data = await hub.authenticate(request);
-    if (!data || shutdown.aborted) return new Response(null, { status: 401 });
+    // 401 is a permanent unpair instruction to the client.
+    if (shutdown.aborted) return new Response(null, { status: 503 });
+    if (!data) return new Response(null, { status: 401 });
     if (!server.upgrade(request, { data })) return new Response(null, { status: 400 });
   }
 
@@ -31,7 +33,7 @@ export function liveSockets(browser: WebSocketHandler<BrowserSocket>, hub: Devic
         try {
           if (typeof raw !== "string") throw new Error();
           socket.data.receive(raw);
-        } catch { socket.data.close(1008); }
+        } catch { socket.data.close(1008, "protocol"); }
       } else {
         if (typeof raw !== "string" || Buffer.byteLength(raw) > 32768) return socket.close(1009);
         browser.message?.(asBrowser(socket), raw);
@@ -40,7 +42,7 @@ export function liveSockets(browser: WebSocketHandler<BrowserSocket>, hub: Devic
     pong(socket) { if (socket.data instanceof DeviceConnection) socket.data.pong(); },
     drain(socket) { if (!(socket.data instanceof DeviceConnection)) browser.drain?.(asBrowser(socket)); },
     close(socket, code, reason) {
-      if (socket.data instanceof DeviceConnection) socket.data.close();
+      if (socket.data instanceof DeviceConnection) socket.data.close(code, "peer");
       else browser.close?.(asBrowser(socket), code, reason);
     },
   };

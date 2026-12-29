@@ -1,3 +1,4 @@
+import { DeviceError } from "../devices/errors.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { DeviceConnection } from "../devices/connection.js";
@@ -44,7 +45,7 @@ export class ComputerFiles {
     if (!this.options.devices) throw offline();
     try { return this.options.devices.connection(userId, device); }
     catch (error) {
-      if (error instanceof Error && error.message.startsWith("Computer offline.")) throw offline();
+      if (error instanceof DeviceError && error.reason === "offline") throw offline();
       throw error;
     }
   }

@@ -10,9 +10,9 @@ const linux: ClientDevice = { id: fixtureUuid(103), name: "Old PC", platform: "l
 const downloads = {
   windows: "ai-karilaa-windows-x64-setup.exe",
   macos: "ai-karilaa-macos-arm64.dmg",
-  linux: "ai-karilaa-linux-x86_64.tar.gz",
-  arm: "ai-karilaa-linux-aarch64.tar.gz",
 };
+const linuxInstall = "curl -fsSL https://raw.githubusercontent.com/karilaa-dev/ai-karilaa-client/main/install.sh | bash";
+const linuxAccess = "~/.local/lib/ai-karilaa/access.sh";
 const release = "https://github.com/karilaa-dev/ai-karilaa-client/releases/latest/download/";
 const browser = await chromium.launch({ headless: true });
 try {
@@ -24,6 +24,13 @@ try {
     Object.defineProperty(navigator, "userAgentData", { configurable: true, value: { platform } });
   };
   await page.addInitScript(browserPlatform, "Windows");
+  await page.addInitScript(() => {
+    let clipboard = "";
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText: async (text: string) => { clipboard = text; },
+      readText: async () => clipboard,
+    } });
+  });
   const button = (name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
   const main = page.getByRole("main");
   const composer = page.locator(".chat-composer-input");
@@ -34,6 +41,14 @@ try {
   const download = main.getByRole("link", { name: /Download/ });
   const computers = main.getByRole("heading", { name: "Computers", level: 1 });
   const dialog = page.getByRole("dialog");
+  const locked = dialog.getByRole("heading", { name: "Full access mode is not enabled on this computer" });
+  const fullItem = item(/^Full access/);
+  const copyCommand = async (command: string) => {
+    const block = page.locator(".computer-code").filter({ hasText: command });
+    await block.getByRole("button", { name: "Copy code" }).click();
+    await block.getByRole("button", { name: "Copied" }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
+  };
   const access = button(/^Access mode ·/);
   const folderPicker = button(/^Project folder ·/);
   const editFolder = async () => {
@@ -128,6 +143,9 @@ try {
   assert(await button(/Download for Windows/).isDisabled());
   assert.equal(await download.count(), 0);
   assert.equal(pairs, 0);
+  await selectPlatform("Linux");
+  await main.getByText(linuxInstall, { exact: true }).waitFor();
+  assert.equal(await main.getByText(/no release for this platform/i).count(), 0);
 
   // A new setup opened from Settings must also detect a different platform.
   await main.getByRole("button", { name: "Settings", exact: true }).click();
@@ -153,6 +171,8 @@ try {
   assert.equal(await download.getAttribute("href"), release + downloads.windows);
   await main.getByText(/x64 installer/i).waitFor();
   await main.getByText(/PowerShell/).waitFor();
+  await main.getByText(/install or update the official OpenAI Codex CLI/).waitFor();
+  await main.getByText(/choose “Update”/).waitFor();
   await main.getByText("Documents\\AI KaRiLaA", { exact: true }).waitFor();
   await main.getByText(/computer’s system name/).waitFor();
   await main.getByText(/https:\/\/aitg\.karilaa\.dev/).waitFor();
@@ -160,16 +180,19 @@ try {
   assert.equal(await download.getAttribute("href"), release + downloads.macos);
   await main.getByText(/Applications/).waitFor();
   await main.getByText(/Full Disk Access/).waitFor();
+  await main.getByText(/Quit and reopen the app/).waitFor();
   await main.getByText("~/Documents/AI KaRiLaA", { exact: true }).waitFor();
   await page.setViewportSize({ width: 360, height: 680 });
   await selectPlatform("Linux");
-  await main.getByText(/\.\/install\.sh/).waitFor();
+  await main.getByText(linuxInstall, { exact: true }).waitFor();
+  await main.getByText(/detects your processor/).waitFor();
+  await main.getByText(/install or update the official OpenAI Codex CLI/).waitFor();
+  await copyCommand(linuxInstall);
+  await copyCommand("~/.local/lib/ai-karilaa/update.sh");
   await main.getByText("~/.ai-karilaa", { exact: true }).waitFor();
-  await main.getByText("~/.local/lib/ai-karilaa/access.sh", { exact: true }).waitFor();
-  await selectPlatform("x86_64");
-  assert.equal(await download.getAttribute("href"), release + downloads.linux);
-  await selectPlatform("ARM64");
-  assert.equal(await download.getAttribute("href"), release + downloads.arm);
+  await copyCommand(linuxAccess);
+  assert.equal(await main.getByRole("radio").count(), 3);
+  assert.equal(await download.count(), 0);
   assert(await main.locator(".chat-page").evaluate(node => node.scrollWidth <= node.clientWidth));
   assert.equal(pairs, 0, "Choosing a platform must not issue a pairing code");
   await selectPlatform("macOS");
@@ -221,13 +244,31 @@ try {
   // The local permission can change while the user is looking at the menu.
   mac.fullEnabled = false;
   await page.clock.runFor(2_200);
-  await page.getByText(/Full Disk Access/).waitFor();
-  assert(await item(/^Full access/).isDisabled());
+  await page.locator('[role="menuitem"][aria-description*="not enabled"]').waitFor();
+  assert.equal(await page.getByText(/Full Disk Access/).count(), 0);
+  assert(await fullItem.isEnabled());
+  await fullItem.click();
+  await locked.waitFor();
+  await dialog.getByText(/Full Disk Access/).waitFor();
+  assert.equal(await button(/^Allow full access/).count(), 0);
   assert.equal(credentials.length, 0);
   mac.fullEnabled = true;
   await page.clock.runFor(2_200);
-  await item(/^Full access/).click();
+  await button("Review warning").waitFor();
+  assert.equal(credentials.length, 0, "Local opt-in alone must not request a grant");
+  await button("Review warning").click();
   const allow = button(/^Allow full access/);
+  await allow.waitFor();
+  assert(await allow.isDisabled());
+  mac.fullEnabled = false;
+  await page.clock.runFor(2_200);
+  await locked.waitFor();
+  assert.equal(await allow.count(), 0);
+  mac.fullEnabled = true;
+  await page.clock.runFor(5_200);
+  await button("Review warning").waitFor();
+  assert.equal(credentials.length, 1, "A permission change cancels the active warning");
+  await button("Review warning").click();
   await allow.waitFor();
   assert(await allow.isDisabled());
   await button("Cancel").click();
@@ -262,7 +303,7 @@ try {
   await dialog.getByText("/Users/test/Work notes").waitFor();
   assert.deepEqual(creations[1], { deviceId: mac.id, mode: "full", folder: "/Users/test/Work notes", confirmation: credentials.at(-1) });
   assert.notEqual(creations[0]?.confirmation, creations[1]?.confirmation);
-  assert.equal(credentials.length, 3);
+  assert.equal(credentials.length, 4);
   await page.keyboard.press("Escape");
   await button("Chat actions").click();
   await page.getByRole("menuitem", { name: "Fork chat" }).waitFor();
@@ -275,19 +316,28 @@ try {
   await workspace.click();
   await item(/Linux host/).click();
   await access.click();
-  assert(await item(/^Full access/).isDisabled());
-  await page.getByText("~/.local/lib/ai-karilaa/access.sh", { exact: true }).waitFor();
-  await page.keyboard.press("Escape");
+  assert.equal(await page.getByText(linuxAccess, { exact: true }).count(), 0);
+  await fullItem.click();
+  await locked.waitFor();
+  await copyCommand(linuxAccess);
+  assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await button("Dismiss").click();
+  await dialog.waitFor({ state: "hidden" });
   await workspace.click();
   await item(/Workstation home/).click();
   await button("Access mode · Auto").waitFor();
   assert(await page.locator(".chat-home-body").evaluate(node => node.scrollWidth <= node.clientWidth));
   await access.focus();
   await page.keyboard.press("Enter");
-  assert(await item(/^Full access/).isDisabled());
-  await page.getByText(/Windows system tray/).waitFor();
+  assert(await fullItem.isEnabled());
+  assert.equal(await page.getByText(/Windows system tray/).count(), 0);
+  await fullItem.press("Enter");
+  await locked.waitFor();
+  await dialog.getByText(/Windows system tray/).waitFor();
   await page.keyboard.press("Escape");
-  assert.equal(credentials.length, 3, "No grant is requested for locally disabled Full access");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await access.getAttribute("aria-label"), "Access mode · Auto");
+  assert.equal(credentials.length, 4, "No grant is requested for locally disabled Full access");
   await editFolder();
   assert.equal(await folder.getAttribute("placeholder"), windows.defaultFolder);
   for (const bad of ["C:foo", "C:\\", "C:\\foo\\..\\bar", "\\\\server\\share", "/tmp"]) {

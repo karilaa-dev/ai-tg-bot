@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import type { AppConfig } from "../config.js";
+import { DeviceError } from "../devices/errors.js";
 import { sha256Hex } from "../files/hash.js";
 import { asRecord } from "../util/records.js";
 import type { DeviceWorkspace } from "../web/device-types.js";
@@ -139,9 +140,14 @@ export async function withDeviceCodex<T>(session: DeviceSession, operation: (rpc
       await rpc.initialize(signal);
       const local = await rpc.request("environment/status", { environmentId: "local" }, signal);
       if (local.status !== "unknown") throw new Error("Local Codex execution must be disabled for computer chats.");
-      await rpc.request("environment/add", { environmentId, execServerUrl, authBearerToken, connectTimeoutMs: 10_000 }, signal);
       // Exercise the authenticated bridge before sending credentials or input.
-      await rpc.request("environment/info", { environmentId }, signal, 15_000);
+      try {
+        await rpc.request("environment/add", { environmentId, execServerUrl, authBearerToken, connectTimeoutMs: 15_000 }, signal, 20_000);
+        await rpc.request("environment/info", { environmentId }, signal, 15_000);
+      } catch (error) {
+        signal?.throwIfAborted();
+        throw new DeviceError(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "startup");
+      }
       return await operation(rpc);
     } finally {
       signal?.removeEventListener("abort", stop);

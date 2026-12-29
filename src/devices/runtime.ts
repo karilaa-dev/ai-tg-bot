@@ -1,3 +1,4 @@
+import { DeviceError } from "./errors.js";
 import { randomUUID } from "node:crypto";
 import type { CodexRpc } from "../codex/rpc.js";
 import { withDeviceCodex } from "../codex/device.js";
@@ -30,11 +31,33 @@ export class RoutedRuntime implements CommandRuntime {
     const device = workspace(thread);
     if (!device) return this.modal.withCodex!(scope, operation);
     const [root] = await this.input.repos.threads.chain(thread);
-    const client = this.hub.connection(scope.userId, device);
-    return client.withExecutor(device, scope.signal, endpoint => withDeviceCodex({
-      config: this.input.config, ...scope, familyId: root.id, ...endpoint,
-      device: { ...device, windowsSandbox: client.windowsSandbox },
-    }, operation));
+    for (let attempt = 0; ; attempt++) {
+      let entered = false;
+      try {
+        scope.signal?.throwIfAborted();
+        const client = attempt === 0 ? this.hub.connection(scope.userId, device)
+          : await this.hub.reconnected(scope.userId, device, scope.signal);
+        return await client.withExecutor(device, scope.signal, endpoint => withDeviceCodex({
+          config: this.input.config, ...scope, familyId: root.id, ...endpoint,
+          device: { ...device, windowsSandbox: client.windowsSandbox },
+        }, rpc => {
+          // This is the first callback that can submit a model turn, start
+          // a command or touch a rollout. Never replay anything past it.
+          endpoint.signal.throwIfAborted();
+          entered = true;
+          return operation(rpc);
+        }));
+      } catch (error) {
+        scope.signal?.throwIfAborted();
+        const retry = scope.retryStartup === true && attempt === 0 && !entered && error instanceof DeviceError
+          && (error.reason === "closed" || error.reason === "disconnected" || error.reason === "offline" || error.reason === "timeout");
+        if (error instanceof DeviceError) {
+          this.input.logger?.warn("computer session interrupted", { threadId: thread.id, platform: device.platform,
+            mode: device.mode, phase: entered ? "operation" : "startup", reason: error.reason, retry });
+        }
+        if (!retry) throw error;
+      }
+    }
   }
 
   async execute(request: SandboxCommandRequest) {
