@@ -172,11 +172,12 @@ export class BotChatService implements ChatService {
     const budget = files.length ? await new UploadBudget(this.input.services.db.db, this.input.services.config)
       .reserve(userId, files.reduce((sum, file) => sum + file.size, 0)) : undefined;
     const prepared: UploadItem[] = [];
-    const createdIds: FileRow["id"][] = [];
+    const cloudFileIds: FileRow["id"][] = [];
     try {
       if (device) for (const file of computerFiles) {
         const row = await recordComputerFile(this.repos.files, userId, threadId, device, file);
-        createdIds.push(row.id);
+        // The ticket's unattached row is also the durable cleanup record. Keep it
+        // across failed sends until a retry attaches it or recovery removes it.
         prepared.push({ fileId: row.id, name: row.name, type: row.type, inline: false,
           card: `${chatFileMarker(row.id)} File on the computer: ${row.name} (${row.size} bytes). Use materialize_chat_files for the path.` });
       }
@@ -193,7 +194,7 @@ export class BotChatService implements ChatService {
           await own(ingested.fileId);
           return ingested;
         });
-        createdIds.push(result.fileId);
+        cloudFileIds.push(result.fileId);
         const stored = await this.repos.files.get(result.fileId);
         if (!stored) throw new Error("Upload record disappeared.");
         await this.input.services.fileResolver.persistFile(stored, bytes);
@@ -222,8 +223,7 @@ export class BotChatService implements ChatService {
       try {
         // Failed preparations and losing retries never leave unreferenced upload blobs. A removal that fails
         // stays recorded in the database and is retried by recovery.
-        for (const id of createdIds) {
-          if (device) { await this.repos.files.deleteFileIfUnattached(id); continue; }
+        for (const id of cloudFileIds) {
           const deleted = await this.repos.files.deleteFileIfUnattached(id, tx => budget!.queueFileCleanup(tx, id));
           // An attached file belongs to an accepted message and is never removed.
           if (!deleted && await this.repos.files.get(id)) continue;

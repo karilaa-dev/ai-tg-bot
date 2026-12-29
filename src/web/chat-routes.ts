@@ -54,6 +54,13 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
   const writes = new ChatRateLimit(30);
   const chunks = new ChatRateLimit(900);
   const computerFiles = new ComputerFiles(options);
+  let recovery: Promise<void> | undefined;
+  const recoveryTimer = options.devices && setInterval(() => {
+    if (recovery || shutdownSignal.aborted) return;
+    recovery = computerFiles.recover(options.access, shutdownSignal)
+      .catch(() => options.logger.warn("Computer upload recovery failed"))
+      .finally(() => { recovery = undefined; });
+  }, 60_000).unref();
   const tasks = new Set<Promise<Response>>();
   const submitting = new Set<number>();
   const transcribing = new Set<number>();
@@ -62,7 +69,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
   const globalPasskeyLogins = new ChatRateLimit(300);
   shutdownSignal.addEventListener("abort", () => {
     pairingPolls.clear(); callbacks.clear(); enrollments.clear();
-    chunks.clear(); computerFiles.clear();
+    clearInterval(recoveryTimer); chunks.clear(); computerFiles.clear();
     auth.clear(); passkeys.clear(); reads.clear(); writes.clear(); passkeyStarts.clear(); passkeyLogins.clear(); globalPasskeyLogins.clear();
   }, { once: true });
   const signedOut = (): ChatSession => ({ authenticated: false, loginAvailable: auth.available && Boolean(options.chat), passkeyAvailable: auth.available && passkeys.available });
@@ -425,7 +432,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
         return Response.json(await chat.usage(userId, days, AbortSignal.any([request.signal, shutdownSignal])));
       }),
     },
-    async drain() { await Promise.allSettled([...tasks]); },
+    async drain() { await Promise.allSettled([...tasks, recovery]); },
   };
 }
 

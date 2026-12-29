@@ -68,7 +68,7 @@ export const ChatSendSchema = z.object({
 }).refine(input => !input.questionAnswers || (input.questionId && input.questionAnswers.join(", ") === input.text.trim()));
 
 export interface ComputerUploadClaim {
-  files: import("../devices/files.js").ComputerFile[];
+  files: import("../devices/files.js").ComputerUpload[];
   publish(): Promise<void>;
   release(accepted: boolean): void;
 }

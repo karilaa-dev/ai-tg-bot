@@ -1,3 +1,4 @@
+import { discardUpload } from "../../src/devices/discard-upload.js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadTestConfig } from "../../src/config.js";
 import { createDatabase } from "../../src/db/index.js";
@@ -93,4 +94,31 @@ it("rechecks the first confirmed attachment on retry after the second write fail
   ]);
   await expect(claim(first)).rejects.toMatchObject({ status: 409 });
   await expect(claim(second)).rejects.toMatchObject({ status: 409 });
+});
+
+it("restricts cleanup to one generated filename in the Auto sandbox even for a Full chat", async () => {
+  const device = { deviceId: crypto.randomUUID(), folder: "C:\\My PC\\#1", name: "PC",
+    platform: "windows" as const, mode: "full" as const };
+  const file = { session: crypto.randomUUID(), threadId: crypto.randomUUID(), name: "x#20%.txt", size: 42, createdAt: Date.now() };
+  const remove = vi.fn();
+  const recover = (dir: Record<string, unknown>, leaf: Record<string, unknown>) => discardUpload(device, "mxc", file, async (method, params) => {
+    if (method === "fs/remove") remove(params);
+    if (method !== "fs/getMetadata") return {};
+    return String((params as { path: string }).path).endsWith(".txt") ? leaf : dir;
+  });
+  const parent = { isDirectory: true, isSymlink: false };
+  const original = { isFile: true, size: file.size, isSymlink: false, modifiedAtMs: file.createdAt };
+  await recover({ ...parent, isSymlink: true }, original);
+  await recover(parent, { ...original, isSymlink: true });
+  await recover(parent, { ...original, size: 99 });
+  await recover(parent, { ...original, modifiedAtMs: file.createdAt + 600_000 });
+  expect(remove).not.toHaveBeenCalled();
+  await recover(parent, original);
+  const root = "file:///C:/My%20PC/%231";
+  expect(remove).toHaveBeenCalledExactlyOnceWith({
+    path: root + "/.karilaa-files/" + file.threadId + "/" + file.session + "-x%2320%25.txt",
+    recursive: false, force: false,
+    sandbox: expect.objectContaining({ cwd: root, workspaceRoots: [root], windowsSandboxLevel: "mxc",
+      permissions: expect.objectContaining({ type: "managed", network: "restricted" }) }),
+  });
 });

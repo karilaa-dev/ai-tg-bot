@@ -5,6 +5,7 @@ import { raceWithAbort } from "../files/cancel.js";
 import type { Logger } from "../logger.js";
 import type { DeviceWorkspace } from "../web/device-types.js";
 import { DeviceError } from "./errors.js";
+import { discardUpload, type AbandonedUpload, type ExecutorReply } from "./discard-upload.js";
 
 const MESSAGE_BYTES = 16 * 1024 * 1024;
 export const DEVICE_FRAME_BYTES = Math.ceil((MESSAGE_BYTES + 16) / 3) * 4;
@@ -188,6 +189,40 @@ export class DeviceConnection {
     if (this.signal.aborted) return;
     try { this.send({ id: randomUUID(), action: "close", session }); }
     catch { /* A disconnected client already discards the session. */ }
+  }
+
+  /** One short-lived native Auto executor for recovering abandoned browser uploads. */
+  async discardUpload(device: DeviceWorkspace, file: AbandonedUpload, signal: AbortSignal) {
+    if (device.deviceId !== this.id || !this.autoEnabled || !this.verified) throw new DeviceError("offline");
+    const session = randomUUID();
+    const failed = new AbortController();
+    const active = AbortSignal.any([this.signal, signal, failed.signal, AbortSignal.timeout(15_000)]);
+    let id = 0;
+    let deliver: ((reply: ExecutorReply) => void) | undefined;
+    this.streams.set(session, {
+      fail: error => failed.abort(error),
+      packet(packet) {
+        const reply = packet as ExecutorReply;
+        if (reply?.id === id) deliver?.(reply);
+      },
+    });
+    try {
+      await this.request({ action: "open", mode: "auto", folder: device.folder, session }, active);
+      return await discardUpload(device, this.windowsSandbox, file, async (method, params) => {
+        active.throwIfAborted();
+        const response = new Promise<ExecutorReply>(resolve => { deliver = resolve; });
+        this.send({ action: "packet", id: session, packet: { method, params, id: ++id } });
+        const reply = await raceWithAbort(response, active);
+        // Only a definitive "not found" permits dropping the recovery record.
+        if (method === "fs/getMetadata" && reply.error?.code === -32004) return null;
+        if (reply.error || !reply.result) throw new DeviceError("folder");
+        if (method === "initialize") this.send({ action: "packet", id: session, packet: { method: "initialized", params: {} } });
+        return reply.result;
+      });
+    } finally {
+      this.streams.delete(session);
+      this.cancel(session);
+    }
   }
 
   // App Server is a WebSocket client. Only this invocation holds the random bearer.

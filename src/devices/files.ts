@@ -13,6 +13,9 @@ export interface ComputerFile {
   path: string;
 }
 
+// Only server-issued browser upload tickets expire. AI outputs never do.
+export type ComputerUpload = ComputerFile & { session: string };
+
 export function transferPath(virtual: string) {
   const name = virtual.replace(/^\//, "");
   if (/[\x00-\x1f\\:]/.test(name) || name.length > 4096 || name.split("/").some(p => !p || p === ".." || p === ".")) {
@@ -29,14 +32,25 @@ export function uploadPath(threadId: string, session: string, name: string) {
 // A PC file only has an owner-scoped locator. Never hash, index, spool or
 // deduplicate it against a Telegram, local or Modal transfer.
 export async function recordComputerFile(repo: FilesRepo, userId: number, threadId: string,
-  device: DeviceWorkspace, file: ComputerFile): Promise<FileRow> {
+  device: DeviceWorkspace, file: ComputerFile | ComputerUpload): Promise<FileRow> {
   const path = transferPath(file.path);
+  const session = "session" in file ? file.session : undefined;
+  const connectionKey = session ? "upload:" + device.deviceId : "default";
+  if (session) {
+    if (path !== uploadPath(threadId, session, file.name)) throw missingFile();
+    const previous = await repo.findBySource({ transport: "device", connectionKey, remoteKey: session });
+    if (previous) {
+      if (previous.user_id !== userId || previous.thread_id !== threadId || previous.message_id !== null ||
+        previous.size !== file.size || await computerFilePath(repo, previous, device) !== path) throw missingFile();
+      return previous;
+    }
+  }
   const stored = await repo.insertFile({
     userId, threadId, requireMessage: true, name: file.name, size: file.size, type: classifyFile(file.name, file.type),
     mimeType: file.type || null, extractionStatus: "source_only", isInline: false,
   });
   try {
-    await repo.rememberSource(stored.id, { transport: "device", connectionKey: "default", remoteKey: stored.id,
+    await repo.rememberSource(stored.id, { transport: "device", connectionKey, remoteKey: session ?? stored.id,
       locator: { deviceId: device.deviceId, folder: device.folder, path }, mimeType: stored.mime_type });
     return stored;
   } catch (error) {
@@ -48,7 +62,8 @@ export async function recordComputerFile(repo: FilesRepo, userId: number, thread
 export const missingFile = () => new DeviceError("fileMissing", 404);
 
 export async function computerFilePath(repo: FilesRepo, file: FileRow, device: DeviceWorkspace) {
-  const source = (await repo.listSources(file.id)).find(s => s.transport === "device" && s.remote_key === file.id);
+  const source = (await repo.listSources(file.id)).find(s => s.transport === "device" &&
+    (s.remote_key === file.id || s.connection_key === "upload:" + device.deviceId));
   if (!source) throw missingFile();
   const loc = JSON.parse(source.locator_json);
   if (loc?.deviceId !== device.deviceId || loc?.folder !== device.folder || typeof loc?.path !== "string") throw missingFile();

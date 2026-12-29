@@ -1,8 +1,9 @@
 import { DeviceError } from "../devices/errors.js";
+import { workspace } from "../devices/workspace.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { DeviceConnection } from "../devices/connection.js";
-import { computerFileSize, missingFile, uploadPath, type ComputerFile } from "../devices/files.js";
+import { computerFileSize, missingFile, uploadPath, type ComputerUpload } from "../devices/files.js";
 import { MAX_CHAT_UPLOAD_FILES, webFileLimits } from "../files/limits.js";
 import { WebHttpError } from "./auth.js";
 import { readBoundedBody, readBoundedBytes } from "./chat-auth.js";
@@ -10,6 +11,7 @@ import type { DeviceWorkspace } from "./device-types.js";
 import type { WebServerOptions } from "./server.js";
 
 const chunk = 1024 * 1024;
+const ticketLifetime = 10 * 60_000;
 const previewHeaders = { "Cache-Control": "private, no-store", "X-Karilaa-Computer": "1" };
 const uploadSchema = z.strictObject({
   name: z.string().min(1).max(512), type: z.string().max(255), size: z.number().int().positive(), resume: z.uuid().optional(),
@@ -20,7 +22,7 @@ const offline = () => new DeviceError("fileOffline");
 const invalid = () => new WebHttpError(409, "This file transfer expired. Please try again.");
 
 type Pending = {
-  client: DeviceConnection; threadId: string; file: ComputerFile; offset: number;
+  client: DeviceConnection; threadId: string; file: ComputerUpload; offset: number;
   peer?: string; busy: boolean; expires: ReturnType<typeof setTimeout>;
   tail?: Buffer; published?: boolean; claimed?: boolean; expired?: boolean; onDisconnect: () => void;
 };
@@ -30,6 +32,7 @@ type Pending = {
 export class ComputerFiles {
   private readonly pending = new Map<string, Pending>();
   private stagedBytes = 0;
+  private recoveryCursor = "";
 
   constructor(private readonly options: Pick<WebServerOptions, "repository" | "devices" | "config">) {}
 
@@ -44,6 +47,30 @@ export class ComputerFiles {
     if (item.tail) this.stagedBytes -= item.tail.length;
     if (!item.published) {
       try { item.client.cancel(id); } catch { /* The client also removes partial files on disconnect. */ }
+    }
+  }
+
+  async recover(access: Pick<WebServerOptions["access"], "isAllowed">, signal: AbortSignal, now = Date.now()) {
+    const { repository, devices } = this.options;
+    if (!devices) return;
+    const rows = await repository.abandonedComputerUploads(now - ticketLifetime, this.recoveryCursor);
+    this.recoveryCursor = rows.length === 25 ? rows.at(-1)!.id : "";
+    for (const row of rows) {
+      if (signal.aborted) return;
+      if (this.pending.has(row.remote_key)) continue;
+      try {
+        const device = workspace(row);
+        const loc = JSON.parse(row.locator_json);
+        if (!device || device.deviceId !== row.device_id || loc.deviceId !== device.deviceId || loc.folder !== device.folder
+          || loc.path !== uploadPath(row.thread_id, row.remote_key, row.name)) continue;
+        const client = devices.connection(row.user_id, { deviceId: device.deviceId, mode: "auto" });
+        if (client.busy || !client.verified || !await access.isAllowed(row.user_id)) continue;
+        await client.discardUpload(device, {
+          session: row.remote_key, threadId: row.thread_id, name: row.name, size: row.size, createdAt: row.created_at,
+        }, signal);
+        // Replaced or modified files belong to the user now.
+        await repository.forgetComputerUpload(row.id);
+      } catch { /* Offline, denied or temporarily unavailable. Retry from the durable row. */ }
     }
   }
 
@@ -74,10 +101,11 @@ export class ComputerFiles {
       try { body = JSON.parse(raw); } catch { throw new WebHttpError(400, "Invalid JSON."); }
       const { name, type, size, resume } = uploadSchema.parse(body);
       if (size > this.options.config.WEB_FILE_MAX_BYTES) throw new WebHttpError(413, "Upload exceeds the file size limit.");
+      const displayName = Array.from(name.replace(/[\x00-\x1f/\\]/g, "_")).slice(0, 240).join("");
       if (resume) {
         const previous = this.pending.get(resume);
         if (previous && previous.client === client && previous.threadId === threadId && !previous.claimed && !previous.busy
-          && previous.file.path === uploadPath(threadId, resume, name) && previous.file.size === size && previous.file.type === type) {
+          && previous.file.name === displayName && previous.file.size === size && previous.file.type === type) {
           // Only a confirmed file can be reused. A failed final write may have
           // removed the desktop's .part, so restart that transfer from byte zero.
           if (previous.published) return Response.json({ session: resume, ready: true });
@@ -89,16 +117,18 @@ export class ComputerFiles {
         throw new WebHttpError(429, "Too many pending transfers. Please try again later.");
       }
       const id = randomUUID();
-      const file = { name: name.replace(/[\x00-\x1f/\\]/g, "_").slice(0, 240), type, size, path: uploadPath(threadId, id, name) };
-      const expires = setTimeout(() => {
+      const file = { session: id, name: displayName, type, size, path: uploadPath(threadId, id, displayName) };
+      // A disconnect can race the DB commit. Hold the claim until its
+      // owner settles, even if we can already reconnect to the same PC.
+      const expire = () => {
         const item = this.pending.get(id);
         if (item?.claimed) item.expired = true;
         else this.forget(id);
-      }, 10 * 60_000);
+      };
+      const expires = setTimeout(expire, ticketLifetime);
       expires.unref();
-      const onDisconnect = () => this.forget(id);
-      this.pending.set(id, { client, threadId, file, offset: 0, busy: false, expires, onDisconnect });
-      client.signal.addEventListener("abort", onDisconnect, { once: true });
+      this.pending.set(id, { client, threadId, file, offset: 0, busy: false, expires, onDisconnect: expire });
+      client.signal.addEventListener("abort", expire, { once: true });
       if (client.signal.aborted) { this.forget(id); throw offline(); }
       return Response.json({ key, session: id });
     }
@@ -157,7 +187,7 @@ export class ComputerFiles {
         const tail = item.tail!;
         await client.request({ action: "upload", session, mode: device.mode, folder: device.folder, path: item.file.path,
           peer, offset: item.offset - (tail.length - 28), end: true, data: tail.toString("base64") });
-        if (!this.pending.has(session)) throw invalid();
+        if (!this.pending.has(session) || client.signal.aborted) throw invalid();
         item.published = true;
         this.stagedBytes -= tail.length;
         item.tail = undefined;

@@ -1,6 +1,7 @@
 import { enrollment } from "../helpers/device.js";
 import { previewComputerFile, uploadComputerFile } from "../../src/web/client/chat/device-files.js";
 import { recordComputerFile, uploadPath } from "../../src/devices/files.js";
+import { ComputerFiles } from "../../src/web/device-files.js";
 import { WebNotFound } from "../../src/web/repository.js";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
@@ -71,12 +72,11 @@ async function fixture() {
     const claim = await input.claimUploads?.();
     let accepted = false;
     try {
+      const rows = [];
+      for (const data of claim?.files ?? []) rows.push(await recordComputerFile(repos.files, userId, threadId, device, data));
       await claim?.publish();
       const message = await repos.messages.insert({ threadId, role: "user", textPlain: input.text, content: { text: input.text } });
-      for (const data of claim?.files ?? []) {
-        const row = await recordComputerFile(repos.files, userId, threadId, device, data);
-        await repos.files.setMessageId(row.id, message.id);
-      }
+      for (const row of rows) await repos.files.setMessageId(row.id, message.id);
       accepted = true;
       return { messageId: message.id, turnId: 1, queued: false };
     } finally { claim?.release(accepted); }
@@ -117,7 +117,7 @@ async function fixture() {
     ...options, headers: { ...options.headers, Cookie: cookies.get(owner)!, "X-Chat-User": String(owner),
       Origin: telegramLoginConfig.WEB_PUBLIC_URL, "X-Chat-Request": "1" },
   });
-  return { root, folder, origin: web.url.origin, runtime, modal, request, pair, list, enroll, relay, repos, repository, hub };
+  return { root, folder, origin: web.url.origin, runtime, modal, request, pair, list, enroll, relay, repos, repository, hub, config, access };
 }
 
 it("requires a signed-in owner and a fresh single-use desktop enrollment", async () => {
@@ -513,11 +513,39 @@ it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated fo
     await expect(fs.stat(path.join(f.folder, "forbidden.txt"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await fs.readFile(path.join(home, "outside.txt"), "utf8")).toBe("allowed");
     expect((await f.list())[0]!.connectionId).toBe(connection);
+
+    // Both final frames reach the PC before the database fails. A fresh
+    // relay has no in-memory tickets and must reconcile from metadata alone.
+    const abandoned = await uploadComputerFile(secondFile, await startFile(secondFile), sendChunk);
+    const changed = await uploadComputerFile(secondFile, await startFile(secondFile), sendChunk);
+    vi.spyOn(f.repos.messages, "insert").mockRejectedValueOnce(new WebNotFound());
+    expect((await f.request(messages, { text: "", requestId: crypto.randomUUID(),
+      deviceUploads: [abandoned, changed] })).status).toBe(404);
+    const rejected = path.join(project, uploadPath(custom.id, abandoned, secondFile.name));
+    const edited = path.join(project, uploadPath(custom.id, changed, secondFile.name));
+    expect(await fs.readFile(rejected, "utf8")).toBe("second");
+    await fs.writeFile(edited, "edited by user");
+    const recovery = new ComputerFiles({ config: f.config, repository: f.repository, devices: f.hub });
+    const later = Date.now() + 610_000;
+    const signal = AbortSignal.timeout(20_000);
+    const due = () => f.repository.abandonedComputerUploads(later, "");
+    expect((await due()).map(row => row.remote_key).sort()).toEqual([abandoned, changed, extra.session].sort());
     client.kill();
     await client.exited;
+    await vi.waitFor(async () => expect((await f.list())[0]?.online).toBe(false));
+    await recovery.recover(f.access, signal, later);
+    expect(await due()).toHaveLength(3);
     client = run(["run"]);
     await vi.waitFor(async () => expect((await f.list())[0]).toMatchObject({ online: true, fullEnabled: false, autoEnabled: true }),
       { timeout: 5000, interval: 75 });
+    await recovery.recover(f.access, signal);
+    expect(await fs.readFile(rejected, "utf8")).toBe("second");
+    await recovery.recover(f.access, signal, later);
+    expect(await due()).toEqual([]);
+    await expect(fs.stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(edited, "utf8")).toBe("edited by user");
+    expect((await fs.readFile(target)).equals(bytes)).toBe(true);
+    expect((await fs.stat(path.join(project, uploadPath(custom.id, extra.session, secondFile.name)))).isDirectory()).toBe(true);
     await expect(f.runtime.withCodex({ userId: owner, threadId: unrestricted.id }, async () => {}))
       .rejects.toThrow("Enable Full access");
     expect(f.modal.readWorkspaceFile).not.toHaveBeenCalled();

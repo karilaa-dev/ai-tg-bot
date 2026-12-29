@@ -1,6 +1,6 @@
 import { DeviceHub } from "../../src/devices/hub.js";
 import { testConnection } from "../helpers/device.js";
-import { computerFilePath } from "../../src/devices/files.js";
+import { computerFilePath, uploadPath } from "../../src/devices/files.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
@@ -165,7 +165,10 @@ describe("shared web and Telegram conversations", () => {
     const secondWrite = deferred<void>();
     const started = deferred<void>();
     const claim = {
-      files: ["one", "two"].map(name => ({ name, path: ".karilaa-files/" + name, type: "text/plain", size: 3 })),
+      files: ["one", "two"].map(name => {
+        const session = randomUUID();
+        return { session, name, path: uploadPath(id, session, name), type: "text/plain", size: 3 };
+      }),
       publish: vi.fn(async () => {}).mockImplementationOnce(() => { started.resolve(); return secondWrite.promise; }),
       release: vi.fn(),
     };
@@ -179,13 +182,20 @@ describe("shared web and Telegram conversations", () => {
     expect(acceptedEarly).toBe(0);
     expect(await env.repos.turnRuns.webRequest(env.user.id, id, request.requestId)).toBeFalsy();
     expect(await env.db.db.query(sql`select id from messages where thread_id = ${id}`)).toEqual([]);
-    expect(await env.db.db.query(sql`select id from files where thread_id = ${id}`)).toEqual([]);
+    const rows = () => env.db.db.query(sql`select id from files where thread_id = ${id} order by id`);
+    const staged = await rows();
+    expect(staged).toHaveLength(2);
+    accept.mockRejectedValueOnce(new Error("Transaction rolled back"));
+    await expect(send()).rejects.toThrow("Transaction rolled back");
+    expect(claim.release).toHaveBeenLastCalledWith(false);
+    expect(await rows()).toEqual(staged);
     const sent = await send();
+    expect(await rows()).toEqual(staged);
     expect((await send()).messageId).toBe(sent.messageId);
     expect(await env.repos.files.listForMessage(sent.messageId)).toHaveLength(2);
-    expect(accept).toHaveBeenCalledOnce();
-    expect(claim.publish).toHaveBeenCalledTimes(2);
-    expect(claim.release).toHaveBeenCalledTimes(2);
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(claim.publish).toHaveBeenCalledTimes(3);
+    expect(claim.release).toHaveBeenCalledTimes(3);
   });
 
   it("accepts metadata-only computer attachments without a server file, index, Telegram mirror, or byte fallback", async () => {
@@ -201,8 +211,9 @@ describe("shared web and Telegram conversations", () => {
     await expect(chat.send(env.user.id, thread.id, { text: "", requestId: randomUUID(), files: [plain] }))
       .rejects.toThrow("Wrong upload destination");
     expect(bytes).not.toHaveBeenCalled();
+    const session = randomUUID();
     const claim = {
-      files: [{ name: "note.txt", type: "text/plain", size: 7, path: ".karilaa-files/notes/note.txt" }],
+      files: [{ session, name: "note.txt", type: "text/plain", size: 7, path: uploadPath(thread.id, session, "note.txt") }],
       publish: vi.fn(async () => {}), release: vi.fn(),
     };
     const request = { text: "", requestId: randomUUID(), claimUploads: vi.fn(async () => claim) };

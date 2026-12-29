@@ -369,6 +369,24 @@ export class ConversationRepository {
     `);
   }
 
+  // Browser upload tickets use a separate source key. AI outputs and files
+  // already attached to any message must never be candidates for rollback.
+  abandonedComputerUploads(before: number, after: string) {
+    return this.db.query<{ id: string; thread_id: string; user_id: number; name: string; size: number; created_at: number;
+      remote_key: string; locator_json: string; device_workspace: string; device_id: string }>(sql`
+      select f.id, f.thread_id, f.user_id, f.name, f.size, f.created_at, s.remote_key, s.locator_json,
+        t.device_workspace, d.id as device_id
+      from files f join file_sources s on s.file_id = f.id
+        join threads t on t.id = f.thread_id and t.user_id = f.user_id
+        join client_devices d on d.user_id = f.user_id and s.connection_key = 'upload:' || d.id
+      where f.id > ${after} and f.created_at < ${before} and s.transport = 'device'
+        and f.message_id is null and f.requires_message = 1 and t.device_workspace is not null
+        and not exists (select 1 from message_files mf where mf.file_id = f.id)
+      order by f.id limit 25`);
+  }
+
+  forgetComputerUpload(fileId: string) { return this.repos.files.deleteFileIfUnattached(fileId); }
+
   async computer(threadId: string) {
     const thread = await this.repos.threads.get(threadId);
     if (!thread) throw new WebNotFound();
