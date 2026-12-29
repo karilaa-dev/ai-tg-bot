@@ -11,7 +11,7 @@ import { responseEvents } from "../../scripts/modal-check/responses.js";
 import { loadTestConfig } from "../../src/config.js";
 import { renderDeliveryPrompt, renderSystemPrompt } from "../../src/ai/prompt.js";
 import { buildTool, type ToolBuildInput } from "../../src/ai/tools/index.js";
-import { withDeviceCodex } from "../../src/codex/device.js";
+import { DeviceCodexRpc, withDeviceCodex } from "../../src/codex/device.js";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { CodexRuntimeManager } from "../../src/codex/runtime.js";
 import { createDatabase } from "../../src/db/index.js";
@@ -35,7 +35,7 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
   await fs.mkdir(pc);
   await fs.writeFile(path.join(root, "private.txt"), "private");
   const signal = AbortSignal.timeout(20_000);
-  const config = loadTestConfig({ FILE_STORAGE_PATH: controller,
+  const config = loadTestConfig({ FILE_STORAGE_PATH: controller, OPENROUTER_API_KEY: undefined,
     CODEX_AUTH_FILE: path.join(root, "missing"), CODEX_AUTH_DIR: path.join(root, "managed"),
   });
   const device: DeviceWorkspace = { deviceId: crypto.randomUUID(), folder: pc, platform: "linux", name: "Computer", mode: "auto" };
@@ -68,7 +68,11 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
       return new Response(responseEvents(n === 2 ? { name: "create_file", arguments: { path: path.join(pc, "proof.txt") } }
         : [1, 4, 6].includes(n) ? { item: {
         type: "custom_tool_call", name: "exec", namespace: "functions", id: "command_" + n, call_id: "call_" + n,
-        input: "text(await tools.exec_command(" + JSON.stringify({ cmd, login: false }) + "))",
+        input: "text(await tools.exec_command(" + JSON.stringify({ cmd, login: false }) + "))"
+          + (n === 4 ? `;
+            if (Object.keys(tools).some(name => name.startsWith("audio__"))) throw Error("Unexpected audio namespace");
+            text(await tools.search_thread({search_voices:{query:"narrator",language:"en"}}))
+          ` : ""),
       } } : "Done", n), { headers: { "Content-Type": "text/event-stream" } });
     },
   });
@@ -139,12 +143,29 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
   };
   try {
     const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Computer", origin: "web", device });
-    const id = await run(thread.id);
+    // Older computer chats without a speech key saved no audio tools at all.
+    const request = DeviceCodexRpc.prototype.request;
+    const legacy = vi.spyOn(DeviceCodexRpc.prototype, "request").mockImplementation(function (this: DeviceCodexRpc, method, params, ...rest) {
+      if (method === "thread/start" && params) {
+        params = { ...params, dynamicTools: (params.dynamicTools as Params[]).filter(spec => spec.name !== "audio") };
+      }
+      return request.call(this, method, params, ...rest);
+    });
+    const id = await run(thread.id).finally(() => legacy.mockRestore());
     expect(id).toBeTruthy();
     expect(reconnect).toHaveBeenCalledTimes(1);
     expect(await fs.readFile(path.join(pc, "proof.txt"), "utf8")).toBe("computer");
     await expect(fs.access(path.join(root, "outside.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    const voice = "933563129e564b19a115bedd57b7406a";
+    const catalog = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+      items: [{ _id: voice, title: "Narrator", type: "tts", state: "trained", visibility: "public" }],
+    }));
     expect(await run(thread.id)).toBe(id);
+    expect(catalog).toHaveBeenCalledOnce();
+    expect(String(catalog.mock.calls[0]![0])).toContain("https://api.fish.audio/model?");
+    catalog.mockRestore();
+    expect(JSON.stringify(payloads[3]!.input)).toContain("tools.search_thread({search_voices:");
+    expect(JSON.stringify(payloads[4]!.input)).toContain(voice);
     expect(await fs.readFile(path.join(pc, "proof.txt"), "utf8")).toBe("computerresumed");
     const assistant = (await repos.messages.listThread(thread.id)).filter(message => message.role === "assistant");
     expect(assistant.map(message => message.text_plain)).toEqual(["Done", "Done"]);

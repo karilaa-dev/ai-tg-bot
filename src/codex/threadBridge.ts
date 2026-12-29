@@ -1,3 +1,4 @@
+import { ToolImages } from "./toolImages.js";
 import { sha256Hex } from "../files/hash.js";
 
 import type { Api } from "grammy";
@@ -12,7 +13,7 @@ import type { CreatedFileAttachment } from "../files/types.js";
 import type { Logger } from "../logger.js";
 import { detectImageMediaType, imageMediaTypeFromName } from "../files/mediaType.js";
 import type { ResolvedChatFile } from "../files/source.js";
-import type { CommandRuntime } from "../sandbox/types.js";
+import type { CommandRuntime, SandboxStagedFile } from "../sandbox/types.js";
 import { threadVisibilityScope, type ThreadScope } from "../memory/retrieval.js";
 import { BrowserUseRuntimeManager } from "../browserUse/runtime.js";
 import { OutgoingFiles } from "../files/outgoingFiles.js";
@@ -50,7 +51,9 @@ export class ThreadBridge {
   readonly officeValidation: OfficeValidation;
   get attachments(): CreatedFileAttachment[] { return this.outgoingFiles.ready; }
   get outgoingBuffers() { return this.outgoingFiles.buffers; }
+  get toolImages() { return this.turn?.toolImages; }
   private turn?: {
+    toolImages: ToolImages;
     transport: TurnTransport;
     visibility: ThreadScope;
     sessionContext: Awaited<ReturnType<typeof loadThreadSessionContext>>;
@@ -58,7 +61,7 @@ export class ThreadBridge {
     // Shared by the original response and its one allowed continuation.
     withheldFileRequest?: { requestedOutputIds: Set<string> };
   };
-  private readonly staged = new Map<string, () => Promise<void>>();
+  private readonly staged = new Map<string, SandboxStagedFile>();
   private readonly browserRuntime?: BrowserUseRuntimeManager;
   responseDraft: NonNullable<ToolBuildInput["responseDraft"]> = { text: "" };
 
@@ -122,7 +125,7 @@ export class ThreadBridge {
     this.officeValidation.clear();
     const { visibility, sessionContext } = await this.fileContext(input.userMessageId, input.currentFileIds);
     await this.browserRuntime?.beginTurn(this.user.tg_id, this.thread.id);
-    this.turn = { transport: input, visibility, sessionContext, fileCache: new Map() };
+    this.turn = { transport: input, visibility, sessionContext, fileCache: new Map(), toolImages: new ToolImages(this) };
     this.outgoingFiles = this.createOutgoingFiles();
     this.responseDraft = { text: "" };
   }
@@ -146,7 +149,7 @@ export class ThreadBridge {
   async releaseCommandActivity(): Promise<void> {
     const staged = [...this.staged.values()];
     this.staged.clear();
-    await Promise.all(staged.map(dispose => dispose().catch(() => {
+    await Promise.all(staged.map(copy => copy.dispose().catch(() => {
       this.logger.warn("Could not remove a temporary read-only file", { threadId: this.thread.id });
     })));
     await this.officeValidation.dispose().catch(error => {
@@ -157,6 +160,7 @@ export class ThreadBridge {
   async endTurn(): Promise<void> {
     await this.releaseCommandActivity();
     const wasActive = this.turn !== undefined;
+    this.turn?.toolImages.dispose();
     this.turn = undefined;
     this.responseDraft.text = "";
     await this.outgoingFiles?.dispose();
@@ -165,6 +169,10 @@ export class ThreadBridge {
 
   currentTurnSessionContext(): string | undefined {
     return this.turn?.sessionContext.text;
+  }
+
+  readStagedFile(path: string, maxBytes: number, signal: AbortSignal) {
+    return this.staged.get(path)?.read(maxBytes, signal);
   }
 
   // Consult live visibility so steering and newly created attachments work
@@ -250,7 +258,7 @@ export class ThreadBridge {
           await copy.dispose();
           throw new DOMException("File staging cancelled", "AbortError");
         }
-        this.staged.set(copy.path, copy.dispose);
+        this.staged.set(copy.path, copy);
         return copy.path;
       }),
       outgoingFiles: this.outgoingFiles,

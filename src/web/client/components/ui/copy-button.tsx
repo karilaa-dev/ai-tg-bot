@@ -14,10 +14,11 @@ interface CopyButtonProps {
   text: string;
   variant: "message" | "code" | "icon";
   locale?: UiLanguage;
+  label?: string;
 }
 
 /** Keep transient clipboard feedback local so a click doesn't re-highlight the code. */
-export function CopyButton({ text, variant, locale }: CopyButtonProps) {
+export function CopyButton({ text, variant, locale, label: customLabel }: CopyButtonProps) {
   const language = useUiLanguage();
   const t = sharedStrings(locale ?? language);
   const [result, setResult] = useState<{ text: string; copied: boolean }>();
@@ -31,7 +32,7 @@ export function CopyButton({ text, variant, locale }: CopyButtonProps) {
   const iconOnly = variant === "icon";
   const copied = result?.text === text ? result.copied : undefined;
   const feedback = copied === undefined ? null : copied ? t.copied : t.copyFailed;
-  const label = feedback ?? (message ? t.copy : t.copyCode);
+  const label = feedback ?? customLabel ?? (message ? t.copy : t.copyCode);
   const Icon = copied === undefined ? IconCopy : copied ? IconCheck : IconAlertCircle;
   return <Button variant="ghost" {...appearance[variant]}
     aria-label={label} title={label} onClick={async () => setResult({ text, copied: await copyText(text) })}>

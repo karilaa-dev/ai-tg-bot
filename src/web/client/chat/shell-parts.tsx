@@ -4,22 +4,17 @@ import { TooltipProvider } from "@cloudflare/kumo/components/tooltip";
 import { BrandMark } from "../brand.js";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { IconLayoutSidebar, IconMenu2 } from "@tabler/icons-react";
-import { FileWidthContext, useFileWidths } from "./file-widths.js";
 import { useChatStrings } from "./strings.js";
 
 declare module "react" {
-  interface CSSProperties { "--sidebar-width"?: string; "--assistant-file-width"?: string; "--user-file-width"?: string }
+  interface CSSProperties { "--sidebar-width"?: string }
 }
 // Room for a title and a time; Kumo's 16.25rem default is narrower on this app's 14px root.
 const sidebarStyle = { "--sidebar-width": "258px" } satisfies CSSProperties;
 
 export function WorkspaceShell({ children }: { children: ReactNode }) {
-  const files = useFileWidths();
-  const style = { ...sidebarStyle, "--assistant-file-width": `${files.widths.assistant}%`, "--user-file-width": `${files.widths.user}%` };
   return <TooltipProvider>
-    <FileWidthContext.Provider value={files}>
-      <Sidebar.Provider collapsible="offcanvas" className="chat-shell" style={style}>{children}</Sidebar.Provider>
-    </FileWidthContext.Provider>
+    <Sidebar.Provider collapsible="offcanvas" className="chat-shell" style={sidebarStyle}>{children}</Sidebar.Provider>
   </TooltipProvider>;
 }
 

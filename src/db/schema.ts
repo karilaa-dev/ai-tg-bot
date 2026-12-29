@@ -59,6 +59,7 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
         revision integer not null, messages text not null
       )
     `);
+    await tx.execute(sql`create index if not exists toybox_recent_idx on toybox_threads(user_id, updated_at desc, id desc)`);
     await tx.execute(sql`create index if not exists toybox_history_idx on toybox_threads(user_id, toy, updated_at desc, id desc)`);
     // Admins can sign in before registering with the bot, so there is no users FK.
     await tx.execute(sql`
@@ -551,6 +552,15 @@ async function initializeCommonTables(
     )
   `));
   await db.execute(sql.raw(`create index if not exists message_files_file_id_idx on message_files(file_id)`));
+  await db.execute(sql.raw(`
+    create table if not exists tool_images (
+      id text primary key not null,
+      message_id ${intType} not null references messages(id) on delete cascade,
+      thumbnail ${blobType} not null,
+      full_image ${blobType} not null
+    )
+  `));
+  await db.execute(sql.raw(`create index if not exists tool_images_message_idx on tool_images(message_id)`));
   await db.execute(sql.raw(`
     create table if not exists web_file_blobs (
       file_id text primary key references files(id) on delete cascade,

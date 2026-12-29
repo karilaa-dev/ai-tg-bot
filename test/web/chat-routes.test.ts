@@ -100,9 +100,21 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+it("checks the signed-in owner before reading any tool image bytes", async () => {
+  const lookup = vi.fn(async () => Buffer.from("fixture"));
+  options.repository.toolImage = lookup;
+  const url = (n: number) => `/api/chat/threads/${fixtureUuid(n)}/tool-images/${fixtureUuid(9)}/thumbnail`;
+  expect((await request(url(1))).status).toBe(401);
+  const headers = { Cookie: await login(), "X-Chat-User": "42" };
+  expect((await request(url(2), { headers })).status).toBe(404);
+  expect(lookup).not.toHaveBeenCalled();
+  expect((await request(url(1), { headers })).status).toBe(200);
+  expect(lookup).toHaveBeenCalledWith(fixtureUuid(1), fixtureUuid(9), "thumbnail");
+});
+
 it("refuses every private route before identity and keeps admin routes from ordinary accounts", async () => {
   expect(await (await request("/api/chat/session")).json()).toEqual({ authenticated: false, loginAvailable: true, passkeyAvailable: true });
-  for (const path of ["/api/chat/toybox/kashka/threads", "/api/chat/threads", "/api/chat/settings", "/api/chat/memories", "/api/chat/usage", `/api/chat/threads/${fixtureUuid(1)}/messages`, `/api/chat/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`]) {
+  for (const path of ["/api/chat/toybox/threads", "/api/chat/toybox/kashka/threads", "/api/chat/threads", "/api/chat/settings", "/api/chat/memories", "/api/chat/usage", `/api/chat/threads/${fixtureUuid(1)}/messages`, `/api/chat/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`]) {
     expect((await request(path)).status).toBe(401);
   }
   expect(chat.profile).not.toHaveBeenCalled();
@@ -739,6 +751,29 @@ it("authenticates schedule endpoints, binds ownership to the session, and valida
   expect(chat.deleteSchedule).toHaveBeenCalledWith(42, id);
 });
 
+it("pages all of the account’s Toybox summaries in activity order without sharing transcripts between toys", async () => {
+  const path = "/api/chat/toybox/threads";
+  const kashka = "/api/chat/toybox/kashka/threads";
+  const headers = { ...mutation, Cookie: await login() };
+  await db.db.execute(sql`insert into users (tg_id, created_at) values (42, 1), (84, 1)`);
+  const threads = Array.from({ length: 51 }, (_, index) => ({
+    id: fixtureUuid(index + 1), toy: index % 2 ? "kashka" : "another",
+    title: `Thread ${index}`, preview: "Preview", lastActivity: Math.floor(index / 2),
+  }));
+  const rows = threads.map(item => sql`(${item.id}, 42, ${item.toy}, ${item.title}, ${item.preview}, ${item.lastActivity}, 1, '[]')`);
+  await db.db.execute(sql`insert into toybox_threads(id, user_id, toy, title, preview, updated_at, revision, messages)
+    values ${sql.join(rows, sql`, `)}, (${fixtureUuid(100)}, 84, 'another', 'Private', 'Private', 999, 1, '[]')`);
+  threads.reverse();
+  expect(await (await request(path, { headers })).json()).toEqual({ items: threads.slice(0, 50), nextOffset: 50 });
+  expect(await (await request(`${path}?offset=50`, { headers })).json()).toEqual({ items: threads.slice(50), nextOffset: null });
+  expect(await (await request(kashka, { headers })).json()).toEqual({ items: threads.filter(t => t.toy === "kashka"), nextOffset: null });
+  const otherToy = threads[0].id;
+  expect((await request(`${kashka}/${otherToy}`, { headers })).status).toBe(404);
+  expect((await request(kashka, { method: "POST", headers, body: JSON.stringify({
+    text: "Hello", threadId: otherToy, revision: 1, requestId: fixtureUuid(105),
+  }) })).status).toBe(404);
+});
+
 it("isolates website-only Kashka threads by account and sends just their text history to Chat Completions", async () => {
   const path = "/api/chat/toybox/kashka/threads";
   const headers = { ...mutation, Cookie: await login() };
@@ -768,7 +803,7 @@ it("isolates website-only Kashka threads by account and sends just their text hi
     const cat = { role: "assistant", content: "Мяу!" };
     const params = { model: "kashka", stream: false, max_tokens: 40 };
     expect(calls).toEqual([{ path: "/v1/chat/completions", key: "Bearer cat-only", body: { ...params, messages: [user] } }]);
-    expect(created).toMatchObject({ title: first.text, messages: [user, cat], revision: 1 });
+    expect(created).toMatchObject({ toy: "kashka", title: first.text, messages: [user, cat], revision: 1 });
     expect(await (await send(first)).json()).toEqual(created);
     expect((await send({ ...first, text: "Different" })).status).toBe(409);
     expect(calls).toHaveLength(1);
@@ -786,7 +821,7 @@ it("isolates website-only Kashka threads by account and sends just their text hi
     expect((await send({ ...second, requestId: fixtureUuid(85) })).status).toBe(409);
     expect(calls).toHaveLength(2);
     expect(await (await request(detail, { headers })).json()).toMatchObject({ messages: [user, cat, { role: "user", content: second.text }, cat], revision: 2 });
-    expect(await (await request(path, { headers })).json()).toEqual({ items: [{ id: created.id, title: first.text, preview: cat.content, lastActivity: expect.any(Number) }], nextOffset: null });
+    expect(await (await request(path, { headers })).json()).toEqual({ items: [{ id: created.id, toy: "kashka", title: first.text, preview: cat.content, lastActivity: expect.any(Number) }], nextOffset: null });
     expect(chat.createThread).not.toHaveBeenCalled();
     expect(chat.send).not.toHaveBeenCalled();
     expect(chat.history).not.toHaveBeenCalled();

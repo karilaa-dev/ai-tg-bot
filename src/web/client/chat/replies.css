@@ -82,12 +82,12 @@
 .chat-attachments .file-info small { font-size: var(--chat-caption-size); }
 .chat-attachments .file-card[data-kind="file"] {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
-  width: max(285px, var(--assistant-file-width)); container-type: inline-size;
+  width: max(285px, 60%); container-type: inline-size;
 }
 .chat-attachments .file-card[data-kind="file"] strong { display: flex; white-space: nowrap; }
 .chat-attachments .file-card[data-kind="file"] strong > span { overflow: hidden; text-overflow: ellipsis; }
 .chat-message[data-role="user"] .file-card[data-kind="file"] {
-  align-self: flex-end; width: max(232px, var(--user-file-width));
+  align-self: flex-end; width: max(232px, 40%);
   padding: 8px 10px 8px 14px; gap: 10px; border: none; border-radius: 20px; background: var(--chat-bubble);
 }
 .chat-message[data-role="user"] .file-card[data-kind="file"] > svg {
@@ -98,8 +98,7 @@
   .file-card[data-kind="file"] .file-action-label { display: none; }
   .file-card[data-kind="file"] .file-actions .button > svg { width: 19px; height: 19px; }
 }
-.chat-attachments .audio-card { border-radius: 18px; background: var(--chat-bubble); border: none; }
-.chat-attachments .audio-heading { flex-wrap: wrap; margin-bottom: 4px; }
+.chat-message[data-role="user"] .audio-card { border-radius: 18px; background: var(--chat-bubble); border: none; }
 .chat-attachments .audio-heading small { font-size: var(--chat-caption-size); }
 .chat-attachments .transcription-text { line-height: 1.55; }
 .chat-attachments .audio-transcription { margin-top: 6px; }
@@ -109,21 +108,4 @@
   .reply-chart { padding: 16px; }
   .reply-chart ul { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, max-content); }
   .reply-panorama:not(.file-gallery) [role=tab] { padding: 10px; }
-}
-.voice-player { display: flex; align-items: center; gap: 9px; color: var(--text-color-kumo-link); font-size: var(--chat-caption-size); font-variant-numeric: tabular-nums; }
-.voice-player audio[hidden] { display: none; }
-.voice-player audio { min-width: 0; }
-.voice-player button { flex: none; display: grid; place-items: center; border-radius: 50%; width: 32px; height: 32px; }
-.voice-toggle { color: white; background: var(--color-kumo-brand); }
-.voice-controls { color: var(--chat-subtle); }
-.voice-controls:hover { background: var(--chat-hover); }
-.voice-track { position: relative; flex: 1; height: 36px; }
-.voice-track input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.voice-track:has(:focus-visible) { outline: 2px solid var(--color-kumo-brand); outline-offset: 3px; }
-.voice-track > span { display: flex; gap: 1px; height: 100%; align-items: center; }
-.voice-track i { flex: 1; height: 100%; border-radius: 3px; background: var(--color-kumo-brand); opacity: .55; }
-.voice-track .played { background: currentColor; opacity: 1; }
-
-@media (pointer: coarse) {
-  .voice-player button { width: 40px; height: 40px; }
 }

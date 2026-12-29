@@ -8,6 +8,7 @@ export type { ChatSchedule, ChatScheduleInput, ChatSchedulePatch } from "../sche
 
 export interface ToyThread {
   id: string;
+  toy: string;
   title: string;
   preview: string;
   lastActivity: number;

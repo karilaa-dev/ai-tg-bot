@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { serve } from "bun";
+import { sql } from "drizzle-orm";
 import { chromium, type Route } from "playwright-core";
 import { AccessControl } from "../../src/access/control.js";
 import { loadTestConfig } from "../../src/config.js";
@@ -93,7 +94,7 @@ try {
     await back.waitFor();
     assert.equal(await sidebar.getByText("Regular chat", { exact: true }).count(), 0);
     if (!mobile) {
-      await sidebar.getByText("Your chats with Kashka will appear here.").waitFor();
+      await sidebar.getByText("Your Toybox chats will appear here.").waitFor();
       await page.getByRole("dialog").waitFor({ state: "hidden" });
       await page.keyboard.press("Control+k");
       assert.equal(await page.getByRole("dialog").count(), 0);
@@ -131,6 +132,12 @@ try {
       assert.equal(await page.locator("html").getAttribute("data-played"), "Мяу!");
       // The initial unsaved route must never inherit the saved queue on Back.
       const firstUrl = page.url();
+      const active = sidebar.locator('.chat-thread[aria-current="page"]');
+      await active.getByRole("img", { name: "Kashka" }).waitFor();
+      await active.locator("img").evaluate(image => (image as HTMLImageElement).decode());
+      // Simulate a toy added after this browser's cached version.
+      await db.db.execute(sql`insert into toybox_threads(id, user_id, toy, title, preview, updated_at, revision, messages)
+        values (${fixtureUuid(200)}, 42, 'another', 'Newer toy', 'Preview', 1, 1, '[]')`);
       await enter("Как дела?");
       await queued.filter({ hasText: "Как дела?" }).waitFor();
       await page.goBack();
@@ -343,7 +350,13 @@ try {
       assert.equal(await input.inputValue(), "");
       assert.equal(await page.locator("html").getAttribute("data-played"), null);
     }
-    await sidebar.locator(".chat-thread").filter({ hasText: "Привет!" }).click();
+    const otherToy = sidebar.locator(".chat-thread").filter({ hasText: "Newer toy" });
+    await otherToy.getByRole("img", { name: "another" }).waitFor();
+    assert(await otherToy.isDisabled());
+    const firstChat = sidebar.locator(".chat-thread").filter({ hasText: "Привет!" });
+    await firstChat.getByRole("img", { name: mobile ? "Кашка" : "Kashka" }).waitFor();
+    await firstChat.click();
+    assert.equal(new URL(page.url()).searchParams.get("view"), "kashka");
     await page.locator(".kashka-answer").filter({ hasText: "Мурр!" }).waitFor();
     assert.equal(await page.locator(".chat-message").count(), 4);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

@@ -82,18 +82,33 @@ it("renders message formatting without active HTML, unsafe links, or external im
 });
 
 
-it("provides an audio player without autoplay and an expandable escaped transcription", () => {
+it("renders a named audio file with playback, volume and speed controls even when it has a transcript", () => {
   const html = renderToStaticMarkup(createElement(FileAttachment, {
     file: { id: fixtureUuid(2), kind: "audio", name: "voice.ogg", mimeType: "audio/ogg", size: 50, caption: null, transcription: '<script>speech</script> & text' },
     state: { status: "ready", url: "blob:test", mime: "audio/ogg; codecs=opus" }, maxBytes: 20 * 1024 * 1024, load: () => {},
   }));
   expect(html).toContain('<audio');
-  expect(html).toContain('controls=""');
-  expect(html).toContain('preload="auto"');
-  expect(html).not.toMatch(/autoplay/i);
+  expect(html).toContain('class="audio-player"');
+  expect(html).toContain('aria-label="voice.ogg"');
+  expect(html).toContain('aria-label="Volume"');
+  expect(html).toContain('aria-label="Playback position"');
+  expect(html).toContain('aria-label="Playback speed"');
+  expect(html).toContain('aria-label="Mute"');
+  expect(html).toContain('preload="metadata"');
+  expect(html).not.toMatch(/autoplay|controls=|voice-track|Audio message/i);
   expect(html).toContain('<summary>Transcription</summary>');
   expect(html).not.toMatch(/<details[^>]*open/);
   expect(html).toContain('&lt;script&gt;speech&lt;/script&gt; &amp; text');
+});
+
+it("uses the file player for audio detected after downloading a generic attachment", () => {
+  const html = renderToStaticMarkup(createElement(FileAttachment, {
+    chat: true, file: { id: fixtureUuid(4), kind: "file", name: "sample", mimeType: null, size: null, caption: null },
+    state: { status: "ready", url: "blob:sample", mime: "audio/mpeg" }, maxBytes: 2048, load: () => {},
+  }));
+  expect(html).toContain('class="audio-player"');
+  expect(html).toContain('download="sample"');
+  expect(html).not.toMatch(/voice-track|Audio message/i);
 });
 
 it("offers playback only for supported video types and hides controls until a frame decodes", () => {
@@ -162,10 +177,12 @@ it("renders unknown fenced-code languages as escaped plain text using the real c
 
 it("shows the transcript below the compact player in chat without starting playback", () => {
   const html = renderToStaticMarkup(createElement(FileAttachment, {
-    chat: true, file: { id: fixtureUuid(2), kind: "audio", name: "voice.ogg", mimeType: "audio/ogg", size: 50, caption: null, transcription: "Hello" },
+    chat: true, file: { id: fixtureUuid(2), kind: "audio", telegramVoice: true, name: "voice.ogg", mimeType: "audio/ogg", size: 50, caption: null, transcription: "Hello" },
     state: { status: "ready", url: "blob:test", mime: "audio/ogg" }, maxBytes: 2048, load: () => {},
   }));
   expect(html).toMatch(/<details[^>]*open/);
+  expect(html).toContain('class="voice-track"');
+  expect(html).toContain('aria-label="Audio message"');
   expect(html).toContain('type="range"');
   expect(html).not.toMatch(/autoplay/i);
 });

@@ -38,7 +38,7 @@
 }
 
 /* Keep filled actions deeper than small indicators and focus outlines. */
-:root[data-theme="burgundy"] :is(.chat-new, .chat-avatar, .voice-toggle, [data-kumo-component="Button"], [data-kumo-component="LinkButton"]) {
+:root[data-theme="burgundy"] :is(.chat-new, .chat-avatar, .audio-toggle, [data-kumo-component="Button"], [data-kumo-component="LinkButton"]) {
   --color-kumo-brand: #762039;
   --color-kumo-brand-hover: #8e2a44;
 }

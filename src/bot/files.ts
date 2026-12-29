@@ -467,7 +467,7 @@ async function handlePreparedTelegramFile(
   signal: AbortSignal,
 ): Promise<void> {
   throwIfAborted(signal);
-  const item = { ...prepared, name: input.name, caption: input.caption };
+  const item = { ...prepared, name: input.name, caption: input.caption, telegramVoice: input.mediaKind === "voice" };
   if (input.mediaGroupId) {
     ctx.services.logger.debug("prepared file queued for media group", ctxLogMeta(ctx, {
       groupId: input.mediaGroupId,

@@ -49,7 +49,7 @@ function toolFactories(input: ToolBuildInput): Record<string, ToolFactory> {
     // Never register or dispatch the separately billed image tool on a
     // ChatGPT login or a retry of that login through the API.
     ...(input.imageGeneration === "api" && input.config.OPENAI_API_KEY ? { generate_image: createGenerateImageTool } : {}),
-    ...((!input.device || input.config.OPENROUTER_API_KEY) && { generate_speech: createGenerateSpeechTool }),
+    generate_speech: createGenerateSpeechTool,
     ...(input.config.TAVILY_API_KEY ? { web_extract: createWebExtractTool } : {}),
   };
 }

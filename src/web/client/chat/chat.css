@@ -231,6 +231,10 @@
 .toybox-item > span:nth-child(2) { flex: 1; display: grid; gap: 2px; font-size: 14px; }
 .toybox-item strong { font-weight: 600; }
 .kashka-icon { flex: none; width: 44px; height: auto; aspect-ratio: 1; border-radius: 26%; }
+.toybox-thread { display: grid; grid-template-columns: 30px minmax(0, 1fr); align-items: center; column-gap: 10px; }
+.toybox-thread:disabled { opacity: .65; background: none; }
+.toybox-thread-icon { grid-row: span 2; display: grid; place-items: center; }
+.toybox-thread-icon img { width: 100%; }
 .kashka-view .chat-view-title .kashka-icon { width: 34px; }
 .kashka-welcome { display: flex; flex: 1; min-height: 0; flex-direction: column; justify-content: safe center; align-items: center;
   gap: 16px; padding: 16px; overflow: auto; color: var(--chat-subtle); text-align: center; }

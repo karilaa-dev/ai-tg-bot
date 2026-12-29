@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import tailwind from "bun-plugin-tailwind";
 import { deferred } from "../helpers/async.js";
+import { audioFixture } from "../helpers/audio.js";
 import { chromium } from "playwright-core";
 import openUiBrowserPlugin from "../../scripts/openui-browser-plugin.js";
 import type { ChatHistory, ChatThread } from "../../src/web/chat-types.js";
@@ -347,6 +348,7 @@ if (process.argv.includes("--preview")) {
 
     // The same document should look distinct on either side of a conversation.
     const filesContext = await browser.newContext();
+    await filesContext.addInitScript(() => localStorage.setItem("chat-file-widths", '{"assistant":95,"user":90}'));
     const filesPage = await filesContext.newPage();
     const thinking = "Checking the uploaded model and its materials before exporting the final scene. ".repeat(4).trim();
     const documentFile = { ...attachment(180), kind: "file" as const, mimeType: "model/gltf-binary", name: "a-long-file-name-for-testing-the-compact-card.glb" };
@@ -397,23 +399,98 @@ if (process.argv.includes("--preview")) {
     await filesPage.setViewportSize({ width: 1280, height: 800 });
     const settingsPage = await filesContext.newPage();
     await settingsPage.goto(`${server.url}?view=settings`);
-    const aiWidth = settingsPage.getByRole("slider", { name: "AI files" });
-    const userWidth = settingsPage.getByRole("slider", { name: "Your files" });
-    assert.equal(await aiWidth.inputValue(), "60");
-    assert.equal(await userWidth.inputValue(), "40");
-    await aiWidth.fill("75");
-    await userWidth.fill("50");
-    await settingsPage.reload();
-    assert.equal(await aiWidth.inputValue(), "75");
-    assert.equal(await userWidth.inputValue(), "50");
-    const checkWidths = (assistant: number, user: number) => filesPage.waitForFunction(expected =>
-      Object.entries(expected).every(([role, percent]) => {
+    await settingsPage.locator("#settings-theme").waitFor();
+    assert.equal(await settingsPage.getByRole("slider", { name: /^(AI|Your) files$/ }).count(), 0);
+    await filesPage.waitForFunction(() =>
+      Object.entries({ assistant: 60, user: 40 }).every(([role, percent]) => {
         const card = document.querySelector(`[data-role="${role}"] .file-card`)!;
         return Math.abs(card.getBoundingClientRect().width - card.closest("article")!.clientWidth * percent / 100) < 1;
-      }), { assistant, user });
-    await checkWidths(75, 50);
-    await settingsPage.getByRole("button", { name: "Reset widths" }).click();
-    await checkWidths(60, 40);
+      }));
+    // Preview content stays out of the conversation. Loading a text file manually opens it directly.
+    const toolsPage = await filesContext.newPage();
+    toolsPage.setDefaultTimeout(6_000);
+    const variants: string[] = [];
+    const documentText = 'PID    USER   COMMAND\n1      root   <script>alert("x")</script>\n' + "column ".repeat(12000);
+    await toolsPage.route("**/messages*", route => {
+      const data = history(fixtureUuid(157));
+      data.autoLoadMaxBytes = 0;
+      data.messages = [{ ...message(320, "I checked the image and attached the list."), toolActivity: {
+        version: 1, omittedCalls: 0, reasoning: [], calls: [
+          { id: "1", name: "view_image", status: "succeeded", args: null, result: { format: "json", text: '{"status":"completed"}', truncated: false },
+            imageIds: [fixtureUuid(999)], durationMs: 400 },
+          { id: "2", name: "compact", status: "succeeded", args: { format: "json", text: "{}", truncated: false }, result: null, durationMs: 100 },
+        ],
+      }, attachments: [{ ...documentFile, name: "processes.txt", mimeType: "text/plain", size: documentText.length }] }];
+      return route.fulfill({ json: data });
+    });
+    await toolsPage.route("**/files/**", route => route.fulfill({ contentType: "text/plain", body: documentText }));
+    await toolsPage.route("**/tool-images/**", async route => {
+      const variant = new URL(route.request().url()).pathname.split("/").at(-1)!;
+      variants.push(variant);
+      assert.equal(route.request().headers()["x-chat-user"], String(userId));
+      const width = variant === "full" ? 720 : 120;
+      return route.fulfill({ contentType: "image/webp", body: await new Bun.Image(png).resize(width).webp().buffer() });
+    });
+    await toolsPage.goto(`${server.url}?thread=${fixtureUuid(157)}`);
+    await toolsPage.getByRole("button", { name: "Load file" }).click();
+    const textWindow = toolsPage.getByRole("dialog", { name: "processes.txt" });
+    await textWindow.waitFor();
+    assert.equal(await textWindow.locator("pre").textContent(), documentText.slice(0, 65536));
+    assert.equal(await textWindow.locator("script").count(), 0);
+    assert.equal(await toolsPage.locator(".chat-message pre").count(), 0);
+    await textWindow.getByText(/First 64 KiB/).waitFor();
+    await toolsPage.keyboard.press("Escape");
+    await toolsPage.setViewportSize({ width: 320, height: 740 });
+    await toolsPage.getByRole("button", { name: "Text preview — processes.txt" }).click();
+    await textWindow.waitFor();
+    assert(await textWindow.evaluate(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().width <= innerWidth));
+    await textWindow.getByRole("button", { name: "Close preview" }).click();
+    await textWindow.waitFor({ state: "hidden" });
+
+    await toolsPage.locator(".chain-trigger").click();
+    assert.equal(await toolsPage.locator(".tool-call summary").count(), 1);
+    assert.deepEqual(variants, []);
+    await toolsPage.locator(".tool-call summary").click();
+    const thumb = toolsPage.locator(".tool-thumbnail img");
+    await thumb.waitFor();
+    assert.deepEqual(variants, ["thumbnail"]);
+    assert.equal(await toolsPage.locator(".tool-payload").count(), 0);
+    const box = (await thumb.boundingBox())!;
+    assert(box.width <= 96 && box.height <= 80);
+    assert(box.x >= (await toolsPage.locator(".tool-call summary").boundingBox())!.x + 24, "The thumbnail clears the tool timeline");
+    await thumb.click();
+    const large = toolsPage.locator(".image-viewer img");
+    await large.waitFor();
+    assert.equal(await large.evaluate(image => (image as HTMLImageElement).naturalWidth), 720);
+    assert.deepEqual(variants, ["thumbnail", "full"]);
+    await toolsPage.keyboard.press("Escape");
+    await large.waitFor({ state: "hidden" });
+    await toolsPage.locator(".tool-call summary").click();
+    await thumb.waitFor({ state: "detached" });
+    await toolsPage.locator(".tool-call summary").click();
+    await thumb.waitFor();
+    assert.deepEqual(variants, ["thumbnail", "full"], "Reopening uses the session cache");
+
+    // Model a browser that leaves volume control to the hardware, as on iOS.
+    const audioPage = await filesContext.newPage();
+    await audioPage.addInitScript(() => {
+      Object.defineProperty(HTMLMediaElement.prototype, "volume", { get: () => 1, set: () => {} });
+    });
+    const clip = audioFixture("mp3");
+    await audioPage.route("**/messages*", route => {
+      const data = history(fixtureUuid(157));
+      data.messages = [{ ...message(320, "Listen"), attachments: [
+        { ...documentFile, kind: "audio", name: "sample.mp3", mimeType: "audio/mpeg", size: clip.length },
+      ] }];
+      return route.fulfill({ json: data });
+    });
+    await audioPage.route("**/files/**", route => route.fulfill({ contentType: "audio/mpeg", body: clip }));
+    await audioPage.goto(`${server.url}?thread=${fixtureUuid(157)}`);
+    await audioPage.getByRole("button", { name: "Mute", exact: true }).click();
+    assert.equal(await audioPage.getByRole("slider", { name: "Volume" }).count(), 0);
+    assert(await audioPage.locator(".audio-player audio").evaluate((node: HTMLAudioElement) => node.muted));
+    await audioPage.getByRole("button", { name: "Unmute" }).click();
+    assert(await audioPage.locator(".audio-player audio").evaluate((node: HTMLAudioElement) => !node.muted));
     await filesContext.close();
 
     const recoveries: RecoveryScenario[] = [

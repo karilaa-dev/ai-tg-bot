@@ -6,6 +6,9 @@ import { existingSourceMappings, QuestionUpdateReplay, type TelegramTurnSource }
 import { lockThreadTransaction } from "../threadLock.js";
 
 export class MessagesRepo {
+  /** Pending previews belong to one live turn and are released by its bridge. */
+  readonly liveToolImages = new Map<string, { threadId: string; thumbnail: Buffer; full: Buffer }>();
+
   constructor(private readonly db: SqlExecutor) {}
 
   async insert(input: {
@@ -17,6 +20,7 @@ export class MessagesRepo {
     thinking?: string | null;
     tgMessageId?: number | null;
     codexTurnId?: string | null;
+    toolImageIds?: string[];
   }): Promise<MessageRow> {
     return this.db.transaction(async (tx) => {
       await lockThreadTransaction(tx, input.threadId);
@@ -38,6 +42,14 @@ export class MessagesRepo {
           returning *
         `,
       );
+      if (input.role === "assistant" && input.toolImageIds?.length) {
+        for (const id of new Set(input.toolImageIds)) {
+          const image = this.liveToolImages.get(id);
+          if (image?.threadId !== input.threadId) continue;
+          await tx.execute(sql`insert into tool_images(id, message_id, thumbnail, full_image)
+            values (${id}, ${inserted.id}, ${image.thumbnail}, ${image.full})`);
+        }
+      }
       await createTextSearch(tx, tx.dialect).indexMessage(
         inserted.id,
         inserted.thread_id,

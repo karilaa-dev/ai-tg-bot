@@ -43,7 +43,13 @@ export function attachmentRowsQuery(messageIds: number[], scopes: MessageSearchS
     )
     select m.id as "messageId", f.id as "fileId", mf.caption,
       coalesce(mf.display_name, case when ${visibleOwner} then f.name else null end) as name,
-      case when f.type = 'image' and ${visibleOwner} then f.summary else null end as description
+      case when f.type = 'image' and ${visibleOwner} then f.summary else null end as description,
+      -- Older upload records predate per-message voice metadata. A transcript can also belong to a music file.
+      case when m.role = 'user' and f.type = 'audio' and exists (
+        select 1 from turn_runs r join turn_run_sources s on s.turn_run_id = r.id
+        join telegram_file_refs ref on ref.file_id = f.id and ref.telegram_message_id = s.telegram_message_id
+        where r.user_message_id = m.id and r.origin = 'telegram' and ref.direction = 'inbound' and ref.media_kind = 'voice'
+      ) then 1 else 0 end as "telegramVoice"
     from candidate c join messages m on m.id = c.message_id join files f on f.id = c.file_id
     left join message_files mf on mf.file_id = c.file_id and mf.message_id = c.message_id
     left join messages owner on owner.id = f.message_id
@@ -336,7 +342,7 @@ export class ConversationRepository {
     const result = new Map<number, SavedAttachment[]>();
     if (!messageIds.length) return result;
     const rows = await this.db.query<{
-      messageId: number; fileId: string; name: string | null; caption: string | null; description: string | null;
+      messageId: number; fileId: string; name: string | null; caption: string | null; description: string | null; telegramVoice: number;
     }>(attachmentRowsQuery(messageIds, scopes)!);
     // Empty scopes provide generic fallback names without borrowing another message's alias.
     const projected = await this.repos.files.listByIds([...new Set(rows.map(row => row.fileId))], []);
@@ -351,6 +357,7 @@ export class ConversationRepository {
         inlineContent: file.is_inline === 1 ? file.content_md : null,
         kind: file.type === "image" || file.type === "audio" ? file.type : "file",
         description: row.description,
+        ...(row.telegramVoice ? { telegramVoice: true } : {}),
       });
       result.set(row.messageId, attachments);
     }
@@ -424,6 +431,20 @@ export class ConversationRepository {
     if (file.user_id !== userId) throw new WebNotFound();
     const path = await computerFilePath(this.repos.files, file, device);
     return { path, file };
+  }
+
+  async toolImage(threadId: string, id: string, variant: "thumbnail" | "full") {
+    const { chain, scopes } = await this.scope(threadId);
+    const live = this.repos.messages.liveToolImages.get(id);
+    if (live?.threadId === threadId) return live[variant];
+    // A child chat can only see images in replies up to its fork point.
+    const [row] = await this.db.query<{ bytes: Buffer }>(sql`
+      select ${variant === "thumbnail" ? sql`i.thumbnail` : sql`i.full_image`} as bytes
+      from tool_images i join messages m on i.message_id = m.id
+      where i.id = ${id} and ${messageScopePredicate(sql`m.thread_id`, sql`m.id`, chain.map(t => t.id), scopes)}
+    `);
+    if (!row) throw new WebNotFound();
+    return row.bytes;
   }
 
   async file(threadId: string, fileId: string) {

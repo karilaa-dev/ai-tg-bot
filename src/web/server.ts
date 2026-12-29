@@ -20,7 +20,7 @@ import type { AdminDevice, AdminSession, CodexStatus } from "./admin-types.js";
 import type { ChatService } from "./chat-types.js";
 import { readBoundedBody, WebChatAuth, type TelegramAuthDependencies } from "./chat-auth.js";
 import { browserSocket, type BrowserSocket } from "./browser-socket.js";
-import { createChatRoutes, json } from "./chat-routes.js";
+import { createChatRoutes, json, toolImageResponse } from "./chat-routes.js";
 import { PasskeyCredentialSchema, PasskeyIdSchema, PasskeyOptionsSchema, PasskeyRenameSchema, WebPasskeys } from "./passkeys.js";
 import { WebPasskeyStore } from "./passkey-store.js";
 import type { ChatPasskeyPrompt } from "./chat-types.js";
@@ -161,7 +161,7 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
       throw new HttpError(413, "Load this attachment manually.");
     }
     const mediaHeaders = (hash: string) => privateMediaHeaders(sha256Hex(JSON.stringify([
-      "media-v2", hash, file.name, file.type, file.mime_type, mode,
+      "media-v3", hash, file.name, file.type, file.mime_type, mode,
     ])));
     const requested = request.headers.get("If-None-Match");
     const known = request.method !== "POST" && file.content_sha256 ? mediaHeaders(file.content_sha256) : undefined;
@@ -178,7 +178,9 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
       const mime = detected?.mime === "video/webm" && (file.type === "audio" || file.mime_type?.startsWith("audio/"))
         ? "audio/webm" : detected?.mime === "audio/x-m4a" ? "audio/mp4" : detected?.mime ?? "application/octet-stream";
       const safeMedia = imageMimeTypes.includes(mime) || isAudioMime(mime) || isVideoMime(mime);
-      const safeText = !detected && /^(text\/(plain|csv|markdown)|application\/json)$/.test(file.mime_type ?? "")
+      const type = file.mime_type?.split(";")[0]?.trim().toLowerCase() ?? "";
+      const safeText = !detected && (["text/plain", "text/markdown", "text/csv", "text/tab-separated-values", "application/json"].includes(type)
+        || ((!type || type === "application/octet-stream") && /\.(?:txt|csv|md|json|log|tsv)$/i.test(file.name)))
         && !resolved.bytes.subarray(0, 8192).includes(0);
       const contentType = safeMedia ? mime : safeText ? "text/plain; charset=utf-8" : "application/octet-stream";
       const encodedName = encodeURIComponent(file.name.replace(/[\r\n\x00-\x1f]/g, "_")).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16)}`);
@@ -321,6 +323,8 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
           ...webFileLimits(options.config),
         }, { headers });
       }),
+      "/api/threads/:threadId/tool-images/:imageId/:variant": read<"/api/threads/:threadId/tool-images/:imageId/:variant">(request =>
+        toolImageResponse(options.repository, request.params)),
       "/api/threads/:threadId/files/:fileId": { ...read<"/api/threads/:threadId/files/:fileId">(attachment), POST: guard<"/api/threads/:threadId/files/:fileId">(attachment) },
     },
     fetch: (request: BunRequest) => request.method !== "GET" && request.method !== "HEAD"

@@ -1,3 +1,9 @@
+import { TEST_PNG } from "../helpers/codexMedia.js";
+import { ThreadBridge } from "../../src/codex/threadBridge.js";
+import type { Api } from "grammy";
+import { sha256Hex } from "../../src/files/hash.js";
+import { callTool } from "../../src/codex/tools.js";
+import { ToolActivityCollector } from "../../src/ai/toolActivity.js";
 import { AccessControl } from "../../src/access/control.js";
 import { fixtureUuid } from "./uuid-fixtures.js";
 import { serve, type Server } from "bun";
@@ -1097,6 +1103,78 @@ describe("conversation browser", () => {
     expect((await repository.history(grandchild.id, own.id)).messages).toMatchObject([{ id: first.id, attachments: [
       { id: visible.id, name: "visible.png", description: "Visible image description" },
     ] }]);
+  });
+
+  it("reuses a saved preview after the turn reaches the image limit", async () => {
+    const t = await thread();
+    const bridge = new ThreadBridge({ db: database, repos, config, logger: createLogger(config), user: (await repos.users.get(1))!, thread: t });
+    await bridge.beginTurn({ chatId: 1, api: {} as Api, resolveFile: async () => { throw new Error("unexpected"); } });
+    const signal = new AbortController().signal;
+    const preview = async (size: number) => {
+      const pixels = await new Bun.Image(TEST_PNG).resize(size, size).png().buffer();
+      return bridge.toolImages!.fromContent("render_pdf_pages", [
+        { type: "inputImage", imageUrl: "data:image/png;base64," + pixels.toString("base64") },
+      ], signal);
+    };
+    const first = await preview(1);
+    for (let size = 2; size <= 24; size++) await preview(size);
+    expect(repos.messages.liveToolImages.size).toBe(24);
+    expect(await preview(25)).toEqual([]);
+    expect(await preview(1)).toEqual(first);
+    expect(repos.messages.liveToolImages.size).toBe(24);
+    await bridge.endTurn();
+  });
+
+  it("scopes live and saved tool images to their own chat and visible forks without attaching them", async () => {
+    const t = await thread();
+    const unrelated = await thread(2);
+    const before = await message(t.id);
+    const bridge = new ThreadBridge({ db: database, repos, config, logger: createLogger(config), user: (await repos.users.get(1))!, thread: t });
+    const signal = new AbortController().signal;
+    const pixels = await new Bun.Image(TEST_PNG).resize(480, 360).png().buffer();
+    const content = [{ type: "inputImage" as const, imageUrl: "data:image/png;base64," + pixels.toString("base64") }];
+    const source = { transport: "test", connectionKey: "default", remoteKey: "plot", locator: {} };
+    const file = await repos.files.insertFile({ threadId: t.id, messageId: before.id, userId: 1,
+      type: "image", name: "plot.png", mimeType: "image/png", size: pixels.length, isInline: true });
+    await repos.files.rememberSource(file.id, source);
+    const resolveFile = vi.fn(async () => ({ bytes: pixels, size: pixels.length, contentSha256: sha256Hex(pixels), mimeType: "image/png", source }));
+    await bridge.beginTurn({ userMessageId: before.id, chatId: 1, api: {} as Api, resolveFile });
+    const images = bridge.toolImages!;
+    const activity = new ToolActivityCollector();
+    const loaded = await callTool(bridge.buildInput(), { tool: "load_message", callId: "1",
+      arguments: { message_id: before.id, file_ids: [file.id] } }, signal, event => activity.onEvent(event), images);
+    expect(loaded.success).toBe(true);
+    const ids = activity.snapshot()!.calls[0]!.imageIds!;
+    expect(ids).toHaveLength(1);
+    expect(await images.fromPath(`/home/user/telegram-files/${file.id}--plot.png`, signal)).toEqual(ids);
+    expect(await images.fromPath(`/home/user/telegram-files/${file.id}--other.png`, signal)).toEqual([]);
+    expect(resolveFile).toHaveBeenCalledOnce();
+    expect(await images.fromContent("render_pdf_pages", content, signal)).toEqual(ids);
+    expect(await images.fromContent("render_office_preview", content, signal)).toEqual(ids);
+    expect(await images.fromContent("browser_snapshot", content, signal)).toEqual([]);
+    expect(await images.fromContent("load_message", [{ type: "inputImage", imageUrl: "data:image/png;base64,notAnImage" }], signal)).toEqual([]);
+    expect(await images.fromPath("/home/user/workspace/../../.codex/auth.json", signal)).toEqual([]);
+    const url = (threadId: string) => `/api/threads/${threadId}/tool-images/${ids[0]}`;
+    const live = await request(url(t.id) + "/thumbnail");
+    expect(live.headers.get("content-type")).toBe("image/webp");
+    expect(live.headers.get("cache-control")).toBe("no-store");
+    expect(await new Bun.Image(await live.bytes()).metadata()).toMatchObject({ width: 240, height: 180 });
+    expect((await request(url(unrelated.id) + "/thumbnail")).status).toBe(404);
+
+    const reply = await repos.messages.insert({ threadId: t.id, role: "assistant", textPlain: "Chart",
+      content: { toolActivity: activity.snapshot() }, toolImageIds: [...ids, ...ids] });
+    await bridge.endTurn();
+    expect(repos.messages.liveToolImages.size).toBe(0);
+    const result = (await repository.history(t.id)).messages.at(-1)!;
+    expect(result.toolActivity?.calls[0]?.imageIds).toEqual(ids);
+    expect(result.attachments).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain("base64");
+    const fork = async (at: number) => repos.threads.create({ userId: 1, topicId: null, title: "Fork", parentThreadId: t.id, forkPointMessageId: at });
+    expect((await request(url((await fork(before.id)).id) + "/full")).status).toBe(404);
+    const full = await request(url((await fork(reply.id)).id) + "/full");
+    expect(await new Bun.Image(await full.bytes()).metadata()).toMatchObject({ width: 480, height: 360 });
+    expect((await request(url(t.id) + "/invalid")).status).toBe(400);
+    expect((await request(url(unrelated.id) + "/full")).status).toBe(404);
   });
 
   it("gates automatic downloads, passes byte limits, and forces active content to downloads", async () => {

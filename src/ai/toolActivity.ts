@@ -16,6 +16,7 @@ const callSchema = z.object({
   id: z.string().min(1).max(160),
   name: z.string().regex(/^[a-zA-Z0-9_.:-]{1,120}$/),
   status: z.enum(["running", "succeeded", "error", "cancelled"]),
+  imageIds: z.array(z.uuid()).max(24).optional().catch(undefined),
   args: payloadSchema.nullable(),
   result: payloadSchema.nullable(),
   durationMs: z.number().finite().nonnegative().nullable(),
@@ -35,7 +36,7 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 export type ToolEvent = { toolName: string; toolCallId: string } & (
   | { type: "tool_execution_start"; args: unknown }
   | { type: "tool_execution_update"; args: unknown; partialResult: unknown }
-  | { type: "tool_execution_end"; result: unknown; isError: boolean; args?: unknown }
+  | { type: "tool_execution_end"; result: unknown; isError: boolean; args?: unknown; imageIds?: string[] }
 );
 
 function normalizedKey(key: string): string { return key.toLowerCase().replace(/[^a-z0-9]/g, ""); }
@@ -452,6 +453,7 @@ export class ToolActivityCollector {
     const output = usefulResult(event.toolName, event.type === "tool_execution_update" ? event.partialResult : event.result);
     entry.call.result = event.toolName === "memo" ? null : safePayload(output, this.secrets);
     if (event.type === "tool_execution_end") {
+      if (event.imageIds?.length) entry.call.imageIds = event.imageIds;
       const failed = event.isError || toolResultFailed(output);
       entry.call.status = (aborted && failed) || cancelledResult(output, failed) ? "cancelled" : failed ? "error" : "succeeded";
       entry.call.durationMs = Math.max(0, Date.now() - entry.startedAt);
@@ -497,8 +499,7 @@ export function savedToolActivity(input: unknown): ToolActivity | undefined {
     const parsed = callSchema.safeParse(candidate);
     if (!parsed.success || ["prepare_response", "finish_response"].includes(parsed.data.name)) return [];
     const call = parsed.data;
-    // Older records kept only Codex's placeholder. Show "No details recorded"
-    // instead of implying the model actually submitted an empty search.
+    // Older records kept only Codex's placeholder. Hide it like other empty inputs.
     if (call.name === "web_search" && call.args?.format === "json" && !call.args.truncated) {
       try {
         const args = asRecord(JSON.parse(call.args.text));

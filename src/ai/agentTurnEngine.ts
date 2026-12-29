@@ -67,6 +67,7 @@ export const runTurn: TurnRunner = async (input) => {
     await input.repos.messages.insert({
       threadId: input.thread.id, role: "assistant", textPlain: "", thinking: "",
       content: { text: "", toolActivity: activity },
+      toolImageIds: activity.calls.flatMap(call => call.imageIds ?? []),
     }).then(() => { cancelledToolsSaved = true; }).catch(error => input.logger.warn("failed to persist cancelled tool activity", {
       threadId: input.thread.id, turnRunId: input.turnRunId, error: String(error),
     }));
