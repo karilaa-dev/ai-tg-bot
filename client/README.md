@@ -56,3 +56,15 @@ Local packages go into `dist/`. The Windows and macOS packaging scripts read the
 Run `./scripts/test-platform.sh` on a Linux development account to exercise installation against a temporary home and a simulated service manager, and verify the POSIX launcher. Cross-check the Windows UI from Linux with `dotnet build platform/windows/Tray.csproj -c Release`.
 
 On a disposable GitHub Windows runner, `./scripts/test-windows.ps1` silently installs the package for the current user, checks the setup form, tray actions and login registration, launches the installed client against a loopback listener, verifies process cleanup and uninstalls it. This uses synthetic pairing data. Test administrator prompts on Windows and folder prompts and login approval on macOS separately.
+
+## Local testing
+
+From the repository root, build the site with `bun run build:web`. Set the application's `OPENAI_API_KEY` in your private development environment. Run `bun --no-env-file scripts/dev-client.ts` in a private terminal, then open its one-use sign-in link within ten minutes. The pairing address is `http://127.0.0.1:3005` on the same machine. Pass `--port 3006` to use another port. This launcher uses a private local SQLite database, supports only computer chats, and leaves Telegram and Modal offline. Sending a real message can incur API charges.
+
+To run the Linux integration tests with simulated model responses, set `KARILAA_TEST_CLIENT` to the absolute path of the extracted `core/ka-client` executable and run `bun run test test/web/device-client.test.ts test/codex/device.test.ts`. The fixture pairs the actual client, creates default and custom workspaces, checks file transfers, tests sandbox enforcement, and revokes the connection.
+
+## Releases
+
+Desktop client CI builds and tests Windows x64, macOS arm64 and both Linux architectures. The test jobs have read-only repository access and no signing credentials. The separate **Release desktop clients** workflow runs manually from `main` with the exact version in `client/VERSION`. It advances `client-releases` to that same commit without force, checks all four targets, signs and timestamps the Windows client binaries and installer, and signs, notarizes and staples the Mac app and DMG. Signing jobs use the `windows` and `macos-signing` GitHub environments.
+
+Download individual installers and SHA256SUMS from the release run, or use `oras pull ghcr.io/karilaa-dev/ai-karilaa-client:VERSION` with the matching version and package read access. Run `sha256sum -c SHA256SUMS` in the download directory. Publication verifies the uploaded files by pulling them back. The workflow creates no Git tag and does not change the bot's version.

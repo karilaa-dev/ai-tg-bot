@@ -4,7 +4,12 @@ on:
   push:
     branches:
       - main
+    paths-ignore: &desktop
+      - 'client/**'
+      - '.github/actions/client-setup/**'
+      - '.github/workflows/client-*.yml'
   pull_request:
+    paths-ignore: *desktop
   workflow_dispatch:
 
 permissions:

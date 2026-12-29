@@ -7,7 +7,7 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
 $state = Join-Path $env:LOCALAPPDATA 'AI Karilaa'
 if ((Test-Path $state) -or (Test-Path 'HKCU:\Software\AI Karilaa') -or
     (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AI-KaRiLaA-Client_is1') -or
-    (Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'AI KaRiLaA' -ErrorAction SilentlyContinue)) {
+    ($null -ne [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run', 'AI KaRiLaA', $null))) {
     throw 'Refusing to replace an existing client or configuration.'
 }
 $installerPath = (Resolve-Path -LiteralPath $Installer).Path

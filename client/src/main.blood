@@ -100,6 +100,11 @@ fn supervise(mut io: std.sys.IoChild, start: Start, windows: bool) -> bool {
     }
 }
 
+fn helper_path(path: str, flavor: std.path.PathFlavor) -> str fails { std.NotFound } {
+    let dir = std.path.parent_in(flavor, path)?
+    std.path.join_in(flavor, dir, if flavor is .Windows { "ka-io.exe" } else { "ka-io" })
+}
+
 fn launch(helper: str, start: Start, windows: bool) -> u8 needs { std.sys.Process } {
     let options = std.sys.SpawnOptions.piped()
     options.own_group = false
@@ -123,9 +128,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let windows = std.os.target() is .Windows
         let helper = try {
-            let flavor = std.path.host_flavor()
-            let dir = std.path.parent_in(flavor, std.os.self_path()?)?
-            std.path.join_in(flavor, dir, if windows { "ka-io.exe" } else { "ka-io" })
+            helper_path(std.os.self_path()?, std.path.host_flavor())?
         } catch { _ => return 1 }
         if args.len() == 1 && args[0] == "status" {
             return launch(helper, Start { action: "status" }, windows)
@@ -177,4 +180,11 @@ test "Auto can be locally disabled and sessions cannot be reopened" {
     req.action = "open"
     req.mode = "full"
     assert decide(req, false, false, mut sessions) == "open"
+}
+
+test "find adapters beside the executable even when Windows paths contain spaces" {
+    let win = try { helper_path("C:\\Program Files\\AI KaRiLaA\\ka-client.exe", .Windows)? } catch { _ => "" }
+    assert win == "C:\\Program Files\\AI KaRiLaA\\ka-io.exe"
+    let posix = try { helper_path("/Applications/AI KaRiLaA.app/ka-client", .Posix)? } catch { _ => "" }
+    assert posix == "/Applications/AI KaRiLaA.app/ka-io"
 }
