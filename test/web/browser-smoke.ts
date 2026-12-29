@@ -169,12 +169,17 @@ try {
   await main.getByRole("button", { name: "Remove Telegram ID 7654321 from allowed users" }).click();
   await main.getByText("Awaiting /start").waitFor({ state: "detached" });
   await openNavigation.click();
-  await navigation.getByRole("button", { name: "Devices" }).click();
+  assert.equal(await navigation.getByRole("button", { name: "Devices" }).count(), 0);
+  await navigation.getByRole("button", { name: "Conversations" }).click();
+  await main.getByRole("button", { name: /Alice Morgan/ }).click();
+  await main.getByRole("button", { name: "Devices" }).click();
+  await main.getByRole("heading", { name: "Devices" }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("user"), "1001");
   await main.getByText("No paired computers yet").waitFor();
-  const deviceRoute = "**/api/admin/devices?*";
+  const deviceRoute = "**/api/users/1001/devices?*";
   const device: AdminDevice = {
-    id: "fixture", name: "Alice’s laptop", platform: "macos", pairedAt: Date.now(), ownerId: 1001, ownerName: "Alice Morgan",
-    ownerUsername: "alice_m", online: true, autoEnabled: true, fullEnabled: false, verified: true, clientVersion: "0.1.0", codexVersion: "0.180.0",
+    id: "fixture", name: "Alice’s laptop", platform: "macos", pairedAt: Date.now(),
+    online: true, autoEnabled: true, fullEnabled: false, verified: true, clientVersion: "0.1.0", codexVersion: "0.180.0",
   };
   await page.route(deviceRoute, route => route.fulfill({ json: { items: [device], nextOffset: null } }));
   await main.getByRole("button", { name: "Refresh devices" }).click();
@@ -184,8 +189,16 @@ try {
     await resizeAdmin(width);
     assert(await main.locator(".admin-device").evaluate(el => el.scrollWidth <= el.clientWidth), `Device details fit at ${width}px`);
   }
-  await main.getByRole("button", { name: /Open profile for Alice Morgan/ }).click();
-  await main.getByRole("heading", { name: "Profile", exact: true }).waitFor();
+  await main.getByRole("button", { name: "Back to conversations" }).click();
+  await main.getByRole("button", { name: "Profile" }).click();
+  await main.getByRole("button", { name: "Devices" }).click();
+  await main.getByText("Alice’s laptop").waitFor();
+  await main.getByRole("button", { name: "Back to conversations" }).click();
+  await main.getByRole("button", { name: "Back to people" }).click();
+  await main.getByRole("button", { name: /Sam Rivera/ }).click();
+  await main.getByRole("button", { name: "Devices" }).click();
+  await main.getByText("No paired computers yet").waitFor();
+  assert.equal(await main.getByText("Alice’s laptop").count(), 0);
   await page.unroute(deviceRoute);
   await resizeAdmin(768);
   await navigation.getByRole("button", { name: "Codex" }).click();

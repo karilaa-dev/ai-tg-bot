@@ -73,7 +73,7 @@ describe("conversation browser", () => {
     await database.destroy();
   });
 
-  it("lists paired devices across owners with live metadata, excluding private paths and pairing credentials", async () => {
+  it("lists devices only for the selected user, excluding private paths and pairing credentials", async () => {
     await thread(1);
     await thread(2);
     await thread(99);
@@ -85,24 +85,35 @@ describe("conversation browser", () => {
     const status = vi.spyOn(devices, "status").mockImplementation(id => ({
       ...live, online: id === fixtureUuid(1), connectionId: crypto.randomUUID(), busy: false, clientUpdate: false, codexUpdate: false,
     }));
-    const response = await request("/api/admin/devices");
+    const response = await request("/api/users/1/devices");
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(await response.json()).toEqual({ items: [
-      { id: fixtureUuid(2), name: "Studio", platform: "macos", pairedAt: 2, ownerId: 2, ownerName: "Person 2", ownerUsername: null, online: false },
-      { id: fixtureUuid(1), name: "Офис 100%", platform: "macos", pairedAt: 1, ownerId: 1, ownerName: "Person 1", ownerUsername: "alice", ...live },
+      { id: fixtureUuid(1), name: "Офис 100%", platform: "macos", pairedAt: 1, ...live },
+    ], nextOffset: null });
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledWith(fixtureUuid(1));
+    expect(await (await request("/api/users/2/devices")).json()).toEqual({ items: [
+      { id: fixtureUuid(2), name: "Studio", platform: "macos", pairedAt: 2, online: false },
     ], nextOffset: null });
     status.mockRestore();
-    for (const q of ["офис", "100%", "@Alice", "person 1"]) {
-      const filtered = await request(`/api/admin/devices?q=${encodeURIComponent(q)}`);
+    for (const q of ["офис", "100%", "macOS"]) {
+      const filtered = await request(`/api/users/1/devices?q=${encodeURIComponent(q)}`);
       expect(await filtered.json()).toMatchObject({ items: [{ name: "Офис 100%", online: false }], nextOffset: null });
     }
-    expect(await repository.devices("_", 0)).toEqual({ items: [], nextOffset: null });
-    expect(await repository.devices("macOS", 0, 1)).toMatchObject({ items: [{ name: "Studio" }], nextOffset: 1 });
-    expect(await repository.devices("macOS", 1, 1)).toMatchObject({ items: [{ name: "Офис 100%" }], nextOffset: null });
-    expect((await request("/api/admin/devices?offset=-1")).status).toBe(400);
-    expect((await request("/api/admin/devices?q=" + "a".repeat(201))).status).toBe(400);
-    expect((await request("/api/admin/devices", { method: "DELETE" })).status).toBe(405);
-    expect((await request("/api/admin/devices", { method: "POST" })).status).toBe(405);
+    for (const q of ["_", "Studio", "alice"]) {
+      expect(await repository.devices(1, q, 0)).toEqual({ items: [], nextOffset: null });
+    }
+    await database.db.execute(sql`insert into client_devices(id,user_id,token_hash,name,platform,default_folder,created_at)
+      values (${fixtureUuid(3)}, 1, 'private-3', 'Office', 'linux', '/private/path', 3)`);
+    expect(await repository.devices(1, "", 0, 1)).toMatchObject({ items: [{ name: "Office" }], nextOffset: 1 });
+    expect(await repository.devices(1, "", 1, 1)).toMatchObject({ items: [{ name: "Офис 100%" }], nextOffset: null });
+    expect((await request("/api/admin/devices")).status).toBe(404);
+    expect((await request("/api/users/99/devices")).status).toBe(404);
+    expect((await request("/api/users/999/devices")).status).toBe(404);
+    expect((await request("/api/users/1/devices?offset=-1")).status).toBe(400);
+    expect((await request("/api/users/1/devices?q=" + "a".repeat(201))).status).toBe(400);
+    expect((await request("/api/users/1/devices", { method: "DELETE" })).status).toBe(405);
+    expect((await request("/api/users/1/devices", { method: "POST" })).status).toBe(405);
   });
 
   it("searches only visible thread messages across pagination and nested forks", async () => {

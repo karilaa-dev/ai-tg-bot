@@ -35,7 +35,8 @@ type Route =
   | { view: "home" }
   | { view: "thread"; threadId: string }
   | { view: "kashka"; threadId?: string; saved?: ToyHistory; instance?: string }
-  | { view: "settings" | "computers" | "memories" | "schedules" };
+  | { view: "computers"; setup?: boolean }
+  | { view: "settings" | "memories" | "schedules" };
 
 const newKashkaRoute = () => ({ view: "kashka" as const, instance: newRequestId() });
 
@@ -45,10 +46,12 @@ function readRoute(): Route {
   const view = params.get("view");
   if (view === "kashka") return isUuid(thread) ? { view, threadId: thread } : newKashkaRoute();
   if (thread !== null && isUuid(thread)) return { view: "thread", threadId: thread };
-  return view === "settings" || view === "computers" || view === "memories" || view === "schedules" ? { view } : { view: "home" };
+  if (view === "computers") return { view, setup: params.get("setup") === "1" };
+  return view === "settings" || view === "memories" || view === "schedules" ? { view } : { view: "home" };
 }
 function routeUrl(route: Route) {
   if (route.view === "home") return location.pathname;
+  if (route.view === "computers" && route.setup) return `${location.pathname}?view=computers&setup=1`;
   if (route.view === "kashka") return `${location.pathname}?view=kashka${route.threadId ? `&thread=${route.threadId}` : ""}`;
   const query = route.view === "thread" ? `thread=${route.threadId}` : `view=${route.view}`;
   return `${location.pathname}?${query}`;
@@ -92,13 +95,15 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const current = route.view === "thread" ? threads.threads.find(thread => thread.id === route.threadId) : undefined;
   useEffect(() => {
     // Tabs show the chat's own name; only the home screen names the app.
-    const titles = { kashka: t.kashka, home: t.appName, settings: t.settings, computers: t.device.computers, memories: t.memories, schedules: t.schedules };
+    const titles = { kashka: t.kashka, home: t.appName, settings: t.settings,
+      computers: route.view === "computers" && route.setup ? t.device.add : t.device.computers, memories: t.memories, schedules: t.schedules };
     document.title = route.view === "thread" ? current?.title ?? t.chat : titles[route.view];
   }, [route, current?.title, t]);
 
-  const navigate = useCallback((next: Route) => {
+  const navigate = useCallback((next: Route, replace = false) => {
     if (!session.drafts.active) return;
-    if (!sameRoute(next, readRoute())) history.pushState(null, "", routeUrl(next));
+    if (replace) history.replaceState(null, "", routeUrl(next));
+    else if (!sameRoute(next, readRoute())) history.pushState(null, "", routeUrl(next));
     setRoute(next);
     if (isMobile) setOpenMobile(false);
     // Chat views focus their composer; other pages move focus to the new content.
@@ -201,7 +206,8 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
         computer={computer} setComputer={setComputer} onOpenComputers={openComputers} onStarted={openThread} onSearch={openSearch} notice={zonePrompt} />}
       {route.view === "schedules" && <SchedulesView schedules={schedules} threads={threads.threads} onOpenThread={threadId => navigate({ view: "thread", threadId })} />}
       {route.view === "settings" && <ChatSettingsView onOpenComputers={openComputers} onOpenMemories={() => navigate({ view: "memories" })} passkeys={passkeysAvailable ? passkeyApi : null} onPasskeyAdded={passkeyOffer.answered} passkeysRevision={passkeyOffer.created} />}
-      {route.view === "computers" && <ComputersSettings onSettings={() => navigate({ view: "settings" })} onNewChat={newChat} />}
+      {route.view === "computers" && <ComputersSettings onSettings={() => navigate({ view: "settings" })}
+        adding={!!route.setup} onSetup={setup => navigate({ view: "computers", setup }, !setup)} />}
       {route.view === "memories" && <div className="chat-view chat-memories"><Memories byTopic load={chatApi.memories} onDelete={deleteMemory} subtitle={t.memoriesSubtitle}
         describeError={(error, fallback) => describeError(error, fallback, language)} leading={<MobileNavButton />} /></div>}
     </main>

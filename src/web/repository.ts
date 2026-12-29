@@ -69,27 +69,27 @@ export class ConversationRepository {
       user: user ? { id: user.id, name: user.name, username: user.username } : null };
   }
 
-  private async directoryFilter(search: string, includeDevice = false) {
+  private async directoryFilter(search: string) {
     const visibleUser = this.botUserId === undefined ? sql`true` : sql`u.tg_id <> ${this.botUserId}`;
     if (!search) return visibleUser;
     if (this.db.dialect === "postgres") await refreshPostgresUserSearch(this.db);
     const pattern = `%${search.toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
     const name = this.db.dialect === "postgres" ? sql`u.first_name_search` : sql`unicode_lower(coalesce(u.first_name, ''))`;
     const username = this.db.dialect === "postgres" ? sql`u.username_search` : sql`unicode_lower(coalesce(u.username, ''))`;
-    const device = this.db.dialect === "postgres" ? sql`lower(d.name)` : sql`unicode_lower(d.name)`;
     return sql`${visibleUser} and (${name} like ${pattern} escape ${"\\"}
       or ${username} like ${pattern} escape ${"\\"}
-      or cast(u.tg_id as text) like ${pattern} escape ${"\\"}
-      ${includeDevice ? sql`or ${device} like ${pattern} escape ${"\\"} or d.platform like ${pattern} escape ${"\\"}` : sql``})`;
+      or cast(u.tg_id as text) like ${pattern} escape ${"\\"})`;
   }
 
-  async devices(search: string, offset: number, limit = 50): Promise<WebPage<DeviceRegistration>> {
+  async devices(userId: number, search: string, offset: number, limit = 50): Promise<WebPage<DeviceRegistration>> {
+    await this.user(userId);
+    const pattern = `%${search.toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+    const name = this.db.dialect === "postgres" ? sql`lower(name)` : sql`unicode_lower(name)`;
+    const filter = search ? sql`and (${name} like ${pattern} escape ${"\\"} or platform like ${pattern} escape ${"\\"})` : sql``;
     const rows = await this.db.query<DeviceRegistration>(sql`
-      select d.id, d.name, d.platform, d.created_at as "pairedAt",
-        u.tg_id as "ownerId", u.first_name as "ownerName", u.username as "ownerUsername"
-      from client_devices d join users u on u.tg_id = d.user_id
-      where ${await this.directoryFilter(search, true)}
-      order by d.created_at desc, d.id limit ${limit + 1} offset ${offset}
+      select id, name, platform, created_at as "pairedAt" from client_devices
+      where user_id = ${userId} ${filter}
+      order by created_at desc, id limit ${limit + 1} offset ${offset}
     `);
     return page(rows, offset, limit);
   }

@@ -173,6 +173,8 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
           <IconChevronDown size={14} aria-hidden="true" />
         </Button>} />
         <DropdownMenu.Content className="chat-commands chat-workspace-menu" align="start" sideOffset={5}>
+          <DropdownMenu.Item icon={<IconPlus size={17} aria-hidden="true" />} onClick={onOpenComputers}>{t.add}</DropdownMenu.Item>
+          <DropdownMenu.Separator />
           <DropdownMenu.Item icon={<IconCloud size={17} aria-hidden="true" />} selected={!choice} aria-current={!choice || undefined}
             aria-description={t.cloudHint} onClick={() => onChange(undefined)}>
             <span className="chat-workspace-option">{t.cloud}</span>
@@ -196,8 +198,6 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
           })}
           {!devices && failure == null && <p role="status" className="chat-muted">{t.loading}</p>}
           {failure != null && <p role="alert" className="chat-error-text">{error}</p>}
-          <DropdownMenu.Separator />
-          <DropdownMenu.Item icon={<IconPlus size={17} aria-hidden="true" />} onClick={onOpenComputers}>{t.add}</DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu>
       {selected && <FolderPicker key={selected.id} device={selected} folder={choice?.target.folder} onChange={changeFolder} disabled={disabled} />}

@@ -4,7 +4,7 @@
   overflow-wrap: anywhere;
   font-size: 14px;
 }
-.computers-title, .computer-success, .computer-retry {
+.computer-success, .computer-retry {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -18,6 +18,20 @@
 .computer-success strong { flex: 1; min-width: 8rem; }
 .computer-success svg, .computer-online { color: var(--text-color-kumo-success); }
 .computer-row.chat-setting { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; }
+.computer-add.chat-setting {
+  width: 100%;
+  flex-wrap: nowrap;
+  gap: 14px;
+  padding-block: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: start;
+  border-radius: 16px 16px 0 0;
+}
+.computer-add:only-child { border-radius: 16px; }
+.computer-add:hover { background: var(--chat-hover); }
+.computer-add .computer-icon { color: var(--text-color-kumo-link); }
+.computer-add.chat-setting > svg { align-self: center; margin: 0 0 0 auto; }
 .computer-icon {
   display: grid;
   place-items: center;
@@ -112,7 +126,7 @@
 .computer-step code, .computer-code code { min-width: 0; overflow-wrap: anywhere; user-select: all; font-family: var(--font-utility); font-size: .93em; }
 .computer-token code { font-size: 14px; font-weight: 500; }
 @media (max-width: 520px) {
-  .computer-row.chat-setting { gap: 8px; }
+  .computer-row.chat-setting, .computer-add.chat-setting { gap: 8px; }
   .computer-versions { grid-column: 1 / -1; }
   .computer-step { padding: 16px; }
   .computer-step::before { top: 16px; left: 16px; }

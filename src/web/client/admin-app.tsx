@@ -41,7 +41,7 @@ function Failure({ message, retry }: { message: string; retry?: () => void }) {
 function selection() {
   const params = new URLSearchParams(location.search);
   const view = params.get("view");
-  if (view === "codex" || view === "allowed-users" || view === "devices" || view === "sign-in") return { view, userId: null, threadId: null } as const;
+  if (view === "codex" || view === "allowed-users" || view === "sign-in") return { view, userId: null, threadId: null } as const;
   const user = Number(params.get("user"));
   const userId = Number.isSafeInteger(user) && user > 0 ? user : null;
   const threadId = params.get("thread");
@@ -50,7 +50,7 @@ function selection() {
   }
   if (view === "usage") return { view, userId, threadId: null } as const;
   if (!userId) return { view: "users", userId: null, threadId: null } as const;
-  return { view: view === "memories" || view === "profile" ? view : "threads", userId, threadId: null } as const;
+  return { view: view === "memories" || view === "profile" || view === "devices" ? view : "threads", userId, threadId: null } as const;
 }
 
 type DirectoryItem = WebUser | WebThread | AdminDevice;
@@ -106,7 +106,6 @@ const sections = [
   { id: "conversations", label: "Conversations", icon: IconMessage },
   { id: "usage", label: "Usage", icon: IconChartBar },
   { id: "allowed-users", label: "Allowed users", icon: IconUsers },
-  { id: "devices", label: "Devices", icon: IconDevices },
   { id: "codex", label: "Codex", icon: IconKey },
   { id: "sign-in", label: "Sign-in", icon: IconFingerprint },
 ] as const;
@@ -123,7 +122,7 @@ function useDirectorySearch(id: "user-search" | "device-search") {
   const field = <div className="admin-search">
     <label htmlFor={id}><IconSearch size={18} aria-hidden="true" /></label>
     <input ref={searchInput} id={id} type="search" aria-label={people ? "Find a person" : "Find a device"}
-      placeholder={people ? "Name, username or Telegram ID" : "Device, OS, owner or Telegram ID"} maxLength={200} value={search} onChange={e => setSearch(e.target.value)} />
+      placeholder={people ? "Name, username or Telegram ID" : "Computer name or operating system"} maxLength={200} value={search} onChange={e => setSearch(e.target.value)} />
     {search ? <Button variant="ghost" shape="square" aria-label="Clear search" onClick={() => {
       setSearch(""); setQuery(""); searchInput.current?.focus();
     }}><IconX size={17} aria-hidden="true" /></Button> : people && <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>}
@@ -173,6 +172,7 @@ function App() {
   const openThread = (person: number, id: string, usage = false) => visit(`/admin?user=${person}&thread=${id}${usage ? "&usage=thread" : ""}`);
   const back = () => visit(userId ? `/admin?user=${userId}` : "/admin");
   const openProfile = (id: number) => visit(`/admin?user=${id}&view=profile`);
+  const openDevices = () => visit(`/admin?user=${userId}&view=devices`);
   const openMemories = () => visit(`/admin?user=${userId}&view=memories`);
   const openUsage = () => visit(`/admin?user=${userId}&view=usage`);
   const people = <PeopleList users={users} activeId={userId} filtered={Boolean(query)} onSelect={id => visit(`/admin?user=${id}`)} />;
@@ -182,10 +182,11 @@ function App() {
     switch (view) {
       case "codex": return <CodexConnection />;
       case "allowed-users": return <AllowedUsers />;
-      case "devices": return <AdminDevices openProfile={openProfile} />;
+      case "devices": return <AdminDevices key={userId} userId={userId} name={name} back={back} />;
       case "sign-in": return <AdminSignIn passkeys={passkeys} />;
       case "usage": return <UsageDashboard key={userId} userId={userId} title={userId ? name : "All conversations"} back={back} all={() => visit("/admin?view=usage")} openThread={openThread} />;
-      case "profile": return <UserProfile key={userId} userId={userId} back={back} openThread={id => openThread(userId, id)} openMemories={openMemories} openUsage={openUsage} />;
+      case "profile": return <UserProfile key={userId} userId={userId} back={back} openThread={id => openThread(userId, id)}
+        openMemories={openMemories} openUsage={openUsage} openDevices={openDevices} />;
       case "memories": return <div className="chat-view chat-memories">
         <Memories key={userId} renderHeader={props => <AdminHeader {...props} back={back} icon={IconBrain} />} load={(offset, signal) => apiJson(`/api/users/${userId}/memories?offset=${offset}`, { signal })} />
       </div>;
@@ -193,6 +194,7 @@ function App() {
       case "threads": return <AdminPage key={userId} title={name} icon={IconUser} description={user ? [user.username && user.name, `Telegram ID ${userId}`].filter(Boolean).join(" · ") : undefined} back={home} backLabel="Back to people">
         <div className="admin-person-actions" role="group" aria-label="User actions">
           <Button variant="secondary" onClick={() => openProfile(userId)} icon={<IconUser size={16} aria-hidden="true" />}>Profile</Button>
+          <Button variant="secondary" onClick={openDevices} icon={<IconDevices size={16} aria-hidden="true" />}>Devices</Button>
           <Button variant="secondary" onClick={openMemories} icon={<IconBrain size={16} aria-hidden="true" />}>Memories</Button>
           <Button variant="secondary" onClick={openUsage} icon={<IconChartBar size={16} aria-hidden="true" />}>Usage</Button>
         </div>
@@ -278,19 +280,18 @@ const platforms = {
   linux: { label: "Linux", Icon: IconBrandLinux },
 };
 
-function AdminDevices({ openProfile }: { openProfile: (id: number) => void }) {
+function AdminDevices({ userId, name, back }: { userId: number; name: string; back: () => void }) {
   const { field, query } = useDirectorySearch("device-search");
-  const devices = usePages<AdminDevice>(`/api/admin/devices?q=${encodeURIComponent(query)}`);
+  const devices = usePages<AdminDevice>(`/api/users/${userId}/devices?q=${encodeURIComponent(query)}`);
   return <div className="chat-view chat-home">
-    <AdminHeader title="Devices" icon={IconDevices} refresh={devices.retry} busy={devices.loading} refreshLabel="Refresh devices" />
+    <AdminHeader title="Devices" description={name} back={back} icon={IconDevices} refresh={devices.retry} busy={devices.loading} refreshLabel="Refresh devices" />
     <div className="chat-home-body admin-directory">
       {field}
       <DirectoryList title="Paired computers" pages={devices} empty={query
-        ? <Notice title="No matching devices" description="Try another computer name, operating system or owner." />
+        ? <Notice title="No matching devices" description="Try another computer name or operating system." />
         : <Notice title="No paired computers yet" />}>
         {devices.items.map(device => {
           const { label, Icon } = platforms[device.platform];
-          const owner = [device.ownerName, device.ownerUsername && `@${device.ownerUsername}`, `ID ${device.ownerId}`].filter(Boolean).join(" · ");
           return <li key={device.id} className="admin-device">
             <span className={cn("admin-thread-icon", !device.online && "is-archived")}><Icon size={19} aria-hidden="true" /></span>
             <div className="admin-row-copy">
@@ -299,9 +300,6 @@ function AdminDevices({ openProfile }: { openProfile: (id: number) => void }) {
                 {devices.error ? <Badge variant="neutral">Status unavailable</Badge>
                   : <Badge variant={device.online ? "success" : "neutral"} appearance="dot">{device.online ? "Online" : "Offline"}</Badge>}
               </div>
-              <div><button type="button" className="admin-profile-link" aria-label={`Open profile for ${owner}`} onClick={() => openProfile(device.ownerId)}>
-                <bdi>{owner}</bdi>
-              </button></div>
               <div className="chat-muted">{label} · <time dateTime={new Date(device.pairedAt).toISOString()} title={dates.full(device.pairedAt)}>Paired {dates.day(device.pairedAt)}</time></div>
               {device.online && !devices.error && <>
                 <div>Client {device.clientVersion || "unknown"} · Codex {device.codexVersion || "unknown"}</div>

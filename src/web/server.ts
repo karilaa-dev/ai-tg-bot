@@ -208,17 +208,6 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         const response = Response.json(session, { headers });
         return session.authenticated ? auth.refreshSession(request, response) : response;
       }, true),
-      "/api/admin/devices": read(async request => {
-        const { search, offset } = directoryQuery(request);
-        const page = await options.repository.devices(search, offset);
-        const items = page.items.map((registration): AdminDevice => {
-          const live = options.devices?.status(registration.id);
-          if (!live?.online) return { ...registration, online: false };
-          const { autoEnabled, fullEnabled, verified, clientVersion, codexVersion } = live;
-          return { ...registration, online: true, autoEnabled, fullEnabled, verified, clientVersion, codexVersion };
-        });
-        return Response.json({ items, nextOffset: page.nextOffset }, { headers });
-      }),
       "/api/admin/allowed-users": {
         ...read(async () => Response.json({ users: await options.access.list() }, { headers })),
         POST: guard(async request => {
@@ -293,6 +282,17 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
       "/api/users": read(async request => {
         const { search, offset } = directoryQuery(request);
         return Response.json(await options.repository.users(search, offset), { headers });
+      }),
+      "/api/users/:userId/devices": read<"/api/users/:userId/devices">(async request => {
+        const { search, offset } = directoryQuery(request);
+        const page = await options.repository.devices(integer(request.params.userId), search, offset);
+        const items = page.items.map((registration): AdminDevice => {
+          const live = options.devices?.status(registration.id);
+          if (!live?.online) return { ...registration, online: false };
+          const { autoEnabled, fullEnabled, verified, clientVersion, codexVersion } = live;
+          return { ...registration, online: true, autoEnabled, fullEnabled, verified, clientVersion, codexVersion };
+        });
+        return Response.json({ items, nextOffset: page.nextOffset }, { headers });
       }),
       "/api/users/:userId/memories": read<"/api/users/:userId/memories">(async request => {
         const query = new URL(request.url).searchParams;

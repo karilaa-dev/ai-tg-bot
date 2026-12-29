@@ -175,6 +175,7 @@ try {
   assert(await item(/Workstation.*Online/).isEnabled());
   assert.equal(await item(/Workstation.*Online/).getAttribute("aria-description"), "AI KaRiLaA 0.0.3 · Codex CLI 0.179.9");
   assert.equal(await dialog.count(), 0);
+  assert.equal(await page.getByRole("menuitem").first().innerText(), "Add new computer");
   await item("Add new computer").click();
   await computers.waitFor();
   assert.equal(new URL(page.url()).searchParams.get("view"), "computers");
@@ -219,7 +220,15 @@ try {
   windows.codexVersion = "0.180.0";
   await refresh();
   await codexUpdate.waitFor({ state: "hidden" });
+  assert.equal(await main.locator(".chat-setting").first().innerText(), "Add new computer");
   await button("Add new computer").click();
+  const setupScreen = main.getByRole("heading", { name: "Add new computer", level: 1 });
+  await setupScreen.waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("setup"), "1");
+  assert.equal(await main.locator(".computer-row").count(), 0);
+  assert.equal(await main.locator(".computer-step").count(), 2);
+  assert.equal(await main.getByText("Start a chat").count(), 0);
+  await main.getByText(server.url.origin, { exact: true }).waitFor();
   assert(await platform("Windows").isChecked());
   await main.getByText(/no release for this platform/i).waitFor();
   assert(await button(/Download for Windows/).isDisabled());
@@ -229,6 +238,8 @@ try {
   await main.getByText(linuxInstall, { exact: true }).waitFor();
   assert.equal(await main.getByText(/no release for this platform/i).count(), 0);
 
+  await page.goBack();
+  await computers.waitFor();
   // A new setup opened from Settings must also detect a different platform.
   await main.getByRole("button", { name: "Settings", exact: true }).click();
   await page.evaluate(browserPlatform, "macOS");
@@ -248,33 +259,23 @@ try {
   await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
   await button("Disconnect Old PC").waitFor({ state: "hidden" });
   await button("Add new computer").click();
+  await setupScreen.waitFor();
   assert(await platform("macOS").isChecked());
   await selectPlatform("Windows");
   assert.equal(await download.getAttribute("href"), release + downloads.windows);
-  await main.getByText(/x64 installer/i).waitFor();
-  await main.getByText(/PowerShell/).waitFor();
-  await main.getByText(/install or update the official OpenAI Codex CLI/).waitFor();
-  await main.getByText(/choose “Update”/).waitFor();
-  await main.getByText("Documents\\AI KaRiLaA", { exact: true }).waitFor();
-  await main.getByText(/computer’s system name/).waitFor();
+  await main.getByText(/x64 installer.*PowerShell/).waitFor();
+  await main.getByText(/install or update Codex CLI/).waitFor();
   assert.equal(await main.getByText(/https:\/\/aitg\.karilaa\.dev/).count(), 0, "Only show the address of the current site");
   await selectPlatform("macOS");
   assert.equal(await download.getAttribute("href"), release + downloads.macos);
-  await main.getByText(/Applications/).waitFor();
-  await main.getByText(/Full Disk Access/).waitFor();
-  await main.getByText(/Quit and reopen the app/).waitFor();
-  await main.getByText("~/Documents/AI KaRiLaA", { exact: true }).waitFor();
+  await main.getByText(/Apple silicon.*Applications/).waitFor();
   await page.setViewportSize({ width: 360, height: 680 });
   await selectPlatform("Linux");
   await main.getByText(linuxInstall, { exact: true }).waitFor();
-  await main.getByText(/detects your processor/).waitFor();
-  await main.getByText(/install or update the official OpenAI Codex CLI/).waitFor();
+  await main.getByText(/without sudo.*systemd.*ARM64/).waitFor();
+  await main.getByText(/press Enter to approve in your browser/).waitFor();
   await copyCommand(linuxInstall);
-  await copyCommand("ai-karilaa status");
-  await copyCommand("ai-karilaa update");
-  await copyCommand("ai-karilaa codex update");
-  await main.getByText("~/.ai-karilaa", { exact: true }).waitFor();
-  await copyCommand(linuxAccess);
+  assert.equal(await main.getByText(linuxAccess, { exact: true }).count(), 0);
   assert.equal(await main.getByRole("radio").count(), 3);
   assert.equal(await download.count(), 0);
   assert(await main.locator(".chat-page").evaluate(node => node.scrollWidth <= node.clientWidth));
@@ -282,7 +283,7 @@ try {
   await selectPlatform("macOS");
   assert.equal(await main.getByRole("switch", { name: /v0.0.2/ }).count(), 0);
   await main.getByText("Pair manually").click();
-  await main.getByText(/Website field.*without a trailing slash/).waitFor();
+  await main.getByText(/Paste the code into AI KaRiLaA/).waitFor();
   await button("Get pairing code").click();
   const firstCode = main.getByText(codes[0], { exact: true });
   await firstCode.waitFor();
@@ -308,8 +309,10 @@ try {
   await page.clock.runFor(2_200);
   await main.getByText(/Connected “Laptop”/).waitFor();
   assert.equal(await main.getByText(codes[2], { exact: true }).count(), 0);
-  await main.getByRole("button", { name: "New chat", exact: true }).click();
+  assert.equal(await main.getByRole("button", { name: "New chat", exact: true }).count(), 0);
+  assert.equal(new URL(page.url()).searchParams.has("setup"), false);
   await page.setViewportSize({ width: 1280, height: 900 });
+  await button("New chat").click();
   assert.equal(await composer.inputValue(), "Check project");
   await workspace.click();
   assert.equal(await item("Cloud").getAttribute("aria-current"), "true", "Pairing must not switch the draft's target");
@@ -554,7 +557,16 @@ try {
   devices.push({ ...linux, id: fixtureUuid(115), online: true, verified: true, name: "Paired PC" });
   await refresh();
   await main.getByText(/Connected “Paired PC”/).waitFor();
+  assert.equal(await main.getByRole("button", { name: "New chat", exact: true }).count(), 0);
   await main.getByText(/Waiting for the app to connect/).waitFor({ state: "hidden" });
+  // An approval in a separate tab also completes the original setup screen.
+  await button("Add new computer").click();
+  await setupScreen.waitFor();
+  devices.push({ ...linux, id: fixtureUuid(116), online: true, verified: true, name: "Browser PC" });
+  await refresh();
+  await main.getByText(/Connected “Browser PC”/).waitFor();
+  assert.equal(pairs, 4);
+  assert.equal(await main.locator(".computer-step").count(), 0);
   // The desktop may have cancelled its request while the browser was open.
   await openLink(expiredKey.toString("hex"));
   await confirm.click();
