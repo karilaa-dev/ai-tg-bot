@@ -190,14 +190,13 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
             const invalid = failure != null || (device.online && !device.verified);
             const status = invalid ? connectionError : device.online ? t.online : t.offline;
             const software = device.clientVersion ? `AI KaRiLaA ${device.clientVersion}` : undefined;
-            return <DropdownMenu.Item key={device.id} icon={<span className="chat-computer-icon" title={status}>
-              <ComputerIcon device={device} size={17} />
-              <span className="chat-workspace-status" data-online={device.online && !invalid} data-error={invalid || undefined} />
-            </span>}
+            return <DropdownMenu.Item key={device.id} icon={<ComputerIcon device={device} size={17} />}
               title={software} aria-description={software}
               disabled={!device.online || invalid} selected={active} aria-current={active || undefined}
               onClick={() => choose(device)}>
-              <span className="chat-workspace-name"><bdi title={device.name}>{device.name}</bdi>
+              <span className="chat-workspace-name">
+                <bdi title={device.name}>{device.name}</bdi>
+                <span className="chat-workspace-status" title={status} data-online={device.online && !invalid} data-error={invalid || undefined} />
                 <span className="sr-only">{status}</span>
               </span>
             </DropdownMenu.Item>;

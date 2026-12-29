@@ -197,7 +197,11 @@ try {
   await workspace.click();
   assert.equal(await item("Cloud").getAttribute("aria-current"), "true");
   const computerMenu = page.locator(".chat-computer-menu");
-  assert(await computerMenu.evaluate(node => node.clientWidth <= 224 && node.scrollWidth <= node.clientWidth));
+  const initialWidth = await computerMenu.evaluate(node => node.clientWidth);
+  const longestName = item(/Workstation.*Online/).locator("bdi");
+  assert(await longestName.evaluate(node => node.scrollWidth === node.clientWidth));
+  const nameWidth = await longestName.evaluate(node => node.clientWidth);
+  assert(initialWidth - nameWidth < 88, "The picker fits its contents without a wide empty column");
   assert(!/Windows|Linux|macOS/.test(await computerMenu.innerText()));
   assert(await item("Cloud").evaluate(node => getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)"));
   assert.equal(await computerMenu.getByRole("separator").count(), 1);
@@ -209,6 +213,13 @@ try {
   devices = [linux];
   await refresh();
   await item(/Workstation.*Online/).waitFor({ state: "hidden" });
+  assert(await computerMenu.evaluate(node => node.clientWidth) < initialWidth);
+  devices = [{ ...linux, name: "A very long desktop name ".repeat(3) }];
+  await refresh();
+  const longName = item(/A very long desktop/).locator("bdi");
+  await longName.waitFor();
+  assert(await longName.evaluate(node => node.scrollWidth > node.clientWidth));
+  assert(await computerMenu.evaluate(node => node.scrollWidth <= node.clientWidth));
   assert.equal(await item("Add new computer").count(), 0);
   devices = [];
   await refresh();
@@ -578,7 +589,12 @@ try {
   assert.equal(schedules[0]!.intervalMinutes, 1440);
   assert.equal(schedules[0]!.prompt, "Check the project status.");
   await page.setViewportSize({ width: 320, height: 640 });
-  assert(await page.locator(".chat-view-header").evaluate(node => node.scrollWidth <= node.clientWidth));
+  // Wait for the compact header to replace the desktop controls after resizing.
+  await page.locator(".chat-device-summary bdi").waitFor({ state: "hidden" });
+  await page.waitForFunction(() => {
+    const header = document.querySelector(".chat-view-header");
+    return header && header.scrollWidth <= header.clientWidth;
+  });
   await button(/^Scheduled · next run/).click();
   await dialog.getByRole("heading", { name: "Edit schedule" }).waitFor();
   assert.equal(await dialog.getByLabel("Prompt").inputValue(), "Check the project status.");
@@ -600,10 +616,14 @@ try {
   devices.push({ ...linux, id: fixtureUuid(104), name: "Linux host", online: true, verified: true });
   await workspace.click();
   const linuxHost = item(/Linux host/);
-  const dot = await linuxHost.locator('.chat-workspace-status[data-online="true"]').boundingBox();
-  const hostName = await linuxHost.locator("bdi").boundingBox();
-  assert(dot && hostName && dot.width >= 7 && dot.x + dot.width <= hostName.x);
-  assert.equal(await linuxHost.locator("bdi").innerText(), "Linux host");
+  assert(await linuxHost.evaluate(node => {
+    const dot = node.querySelector<HTMLElement>('.chat-workspace-status[data-online="true"]');
+    const name = node.querySelector("bdi")?.getBoundingClientRect();
+    if (!dot || !name) return false;
+    const bounds = dot.getBoundingClientRect();
+    return dot.offsetWidth === 7 && bounds.left > name.right && bounds.left - name.right <= 8
+      && bounds.top >= name.top && bounds.bottom <= name.bottom;
+  }), "The dot sits immediately after the computer name, on the same line on mobile");
   await item(/Linux host/).click();
   await access.click();
   assert.equal(await page.getByText(linuxAccess, { exact: true }).count(), 0);
