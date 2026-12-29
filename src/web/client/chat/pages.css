@@ -75,6 +75,10 @@
 }
 .chat-run-time { display: grid; flex: 0 0 96px; font-size: 18px; font-weight: 560; font-variant-numeric: tabular-nums; }
 .chat-run-time small { font-size: var(--chat-caption-size); font-weight: 400; color: var(--chat-subtle); }
+.chat-schedule-computer { display: flex; gap: 8px; align-items: center; color: var(--chat-subtle); font-size: var(--chat-meta-size); }
+.chat-schedule-computer > svg { flex-shrink: 0; }
+.chat-schedule-computer bdi { overflow-wrap: anywhere; }
+.chat-schedule-dialog .chat-schedule-computer { margin-bottom: 8px; color: var(--text-color-kumo-default); font-weight: 500; }
 .chat-schedule-form { display: grid; gap: 16px; margin-top: 8px; }
 .chat-schedule-form textarea { min-height: 6.5rem; resize: vertical; }
 .chat-schedule-when { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 12px; align-items: start; }

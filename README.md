@@ -120,7 +120,9 @@ Set the Telegram and Modal credentials and the prebuilt `MODAL_IMAGE_ID` in Dokp
 
 Ask the bot to check something later or periodically, or choose **Schedule…** in a web chat's menu. The **Scheduled** page lets you edit, pause, resume, or delete schedules. Each conversation can have one schedule, either once at a future time or repeating every 60 minutes or longer. Repeating intervals measure elapsed time; an every-24-hours schedule can move by an hour on the local clock when daylight saving changes.
 
-Schedules are stored in the database and run while the bot process is online, even if the website is closed. Results appear in the same conversation and its Telegram topic. After downtime, the bot runs one overdue check and advances to a future occurrence. Checks never overlap another turn in their chat and start at most once per hour per chat, including after edits or deletion and recreation. Archived chats do not run; revoked accounts have their schedules paused. Pausing or deleting stops future runs; use **Stop** in the conversation to cancel an already queued or running check.
+Schedules run while the bot is online, even with the website closed. Cloud results appear in the chat and its Telegram topic. Computer schedules use the same PC, folder and access mode as the chat. Results stay in the website chat. If the computer is offline or the saved mode is disabled, the check waits. Removing a computer pauses its schedules.
+
+After downtime, the bot runs one overdue check and advances to a future occurrence. Checks never overlap another turn in their chat and start at most once per hour per chat, including after edits or deletion and recreation. Archived chats do not run. Revoked accounts have their schedules paused. Pausing or deleting stops future runs. Use **Stop** in the conversation to cancel an already queued or running check.
 
 Chat search shows message snippets and a conversation preview without marking the chat read. Unread indicators apply only to conversations originally created on the website.
 

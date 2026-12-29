@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { chromium } from "playwright-core";
+import type { ChatSchedule, ChatScheduleInput } from "../../src/web/chat-types.js";
 import type { ClientDevice, DeviceTarget, DeviceWorkspace } from "../../src/web/device-types.js";
 import { fixtureUuid } from "./uuid-fixtures.js";
 import { server } from "./chat-preview.js";
@@ -64,6 +65,24 @@ try {
   const acknowledgements: unknown[] = [];
   const creations: (DeviceTarget | undefined)[] = [];
   const assignments = new Map<string, DeviceWorkspace>();
+  const schedules: ChatSchedule[] = [];
+  await page.route("**/api/chat/schedules", async route => {
+    const request = route.request();
+    assert.equal(request.headers()["x-chat-user"], "1001");
+    if (request.method() === "GET") return route.fulfill({ json: { items: schedules } });
+    assert.equal(request.method(), "POST");
+    assert.equal(request.headers()["x-chat-request"], "1");
+    const body: ChatScheduleInput = request.postDataJSON();
+    // The server derives the computer from the thread. A schedule must never
+    // send a fresh grant, change access or select another destination.
+    assert.deepEqual(Object.keys(body).sort(), ["intervalMinutes", "nextRunAt", "prompt", "threadId", "title"]);
+    const target = assignments.get(body.threadId);
+    assert(target);
+    const saved = { ...body, device: { name: target.name, mode: target.mode }, id: fixtureUuid(310),
+      enabled: true, lastRunAt: null, lastTurnId: null, createdAt: Date.now(), updatedAt: Date.now() };
+    schedules.push(saved);
+    return route.fulfill({ status: 201, json: saved });
+  });
   let devices = [windows, linux];
   let dropTarget = false;
   let sent = 0;
@@ -512,9 +531,35 @@ try {
   await page.keyboard.press("Escape");
   await button("Chat actions").click();
   await page.getByRole("menuitem", { name: "Fork chat" }).waitFor();
-  assert.equal(await page.getByRole("menuitem", { name: /Schedule/ }).count(), 0);
+  await item("Schedule…").click();
+  await dialog.getByText(/Runs automatically when the computer is online/).waitFor();
+  await dialog.getByText("Laptop", { exact: true }).waitFor();
+  await dialog.getByText("Full access", { exact: true }).waitFor();
+  await dialog.getByLabel("Prompt").fill("Check the project status.");
+  await dialog.getByRole("button", { name: "Schedule", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(schedules.length, 1);
+  assert.equal(schedules[0]!.threadId, new URL(page.url()).searchParams.get("thread"));
+  assert.equal(schedules[0]!.intervalMinutes, 1440);
+  assert.equal(schedules[0]!.prompt, "Check the project status.");
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert(await page.locator(".chat-view-header").evaluate(node => node.scrollWidth <= node.clientWidth));
+  await button(/^Scheduled · next run/).click();
+  await dialog.getByRole("heading", { name: "Edit schedule" }).waitFor();
+  assert.equal(await dialog.getByLabel("Prompt").inputValue(), "Check the project status.");
+  assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
   await page.keyboard.press("Escape");
-  await page.getByRole("menu").waitFor({ state: "hidden" });
+  await dialog.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await button("Scheduled").click();
+  const scheduleRow = main.locator(".chat-schedule-row");
+  await scheduleRow.getByText("Laptop", { exact: true }).waitFor();
+  await scheduleRow.getByText("Full access", { exact: true }).waitFor();
+  schedules[0]!.nextRunAt = Date.now() - 60_000;
+  await refresh();
+  await scheduleRow.getByText("Waiting to run", { exact: true }).waitFor();
+  assert.equal(credentials.length, 5);
+  console.log("Computer schedule, saved access mode, waiting state, desktop and mobile controls passed");
   await button("New chat").click();
   await page.setViewportSize({ width: 320, height: 640 });
   devices.push({ ...linux, id: fixtureUuid(104), name: "Linux host", online: true });

@@ -1,6 +1,8 @@
 import { unfinishedTurnStatuses } from "../turnLifecycle.js";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
+import { workspace } from "../../devices/workspace.js";
+import type { DeviceWorkspace } from "../../web/device-types.js";
 import { ScheduleError, ScheduleInputSchema, SchedulePatchSchema, MIN_SCHEDULE_INTERVAL_MS,
   type ChatSchedule, type ChatScheduleInput, type ChatSchedulePatch } from "../../scheduling/types.js";
 import { createTextSearch } from "../search.js";
@@ -16,14 +18,18 @@ interface ScheduleRow {
   last_run_at: number | null; last_turn_id: number | null; created_at: number; updated_at: number;
 }
 
+export type DeviceReady = (userId: number, device: DeviceWorkspace) => boolean;
+export type DueSchedule = { id: string; user_id: number; next_run_at: number };
+export const SCHEDULE_PAGE_SIZE = 100;
+
 export class SchedulesRepo {
   constructor(private readonly db: SqlExecutor) {}
 
   async list(userId: number): Promise<ChatSchedule[]> {
-    return (await this.db.query<ScheduleRow>(sql`
-      select s.* from chat_schedules s join threads t on t.id = s.thread_id
+    return (await this.db.query<ScheduleRow & { device_workspace: string | null }>(sql`
+      select s.*, t.device_workspace from chat_schedules s join threads t on t.id = s.thread_id
       where s.user_id = ${userId} and t.user_id = ${userId} order by s.created_at desc, s.id
-    `)).map(view);
+    `)).map(row => view(row, workspace(row)));
   }
 
   async create(userId: number, raw: ChatScheduleInput, now = Date.now()): Promise<ChatSchedule> {
@@ -31,7 +37,7 @@ export class SchedulesRepo {
     future(input.nextRunAt, now);
     return this.db.transaction(async tx => {
       await lockThreadTransaction(tx, input.threadId);
-      await requireThread(tx, userId, input.threadId);
+      const device = await requireThread(tx, userId, input.threadId);
       if (await queryOne(tx, sql`select id from chat_schedules where thread_id = ${input.threadId}`)) {
         throw new ScheduleError(409, "This chat already has a schedule. Edit it instead.");
       }
@@ -39,7 +45,7 @@ export class SchedulesRepo {
         insert into chat_schedules(id, user_id, thread_id, title, prompt, interval_minutes, next_run_at, enabled, created_at, updated_at)
         values (${randomUUID()}, ${userId}, ${input.threadId}, ${input.title}, ${input.prompt}, ${input.intervalMinutes},
           ${input.nextRunAt}, 1, ${now}, ${now}) returning *
-      `));
+      `), device);
     });
   }
 
@@ -48,13 +54,13 @@ export class SchedulesRepo {
     return this.withOwned(userId, id, async (tx, row) => {
       const nextRunAt = input.nextRunAt ?? row.next_run_at;
       if (input.nextRunAt !== undefined || input.enabled === true) future(nextRunAt, now);
-      if (input.enabled !== false) await requireThread(tx, userId, row.thread_id);
+      const device = await requireThread(tx, userId, row.thread_id, input.enabled === false);
       return view(await insertReturning<ScheduleRow>(tx, sql`
         update chat_schedules set title = ${input.title ?? row.title}, prompt = ${input.prompt ?? row.prompt},
           interval_minutes = ${input.intervalMinutes === undefined ? row.interval_minutes : input.intervalMinutes},
           next_run_at = ${nextRunAt}, enabled = ${input.enabled === undefined ? row.enabled : Number(input.enabled)},
           updated_at = ${now} where id = ${id} and user_id = ${userId} returning *
-      `));
+      `), device);
     });
   }
 
@@ -73,23 +79,34 @@ export class SchedulesRepo {
     });
   }
 
-  due(now: number): Promise<{ id: string; user_id: number }[]> {
-    return this.db.query(sql`select s.id, s.user_id from chat_schedules s join threads t on t.id = s.thread_id
+  due(now: number, after?: DueSchedule): Promise<DueSchedule[]> {
+    return this.db.query(sql`select s.id, s.user_id, s.next_run_at from chat_schedules s join threads t on t.id = s.thread_id
       where s.enabled = 1 and s.next_run_at <= ${now} and t.archived = 0
+      ${after ? sql`and (s.next_run_at, s.id) > (${after.next_run_at}, ${after.id})` : sql``}
       and not exists (select 1 from turn_runs r where r.thread_id = s.thread_id
         and (r.status in (${unfinishedTurnStatuses})
           or (r.schedule_id is not null and coalesce(r.started_at, r.accepted_at) > ${now - MIN_SCHEDULE_INTERVAL_MS})))
-      order by s.next_run_at, s.id limit 100`);
+      order by s.next_run_at, s.id limit ${SCHEDULE_PAGE_SIZE}`);
   }
 
   /** The durable turn and schedule advance commit together, before a worker is woken. */
-  async enqueue(userId: number, id: string, now = Date.now()): Promise<{ threadId: string; turnId: number } | null> {
+  async enqueue(userId: number, id: string, now = Date.now(), deviceReady?: DeviceReady): Promise<{ threadId: string; turnId: number } | null> {
     try {
       return await this.withOwned(userId, id, async (tx, row) => {
         if (!row.enabled || row.next_run_at > now) return null;
         const thread = await new ThreadsRepo(tx).get(row.thread_id);
         const user = await new UsersRepo(tx).get(userId);
         if (!thread || thread.user_id !== userId || thread.archived || !user) return null;
+        const device = workspace(thread);
+        if (device) {
+          if (!await registered(tx, userId, device)) {
+            await tx.execute(sql`update chat_schedules set enabled = 0, updated_at = ${now} where id = ${id}`);
+            return null;
+          }
+          // Keep the due time and one-shot flag intact while the computer
+          // is offline. The runtime rechecks access before starting any work.
+          if (!deviceReady?.(userId, device)) return null;
+        }
         const busy = await queryOne(tx, sql`select id from turn_runs where thread_id = ${thread.id}
           and (status in (${unfinishedTurnStatuses})
             or (schedule_id is not null and coalesce(started_at, accepted_at) > ${now - MIN_SCHEDULE_INTERVAL_MS})) limit 1`);
@@ -102,10 +119,10 @@ export class SchedulesRepo {
         ].join("\n");
         const turns = new TurnRunsRepo(tx, createTextSearch(tx, tx.dialect));
         const accepted = await turns.accept({
-          userId, threadId: thread.id, chatId: userId, messageThreadId: thread.topic_id, locale: user.lang,
+          userId, threadId: thread.id, chatId: userId, messageThreadId: device ? null : thread.topic_id, locale: user.lang,
           kind: "text", textPlain: text, content: { text, scheduledTaskId: id, scheduledFor: row.next_run_at },
           sources: [], webRequestId: `schedule_${id}_${row.next_run_at}`,
-          scheduled: { id, origin: thread.origin },
+          scheduled: { id, origin: device ? "web" : thread.origin },
         });
         const interval = row.interval_minutes === null ? null : row.interval_minutes * 60_000;
         const next = interval === null ? row.next_run_at : Math.max(now + MIN_SCHEDULE_INTERVAL_MS,
@@ -124,14 +141,25 @@ export class SchedulesRepo {
 function future(time: number, now: number) {
   if (time <= now) throw new ScheduleError(400, "Choose a future time for the next run.");
 }
-async function requireThread(tx: SqlExecutor, userId: number, id: string) {
+function registered(tx: SqlExecutor, userId: number, device: DeviceWorkspace) {
+  // Serialize against unlinking so an already revoked schedule cannot be
+  // re-enabled by a concurrent edit. SQLite already holds the write lock.
+  return queryOne(tx, sql`select id from client_devices where id = ${device.deviceId} and user_id = ${userId}
+    and platform = ${device.platform} ${tx.dialect === "postgres" ? sql`for key share` : sql``}`);
+}
+async function requireThread(tx: SqlExecutor, userId: number, id: string, pausing = false) {
   const thread = await new ThreadsRepo(tx).get(id);
   if (!thread || thread.user_id !== userId) throw new ScheduleError(404, "Conversation not found.");
-  if (thread.device_workspace) throw new ScheduleError(409, "Scheduled checks are unavailable in computer chats.");
-  if (thread.archived) throw new ScheduleError(409, "Fork this archived conversation to schedule it.");
+  if (!pausing && thread.archived) throw new ScheduleError(409, "Fork this archived conversation to schedule it.");
+  const device = workspace(thread);
+  if (!pausing && device && !await registered(tx, userId, device)) {
+    throw new ScheduleError(409, "This computer is no longer connected to your account.");
+  }
+  return device;
 }
-function view(row: ScheduleRow): ChatSchedule {
+function view(row: ScheduleRow, device?: DeviceWorkspace): ChatSchedule {
   return { id: row.id, threadId: row.thread_id, title: row.title, prompt: row.prompt, intervalMinutes: row.interval_minutes,
+    ...(device && { device: { name: device.name, mode: device.mode } }),
     nextRunAt: row.next_run_at, enabled: Boolean(row.enabled), lastRunAt: row.last_run_at, lastTurnId: row.last_turn_id,
     createdAt: row.created_at, updatedAt: row.updated_at };
 }

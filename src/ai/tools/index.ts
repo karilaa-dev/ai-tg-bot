@@ -32,7 +32,7 @@ type ToolFactory = (input: ToolBuildInput) => BotToolRegistry[string];
 function toolFactories(input: ToolBuildInput): Record<string, ToolFactory> {
   return {
     memo: createMemoTool,
-    ...(!input.device && { schedule_chat: createScheduleChatTool }),
+    schedule_chat: createScheduleChatTool,
     search_thread: createSearchThreadTool,
     load_message: createLoadMessageTool,
     ...(!input.device && { search_in_file: createSearchInFileTool, read_file_section: createReadFileSectionTool }),

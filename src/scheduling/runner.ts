@@ -1,5 +1,5 @@
 import type { AccessControl } from "../access/control.js";
-import type { SchedulesRepo } from "../db/repos/schedules.js";
+import { SCHEDULE_PAGE_SIZE, type DeviceReady, type DueSchedule, type SchedulesRepo } from "../db/repos/schedules.js";
 import type { Logger } from "../logger.js";
 
 type SchedulerState =
@@ -10,7 +10,9 @@ type SchedulerState =
 
 export class ChatScheduler {
   private state: SchedulerState = { phase: "idle" };
+  private after?: DueSchedule;
   constructor(private readonly input: { schedules: SchedulesRepo; access: Pick<AccessControl, "isAllowed">;
+    deviceReady?: DeviceReady;
     wake(threadId: string): void; logger: Logger }) {}
 
   start(): void {
@@ -34,14 +36,18 @@ export class ChatScheduler {
 
   async tick(now = Date.now()): Promise<void> {
     if (this.isStopping()) return;
-    for (const due of await this.input.schedules.due(now)) {
+    // Offline computers can stay due indefinitely. Rotate through the entire
+    // queue so they cannot keep later checks out of the first page forever.
+    const page = await this.input.schedules.due(now, this.after);
+    this.after = page.length === SCHEDULE_PAGE_SIZE ? page.at(-1) : undefined;
+    for (const due of page) {
       if (this.isStopping()) return;
       try {
         if (!await this.input.access.isAllowed(due.user_id)) {
           await this.input.schedules.update(due.user_id, due.id, { enabled: false });
           continue;
         }
-        const run = await this.input.schedules.enqueue(due.user_id, due.id, now);
+        const run = await this.input.schedules.enqueue(due.user_id, due.id, now, this.input.deviceReady);
         if (run) {
           this.input.wake(run.threadId);
           this.input.logger.info("scheduled chat queued", { scheduleId: due.id, ...run });

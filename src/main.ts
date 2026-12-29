@@ -97,7 +97,9 @@ try {
   turnCoordinator = services.turnCoordinator;
   botServices = services;
   await bot.init();
-  scheduler = new ChatScheduler({ schedules: repos.schedules, access, logger, wake: id => services.turnCoordinator.wake(id) });
+  scheduler = new ChatScheduler({ schedules: repos.schedules, access, logger,
+    deviceReady: (userId, device) => devices.readyForSchedule(userId, device),
+    wake: id => services.turnCoordinator.wake(id) });
   scheduler.start();
   const costs = new ModalCosts(config, () => {
     costClient ??= createModalClient(config);

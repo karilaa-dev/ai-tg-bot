@@ -55,6 +55,9 @@ async function fixture() {
   }
   const repository = new ConversationRepository(db.db, repos);
   const chat = signInOnlyChat();
+  chat.service.schedules = async id => ({ items: await repos.schedules.list(id) });
+  chat.service.createSchedule = (id, input) => repos.schedules.create(id, input);
+  chat.service.updateSchedule = (id, key, patch) => repos.schedules.update(id, key, patch);
   chat.service.threads = (id, offset) => repository.threads(id, offset);
   chat.service.createThread = async (userId, title = "Computer", device) => {
     const thread = await repos.threads.create({ userId, title, device, topicId: null, origin: "web" });
@@ -137,6 +140,28 @@ it("requires a signed-in owner and a fresh single-use desktop enrollment", async
   expect((await f.request(`devices/${device!.id}/revoke`, {})).status).toBe(200);
   expect(await f.list()).toEqual([]);
   expect((await f.request("threads", input)).status).toBe(404);
+});
+
+it("schedules an offline computer from its web chat and pauses the task on unlink", async () => {
+  const f = await fixture();
+  const paired = await f.enroll(await f.pair());
+  expect(paired.status).toBe(200);
+  await paired.body?.cancel();
+  const [pc] = await f.list();
+  const device = { deviceId: pc!.id, name: pc!.name, platform: pc!.platform, mode: "auto" as const, folder: f.folder };
+  const thread = await f.repos.threads.create({ userId: owner, topicId: null, origin: "web", device, title: "Tests" });
+  const input = { threadId: thread.id, title: "Daily", prompt: "Run tests", nextRunAt: Date.now() + 60_000, intervalMinutes: 1440 };
+  expect((await f.request("schedules", input, other)).status).toBe(404);
+  expect((await f.request("schedules", { ...input, device: { ...device, mode: "full" } })).status).toBe(400);
+  const created = await f.request("schedules", input);
+  expect(created.status).toBe(201);
+  const schedule = await created.json() as { id: string };
+  expect(schedule).toMatchObject({ enabled: true, threadId: thread.id, device: { name: pc!.name, mode: "auto" } });
+  expect(await (await f.request("schedules", undefined, other)).json()).toEqual({ items: [] });
+  expect((await f.request(`devices/${pc!.id}/revoke`, {})).status).toBe(200);
+  expect(await (await f.request("schedules")).json()).toMatchObject({ items: [{ id: schedule.id, enabled: false }] });
+  expect((await f.relay(`schedules/${schedule.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: true }) })).status).toBe(409);
 });
 
 // Every turn gets a fresh App Server and an executor on the same paired

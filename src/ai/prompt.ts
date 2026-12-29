@@ -124,7 +124,8 @@ export async function renderSystemPrompt(config?: SandboxLimits & Pick<AppConfig
   return [
     base.trimEnd(),
     device ? "" : `The user's chats share a sandbox with elastic limits of ${sandboxLimits(config)}. Answer general hardware questions from these limits without running commands. For measurements, distinguish current guest readings from limits. The model runs separately.`,
-    device ? "" : "Use schedule_chat for requested reminders or future checks. Use the user's time zone and clarify ambiguous times. Each chat supports one schedule. Repeats are at least an hour apart and can shift with daylight saving. Confirm the saved time only after success.",
+    "Use schedule_chat for requested reminders or future checks. Use the user's time zone and clarify ambiguous times. Each chat supports one schedule. Repeats are at least an hour apart and can shift with daylight saving. Confirm the saved time only after success.",
+    device ? "Schedule only in this chat, on this computer, in the same folder and access mode. Checks wait until the client is online with that mode enabled. Missed repeats run once. Results stay in the website chat. If schedule_chat is unavailable, direct the user to the chat's schedule button." : "",
     !device && config && !config.OPENROUTER_API_KEY
       ? "Fish speech synthesis and the transcription provider are unavailable. You can listen to recordings, use local tools and read saved transcripts." : "",
   ].filter(Boolean).join("\n\n");

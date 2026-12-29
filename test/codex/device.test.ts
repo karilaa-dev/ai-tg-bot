@@ -194,7 +194,8 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
     expect(operation).toHaveBeenCalledTimes(1);
     expect(reconnect).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(payloads[0])).toContain("Linux");
-    expect(JSON.stringify(payloads[0])).not.toMatch(/schedule_chat|render_pdf_pages|office_files|\/home\/user\/workspace|generate-audio\/SKILL/);
+    expect(JSON.stringify(payloads[0])).toContain("schedule_chat");
+    expect(JSON.stringify(payloads[0])).not.toMatch(/render_pdf_pages|office_files|\/home\/user\/workspace|generate-audio\/SKILL/);
     expect(draft).toHaveBeenCalled();
     expect(confirmed).toHaveBeenCalledTimes(4);
     expect(telegram).not.toHaveBeenCalled();
@@ -224,8 +225,11 @@ it.each([
   expect(prompt).not.toContain(device.name);
   expect(prompt).toContain("Cloud computer tools");
   expect(prompt).not.toMatch(/search_in_file|read_file_section|transcribe_audio|inspect_media/);
-  expect(prompt).not.toMatch(/bloodshot|schedule_chat|render_office_preview|baku skill|\/home\/user\/|modal-only/i);
-  for (const name of ["schedule_chat", "render_pdf_pages", "inspect_office_file", "render_office_preview", "validate_office_file",
+  expect(prompt).toContain("schedule_chat");
+  expect(prompt).toContain("same folder and access mode");
+  expect(buildTool(input, "schedule_chat")).toBeDefined();
+  expect(prompt).not.toMatch(/bloodshot|render_office_preview|baku skill|\/home\/user\/|modal-only/i);
+  for (const name of ["render_pdf_pages", "inspect_office_file", "render_office_preview", "validate_office_file",
     "search_in_file", "read_file_section", "transcribe_audio", "inspect_media"]) {
     expect(buildTool(input, name)).toBeUndefined();
   }

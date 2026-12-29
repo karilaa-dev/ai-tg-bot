@@ -10,7 +10,7 @@ import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Select } from "@cloudflare/kumo/components/select";
 import { Switch } from "@cloudflare/kumo/components/switch";
-import { IconAlertCircle, IconCalendarClock, IconDots, IconMessage, IconPencil, IconPlayerPause, IconPlayerPlay, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { IconAlertCircle, IconCalendarClock, IconDeviceDesktop, IconDots, IconMessage, IconPencil, IconPlayerPause, IconPlayerPlay, IconRefresh, IconTrash } from "@tabler/icons-react";
 import type { ChatSchedule, ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { chatApi, ChatApiError, describeError, type ChatSchedulePatch } from "./api.js";
@@ -105,11 +105,19 @@ function initialForm(schedule: ChatSchedule | null, threadTitle: string): Form {
     hours: schedule.intervalMinutes === null ? "24" : String(schedule.intervalMinutes / 60), enabled: schedule.enabled };
 }
 
+function ScheduleComputer({ device }: { device: NonNullable<ChatSchedule["device"]> }) {
+  const t = useChatStrings();
+  return <span className="chat-schedule-computer" data-access={device.mode}>
+    <IconDeviceDesktop size={15} aria-hidden="true" /><bdi>{device.name}</bdi>
+    <span className="chat-device-mode">{t.device[device.mode]}</span>
+  </span>;
+}
+
 /** Creates the conversation's schedule, or edits the one it already has. */
 export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules, resume = false }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  thread: Pick<ChatThread, "id" | "title"> | null;
+  thread: Pick<ChatThread, "id" | "title" | "device"> | null;
   schedule: ChatSchedule | null;
   schedules: Schedules;
   /** Opened from Resume because the saved time has passed: the switch starts on and a new time is required. */
@@ -119,6 +127,7 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
   const language = useUiLanguage();
   const id = useId();
   const [form, setForm] = useState<Form>(() => initialForm(schedule, thread?.title ?? ""));
+  const device = schedule?.device ?? thread?.device;
   const openingSchedule = useRef(schedule);
   const [problems, setProblems] = useState<Problems>({});
   const [editor, setEditor] = useState<ScheduleEditor>({ kind: "editing" });
@@ -220,7 +229,9 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
         </div>
       </> : <>
         <Dialog.Title>{schedule ? t.editScheduleTitle : t.newScheduleTitle}</Dialog.Title>
-        <Dialog.Description>{t.scheduleDialogDescription}</Dialog.Description>
+        <Dialog.Description>
+          {device ? <><ScheduleComputer device={device} />{t.scheduleComputerDescription}</> : t.scheduleDialogDescription}
+        </Dialog.Description>
         <form className="chat-schedule-form" noValidate onSubmit={event => { event.preventDefault(); void save(); }}>
           <Input label={t.scheduleName} value={form.title} maxLength={MAX_TITLE} required autoComplete="off" error={problems.title}
             onChange={event => set("title", event.target.value)} />
@@ -258,7 +269,8 @@ async function deleteSchedule(scheduleId: string) {
 
 function scheduleState(schedule: ChatSchedule, t: ChatStrings, format: ReturnType<typeof chatFormat>, now: number): string {
   if (!schedule.enabled) return schedule.intervalMinutes === null && schedule.lastRunAt !== null ? t.scheduleDone : t.schedulePaused;
-  return schedule.nextRunAt <= now ? t.scheduleOverdue : t.scheduleNext(format.when(schedule.nextRunAt, now));
+  if (schedule.nextRunAt <= now) return schedule.device ? t.schedulePending : t.scheduleOverdue;
+  return t.scheduleNext(format.when(schedule.nextRunAt, now));
 }
 
 export function SchedulesView({ schedules, threads, onOpenThread }: {
@@ -313,6 +325,7 @@ export function SchedulesView({ schedules, threads, onOpenThread }: {
             </time>
             <div className="chat-schedule-copy">
               <span className="chat-setting-label chat-schedule-title">{schedule.title}</span>
+              {schedule.device && <ScheduleComputer device={schedule.device} />}
               <p className="chat-schedule-prompt">{schedule.prompt}</p>
               <p className="chat-schedule-meta">
                 <span>{t.scheduleRepeatLabel(schedule.intervalMinutes)}</span>

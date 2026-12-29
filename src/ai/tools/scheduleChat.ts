@@ -19,8 +19,15 @@ export function createScheduleChatTool(input: ToolBuildInput) {
       const userId = input.user.tg_id;
       if (!await new AccessControl(input.db.db).isAllowed(userId)) return { error: "This account is not allowed to use the bot." };
       try {
+        // An instruction from a different chat must not be able to read or
+        // rewrite a scheduled computer task, including one with Full access.
+        if (args.action !== "create") {
+          const schedules = (await input.repos.schedules.list(userId)).filter(schedule =>
+            input.device ? schedule.threadId === input.thread.id : !schedule.device);
+          if (args.action === "list") return { schedules };
+          if (!schedules.some(schedule => schedule.id === args.id)) return { error: "Schedule not found." };
+        }
         switch (args.action) {
-          case "list": return { schedules: await input.repos.schedules.list(userId) };
           case "create": {
             const { action: _action, ...value } = args;
             return { schedule: await input.repos.schedules.create(userId, { ...value, threadId: input.thread.id }) };

@@ -142,8 +142,15 @@ export class DeviceHub {
   }
 
   async revoke(userId: number, id: string) {
-    const removed = await queryOne(this.db, sql`delete from client_devices where id = ${id} and user_id = ${userId} returning id`);
-    if (!removed) throw new ConversationError(404, "Computer not found.");
+    await this.db.transaction(async tx => {
+      const removed = await queryOne(tx, sql`delete from client_devices where id = ${id} and user_id = ${userId} returning id`);
+      if (!removed) throw new ConversationError(404, "Computer not found.");
+      const deviceId = tx.dialect === "postgres" ? sql`device_workspace::jsonb ->> 'deviceId'`
+        : sql`json_extract(device_workspace, '$.deviceId')`;
+      await tx.execute(sql`update chat_schedules set enabled = 0, updated_at = ${Date.now()}
+        where user_id = ${userId} and enabled = 1 and thread_id in
+          (select id from threads where user_id = ${userId} and ${deviceId} = ${id})`);
+    });
     this.clients.get(id)?.close(4001, "revoked");
     this.arrivals.dispatchEvent(new Event(id));
   }
@@ -187,6 +194,14 @@ export class DeviceHub {
       throw new DeviceError("full");
     }
     return client;
+  }
+
+  readyForSchedule(userId: number, device: DeviceWorkspace) {
+    try { return this.connection(userId, device).verified; }
+    catch (error) {
+      if (error instanceof DeviceError) return false;
+      throw error;
+    }
   }
 
   // Only for a turn whose startup lost its previously authorized connection.

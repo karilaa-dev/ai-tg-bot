@@ -284,7 +284,8 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
         <span className="sr-only" role="status" aria-live="polite">{activity ? activityLabel(activity, language) : ""}</span>
       </div>
       <div className="chat-view-actions">
-        {thread?.device ? <ComputerDetails device={thread.device} /> : thread && <Button variant="ghost" className="chat-view-schedule" data-enabled={schedule?.enabled} disabled={!schedule && thread.archived}
+        {thread?.device && <ComputerDetails device={thread.device} />}
+        {thread && <Button variant="ghost" className="chat-view-schedule" data-enabled={schedule?.enabled} disabled={!schedule && thread.archived}
           aria-label={scheduleLabel} title={scheduleLabel} onClick={() => setDialog({ kind: "schedule" })}>
           <IconCalendarClock size={18} aria-hidden="true" /><span className="chat-schedule-label">{schedule ? t.editSchedule : t.scheduleShortcut}</span>
         </Button>}
@@ -293,7 +294,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
           <DropdownMenu.Content className="chat-commands" align="end" sideOffset={6}>
             <DropdownMenu.Item icon={<IconGitFork size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "fork", message: null })} aria-label={t.forkChat} aria-description={t.forkHint}><span>{t.forkChat}<small aria-hidden="true">{t.forkHint}</small></span></DropdownMenu.Item>
             <DropdownMenu.Item disabled={compacting || (action?.kind === "compact" && action.phase === "pending")} icon={<IconFold size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "compact" })} aria-label={t.compactContext} aria-description={t.compactHint}><span>{t.compactContext}<small aria-hidden="true">{t.compactHint}</small></span></DropdownMenu.Item>
-            {!thread?.device && <DropdownMenu.Item disabled={!schedule && thread?.archived} icon={<IconCalendarClock size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "schedule" })} aria-label={schedule ? t.editSchedule : t.scheduleChat} aria-description={t.scheduleHint}><span>{schedule ? t.editSchedule : t.scheduleChat}<small aria-hidden="true">{t.scheduleHint}</small></span></DropdownMenu.Item>}
+            <DropdownMenu.Item disabled={!schedule && thread?.archived} icon={<IconCalendarClock size={16} aria-hidden="true" />} onClick={() => setDialog({ kind: "schedule" })} aria-label={schedule ? t.editSchedule : t.scheduleChat} aria-description={t.scheduleHint}><span>{schedule ? t.editSchedule : t.scheduleChat}<small aria-hidden="true">{t.scheduleHint}</small></span></DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu>
       </div>
