@@ -12,10 +12,9 @@ import { useUiLanguage } from "../i18n.js";
 import { Memories } from "../memories.js";
 import { AccountMenu } from "./account-menu.js";
 import { ChatApiError, chatApi, chatPasskeyApi, describeError } from "./api.js";
-import { Composer } from "./composer.js";
+import { NewChatComposer, type ComputerChoice } from "./devices.js";
 import { ComputersSettings } from "./computer-settings.js";
 import { Conversation } from "./conversation.js";
-import { WorkspacePicker, type ComputerChoice, type WorkspaceDialog } from "./devices.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore } from "./drafts.js";
 import { WorkspaceLoading, type SignedIn } from "./gate.js";
 import { ChatPreferences } from "./preferences.js";
@@ -223,14 +222,12 @@ function Home({ recent, scheduled, name, drafts, maxFileBytes, computer, setComp
   const t = useChatStrings();
   const language = useUiLanguage();
   const [draft, setDraftState] = useState<Draft>(() => drafts.read("new"));
-  const [workspace, setWorkspace] = useState<WorkspaceDialog>();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [creation, setCreation] = useState<RequestState>({ kind: "idle" });
   const setDraft = (next: Draft) => { setDraftState(next); drafts.write("new", next); };
   const start = async (value: Draft) => {
     if (creation.kind === "pending" || !mounted.current || !drafts.active) return;
-    if (computer?.expiresAt !== undefined && Date.now() >= computer.expiresAt) { setWorkspace({ open: true, device: computer.device }); return; }
     setCreation({ kind: "pending" });
     try {
       const thread = await chatApi.createThread(undefined, computer?.target);
@@ -260,10 +257,9 @@ function Home({ recent, scheduled, name, drafts, maxFileBytes, computer, setComp
       <BrandMark />
       <h1 className="chat-home-title">{t.greeting(new Date().getHours())}{name ? `, ${name.split(" ")[0]}` : ""}</h1>
       {creation.kind === "failed" && <Banner variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(creation.error, t.startFailed, language)} />}
-      <Composer draft={draft} onDraftChange={setDraft} onSubmit={value => void start(value)} maxFileBytes={maxFileBytes} disabled={creation.kind === "pending"} autoFocus placeholder={t.askAnything} />
-      <WorkspacePicker choice={computer} dialog={workspace} setDialog={setWorkspace} onOpenComputers={onOpenComputers} disabled={creation.kind === "pending"} onChange={value => {
-        setComputer(value); setCreation({ kind: "idle" });
-      }} />
+      <NewChatComposer draft={draft} onDraftChange={setDraft} onSubmit={value => void start(value)} maxFileBytes={maxFileBytes}
+        choice={computer} onOpenComputers={onOpenComputers} disabled={creation.kind === "pending"}
+        onChange={value => { setComputer(value); setCreation({ kind: "idle" }); }} />
       {notice}
       {recent.length > 0 && <section className="chat-recents">
         <h2>{t.searchRecent}</h2>

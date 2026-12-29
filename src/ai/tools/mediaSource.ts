@@ -34,6 +34,7 @@ export async function readMediaSource(
 ): Promise<Buffer> {
   signal?.throwIfAborted();
   const { file_id, path } = source;
+  if (input.device || input.thread.device_workspace) throw new Error("Computer files cannot be sent to media tools.");
   let bytes: Buffer;
   if (file_id) {
     const file = await getScopedFile(input, file_id);

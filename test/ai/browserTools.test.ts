@@ -161,6 +161,7 @@ describe("Browser Use Codex tools", () => {
       createdFiles,
       repos: {
         files: {
+          listSources: vi.fn(async () => []),
           insertFile: vi.fn(async (value: Record<string, unknown>) => ({ ...stored, ...value, id: stored.id })),
           get: vi.fn(async () => stored),
           rememberSource: vi.fn(async () => undefined),
@@ -206,6 +207,7 @@ describe("Browser Use Codex tools", () => {
       createdFiles,
       repos: {
         files: {
+          listSources: vi.fn(async () => []),
           insertFile: vi.fn(async (value: Record<string, unknown>) => ({
             ...value,
             id: fixtureUuid(72),

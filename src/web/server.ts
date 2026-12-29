@@ -139,6 +139,9 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
     const fetchSite = request.headers.get("Sec-Fetch-Site");
     if (sandboxConsent && (request.headers.get("X-Conversation-Sandbox-Consent") !== "start"
       || (fetchSite && fetchSite !== "same-origin"))) throw new HttpError(403, "Sandbox consent must come from this website.");
+    if (await options.repository.computer?.(uuid(request.params.threadId))) {
+      throw new HttpError(403, "Open this file from the computer chat.");
+    }
     const file = await options.repository.file(uuid(request.params.threadId), uuid(request.params.fileId));
     const mode = url.searchParams.get("mode") ?? "download";
     if (mode !== "auto" && mode !== "download") throw new HttpError(400, "Invalid file mode.");

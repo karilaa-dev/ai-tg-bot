@@ -27,8 +27,9 @@
   border-radius: 10px;
   background: var(--chat-hover);
 }
-.computer-row > button { color: var(--chat-subtle); }
-.computer-row > button:hover { color: var(--text-color-kumo-danger); }
+.computer-actions { display: flex; gap: 4px; color: var(--chat-subtle); }
+.computer-actions > button:last-child:hover { color: var(--text-color-kumo-danger); }
+.computer-rename { display: grid; gap: 12px; margin-top: 12px; }
 .computer-setup { counter-reset: setup; }
 .computer-step {
   position: relative;
@@ -100,9 +101,10 @@
   background: var(--chat-hover);
   border-radius: 10px;
 }
-.computer-code code { user-select: all; font-family: var(--font-utility); font-size: .93em; }
+.computer-step code { user-select: all; font-family: var(--font-utility); font-size: .93em; }
 .computer-token code { font-size: 14px; font-weight: 500; }
 @media (max-width: 520px) {
+  .computer-row.chat-setting { gap: 8px; }
   .computer-step { padding: 16px; }
   .computer-step::before { top: 16px; left: 16px; }
   .computer-step h2 { padding-inline-start: 34px; }

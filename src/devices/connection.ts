@@ -5,9 +5,9 @@ import { raceWithAbort } from "../files/cancel.js";
 import type { DeviceWorkspace } from "../web/device-types.js";
 
 export const DEVICE_FRAME_BYTES = 16 * 1024 * 1024;
-type Reply = { id: string; ok: boolean; folder?: string; data?: string; end?: boolean; packet?: unknown };
-type Operation = { action: "prepare" | "open" | "write" | "read"; mode: DeviceWorkspace["mode"]; folder: string;
-  session?: string; path?: string; data?: string; offset?: number; end?: boolean; limit?: number };
+type Reply = { id: string; ok: boolean; size?: number; folder?: string; data?: string; end?: boolean; packet?: unknown };
+type Operation = { action: "prepare" | "open" | "write" | "stat" | "key" | "preview" | "upload"; mode: DeviceWorkspace["mode"]; folder: string;
+  session?: string; peer?: string; path?: string; data?: string; offset?: number; end?: boolean; limit?: number };
 
 export class DeviceConnection {
   private readonly pending = new Map<string, (reply: Reply) => void>();
@@ -19,7 +19,7 @@ export class DeviceConnection {
   private lastSeen = Date.now();
 
   constructor(readonly id: string, readonly userId: number, readonly autoEnabled: boolean,
-    readonly windowsSandbox?: DeviceWorkspace["windowsSandbox"]) {}
+    readonly windowsSandbox?: DeviceWorkspace["windowsSandbox"], readonly fullEnabled = false) {}
 
   connect(socket: NonNullable<DeviceConnection["socket"]>, allowed: () => Promise<boolean>) {
     this.socket = socket;

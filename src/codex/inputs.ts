@@ -8,7 +8,6 @@ import { createMemoTool } from "../ai/tools/memo.js";
 import { userMemoryState } from "../memory/userMemory.js";
 import { resolveThreadFileDescriptors } from "../sandbox/threadFiles.js";
 import { SANDBOX_TELEGRAM_FILES } from "../sandbox/paths.js";
-import { detectImageMediaType } from "../files/mediaType.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
 import type { ThreadBridge } from "./threadBridge.js";
 import type { ImageGeneration } from "../ai/tools/types.js";
@@ -31,12 +30,12 @@ export class MediaPreparationError extends Error {}
 // Never interpret file ids in user-supplied text as permissions or local paths.
 export async function userInput(bridge: ThreadBridge, message: MessageRow, signal: AbortSignal, steering = false) {
   const input: UserInput[] = [{ type: "text", text: message.text_plain, text_elements: [] }];
+  // The server model gets a file card. Only the paired computer can open its path.
+  if (bridge.device) return { input, clientUserMessageId: String(message.id) };
   const files = await bridge.repos.files.listForMessage(message.id);
   const selected = files.filter(nativeKind);
   const paths = new Map<string, string>();
-  // localImage and localAudio are server paths. Never treat a device path
-  // as a path on the worker. Use the already-authorized chat bytes instead.
-  if (!bridge.device && selected.length && bridge.commandRuntime) {
+  if (selected.length && bridge.commandRuntime) {
     try {
       const descriptors = await resolveThreadFileDescriptors({ repos: bridge.repos, thread: bridge.thread, maxMessageId: message.id }, signal, selected.map(file => file.id));
       const synced = await bridge.commandRuntime.materializeFiles({
@@ -56,16 +55,6 @@ export async function userInput(bridge: ThreadBridge, message: MessageRow, signa
     const kind = nativeKind(file);
     const path = paths.get(file.id);
     if (kind === "localImage" && !path) {
-      if (bridge.device) {
-        try {
-          const { bytes } = await bridge.resolveFile(file, signal);
-          const mime = detectImageMediaType(bytes);
-          if (mime && bytes.length <= MAX_FILE_BYTES) {
-            input.push({ type: "image", url: `data:${mime};base64,${bytes.toString("base64")}` });
-            continue;
-          }
-        } catch { signal.throwIfAborted(); }
-      }
       // Defer a live correction until its own turn, where the original is
       // accessible by ID even if the inline preview still cannot be staged.
       if (steering) throw new MediaPreparationError("Cannot include the image correction.");
@@ -120,11 +109,11 @@ export async function additionalContext(
       computer_name: bridge.device.name, working_directory: bridge.device.folder,
     }) };
     context.files = { kind: "application", value:
-      "Use materialize_chat_files with file_ids to copy chat attachments to this computer. Use the returned native paths for commands. "
-      + "For create_file, prepare_response and other chat tools, /file.txt is relative to the selected working folder. Only attach files the user has asked you to share in chat." };
+      "The tools and preinstalled skills of the cloud computer are unavailable here. Only use the tools listed for this turn and programs you verify on this PC. Use materialize_chat_files with file_ids to locate existing computer files. Use the returned native paths for commands. "
+      + "For create_file, prepare_response and other chat tools, /file.txt is relative to the selected working folder. Attach requested files as references to their current locations. Never send file contents to a server for previews." };
     context.sound = { kind: "application", value: bridge.config.OPENROUTER_API_KEY
-      ? "Use audio__generate_speech for requested spoken audio. Use audio__transcribe_audio with an audio file under 20 MiB, or reuse a saved transcript."
-      : "Speech generation and transcription are unavailable. Reuse saved transcripts or listen directly." };
+      ? "Use audio__generate_speech for requested spoken audio. Computer files cannot be sent for transcription."
+      : "Speech generation and transcription are unavailable. Use local software only if available." };
     context.video = { kind: "application", value:
       "Check available software on the computer before working with video. Extract audio or frames using installed software when needed." };
   } else {

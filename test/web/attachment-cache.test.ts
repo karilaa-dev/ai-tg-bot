@@ -603,3 +603,31 @@ it("cancels account retries at logout and requires a verified session before cre
   await expect(from.fetch(from.url(fixtureUuid(1), fixtureUuid(1)), {})).rejects.toMatchObject({ name: "AbortError" });
   expect(fetch).toHaveBeenCalledOnce();
 });
+
+it("invalidates a computer preview before reopening it offline and never reuses its blob on remount", async () => {
+  const revoke = vi.spyOn(URL, "revokeObjectURL");
+  let online = true;
+  const from = source(cache(), async (_url, init) => {
+    if (!online) return new Response(null, { status: 409 });
+    return new Response(init.method === "HEAD" ? null : "pc file", { headers: {
+      "X-Karilaa-Computer": "1", "Cache-Control": "no-store", "Content-Type": "text/plain",
+    } });
+  });
+  const view = mount(from);
+  view.loader.load(file(fixtureUuid(1)), "auto");
+  await vi.waitFor(() => expect(view.state()?.status).toBe("ready"));
+  const first = readyUrl(view);
+  view.loader.dispose();
+  expect(revoke).toHaveBeenCalledWith(first);
+  const second = mount(from);
+  expect(second.state()).toBeUndefined();
+  second.loader.load(file(fixtureUuid(1)), "auto");
+  await vi.waitFor(() => expect(second.state()?.status).toBe("ready"));
+  const ready = second.state();
+  if (ready?.status !== "ready" || !ready.verify) throw new Error("Computer preview must be verified");
+  expect(await ready.verify()).toBe(true);
+  online = false;
+  expect(await ready.verify()).toBe(false);
+  expect(second.state()).toMatchObject({ status: "error", error: expect.stringContaining("Start the AI KaRiLaA client") });
+  expect(revoke).toHaveBeenCalledWith(ready.url);
+});

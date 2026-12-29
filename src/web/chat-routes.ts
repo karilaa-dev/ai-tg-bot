@@ -1,7 +1,8 @@
+import { ComputerFiles } from "./device-files.js";
 import { clientDownloadCatalog } from "./client-downloads.js";
 import { DeviceTargetSchema } from "../devices/workspace.js";
 import { locales } from "../locales.js";
-import { FileTooLargeError, MAX_TRANSCRIPTION_BYTES, webFileLimits } from "../files/limits.js";
+import { FileTooLargeError, MAX_CHAT_UPLOAD_FILES, MAX_TRANSCRIPTION_BYTES, webFileLimits } from "../files/limits.js";
 import { audioFormat, EmptyTranscriptError, InvalidAudioError, TranscriptionHttpError } from "../audio/transcription.js";
 import { transcribeRecording } from "../audio/recording.js";
 import { matchesIfNoneMatch, privateMediaHeaders } from "./http-cache.js";
@@ -23,7 +24,9 @@ import { readChatUpload } from "./chat-upload.js";
 import { uploadStorageInstance } from "./upload-budget.js";
 const MAX_JSON_BYTES = 256 * 1024;
 const TitleSchema = z.object({ device: DeviceTargetSchema.optional(), title: z.string().trim().min(1).refine(value => Array.from(value).length <= 128).optional() }).strict();
-const SendSchema = ChatSendSchema.strict();
+const SendSchema = ChatSendSchema.safeExtend({
+  deviceUploads: z.array(z.uuid()).min(1).max(MAX_CHAT_UPLOAD_FILES).optional(),
+}).strict();
 const ForkSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() }).strict();
 const KashkaSpeechSchema = z.object({ revision: z.number().int().positive() }).strict();
 const ReadSchema = z.object({ messageId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
@@ -45,6 +48,8 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
   const kashka = new KashkaChat(options.db, options.config);
   const reads = new ChatRateLimit(240);
   const writes = new ChatRateLimit(30);
+  const chunks = new ChatRateLimit(900);
+  const computerFiles = new ComputerFiles(options);
   const tasks = new Set<Promise<Response>>();
   const submitting = new Set<number>();
   const transcribing = new Set<number>();
@@ -52,6 +57,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
   const passkeyLogins = new ChatRateLimit(20);
   const globalPasskeyLogins = new ChatRateLimit(300);
   shutdownSignal.addEventListener("abort", () => {
+    chunks.clear(); computerFiles.clear();
     auth.clear(); passkeys.clear(); reads.clear(); writes.clear(); passkeyStarts.clear(); passkeyLogins.clear(); globalPasskeyLogins.clear();
   }, { once: true });
   const signedOut = (): ChatSession => ({ authenticated: false, loginAvailable: auth.available && Boolean(options.chat), passkeyAvailable: auth.available && passkeys.available });
@@ -99,12 +105,12 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
     }
     return userId;
   }
-  function user<Path extends string>(handler: (request: BunRequest<Path>, userId: number, chat: ChatService) => Promise<Response>) {
+  function user<Path extends string>(handler: (request: BunRequest<Path>, userId: number, chat: ChatService) => Promise<Response>, limiter?: ChatRateLimit) {
     return guard<Path>(async request => {
       const userId = await requireBoundSession(request);
       if (!await options.access.isAllowed(userId)) throw new WebHttpError(403, "This Telegram account is not allowed to use this bot.");
       const chat = service();
-      (request.method === "GET" || request.method === "HEAD" ? reads : writes).take(String(userId));
+      (limiter ?? (request.method === "GET" || request.method === "HEAD" ? reads : writes)).take(String(userId));
       await chat.profile(userId);
       return auth.refreshSession(request, await handler(request, userId, chat));
     });
@@ -234,6 +240,12 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
       "/api/chat/devices": read(async (_request, userId) =>
         Response.json({ devices: await options.devices?.list(userId) ?? [] })),
       "/api/chat/devices/pair": { POST: user(async (_request, userId) => Response.json(devices().pair(userId))) },
+      "/api/chat/devices/:id/rename": {
+        POST: user<"/api/chat/devices/:id/rename">(async (request, userId) => {
+          await devices().rename(userId, uuid(request.params.id), await json(request));
+          return Response.json({ ok: true });
+        }),
+      },
       "/api/chat/devices/:id/revoke": {
         POST: user<"/api/chat/devices/:id/revoke">(async (request, userId) => {
           await devices().revoke(userId, uuid(request.params.id));
@@ -279,7 +291,14 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
         POST: user<"/api/chat/threads/:threadId/messages">(async (request, userId, chat) => {
           const threadId = await owned(request, userId, chat);
           // Text is small, size-bounded JSON under the write rate limit, so it never waits for an upload slot.
-          if (!isMultipart(request)) return Response.json(await chat.send(userId, threadId, await textInput(request)), { status: 202 });
+          if (!isMultipart(request)) {
+            const { deviceUploads, ...input } = await textInput(request);
+            const files = deviceUploads ? { computerFiles: await computerFiles.consume(userId, threadId, deviceUploads) } : {};
+            return Response.json(await chat.send(userId, threadId, { ...input, ...files }), { status: 202 });
+          }
+          if (await options.repository.computer?.(threadId)) {
+            throw new WebHttpError(400, "Use an encrypted transfer for computer attachments.");
+          }
           if (submitting.has(userId)) throw new WebHttpError(429, "Your previous message is still being accepted. Try again shortly.", { "Retry-After": "1" });
           if (submitting.size >= 3) throw new WebHttpError(503, "Other uploads are processing. Try again shortly.");
           submitting.add(userId);
@@ -308,9 +327,27 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
       "/api/chat/threads/:threadId/compact": { POST: user<"/api/chat/threads/:threadId/compact">(async (request, userId, chat) => {
         return Response.json(await chat.compact(userId, await owned(request, userId, chat)), { status: 202 });
       }) },
+      "/api/chat/threads/:threadId/device-files": {
+        ...read<"/api/chat/threads/:threadId/device-files">(async (request, userId, chat) => {
+          const threadId = await owned(request, userId, chat);
+          return Response.json({ computer: Boolean(await options.repository.computer(threadId)) });
+        }),
+        POST: user<"/api/chat/threads/:threadId/device-files">(async (request, userId, chat) =>
+          computerFiles.upload(request, userId, await owned(request, userId, chat)), chunks),
+      },
       "/api/chat/threads/:threadId/files/:fileId": {
-        ...read<"/api/chat/threads/:threadId/files/:fileId">(async (request, userId, chat) => { await owned(request, userId, chat); return attachment(request); }),
-        POST: user<"/api/chat/threads/:threadId/files/:fileId">(async (request, userId, chat) => { await owned(request, userId, chat); return attachment(request); }),
+        ...read<"/api/chat/threads/:threadId/files/:fileId">(async (request, userId, chat) => {
+          const threadId = await owned(request, userId, chat);
+          const device = await options.repository.computer?.(threadId);
+          return device ? computerFiles.preview(request, userId, threadId, uuid(request.params.fileId), device) : attachment(request);
+        }),
+        POST: user<"/api/chat/threads/:threadId/files/:fileId">(async (request, userId, chat) => {
+          const threadId = await owned(request, userId, chat);
+          const device = await options.repository.computer?.(threadId);
+          if (device) return computerFiles.preview(request, userId, threadId, uuid(request.params.fileId), device);
+          writes.take(String(userId));
+          return attachment(request);
+        }, chunks),
       },
       "/api/chat/avatar": read(async (request, userId, chat) => {
         const avatar = await chat.avatar(userId);
@@ -393,9 +430,9 @@ export async function json(request: Request): Promise<unknown> {
   try { return JSON.parse(body); }
   catch { throw new WebHttpError(400, "Invalid JSON."); }
 }
-async function textInput(request: Request): Promise<Parameters<ChatService["send"]>[2]> {
+async function textInput(request: Request) {
   const input = SendSchema.parse(await json(request));
-  if (!input.text.trim()) throw new WebHttpError(400, "Write a message or attach a file.");
+  if (!input.text.trim() && !input.deviceUploads) throw new WebHttpError(400, "Write a message or attach a file.");
   return input;
 }
 async function uploadInput(request: Request, userId: number, options: WebServerOptions): Promise<{ value: Parameters<ChatService["send"]>[2]; dispose(): Promise<void> }> {

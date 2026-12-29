@@ -1,3 +1,6 @@
+import { DeviceHub } from "../../src/devices/hub.js";
+import { DeviceConnection } from "../../src/devices/connection.js";
+import { computerFilePath } from "../../src/devices/files.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
@@ -148,6 +151,40 @@ describe("shared web and Telegram conversations", () => {
     expect(env.services.routerState.pendingTextBursts.size).toBe(0);
     await new Promise(resolve => setTimeout(resolve, 1_100));
     expect(await env.repos.turnRuns.listForThread(thread.id)).toEqual([]);
+  });
+
+  it("accepts metadata-only computer attachments without a server file, index, Telegram mirror, or byte fallback", async () => {
+    const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "linux" as const,
+      name: "PC", folder: "/home/pc/Project" };
+    const hub = new DeviceHub(env.db.db, env.services.access);
+    vi.spyOn(hub, "connection").mockReturnValue(new DeviceConnection(device.deviceId, env.user.id, true));
+    chat = new BotChatService({ devices: hub, services: env.services, api: env.bot.api,
+      repository: new ConversationRepository(env.db.db, env.repos) });
+    const thread = await chat.createThread(env.user.id, "On PC", device);
+    const plain = new File(["private"], "note.txt", { type: "text/plain" });
+    const bytes = vi.spyOn(plain, "arrayBuffer");
+    await expect(chat.send(env.user.id, thread.id, { text: "", requestId: randomUUID(), files: [plain] }))
+      .rejects.toThrow("Wrong upload destination");
+    expect(bytes).not.toHaveBeenCalled();
+    const request = { text: "", requestId: randomUUID(), computerFiles: [
+      { name: "note.txt", type: "text/plain", size: 7, path: ".karilaa-files/notes/note.txt" },
+    ] };
+    const persist = vi.spyOn(env.services.fileResolver, "persistFile");
+    const resolve = vi.spyOn(env.services.fileResolver, "resolveFile");
+    const sent = await chat.send(env.user.id, thread.id, request);
+    expect((await chat.send(env.user.id, thread.id, request)).messageId).toBe(sent.messageId);
+    expect(persist).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    const files = await env.repos.files.listForMessage(sent.messageId);
+    expect(files).toHaveLength(1);
+    const row = files[0]!;
+    expect(row).toMatchObject({ name: "note.txt", size: 7, extraction_status: "source_only", content_sha256: null, content_md: null });
+    expect(await computerFilePath(env.repos.files, row, device)).toBe(request.computerFiles[0]!.path);
+    await expect(computerFilePath(env.repos.files, row, { ...device, folder: "/home/elsewhere" })).rejects.toThrow("original location");
+    await expect(env.services.fileResolver.resolveFile(row)).rejects.toThrow("only available on the computer");
+    await expect(env.services.fileResolver.persistFile(row, Buffer.from("private"))).rejects.toThrow("cannot be persisted");
+    expect(calls.filter(call => ["sendDocument", "sendPhoto", "createForumTopic"].includes(call.method))).toHaveLength(0);
+    hub.close();
   });
 
   it("creates and uses website conversations when Telegram topic creation fails", async () => {

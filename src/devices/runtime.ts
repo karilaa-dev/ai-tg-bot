@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { CodexRpc } from "../codex/rpc.js";
 import { withDeviceCodex } from "../codex/device.js";
-import { sha256Hex } from "../files/hash.js";
-import { maxStoredFileBytes } from "../files/limits.js";
+import { computerFilePath, computerFileSize, transferPath } from "./files.js";
 import type { RuntimeInput } from "../sandbox/files.js";
 import type { CommandRuntime, SandboxFileReadRequest, SandboxFileWriteRequest, SandboxFileMaterializeRequest,
   SandboxThreadFileSyncResult, SandboxCommandRequest, SandboxSourceFileReadRequest } from "../sandbox/types.js";
@@ -12,16 +11,6 @@ import { nativePath, workspace } from "./workspace.js";
 
 type Scope = { userId: number; threadId: string; signal?: AbortSignal; retryStartup?: boolean };
 const CHUNK = 1024 * 1024;
-
-// Dynamic tools use slash-separated paths relative to the attested workspace.
-// The native executor separately enforces the Codex sandbox for commands and patches.
-function transferPath(virtual: string) {
-  const name = virtual.replace(/^\//, "");
-  if (/[\x00-\x1f\\:]/.test(name) || name.split("/").some(p => !p || p === ".." || p === ".")) {
-    throw new Error("Invalid workspace path.");
-  }
-  return name;
-}
 
 export class RoutedRuntime implements CommandRuntime {
   constructor(private readonly input: RuntimeInput, private readonly modal: CommandRuntime, private readonly hub: DeviceHub) {}
@@ -67,27 +56,19 @@ export class RoutedRuntime implements CommandRuntime {
     return this.modal.readSourceFile(request);
   }
 
-  async readWorkspaceFile(request: SandboxFileReadRequest) {
+  async computerFileSize(request: SandboxFileReadRequest) {
     const device = await this.deviceWorkspace(request.userId, request.threadId);
-    if (!device) return this.modal.readWorkspaceFile(request);
-    const client = this.hub.connection(request.userId, device);
-    const path = transferPath(request.virtualPath);
-    let offset = 0;
-    const parts: Buffer[] = [];
-    while (true) {
-      const limit = Math.min(CHUNK, request.maxBytes - offset);
-      const reply = await client.request({ action: "read", mode: device.mode, folder: device.folder, path, offset, limit }, request.signal);
-      if (typeof reply.data !== "string" || reply.data.length > 4 * Math.ceil(limit / 3)) throw new Error("Invalid computer file.");
-      const bytes = Buffer.from(reply.data, "base64");
-      if (bytes.length > limit || bytes.toString("base64") !== reply.data) throw new Error("Invalid computer file.");
-      parts.push(bytes);
-      offset += bytes.length;
-      if (reply.end === true) break;
-      if (bytes.length !== limit || offset >= request.maxBytes) throw new Error("Computer file exceeds the size limit.");
+    if (!device) throw new Error("Not a computer chat.");
+    const size = await computerFileSize(this.hub.connection(request.userId, device), device, request.virtualPath, request.signal);
+    if (size > request.maxBytes) throw new Error("Computer file exceeds the size limit.");
+    return size;
+  }
+
+  async readWorkspaceFile(request: SandboxFileReadRequest) {
+    if (await this.deviceWorkspace(request.userId, request.threadId)) {
+      throw new Error("Computer files are only available on the computer. Use local commands to inspect them.");
     }
-    const bytes = Buffer.concat(parts);
-    return { sandboxId: device.deviceId, canonicalPath: "/" + path, sourceCanonicalPath: null,
-      bytes, size: offset, contentSha256: sha256Hex(bytes) };
+    return this.modal.readWorkspaceFile(request);
   }
 
   private async upload(device: DeviceWorkspace, request: SandboxFileWriteRequest) {
@@ -117,20 +98,17 @@ export class RoutedRuntime implements CommandRuntime {
     const device = await this.deviceWorkspace(request.userId, request.threadId);
     if (!device) return this.modal.materializeFiles(request);
     const paths = nativePath(device.platform);
-    const relative = ".karilaa-files/" + request.threadId;
-    const directory = paths.join(device.folder, relative);
+    const directory = device.folder;
     const result: SandboxThreadFileSyncResult = { directory, available: 0, files: [] };
     for (const descriptor of request.files) {
       const { fileId, name: originalName, mimeType } = descriptor;
       const meta = { fileId, originalName, mimeType };
       try {
         const file = await this.input.repos.files.get(fileId);
-        if (!file || file.user_id !== request.userId || !this.input.fileResolver) throw new Error("Unknown chat file.");
-        const { bytes } = await this.input.fileResolver.resolveFile(file, request.signal,
-          maxStoredFileBytes(this.input.config), { excludeSandbox: true, allowSandboxStart: false, stopAfterRead: true });
-        const name = fileId + "-" + Array.from(originalName.replace(/[\x00-\x1f<>:"/\\|?*]/g, "_")).slice(-50).join("").replace(/[. ]+$/, "_");
-        await this.upload(device, { ...request, bytes, virtualPath: relative + "/" + name });
-        result.files.push({ ...meta, status: "available", path: paths.join(directory, name) });
+        if (!file || file.user_id !== request.userId) throw new Error("Unknown chat file.");
+        const path = await computerFilePath(this.input.repos.files, file, device);
+        await computerFileSize(this.hub.connection(request.userId, device), device, path, request.signal);
+        result.files.push({ ...meta, status: "available", path: paths.join(directory, path) });
         result.available++;
       } catch {
         request.signal?.throwIfAborted();

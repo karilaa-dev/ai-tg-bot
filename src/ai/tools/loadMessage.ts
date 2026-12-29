@@ -16,7 +16,8 @@ const MAX_RELOADED_FILES = 5;
 
 export function createLoadMessageTool(input: ToolBuildInput) {
   return defineBotTool<{ message_id: number; file_ids?: string[] }, LoadMessageResult>({
-    description:
+    description: input.device
+      ? "Read a prior chat message and attachment metadata. Use materialize_chat_files to get file paths on the computer." :
       "Read an earlier message and its attachment metadata by message_id. Check role and truncation before quoting. Supply only the file_ids needed for vision or extracted text. For source-only files this returns metadata. Use materialize_chat_files for original bytes.",
     inputSchema: z.object({
       message_id: z.number().int().positive(),
@@ -38,7 +39,8 @@ export function createLoadMessageTool(input: ToolBuildInput) {
       const materializedIds: string[] = [];
       const durableIds: string[] = [];
       const sandboxIds: string[] = [];
-      if (requestedIds.length) {
+      if (input.device) sandboxIds.push(...requestedIds);
+      else if (requestedIds.length) {
         for (const fileId of requestedIds) {
           const file = byId.get(fileId)!;
           if (file.type === "audio") { sandboxIds.push(fileId); continue; }
@@ -83,7 +85,7 @@ export function createLoadMessageTool(input: ToolBuildInput) {
           summary: file.summary,
           inline: Boolean(file.is_inline),
           source_only: file.extraction_status === "source_only",
-          recommended_tool: mediaGuidance(file)?.tool ?? (!input.device && officeFormat(file.name, file.mime_type)
+          recommended_tool: input.device ? "materialize_chat_files" as const : mediaGuidance(file)?.tool ?? (officeFormat(file.name, file.mime_type)
             ? "inspect_office_file" as const
             : file.type === "pdf" || file.type === "docx" || file.extraction_status === "source_only"
             ? "materialize_chat_files" as const
@@ -95,7 +97,7 @@ export function createLoadMessageTool(input: ToolBuildInput) {
             file_id: file.id,
             name: file.name,
             caption: file.summary,
-            note: materializedIds.includes(file.id)
+            note: input.device ? "Use materialize_chat_files for the file path on this computer." : materializedIds.includes(file.id)
               ? "image included in this result"
               : file.extraction_status === "source_only" ? "use materialize_chat_files to inspect the original image in the sandbox"
               : "pass this file_id in load_message.file_ids to restore image bytes for this turn",
@@ -108,6 +110,7 @@ export function createLoadMessageTool(input: ToolBuildInput) {
     toModelOutput: async ({ output }) => {
       if ("error" in output) return { type: "error-json", value: output };
       const value: unknown[] = [{ type: "text", text: JSON.stringify(output) }];
+      if (input.device) return { type: "content", value };
       const files = await input.repos.files.listForMessage(output.message_id);
       for (const id of [...output.materialized_file_ids, ...output.durable_file_ids]) {
         const file = files.find(entry => entry.id === id);

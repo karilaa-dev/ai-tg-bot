@@ -211,11 +211,16 @@ export function useSharedStrings(): SharedStrings { return shared[useUiLanguage(
 /** Translate actionable server messages and fall back by status for unknown errors. */
 const serverErrors = new Map<string, Record<Exclude<UiLanguage, "en">, string>>([
   ["Computer connections are unavailable.", { ru: "Подключение компьютеров недоступно.", uk: "Підключення комп’ютерів недоступне." }],
+  ["Start the AI KaRiLaA client on your computer to view this file.", { ru: "Чтобы открыть файл, запустите клиент AI KaRiLaA на компьютере.", uk: "Щоб відкрити файл, запустіть клієнт AI KaRiLaA на комп’ютері." }],
+  ["The file is no longer available at its original location on the computer.", { ru: "Файл больше недоступен по исходному пути на компьютере.", uk: "Файл більше недоступний за початковим шляхом на комп’ютері." }],
+  ["This file transfer expired. Please try again.", { ru: "Время передачи файла истекло. Повторите попытку.", uk: "Час передавання файлу минув. Спробуйте ще раз." }],
+  ["Use a current browser over HTTPS to open computer files.", { ru: "Для файлов с компьютера нужен современный браузер и HTTPS.", uk: "Для файлів із комп’ютера потрібні сучасний браузер і HTTPS." }],
   ["Computer offline. Open AI KaRiLaA on that computer and try again.", { ru: "Компьютер не в сети. Откройте AI KaRiLaA на нём и попробуйте ещё раз.", uk: "Комп’ютер поза мережею. Відкрийте AI KaRiLaA на ньому й спробуйте ще раз." }],
   ["Computer disconnected. Reconnect it to continue.", { ru: "Компьютер отключился. Подключите его снова, чтобы продолжить.", uk: "Комп’ютер відключився. Щоб продовжити, підключіть його знову." }],
   ["Computer not found.", { ru: "Компьютер не найден.", uk: "Комп’ютер не знайдено." }],
   ["Computer is no longer paired.", { ru: "Компьютер больше не связан с аккаунтом.", uk: "Комп’ютер більше не пов’язаний з обліковим записом." }],
   ["Pairing or permission expired. Start again from the website.", { ru: "Срок действия кода или разрешения истёк. Начните заново на сайте.", uk: "Термін дії коду або дозволу минув. Почніть знову на сайті." }],
+  ["Enable Full access mode on this computer first.", { ru: "Сначала включите полный доступ на этом компьютере.", uk: "Спочатку ввімкніть повний доступ на цьому комп’ютері." }],
   ["Auto is disabled on this computer.", { ru: "Автоматический режим отключён на этом компьютере.", uk: "Автоматичний режим вимкнено на цьому комп’ютері." }],
   ["Read the Full Access warning for five seconds first.", { ru: "Прочитайте предупреждение о полном доступе и подождите пять секунд.", uk: "Прочитайте попередження про повний доступ і зачекайте п’ять секунд." }],
   ["Choose an absolute folder on the computer, below the drive root.", { ru: "Укажите полный путь к папке на компьютере. Корень диска выбрать нельзя.", uk: "Вкажіть повний шлях до папки на комп’ютері. Корінь диска вибрати не можна." }],

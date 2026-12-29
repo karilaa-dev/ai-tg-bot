@@ -4,9 +4,9 @@ import type { ClientDevice, DeviceTarget, DeviceWorkspace } from "../../src/web/
 import { fixtureUuid } from "./uuid-fixtures.js";
 import { server } from "./chat-preview.js";
 
-const windows: ClientDevice = { id: fixtureUuid(101), name: "Workstation", platform: "windows", online: true, autoEnabled: true, defaultFolder: "C:\\Chats" };
-const mac: ClientDevice = { id: fixtureUuid(102), name: "Laptop", platform: "macos", online: true, autoEnabled: false, defaultFolder: "/Users/test/Chats" };
-const linux: ClientDevice = { id: fixtureUuid(103), name: "Old PC", platform: "linux", online: false, autoEnabled: true, defaultFolder: "/home/test/chats" };
+const windows: ClientDevice = { id: fixtureUuid(101), name: "Workstation", platform: "windows", online: true, autoEnabled: true, fullEnabled: false, defaultFolder: "C:\\Chats" };
+const mac: ClientDevice = { id: fixtureUuid(102), name: "Laptop", platform: "macos", online: true, autoEnabled: false, fullEnabled: true, defaultFolder: "/Users/test/Chats" };
+const linux: ClientDevice = { id: fixtureUuid(103), name: "Old PC", platform: "linux", online: false, autoEnabled: true, fullEnabled: false, defaultFolder: "/home/test/chats" };
 const downloads = {
   windows: "ai-karilaa-windows-x64-setup.exe",
   macos: "ai-karilaa-macos-arm64.dmg",
@@ -34,6 +34,12 @@ try {
   const download = main.getByRole("link", { name: /Download/ });
   const computers = main.getByRole("heading", { name: "Computers", level: 1 });
   const dialog = page.getByRole("dialog");
+  const access = button(/^Access mode ·/);
+  const folderPicker = button(/^Project folder ·/);
+  const editFolder = async () => {
+    await folderPicker.click();
+    await item("Choose another folder").click();
+  };
   const folder = dialog.getByRole("textbox", { name: /Project folder/ });
   const errors: string[] = [];
   const credentials: string[] = [];
@@ -54,11 +60,20 @@ try {
     const request = route.request();
     assert.equal(request.headers()["x-chat-user"], "1001");
     const url = new URL(request.url());
-    if (request.method() === "GET") return route.fulfill({ json: { devices } });
+    if (request.method() === "GET") {
+      // Older clients may omit the Full access flag entirely.
+      return route.fulfill({ json: { devices: devices.map(device => device.platform === "linux" ? { ...device, fullEnabled: undefined } : device) } });
+    }
     assert.equal(request.headers()["x-chat-request"], "1");
     if (url.pathname.endsWith("/pair")) {
       const code = codes[pairs++];
       return route.fulfill({ json: { code, expiresAt: Date.now() + (pairs === 1 ? 15_000 : 600_000) } });
+    }
+    if (url.pathname.endsWith("/rename")) {
+      assert(url.pathname.includes(windows.id));
+      assert.deepEqual(request.postDataJSON(), { name: "Workstation home" });
+      devices = devices.map(device => device.id === windows.id ? { ...device, name: request.postDataJSON().name } : device);
+      return route.fulfill({ json: { ok: true } });
     }
     if (url.pathname.endsWith("/revoke")) {
       assert(url.pathname.includes(linux.id));
@@ -120,6 +135,15 @@ try {
   published = true;
   await button("Computers").click();
   await computers.waitFor();
+  await button("Rename Workstation").click();
+  const name = dialog.getByRole("textbox", { name: "Computer name" });
+  assert.equal(await name.inputValue(), "Workstation");
+  assert(await button("Save").isDisabled());
+  await name.fill(" ");
+  assert(await button("Save").isDisabled());
+  await name.fill("Workstation home");
+  await button("Save").click();
+  await button("Rename Workstation home").waitFor();
   await button("Disconnect Old PC").click();
   await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
   await button("Disconnect Old PC").waitFor({ state: "hidden" });
@@ -128,12 +152,20 @@ try {
   await selectPlatform("Windows");
   assert.equal(await download.getAttribute("href"), release + downloads.windows);
   await main.getByText(/x64 installer/i).waitFor();
+  await main.getByText(/PowerShell/).waitFor();
+  await main.getByText("Documents\\AI KaRiLaA", { exact: true }).waitFor();
+  await main.getByText(/computer’s system name/).waitFor();
+  await main.getByText(/https:\/\/aitg\.karilaa\.dev/).waitFor();
   await selectPlatform("macOS");
   assert.equal(await download.getAttribute("href"), release + downloads.macos);
   await main.getByText(/Applications/).waitFor();
+  await main.getByText(/Full Disk Access/).waitFor();
+  await main.getByText("~/Documents/AI KaRiLaA", { exact: true }).waitFor();
   await page.setViewportSize({ width: 360, height: 680 });
   await selectPlatform("Linux");
   await main.getByText(/\.\/install\.sh/).waitFor();
+  await main.getByText("~/.ai-karilaa", { exact: true }).waitFor();
+  await main.getByText("~/.local/lib/ai-karilaa/access.sh", { exact: true }).waitFor();
   await selectPlatform("x86_64");
   assert.equal(await download.getAttribute("href"), release + downloads.linux);
   await selectPlatform("ARM64");
@@ -166,23 +198,44 @@ try {
   await item(/Laptop.*Online/).waitFor();
   assert.equal(await item(/Old PC/).count(), 0);
   await item(/Laptop.*Online/).click();
+  assert.equal(await dialog.count(), 0);
+  assert.equal(await access.getAttribute("aria-label"), "Access mode · Auto");
+  assert.equal(await folderPicker.getAttribute("aria-label"), "Project folder · Default");
+  assert(await button("Send message").isDisabled(), "The local Auto switch blocks chat creation");
+  await editFolder();
   await folder.fill("/Users/test/Unsaved changes");
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
-  await button(/Choose a workspace.*Cloud/).click();
-  await item(/Laptop/).click();
-  assert.equal(await folder.inputValue(), "", "Dismissing the dialog must discard the edited folder");
-  assert(await button("Use Auto").isDisabled());
+  await editFolder();
+  assert.equal(await folder.inputValue(), "", "Dismissed folder edits must be discarded");
   await folder.fill("relative");
-  assert(await button("Full access").isDisabled());
+  assert(await button("Use folder").isDisabled());
   await folder.fill("/Users/test/Work notes");
-  await button("Full access").click();
+  await folder.press("Enter");
+  await dialog.waitFor({ state: "hidden" });
+  await workspace.click();
+  await item(/Laptop/).click();
+  assert.equal(await folderPicker.getAttribute("aria-label"), "Project folder · /Users/test/Work notes", "Reselecting the same PC preserves the folder");
+  await access.click();
+  assert(await item(/^Auto/).isDisabled());
+  // The local permission can change while the user is looking at the menu.
+  mac.fullEnabled = false;
+  await page.clock.runFor(2_200);
+  await page.getByText(/Full Disk Access/).waitFor();
+  assert(await item(/^Full access/).isDisabled());
+  assert.equal(credentials.length, 0);
+  mac.fullEnabled = true;
+  await page.clock.runFor(2_200);
+  await item(/^Full access/).click();
   const allow = button(/^Allow full access/);
   await allow.waitFor();
   assert(await allow.isDisabled());
   await button("Cancel").click();
-  assert.equal(await folder.inputValue(), "/Users/test/Work notes");
-  await button("Full access").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await folderPicker.getAttribute("aria-label"), "Project folder · /Users/test/Work notes");
+  assert.equal(await access.getAttribute("aria-label"), "Access mode · Auto");
+  await access.click();
+  await item(/^Full access/).click();
   await allow.waitFor();
   assert(await allow.isDisabled());
   await page.clock.runFor(3_000);
@@ -190,16 +243,15 @@ try {
   await page.clock.runFor(2_200);
   await allow.click();
   await dialog.waitFor({ state: "hidden" });
-  await button(/Laptop.*Full access/).waitFor();
+  await button("Access mode · Full access").waitFor();
   await button("Send message").click();
   await page.getByText("Computer disconnected. Reconnect it to continue.").waitFor();
   // A failed start may have consumed the grant. Reusing it or silently downgrading would be incorrect.
+  await page.getByText(/Confirm full access again/).waitFor();
   await button("Send message").click();
-  await dialog.getByText(/Confirm full access again/).waitFor();
   assert.equal(creations.length, 1);
   assert.equal(sent, 0);
-  assert.equal(await folder.inputValue(), "/Users/test/Work notes");
-  await button("Full access").click();
+  await dialog.getByText("/Users/test/Work notes").waitFor();
   await allow.waitFor();
   assert(await allow.isDisabled());
   await page.clock.runFor(5_400);
@@ -218,24 +270,54 @@ try {
   await page.keyboard.press("Escape");
   await page.getByRole("menu").waitFor({ state: "hidden" });
   await button("New chat").click();
-  await page.setViewportSize({ width: 360, height: 680 });
+  await page.setViewportSize({ width: 320, height: 640 });
+  devices.push({ ...linux, id: fixtureUuid(104), name: "Linux host", online: true });
   await workspace.click();
-  await item(/Workstation/).click();
+  await item(/Linux host/).click();
+  await access.click();
+  assert(await item(/^Full access/).isDisabled());
+  await page.getByText("~/.local/lib/ai-karilaa/access.sh", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await workspace.click();
+  await item(/Workstation home/).click();
+  await button("Access mode · Auto").waitFor();
+  assert(await page.locator(".chat-home-body").evaluate(node => node.scrollWidth <= node.clientWidth));
+  await access.focus();
+  await page.keyboard.press("Enter");
+  assert(await item(/^Full access/).isDisabled());
+  await page.getByText(/Windows system tray/).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(credentials.length, 3, "No grant is requested for locally disabled Full access");
+  await editFolder();
   assert.equal(await folder.getAttribute("placeholder"), windows.defaultFolder);
   for (const bad of ["C:foo", "C:\\", "C:\\foo\\..\\bar", "\\\\server\\share", "/tmp"]) {
     await folder.fill(bad);
-    assert(await button("Use Auto").isDisabled(), bad);
+    assert(await button("Use folder").isDisabled(), bad);
   }
-  await folder.fill("");
+  await folder.fill("C:\\Users\\Work\\Demo");
   assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
-  await button("Use Auto").click();
+  await button("Use folder").click();
+  assert.equal(await folderPicker.innerText(), "Demo");
+  await folderPicker.click();
+  await item(/^Default/).click();
+  assert.equal(await folderPicker.innerText(), "Default");
   await workspace.click();
   assert.equal(await item(/Workstation/).getAttribute("aria-current"), "true");
   await item("Cloud").click();
+  assert.equal(await access.count(), 0);
+  assert.equal(await folderPicker.count(), 0);
   await button(/Choose a workspace.*Cloud/).click();
   await item(/Workstation/).click();
-  await button("Use Auto").click();
   await composer.fill("Look at this draft");
+  devices = devices.map(device => device.id === windows.id ? { ...device, online: false } : device);
+  await page.clock.runFor(6_200);
+  await page.getByText(/This computer is offline/).waitFor();
+  assert(await button("Send message").isDisabled());
+  await composer.press("Enter");
+  assert.equal(creations.length, 2, "An offline PC must never cause a fallback to the cloud");
+  devices = devices.map(device => device.id === windows.id ? { ...device, online: true } : device);
+  await page.clock.runFor(6_200);
+  await page.getByText(/This computer is offline/).waitFor({ state: "hidden" });
   // If the backend drops the requested PC, the draft must never be sent to a cloud chat.
   dropTarget = true;
   await button("Send message").click();

@@ -83,9 +83,9 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
         connection.receive(JSON.stringify({ id, ok: true }));
       } else if (action === "packet") children.get(id)!.stdin!.write(JSON.stringify(packet) + "\n");
       else if (action === "close") children.get(session)?.stdin!.end();
-      else if (action === "read" && requested === "proof.txt") {
-        void fs.readFile(path.join(folder, requested), "base64").then(data =>
-          connection.receive(JSON.stringify({ id, data, ok: true, end: true })), () => connection.receive(JSON.stringify({ id, ok: false })));
+      else if (action === "stat" && requested === "proof.txt") {
+        void fs.stat(path.join(folder, requested)).then(({ size }) =>
+          connection.receive(JSON.stringify({ id, size, ok: true })), () => connection.receive(JSON.stringify({ id, ok: false })));
       } else throw Error("Unexpected device action");
       return 1;
     },
@@ -126,7 +126,10 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
     expect(assistant.map(message => message.text_plain)).toEqual(["Done", "Done"]);
     const [file] = await repos.files.listForMessage(assistant[0]!.id);
     expect(file?.name).toBe("proof.txt");
-    expect((await repos.files.listSources(file!.id)).map(source => source.transport)).toEqual(["local"]);
+    expect((await repos.files.listSources(file!.id)).map(source => source.transport)).toEqual(["device"]);
+    expect(file!.content_sha256).toBeNull();
+    expect(file!.content_md).toBeNull();
+    expect(executorMessages.some(raw => JSON.parse(raw).action === "read")).toBe(false);
     // A guessed native UUID does not authorize another account to replay this rollout.
     await expect(connection.withExecutor(device, signal, endpoint => withDeviceCodex({
       config, userId: 999, threadId: thread.id, ...endpoint, device,
@@ -175,8 +178,11 @@ it.each([
   const prompt = await renderSystemPrompt(config, device) + renderDeliveryPrompt(input);
   expect(prompt).toContain(label);
   expect(prompt).not.toContain(device.name);
+  expect(prompt).toContain("Cloud computer tools");
+  expect(prompt).not.toMatch(/search_in_file|read_file_section|transcribe_audio|inspect_media/);
   expect(prompt).not.toMatch(/bloodshot|schedule_chat|render_office_preview|baku skill|\/home\/user\/|modal-only/i);
-  for (const name of ["schedule_chat", "render_pdf_pages", "inspect_office_file", "render_office_preview", "validate_office_file"]) {
+  for (const name of ["schedule_chat", "render_pdf_pages", "inspect_office_file", "render_office_preview", "validate_office_file",
+    "search_in_file", "read_file_section", "transcribe_audio", "inspect_media"]) {
     expect(buildTool(input, name)).toBeUndefined();
   }
   const create = buildTool(input, "create_file")!.inputSchema;

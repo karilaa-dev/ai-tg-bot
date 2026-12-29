@@ -33,6 +33,7 @@ export async function retainOpenUiImages(input: Pick<TurnInput, "repos" | "threa
     if (!attachment && !scope.fileIds.includes(id)) throw new Error(`OpenUI image #${id} is not available in this conversation.`);
     const file = await input.repos.files.get(id, scope.messageScopes);
     if (!file || file.type !== "image") throw new Error(`OpenUI image #${id} is unavailable.`);
+    if (input.thread.device_workspace) continue;
     const resolved = attachment?.data ?? (await (input.resolveFile
       ? input.resolveFile(file, input.signal) : input.fileResolver.resolveFile(file, input.signal))).bytes;
     await input.fileResolver.persistFile(file, resolved, input.signal);

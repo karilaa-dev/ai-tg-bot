@@ -4,7 +4,7 @@ import { IconCloudDownload, IconDownload, IconFileText, IconMicrophone, IconMovi
 import type { WebAttachment } from "../types.js";
 import { attachmentKind, attachmentVideoType, isAudioMime, isVideoMime, imageMimeTypes } from "../media.js";
 import { useFirstVisible } from "./authenticated-image.js";
-import type { AttachmentAction, LoadedAttachment } from "./attachments.js";
+import { verifyDownload, type AttachmentAction, type LoadedAttachment } from "./attachments.js";
 import { fileSize, localizeServerError, useSharedStrings, useUiLanguage } from "./i18n.js";
 import { PreviewImage } from "./components/ui/image-preview.js";
 import { Button, buttonVariants } from "./components/ui/button.js";
@@ -59,7 +59,7 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
   const pending = state?.status === "loading";
   const open = () => {
     setShow(true);
-    if (!ready) load("open");
+    if (!ready || ready.verify) load("open");
   };
   const documentFile = !image && !audio && !video;
   const extension = documentFile ? file.name.match(/\.[a-z0-9]{1,10}$/i)?.[0] ?? "" : "";
@@ -73,7 +73,7 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
       <span className="file-action-label">{loadLabel}</span>
     </Button>}
     {ready
-      ? <a className={buttonVariants({ variant: "ghost", size: downloadSize })} href={ready.url} download={file.name} aria-label={image ? t.saveImage : t.downloadFile(file.name)} title={image ? t.saveImage : documentFile ? t.download : undefined}>{downloadIcon}</a>
+      ? <a className={buttonVariants({ variant: "ghost", size: downloadSize })} href={ready.url} download={file.name} onClick={verifyDownload(ready.verify)} aria-label={image ? t.saveImage : t.downloadFile(file.name)} title={image ? t.saveImage : documentFile ? t.download : undefined}>{downloadIcon}</a>
       : (image || audio || video) && <Button variant="ghost" size={downloadSize} disabled={pending} aria-label={t.downloadFile(file.name)} title={image ? t.download : undefined}
         onClick={() => { setShow(false); load("save"); }}>{downloadIcon}</Button>}
   </div>;
@@ -90,7 +90,7 @@ export function FileAttachment({ file, state, maxBytes, load, autoLoad, preview 
   return <div ref={ref} className={`file-block ${image ? "image-attachment" : audio ? "audio-attachment" : ""}`}>
     {image && <>
       <div className="image-frame" aria-label={t.imageLabel(file.caption ?? t.attachedPhoto)} aria-busy={pending || Boolean(readyImage && decodedUrl !== ready.url && !mediaError)}>
-        <PreviewImage language={language} url={readyImage && !mediaError ? ready.url : undefined} alt={alternative} name={file.name}
+        <PreviewImage language={language} verify={ready?.verify} url={readyImage && !mediaError ? ready.url : undefined} alt={alternative} name={file.name}
           fallback={<><span role="status">{placeholder}</span>{action}{recovery}</>}>
           {readyImage && !mediaError && <img className="attachment-image" src={ready.url} alt={alternative} style={{ visibility: decodedUrl === ready.url ? "visible" : "hidden" }} onLoad={() => setDecodedUrl(ready.url)} onError={() => setBroken(ready.url)} />}
         </PreviewImage>

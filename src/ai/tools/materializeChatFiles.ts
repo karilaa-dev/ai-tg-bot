@@ -18,7 +18,7 @@ export function createMaterializeChatFilesTool(input: ToolBuildInput) {
     }).refine(value => !!value.file_ids !== !!value.workspace_path, "Supply file_ids or workspace_path.");
   return defineBotTool({
     description: input.device
-      ? "Copy selected chat attachments by file_ids into the working folder on the connected computer. Use the exact paths returned for commands."
+      ? "Locate selected chat attachments by file_ids on the connected computer. Use the exact paths returned for commands."
       : "Restore chat attachments by file_ids for sandbox use. Alternatively, give one workspace_path to make a temporary read-only copy for tools such as Video Understanding. This does not send the file to the user. Use the exact returned path.",
     inputSchema: schema,
     execute: async ({ file_ids, workspace_path }, signal) => {

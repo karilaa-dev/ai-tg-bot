@@ -7,6 +7,7 @@ export interface ClientDevice {
   platform: DevicePlatform;
   online: boolean;
   autoEnabled: boolean;
+  fullEnabled: boolean;
   defaultFolder: string;
 }
 

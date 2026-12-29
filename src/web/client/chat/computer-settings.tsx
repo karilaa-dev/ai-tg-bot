@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button, LinkButton } from "@cloudflare/kumo/components/button";
+import { Dialog } from "@cloudflare/kumo/components/dialog";
+import { Input } from "@cloudflare/kumo/components/input";
 import { LayerCard } from "@cloudflare/kumo/components/layer-card";
-import { IconAlertTriangle, IconArrowLeft, IconBrandApple, IconBrandLinux, IconBrandWindows, IconCheck, IconDownload, IconFlask, IconKey, IconLinkOff, IconPlus } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowLeft, IconBrandApple, IconBrandLinux, IconBrandWindows, IconCheck, IconDownload, IconFlask, IconKey, IconLinkOff, IconPencil, IconPlus } from "@tabler/icons-react";
 import type { ClientDevice, DevicePlatform } from "../../device-types.js";
 import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
 import { CopyButton } from "../components/ui/copy-button.js";
@@ -16,10 +18,11 @@ import { chatFormat, useChatStrings } from "./strings.js";
 import "./computer-settings.css";
 
 const platforms = {
-  windows: { name: "Windows", Icon: IconBrandWindows },
-  macos: { name: "macOS", Icon: IconBrandApple },
-  linux: { name: "Linux", Icon: IconBrandLinux },
+  windows: { name: "Windows", Icon: IconBrandWindows, folder: "Documents\\AI KaRiLaA" },
+  macos: { name: "macOS", Icon: IconBrandApple, folder: "~/Documents/AI KaRiLaA" },
+  linux: { name: "Linux", Icon: IconBrandLinux, folder: "~/.ai-karilaa" },
 };
+const defaultSite = "https://aitg.karilaa.dev";
 const architectures = { x86_64: "x86_64", aarch64: "ARM64" };
 type Architecture = keyof typeof architectures;
 
@@ -37,6 +40,7 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
   const language = useUiLanguage();
   const [adding, setAdding] = useState(false);
   const [connected, setConnected] = useState<string>();
+  const [renaming, setRenaming] = useState<ClientDevice>();
   const [disconnecting, setDisconnecting] = useState<ClientDevice>();
   const [notice, setNotice] = useState("");
   const { devices, failure, setDevices } = useComputers(true, adding ? 2_000 : 6_000);
@@ -63,14 +67,7 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
       </div>
       {failure != null && <Banner variant="error" role="alert" description={describeError(failure, t.device.failed, language)} />}
       <div id="computer-setup" hidden={!adding}>
-        {adding && <LayerCard className="chat-settings-card computer-setup">
-          <InstallGuide />
-          <PairComputer devices={failure ? undefined : devices} onConnected={finish} />
-          <section className="computer-step">
-            <h2>{copy.start}</h2>
-            <p className="chat-muted">{copy.choose}</p>
-          </section>
-        </LayerCard>}
+        {adding && <ComputerSetup devices={failure ? undefined : devices} onConnected={finish} />}
       </div>
       {joined && <div className="computer-success" role="status">
         <IconCheck size={18} aria-hidden="true" />
@@ -91,13 +88,21 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
                 <p className="chat-muted">{name} · <span className={device.online ? "computer-online" : undefined}>{device.online ? t.device.online : t.device.offline}</span></p>
                 <bdi className="chat-muted">{device.defaultFolder}</bdi>
               </div>
-              <Button variant="ghost" shape="square" title={t.device.revokeName(device.name)} aria-label={t.device.revokeName(device.name)}
-                onClick={() => setDisconnecting(device)}><IconLinkOff size={18} aria-hidden="true" /></Button>
+              <div className="computer-actions">
+                <Button variant="ghost" shape="square" title={copy.renameName(device.name)} aria-label={copy.renameName(device.name)}
+                  onClick={() => setRenaming(device)}><IconPencil size={17} aria-hidden="true" /></Button>
+                <Button variant="ghost" shape="square" title={t.device.revokeName(device.name)} aria-label={t.device.revokeName(device.name)}
+                  onClick={() => setDisconnecting(device)}><IconLinkOff size={18} aria-hidden="true" /></Button>
+              </div>
             </div>;
           })}
         </LayerCard>
         <span className="sr-only" role="status">{notice}</span>
       </section>
+      <RenameComputer device={renaming} onClose={() => setRenaming(undefined)} onSaved={(id, name) => {
+        setDevices(list => list?.map(item => item.id === id ? { ...item, name } : item));
+        setNotice(copy.renamed(name));
+      }} />
       <DisconnectComputer device={disconnecting} onClose={() => setDisconnecting(undefined)} onRemoved={device => {
         setDevices(list => list?.filter(item => item.id !== device.id));
         setNotice(copy.disconnected(device.name));
@@ -106,10 +111,30 @@ export function ComputersSettings({ onSettings, onNewChat }: { onSettings: () =>
   </div>;
 }
 
-function InstallGuide() {
+type SetupProps = { devices?: ClientDevice[]; onConnected: (id: string) => void };
+
+function ComputerSetup(props: SetupProps) {
+  const copy = useComputerStrings();
+  const [platform, setPlatform] = useState(browserPlatform);
+  return <LayerCard className="chat-settings-card computer-setup">
+    <InstallGuide platform={platform} setPlatform={setPlatform} />
+    <PairComputer {...props} />
+    <section className="computer-step">
+      <h2>{copy.start}</h2>
+      <p className="chat-muted">{copy.choose}</p>
+      <p className="chat-muted">{copy.full} {copy.enable[platform]}</p>
+      {platform === "linux" && <SetupCode text="~/.local/lib/ai-karilaa/access.sh" />}
+    </section>
+  </LayerCard>;
+}
+
+function SetupCode({ text }: { text: string }) {
+  return <div className="computer-code"><code>{text}</code><CopyButton text={text} variant="icon" /></div>;
+}
+
+function InstallGuide({ platform, setPlatform }: { platform: DevicePlatform; setPlatform: (value: DevicePlatform) => void }) {
   const copy = useComputerStrings();
   const t = useChatStrings();
-  const [platform, setPlatform] = useState(browserPlatform);
   const [arch, setArch] = useState<Architecture>(() => /aarch64|arm64/i.test(navigator.platform) ? "aarch64" : "x86_64");
   const [downloads, setDownloads] = useState<string[]>();
   const [failed, setFailed] = useState(false);
@@ -150,7 +175,8 @@ function InstallGuide() {
       </label>)}
     </fieldset>}
     <p className="chat-muted">{copy[platform]}</p>
-    {platform === "linux" && <div className="computer-code"><code>./install.sh</code><CopyButton text="./install.sh" variant="icon" /></div>}
+    {platform === "linux" && <SetupCode text="./install.sh" />}
+    <p className="chat-muted">{copy.defaultFolder} <code>{platforms[platform].folder}</code></p>
     <LinkButton variant="primary" icon={<IconDownload size={16} aria-hidden="true" />} disabled={!available}
       href={available ? `https://github.com/karilaa-dev/ai-karilaa-client/releases/latest/download/${filename}` : undefined}
       target="_blank" rel="noopener noreferrer">{copy.download(platforms[platform].name)}</LinkButton>
@@ -168,7 +194,7 @@ type Pairing =
   | { kind: "failed"; error: unknown }
   | { kind: "expired" };
 
-function PairComputer({ devices, onConnected }: { devices?: ClientDevice[]; onConnected: (id: string) => void }) {
+function PairComputer({ devices, onConnected }: SetupProps) {
   const copy = useComputerStrings();
   const { device: t } = useChatStrings();
   const language = useUiLanguage();
@@ -194,10 +220,11 @@ function PairComputer({ devices, onConnected }: { devices?: ClientDevice[]; onCo
 
   return <section className="computer-step">
     <h2>{copy.pair}</h2>
+    <p className="chat-muted">{location.origin === defaultSite ? copy.checkAddress : copy.replaceAddress(defaultSite)}</p>
+    <SetupCode text={location.origin} />
     <p className="chat-muted">{copy.details}</p>
-    <div className="computer-code"><code>{location.origin}</code></div>
     {pairing?.kind === "ready" ? <div className="computer-token" role="status">
-      <div className="computer-code"><code>{pairing.token.code}</code><CopyButton variant="icon" text={pairing.token.code} /></div>
+      <SetupCode text={pairing.token.code} />
       <p className="chat-muted">{t.expires(chatFormat(language).time(pairing.token.expiresAt))}</p>
     </div> : <>
       {pairing?.kind === "expired" && <p role="status">{copy.expired}</p>}
@@ -208,6 +235,54 @@ function PairComputer({ devices, onConnected }: { devices?: ClientDevice[]; onCo
       </Button>
     </>}
   </section>;
+}
+
+function RenameComputer({ device, onClose, onSaved }: {
+  device?: ClientDevice; onClose: () => void; onSaved: (id: string, name: string) => void;
+}) {
+  const t = useChatStrings();
+  const copy = useComputerStrings();
+  const language = useUiLanguage();
+  const [name, setName] = useState("");
+  const [request, setRequest] = useState<RequestState>({ kind: "idle" });
+  const busy = request.kind === "pending";
+  useEffect(() => {
+    if (!device) return;
+    setName(device.name);
+    setRequest({ kind: "idle" });
+  }, [device]);
+  const trimmed = name.trim();
+  const invalid = !trimmed || trimmed.length > 80 || /[\x00-\x1f\x7f]/.test(trimmed);
+  const save = async () => {
+    if (!device || busy || invalid || trimmed === device.name) return;
+    setRequest({ kind: "pending" });
+    try {
+      await chatApi.renameDevice(device.id, trimmed);
+      onSaved(device.id, trimmed);
+      setRequest({ kind: "idle" });
+      onClose();
+    } catch (error) {
+      setRequest({ kind: "failed", error });
+    }
+  };
+  return <Dialog.Root open={!!device} onOpenChange={open => { if (!open && !busy) onClose(); }}>
+    <Dialog className="chat-dialog" size="lg">
+      <Dialog.Title>{copy.rename}</Dialog.Title>
+      <Dialog.Description>{copy.renameHint}</Dialog.Description>
+      <form className="computer-rename" noValidate onSubmit={event => { event.preventDefault(); void save(); }}>
+        <Input label={copy.name} value={name} autoComplete="off" maxLength={80} disabled={busy}
+          error={invalid ? copy.invalidName : undefined} onChange={event => {
+            setName(event.target.value);
+            if (request.kind === "failed") setRequest({ kind: "idle" });
+          }} />
+        {request.kind === "failed" && <p className="chat-error-text" role="alert">{describeError(request.error, copy.renameFailed, language)}</p>}
+        <div className="chat-dialog-actions">
+          <Dialog.Close render={<Button type="button" variant="secondary" disabled={busy}>{t.cancel}</Button>} />
+          <Button type="submit" variant="primary" loading={busy} disabled={busy || invalid || trimmed === device?.name}>{t.save}</Button>
+        </div>
+      </form>
+    </Dialog>
+  </Dialog.Root>;
 }
 
 function DisconnectComputer({ device, onClose, onRemoved }: { device?: ClientDevice; onClose: () => void; onRemoved: (device: ClientDevice) => void }) {

@@ -1,3 +1,5 @@
+import { recordComputerFile } from "../devices/files.js";
+import { chatFileMarker } from "../files/contextMarker.js";
 import { workspace } from "../devices/workspace.js";
 import type { ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
 import type { Api } from "grammy";
@@ -143,9 +145,12 @@ export class BotChatService implements ChatService {
     }
     if (thread.archived) throw new WebHttpError(409, "Fork this archived conversation to continue it.");
     const files = input.files ?? [];
-    if (!input.text.trim() && !files.length) throw new WebHttpError(400, "Write a message or attach a file.");
-    if (files.length > MAX_CHAT_UPLOAD_FILES) throw new WebHttpError(413, `Upload up to ${MAX_CHAT_UPLOAD_FILES} files.`);
-    if (files.some(file => !Number.isSafeInteger(file.size) || file.size <= 0 || file.size > this.input.services.config.WEB_FILE_MAX_BYTES)) {
+    const computerFiles = input.computerFiles ?? [];
+    if ((device && files.length) || (!device && computerFiles.length)) throw new WebHttpError(400, "Wrong upload destination.");
+    const uploads = [...files, ...computerFiles];
+    if (!input.text.trim() && !uploads.length) throw new WebHttpError(400, "Write a message or attach a file.");
+    if (uploads.length > MAX_CHAT_UPLOAD_FILES) throw new WebHttpError(413, `Upload up to ${MAX_CHAT_UPLOAD_FILES} files.`);
+    if (uploads.some(file => !Number.isSafeInteger(file.size) || file.size <= 0 || file.size > this.input.services.config.WEB_FILE_MAX_BYTES)) {
       throw new WebHttpError(413, "Upload exceeds the file size limit.");
     }
     await this.user(userId);
@@ -156,6 +161,12 @@ export class BotChatService implements ChatService {
     const prepared: UploadItem[] = [];
     const createdIds: FileRow["id"][] = [];
     try {
+      if (device) for (const file of computerFiles) {
+        const row = await recordComputerFile(this.repos.files, userId, threadId, device, file);
+        createdIds.push(row.id);
+        prepared.push({ fileId: row.id, name: row.name, type: row.type, inline: false,
+          card: `${chatFileMarker(row.id)} File on the computer: ${row.name} (${row.size} bytes). Use materialize_chat_files for the path.` });
+      }
       for (const file of files) {
         await budget!.beforeWrite(file.size);
         const bytes = Buffer.from(await file.arrayBuffer());
@@ -196,6 +207,7 @@ export class BotChatService implements ChatService {
         // Failed preparations and losing retries never leave unreferenced upload blobs. A removal that fails
         // stays recorded in the database and is retried by recovery.
         for (const id of createdIds) {
+          if (device) { await this.repos.files.deleteFileIfUnattached(id); continue; }
           const deleted = await this.repos.files.deleteFileIfUnattached(id, tx => budget!.queueFileCleanup(tx, id));
           // An attached file belongs to an accepted message and is never removed.
           if (!deleted && await this.repos.files.get(id)) continue;

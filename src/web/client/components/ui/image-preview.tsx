@@ -1,3 +1,4 @@
+import { verifyDownload } from "../../attachments.js";
 import { createContext, useContext, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconChevronLeft, IconChevronRight, IconDownload, IconMinus, IconPlus, IconRotateClockwise, IconX } from "@tabler/icons-react";
@@ -22,21 +23,21 @@ export function useImageViewer(language: UiLanguage, gallery?: Gallery) {
   };
 }
 
-export function PreviewImage({ language, url, alt, name, children, fallback }: {
-  language: UiLanguage; url?: string; alt: string; name: string; children: ReactNode; fallback?: ReactNode;
+export function PreviewImage({ language, url, alt, name, children, fallback, verify }: {
+  language: UiLanguage; url?: string; alt: string; name: string; children: ReactNode; fallback?: ReactNode; verify?: () => Promise<boolean>;
 }) {
   const gallery = useContext(GalleryViewer);
   const single = useImageViewer(language);
   const { open, stage } = gallery ?? single.viewer;
   const t = sharedStrings(language);
   return <>
-    {url ? <button type="button" className="image-preview-trigger" aria-haspopup="dialog" aria-label={`${t.openImage} — ${alt || name}`} onClick={open}>
+    {url ? <button type="button" className="image-preview-trigger" aria-haspopup="dialog" aria-label={`${t.openImage} — ${alt || name}`} onClick={() => { if (verify) void verify().then(ok => { if (ok) open(); }); else open(); }}>
       {children}
     </button> : children}
     {single.dialog}
     {stage && createPortal(url ? <>
       <ViewerImage key={url} url={url} alt={alt} language={language} />
-      <a className="image-viewer-save" href={url} download={name} aria-label={t.saveImage} title={t.saveImage}><IconDownload /></a>
+      <a className="image-viewer-save" href={url} download={name} onClick={verifyDownload(verify)} aria-label={t.saveImage} title={t.saveImage}><IconDownload /></a>
     </> : <div className="image-viewer-status">{fallback ?? children}</div>, stage)}
   </>;
 }

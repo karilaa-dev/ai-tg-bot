@@ -120,6 +120,7 @@ export interface CommandRuntime {
   materializeFiles(request: SandboxFileMaterializeRequest): Promise<SandboxThreadFileSyncResult>;
   execute(request: SandboxCommandRequest): Promise<SandboxCommandResult>;
   stageWorkspaceFile?(request: SandboxFileReadRequest): Promise<{ path: string; dispose(): Promise<void> }>;
+  computerFileSize?(request: SandboxFileReadRequest): Promise<number>;
   readWorkspaceFile(request: SandboxFileReadRequest): Promise<SandboxFileReadResult>;
   writeWorkspaceFile?(request: SandboxFileWriteRequest): Promise<void>;
   readSourceFile(request: SandboxSourceFileReadRequest): Promise<Buffer>;

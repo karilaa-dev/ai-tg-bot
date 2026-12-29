@@ -1,3 +1,4 @@
+import { computerFilePath } from "../devices/files.js";
 import { workspace } from "../devices/workspace.js";
 import { unfinishedTurnStatuses, activeTurnStatuses } from "../db/turnLifecycle.js";
 import { sql } from "drizzle-orm";
@@ -318,6 +319,19 @@ export class ConversationRepository {
       join threads t on t.id = m.thread_id
       where m.id in (${valueList(messageIds)}) and a.thread_id = m.thread_id and a.user_id = t.user_id
     `);
+  }
+
+  async computer(threadId: string) {
+    const thread = await this.repos.threads.get(threadId);
+    if (!thread) throw new WebNotFound();
+    return workspace(thread);
+  }
+
+  async computerFile(userId: number, threadId: string, fileId: string, device: NonNullable<ReturnType<typeof workspace>>) {
+    const file = await this.file(threadId, fileId);
+    if (file.user_id !== userId) throw new WebNotFound();
+    const path = await computerFilePath(this.repos.files, file, device);
+    return { path, file };
   }
 
   async file(threadId: string, fileId: string) {

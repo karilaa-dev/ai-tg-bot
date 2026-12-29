@@ -14,6 +14,7 @@ type Grant = { userId: number; at: number; deviceId?: string };
 const Enrollment = z.strictObject({
   code: z.string().max(64), name: DeviceName, platform: Platform, defaultFolder: z.string().min(1).max(2048),
 });
+const Rename = z.strictObject({ name: DeviceName });
 const denied = () => new ConversationError(403, "Pairing or permission expired. Start again from the website.");
 const offline = () => new ConversationError(409, "Computer offline. Open AI KaRiLaA on that computer and try again.");
 
@@ -57,15 +58,18 @@ export class DeviceHub {
     if (!row || !await this.access.isAllowed(row.user_id)) return;
     const win = request.headers.get("x-windows-sandbox");
     const windowsSandbox = row.platform === "windows" && (win === "mxc" || win === "elevated") ? win : undefined;
-    return new DeviceConnection(row.id, row.user_id,
-      request.headers.get("x-device-auto") === "1" && (row.platform !== "windows" || !!windowsSandbox), windowsSandbox);
+    const auto = request.headers.get("x-device-auto") === "1" && (row.platform !== "windows" || !!windowsSandbox);
+    // Older clients never opted into full access. Re-evaluate on every connection.
+    return new DeviceConnection(row.id, row.user_id, auto, windowsSandbox, auto && request.headers.get("x-device-full") === "1");
   }
 
   attach(client: DeviceConnection, socket: Parameters<DeviceConnection["connect"]>[0]) {
     this.clients.get(client.id)?.close();
     this.clients.set(client.id, client);
     client.signal.addEventListener("abort", () => {
-      if (this.clients.get(client.id) === client) this.clients.delete(client.id);
+      if (this.clients.get(client.id) !== client) return;
+      this.clients.delete(client.id);
+      for (const [key, grant] of this.grants) if (grant.deviceId === client.id) this.grants.delete(key);
     }, { once: true });
     client.connect(socket, () => this.access.isAllowed(client.userId));
     void this.owned(client.userId, client.id).catch(() => client.close(4001));
@@ -77,7 +81,23 @@ export class DeviceHub {
     return devices.map(row => {
       const live = this.clients.get(row.id);
       return { id: row.id, name: row.name, platform: row.platform, defaultFolder: row.default_folder,
-        online: !!live, autoEnabled: live?.autoEnabled ?? false };
+        online: !!live, autoEnabled: live?.autoEnabled ?? false, fullEnabled: live?.fullEnabled ?? false };
+    });
+  }
+
+  async rename(userId: number, id: string, input: unknown) {
+    const { name } = Rename.parse(input);
+    await this.db.transaction(async tx => {
+      const renamed = await queryOne(tx, sql`update client_devices set name = ${name}
+        where id = ${id} and user_id = ${userId} returning id`);
+      if (!renamed) throw new ConversationError(404, "Computer not found.");
+
+      // Existing chats keep their own workspace snapshot. Change only the display name.
+      await tx.execute(tx.dialect === "postgres"
+        ? sql`update threads set device_workspace = jsonb_set(device_workspace::jsonb, '{name}', to_jsonb(${name}::text))::text
+            where user_id = ${userId} and device_workspace::jsonb ->> 'deviceId' = ${id}`
+        : sql`update threads set device_workspace = json_set(device_workspace, '$.name', ${name})
+            where user_id = ${userId} and json_extract(device_workspace, '$.deviceId') = ${id}`);
     });
   }
 
@@ -96,6 +116,7 @@ export class DeviceHub {
 
   async warn(userId: number, deviceId: string) {
     await this.owned(userId, deviceId);
+    this.connection(userId, { deviceId, mode: "full" });
     const { code, expiresAt } = this.issue(userId, deviceId);
     return { confirmation: code, expiresAt };
   }
@@ -104,6 +125,9 @@ export class DeviceHub {
     const client = this.clients.get(device.deviceId);
     if (!client || client.userId !== userId) throw offline();
     if (device.mode === "auto" && !client.autoEnabled) throw new ConversationError(409, "Auto is disabled on this computer.");
+    if (device.mode === "full" && !client.fullEnabled) {
+      throw new ConversationError(409, "Enable Full access mode on this computer first.");
+    }
     return client;
   }
 

@@ -67,7 +67,7 @@ export const ChatSendSchema = z.object({
   questionAnswers: z.array(z.string().min(1).max(32_000)).min(1).max(512).optional(),
 }).refine(input => !input.questionAnswers || (input.questionId && input.questionAnswers.join(", ") === input.text.trim()));
 
-export type ChatSendInput = z.infer<typeof ChatSendSchema> & { files?: ChatUploadFile[] };
+export type ChatSendInput = z.infer<typeof ChatSendSchema> & { files?: ChatUploadFile[]; computerFiles?: import("../devices/files.js").ComputerFile[] };
 export type ChatUploadFile = Pick<File, "name" | "size" | "type" | "arrayBuffer">;
 
 /** User ids here always come from the verified session, never a request body. */

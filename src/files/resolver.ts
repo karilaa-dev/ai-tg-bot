@@ -40,6 +40,9 @@ export class FileResolver {
     throwIfAborted(signal);
     if (!this.localStore) throw new Error("Local file storage is not configured.");
     if (!file.content_sha256) file = await this.files.get(file.id) ?? file;
+    if (!file.content_sha256 && (await this.files.listSources(file.id)).some(source => source.transport === "device")) {
+      throw new Error("Computer files cannot be persisted to server storage.");
+    }
     const integrity = { size: bytes.byteLength, contentSha256: sha256Hex(bytes) };
     if (hasUnknownTelegramSize(file)
       && (await this.files.listSources(file.id)).some(source => source.transport === "telegram" || source.transport === "local")) {
@@ -95,6 +98,7 @@ export class FileResolver {
     if (!file.content_sha256) file = await this.files.get(file.id) ?? file;
     if (file.size > maxBytes) throw new FileTooLargeError();
     const sources = await this.files.listSources(file.id);
+    if (sources.some(source => source.transport === "device")) throw new Error("Computer files are only available on the computer.");
     const errors: string[] = [];
     let consentRequired = false;
     for (const source of sources) {

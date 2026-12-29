@@ -272,6 +272,7 @@ export class ThreadBridge {
 
   async resolveFile(file: FileRow, signal?: AbortSignal): Promise<ResolvedChatFile> {
     signal?.throwIfAborted();
+    if (this.device || this.thread.device_workspace) throw new Error("Computer files stay on the computer. Use materialize_chat_files for the native path.");
     const turn = this.turn;
     const cached = turn?.fileCache.get(file.id);
     if (cached && (!file.content_sha256 || cached.contentSha256 === file.content_sha256)) return cached;

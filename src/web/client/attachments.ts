@@ -4,7 +4,7 @@ import { apiFetch } from "./api.js";
 
 export type LoadedAttachment =
   | { status: "loading" }
-  | { status: "ready"; url: string; mime: string; text?: string }
+  | { status: "ready"; url: string; mime: string; text?: string; verify?: () => Promise<boolean> }
   | { status: "error"; error?: string; needsSandbox?: false }
   | { status: "error"; needsSandbox: true; error?: never };
 type AttachmentMode = "auto" | "download";
@@ -35,6 +35,7 @@ interface CacheEntry {
   listeners: Set<Listener>;
   controller: AbortController;
   touched: number;
+  check?: ReturnType<typeof setInterval>;
 }
 
 /** One queue per session. Idle blobs have a byte budget; mounted views pin their URLs until released. */
@@ -90,7 +91,7 @@ export class AttachmentCache {
         if (!item.listeners.size) {
           for (const url of item.retiredUrls) URL.revokeObjectURL(url);
           item.retiredUrls = [];
-          if (item.state?.status !== "ready") this.remove(item);
+          if (item.state?.status !== "ready" || item.state.verify) this.remove(item);
         }
         this.evict();
       },
@@ -109,6 +110,7 @@ export class AttachmentCache {
   }
 
   private remove(entry: CacheEntry) {
+    clearInterval(entry.check);
     entry.controller.abort();
     if (entry.state?.status === "ready") URL.revokeObjectURL(entry.state.url);
     for (const url of entry.retiredUrls) URL.revokeObjectURL(url);
@@ -128,9 +130,35 @@ export class AttachmentCache {
 
   private set(entry: CacheEntry, state: LoadedAttachment) {
     if (this.closed || entry.controller.signal.aborted) return;
-    if (entry.state?.status === "ready") entry.retiredUrls.push(entry.state.url);
+    clearInterval(entry.check);
+    if (entry.state?.status === "ready") {
+      if (entry.state.verify) URL.revokeObjectURL(entry.state.url);
+      else entry.retiredUrls.push(entry.state.url);
+    }
+    if (state.status === "ready" && state.verify) {
+      entry.check = setInterval(() => {
+        if (typeof document === "undefined" || !document.hidden) void state.verify?.();
+      }, 30_000);
+    }
     entry.state = state;
     for (const listener of entry.listeners) listener(state);
+  }
+
+  // Never carry computer blobs between views. While a view remains open,
+  // recheck the file periodically and before opening or saving its preview.
+  private async verify(entry: CacheEntry, url: string) {
+    const signal = entry.controller.signal;
+    const current = () => !signal.aborted && entry.state?.status === "ready" && entry.state.url === url;
+    if (!current()) return false;
+    let error = "Could not load this file.";
+    try {
+      const response = await entry.source.fetch(entry.url, { method: "HEAD", cache: "no-store", signal });
+      if (response.ok && response.headers.has("X-Karilaa-Computer")) return current();
+      if (response.status === 409) error = "Start the AI KaRiLaA client on your computer to view this file.";
+      if (response.status === 404) error = "The file is no longer available at its original location on the computer.";
+    } catch { /* A failed check must never expose an earlier cached preview. */ }
+    if (current()) this.set(entry, { status: "error", error });
+    return false;
   }
 
   private enqueue(entry: CacheEntry, policy: RequestPolicy) {
@@ -189,7 +217,9 @@ export class AttachmentCache {
         const text = mime === "text/plain" ? await blob.slice(0, 64 * 1024).text() : undefined;
         if (signal.aborted) return;
         entry.bytes = blob.size;
-        return { status: "ready", url: URL.createObjectURL(blob), mime, text };
+        const url = URL.createObjectURL(blob);
+        const verify = response.headers.has("X-Karilaa-Computer") ? () => this.verify(entry, url) : undefined;
+        return { status: "ready", url, mime, text, verify };
       }
     } catch (error) {
       if (!signal.aborted) return { status: "error", error: error instanceof Error ? error.message : "Could not load this file." };
@@ -255,7 +285,7 @@ export class AttachmentLoader {
     const subscription = this.observe(file);
     if (!subscription) return;
     const state = this.states.get(file.id);
-    if (state?.status === "ready") return saveFile(state.url, file.name);
+    if (state?.status === "ready" && !state.verify) return saveFile(state.url, file.name);
     this.pendingSaves.set(file.id, file.name);
     subscription.load("download", true);
   }
@@ -269,6 +299,15 @@ export class AttachmentLoader {
     this.states.clear();
     if (!this.source.cache) this.cache.dispose();
   }
+}
+
+export function verifyDownload(verify?: () => Promise<boolean>) {
+  if (!verify) return;
+  return (event: { preventDefault(): void; currentTarget: HTMLAnchorElement }) => {
+    event.preventDefault();
+    const { href, download } = event.currentTarget;
+    void verify().then(ok => { if (ok) saveFile(href, download); });
+  };
 }
 
 function saveFile(url: string, name: string) {

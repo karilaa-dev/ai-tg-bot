@@ -16,7 +16,7 @@ export const createFileSchema = (input: ToolBuildInput) => z.object({
 export function createCreateFileTool(input: ToolBuildInput) {
   return defineBotTool({
     description: input.device
-      ? `Attach a file from the selected folder to the web chat. Use /report.txt for report.txt in that folder. Up to ${MAX_CREATED_FILES_PER_ANSWER} files, each at most ${MAX_FILE_MB} MB. Leave Office files on the computer.`
+      ? `Link to a file in the selected folder. It stays on the computer and is available while connected. Use /report.txt for report.txt in that folder. Up to ${MAX_CREATED_FILES_PER_ANSWER} files, each at most ${MAX_FILE_MB} MB.`
       : `Queue one workspace file for delivery with your final answer. Use an absolute path such as /home/user/workspace/report.txt. Copy read-only chat sources there first. A successful retry at the same path replaces the queued file. Up to ${MAX_CREATED_FILES_PER_ANSWER} files per answer, each at most ${MAX_FILE_MB} MB, any format. Office files require approval. Images default to Telegram photos with document fallback.`,
     inputSchema: createFileSchema(input),
     execute: async ({ path: virtualPath, name, mime, caption, delivery = "auto" }, signal) => {

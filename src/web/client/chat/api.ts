@@ -1,3 +1,4 @@
+import { previewComputerFile, uploadComputerFile } from "./device-files.js";
 import { AttachmentCache, type AttachmentSource } from "../attachments.js";
 import type { ToyHistory, ToyThread, ChatHistory, ChatPasskeyPrompt, ChatPasskeys, ChatSchedule, ChatScheduleInput, ChatSchedulePatch, ChatSendResult, ChatSession, ChatSettings, ChatSettingsPatch, ChatThread } from "../../chat-types.js";
 import type { ClientDevice, DeviceTarget } from "../../device-types.js";
@@ -18,11 +19,17 @@ export function bindChatRequests(userId: number) {
   const attachments: AttachmentSource = {
     cache: new AttachmentCache(),
     url: (threadId, fileId) => `/api/chat/threads/${threadId}/files/${fileId}`,
-    fetch: (url, init) => {
+    fetch: async (url, init) => {
       if (requestSession.kind !== "bound" || requestSession.attachments !== attachments) {
         return Promise.reject(new DOMException("Session ended", "AbortError"));
       }
-      return chatFetch(url, init);
+      const session = requestSession;
+      const response = await chatFetch(url, init);
+      if (!response.ok || init.method === "HEAD" || !response.headers.has("X-Karilaa-Computer")) return response;
+      return previewComputerFile(response, options => {
+        if (session !== requestSession) throw new DOMException("Session ended", "AbortError");
+        return chatFetch(url, { ...options, signal: init.signal });
+      });
     },
   };
   requestSession = { kind: "bound", userId, attachments, history: new Map() };
@@ -139,6 +146,7 @@ export const chatApi = {
   clientDownloads: (signal: AbortSignal) => chatJson<{ downloads: string[] }>("/api/chat/client-downloads", { signal }),
   devices: (signal: AbortSignal) => chatJson<{ devices: ClientDevice[] }>("/api/chat/devices", { signal }),
   pairDevice: (signal: AbortSignal) => chatJson<{ code: string; expiresAt: number }>("/api/chat/devices/pair", { ...json("POST", {}), signal }),
+  renameDevice: (id: string, name: string) => chatJson<{ ok: true }>(`/api/chat/devices/${encodeURIComponent(id)}/rename`, json("POST", { name })),
   revokeDevice: (id: string) => chatJson<{ ok: true }>(`/api/chat/devices/${encodeURIComponent(id)}/revoke`, json("POST", {})),
   fullAccess: (id: string, signal: AbortSignal) => chatJson<{ confirmation: string; expiresAt: number }>(`/api/chat/devices/${encodeURIComponent(id)}/full-access`, { ...json("POST", {}), signal }),
   transcribe: (audio: Blob, signal: AbortSignal) => chatJson<{ text: string }>("/api/chat/transcribe", { method: "POST", body: audio, signal }),
@@ -146,9 +154,34 @@ export const chatApi = {
     const query = cursor === null ? "" : "before" in cursor ? `?before=${cursor.before}` : `?after=${cursor.after}`;
     return historyJson(`/api/chat/threads/${threadId}/messages${query}`, signal);
   },
-  send: (threadId: string, input: Reply & { text: string; requestId: string; files: File[] }) => {
+  send: async (threadId: string, input: Reply & { text: string; requestId: string; files: File[] }) => {
     const url = `/api/chat/threads/${threadId}/messages`;
     if (!input.files.length) return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers }));
+    // The first draft can be sent before history loads. Positively identify
+    // the destination before constructing multipart data, even on a retry.
+    const session = requestSession;
+    const transfer = `/api/chat/threads/${threadId}/device-files`;
+    const known = session.kind === "bound" ? session.history.get(url)?.body.thread : undefined;
+    const computer = known ? Boolean(known.device) : (await chatJson<{ computer: boolean }>(transfer)).computer;
+    const checkSession = () => {
+      if (session !== requestSession) throw new DOMException("Session ended", "AbortError");
+    };
+    checkSession();
+    if (computer === true) {
+      const deviceUploads: string[] = [];
+      for (const file of input.files) {
+        checkSession();
+        const ticket = await chatJson<{ key: string; session: string }>(transfer,
+          json("POST", { name: file.name, size: file.size, type: file.type }));
+        deviceUploads.push(await uploadComputerFile(file, ticket, options => {
+          checkSession();
+          return chatFetch(transfer, options);
+        }));
+      }
+      checkSession();
+      return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, deviceUploads }));
+    }
+    if (computer !== false) throw new Error("Cannot verify the file destination.");
     const form = new FormData();
     form.set("text", input.text);
     form.set("requestId", input.requestId);

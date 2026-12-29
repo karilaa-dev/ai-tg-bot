@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { cn } from "@cloudflare/kumo/utils";
@@ -108,7 +108,7 @@ function RecordingTimer() {
   return <span className="chat-recording-time">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>;
 }
 
-export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnly = false, speech, placeholder, stop, disabled = false, autoFocus = false }: {
+export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnly = false, speech, placeholder, stop, disabled = false, autoFocus = false, accessControl, sendDisabled = false }: {
   draft: Draft;
   onDraftChange: (draft: Draft) => void;
   onSubmit: (draft: Draft) => void;
@@ -119,6 +119,8 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
   stop?: { visible: boolean; busy: boolean; onStop: () => void };
   disabled?: boolean;
   autoFocus?: boolean;
+  accessControl?: ReactNode;
+  sendDisabled?: boolean;
 }) {
   const t = useChatStrings();
   const language = useUiLanguage();
@@ -151,7 +153,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
     if (!node || CSS.supports("field-sizing", "content")) return;
     node.style.height = "auto";
     node.style.height = node.scrollHeight + "px";
-  }, [draft.text, canStop, state.phase]);
+  }, [draft.text, canStop, state.phase, !!accessControl]);
   useEffect(() => { if (autoFocus && !disabled && !coarsePointer()) input.current?.focus({ preventScroll: true }); }, [autoFocus, disabled]);
 
   const addFiles = (incoming: File[]) => {
@@ -165,7 +167,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
     input.current?.focus({ preventScroll: true });
   });
   const submit = () => {
-    if (disabled || empty || dictating) return;
+    if (disabled || sendDisabled || empty || dictating) return;
     if (state.problem) voice.cancel();
     setProblem(null);
     onSubmit(draft);
@@ -201,7 +203,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
     </ul>}
     {problem && <p className="chat-composer-problem" role="alert">{fileProblemText(problem, language)}</p>}
     {!dictating && state.problem && <p className="chat-composer-problem" role="alert">{t[state.problem]}</p>}
-    <div className="chat-composer-bar">
+    <div className={cn("chat-composer-bar", accessControl && "has-access")}>
       {dictating ? <Button type="button" variant="ghost" shape="circle" className="chat-composer-tool" aria-label={t.cancelVoiceInput} title={t.cancelVoiceInput} onClick={voice.cancel}><IconX size={18} aria-hidden="true" /></Button>
         : speech ? <Button type="button" variant="ghost" shape="circle" className="chat-composer-tool chat-speech-toggle"
           aria-label={t.spokenReplies} aria-pressed={speech.enabled} title={speech.enabled ? t.muteReplies : t.unmuteReplies} onClick={speech.toggle}>
@@ -210,6 +212,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
           <input ref={picker} type="file" multiple hidden tabIndex={-1} onChange={event => { addFiles([...event.target.files ?? []]); event.target.value = ""; }} />
           <Button variant="ghost" shape="circle" className="chat-composer-tool" aria-label={t.attachFiles} title={t.attachFiles} disabled={disabled || draft.files.length >= MAX_FILES} onClick={() => picker.current?.click()}><IconPaperclip size={18} aria-hidden="true" /></Button>
         </>}
+      {accessControl}
       <div className="chat-composer-field">
         {dictating && <div className={cn("chat-voice-status", !draft.text && "is-placeholder")}>
           {state.phase !== "recording" && <Loader size={16} aria-hidden="true" />}
@@ -232,7 +235,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
         {canStop && <Button variant={empty ? "primary" : "secondary"} shape="circle" className="chat-composer-send" aria-label={t.stop} title={t.stop} loading={stop.busy} disabled={stop.busy} onClick={stop.onStop}>
           {!stop.busy && <IconPlayerStopFilled size={14} aria-hidden="true" />}</Button>}
         {state.phase === "recording" && <Button type="button" variant="primary" shape="circle" className="chat-composer-send" aria-label={t.finishVoiceInput} title={t.finishVoiceInput} onMouseDown={event => event.preventDefault()} onClick={state.finish}><IconCheck size={18} aria-hidden="true" /></Button>}
-        {!dictating && (!canStop || !empty) && <Button type="submit" variant="primary" shape="circle" className="chat-composer-send" aria-label={t.sendMessage} title={t.sendMessage} disabled={disabled || empty}><IconArrowUp size={18} stroke={2.25} aria-hidden="true" /></Button>}
+        {!dictating && (!canStop || !empty) && <Button type="submit" variant="primary" shape="circle" className="chat-composer-send" aria-label={t.sendMessage} title={t.sendMessage} disabled={disabled || sendDisabled || empty}><IconArrowUp size={18} stroke={2.25} aria-hidden="true" /></Button>}
       </span>
     </div>
   </form>;

@@ -35,8 +35,7 @@ function toolFactories(input: ToolBuildInput): Record<string, ToolFactory> {
     ...(!input.device && { schedule_chat: createScheduleChatTool }),
     search_thread: createSearchThreadTool,
     load_message: createLoadMessageTool,
-    search_in_file: createSearchInFileTool,
-    read_file_section: createReadFileSectionTool,
+    ...(!input.device && { search_in_file: createSearchInFileTool, read_file_section: createReadFileSectionTool }),
     materialize_chat_files: createMaterializeChatFilesTool,
     ...(!input.device && {
       render_pdf_pages: createRenderPdfPagesTool,
@@ -46,8 +45,7 @@ function toolFactories(input: ToolBuildInput): Record<string, ToolFactory> {
     }),
     create_file: createCreateFileTool,
     prepare_response: createPrepareResponseTool,
-    transcribe_audio: createTranscribeAudioTool,
-    inspect_media: createInspectMediaTool,
+    ...(!input.device && { transcribe_audio: createTranscribeAudioTool, inspect_media: createInspectMediaTool }),
     // Never register or dispatch the separately billed image tool on a
     // ChatGPT login or a retry of that login through the API.
     ...(input.imageGeneration === "api" && input.config.OPENAI_API_KEY ? { generate_image: createGenerateImageTool } : {}),

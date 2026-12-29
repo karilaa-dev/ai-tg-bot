@@ -1,3 +1,5 @@
+import { workspace } from "../devices/workspace.js";
+import { computerFilePath } from "../devices/files.js";
 import type { InlineKeyboardMarkup } from "grammy/types";
 import { numberedQuestion } from "../application/question.js";
 import { telegramQuestion } from "../telegram/question.js";
@@ -118,7 +120,7 @@ export async function sendFinalVisible(
   });
   input.signal?.throwIfAborted();
   if (webOnly) {
-    // Durable message and local file associations are the entire delivery.
+    // This message only links to the computer. The file stays in the selected folder.
     // Do not start Telegram uploads, create placeholders or synthesize receipts.
     const files = outboundAttachments.filter(file => !file.telegramDeliveryFailure);
     const text = [initialPersistedText || attachmentPersistedText(files),
@@ -779,24 +781,30 @@ async function persistRecoverableAttachments(
     }
     let loaded = false;
     try {
-      const load = async () => {
-        if (input.resolveFile) return (await input.resolveFile(stored, input.signal)).bytes;
-        if (input.fileResolver) return (await input.fileResolver.resolveFile(stored, input.signal)).bytes;
-        throw new Error("Chat file resolution is unavailable.");
-      };
-      if (!attachment.data && input.outgoingBuffers) {
-        await input.outgoingBuffers.load(attachment, load, input.signal);
-        loaded = true;
+      const device = workspace(input.thread);
+      if (device) {
+        if (stored.user_id !== input.user.tg_id || stored.thread_id !== input.thread.id) throw new Error("Unexpected file owner.");
+        await computerFilePath(input.repos.files, stored, device);
+      } else {
+        const load = async () => {
+          if (input.resolveFile) return (await input.resolveFile(stored, input.signal)).bytes;
+          if (input.fileResolver) return (await input.fileResolver.resolveFile(stored, input.signal)).bytes;
+          throw new Error("Chat file resolution is unavailable.");
+        };
+        if (!attachment.data && input.outgoingBuffers) {
+          await input.outgoingBuffers.load(attachment, load, input.signal);
+          loaded = true;
+        }
+        const bytes = attachment.data ?? await input.outgoingBuffers?.readSpool(attachment, input.signal) ?? await load();
+        if (bytes.length > MAX_FILE_BYTES) throw new Error("Attachment exceeds the local storage limit.");
+        if (bytes.length !== stored.size || (stored.content_sha256 && sha256Hex(bytes) !== stored.content_sha256)) {
+          throw new Error(`Attachment #${attachment.fileId} did not match its recorded bytes.`);
+        }
+        await retryAttachmentMetadataWrite(input, attachment, "durable source", async () => {
+          const resolver = input.fileResolver ?? new FileResolver(input.repos.files, undefined, new LocalFileStore(input.config.FILE_STORAGE_PATH));
+          await resolver.persistFile(stored, bytes, input.signal);
+        });
       }
-      const bytes = attachment.data ?? await input.outgoingBuffers?.readSpool(attachment, input.signal) ?? await load();
-      if (bytes.length > MAX_FILE_BYTES) throw new Error("Attachment exceeds the local storage limit.");
-      if (bytes.length !== stored.size || (stored.content_sha256 && sha256Hex(bytes) !== stored.content_sha256)) {
-        throw new Error(`Attachment #${attachment.fileId} did not match its recorded bytes.`);
-      }
-      await retryAttachmentMetadataWrite(input, attachment, "durable source", async () => {
-        const resolver = input.fileResolver ?? new FileResolver(input.repos.files, undefined, new LocalFileStore(input.config.FILE_STORAGE_PATH));
-        await resolver.persistFile(stored, bytes, input.signal);
-      });
     } catch (error) {
       input.signal?.throwIfAborted();
       if (isAbortError(error)) throw error;

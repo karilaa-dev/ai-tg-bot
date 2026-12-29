@@ -1,3 +1,6 @@
+import { previewComputerFile, uploadComputerFile } from "../../src/web/client/chat/device-files.js";
+import { recordComputerFile } from "../../src/devices/files.js";
+import { WebNotFound } from "../../src/web/repository.js";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -56,6 +59,18 @@ async function fixture() {
     const thread = await repos.threads.create({ userId, title, device, topicId: null, origin: "web" });
     return (await repository.threads(userId, 0)).items.find(item => item.id === thread.id)!;
   };
+  chat.service.requireThread = async (userId, threadId) => {
+    if ((await repos.threads.get(threadId))?.user_id !== userId) throw new WebNotFound();
+  };
+  chat.service.send = async (userId, threadId, input) => {
+    const device = (await repository.computer(threadId))!;
+    const message = await repos.messages.insert({ threadId, role: "user", textPlain: input.text, content: { text: input.text } });
+    for (const data of input.computerFiles ?? []) {
+      const row = await recordComputerFile(repos.files, userId, threadId, device, data);
+      await repos.files.setMessageId(row.id, message.id);
+    }
+    return { messageId: message.id, turnId: 1, queued: false };
+  };
   const hub = new DeviceHub(db.db, access);
   const modal = workspaceRuntime();
   const runtime = new RoutedRuntime({ config, repos }, modal, hub);
@@ -88,7 +103,11 @@ async function fixture() {
     expect(result.status).toBe(200);
     return (await result.json() as { devices: ClientDevice[] }).devices;
   }
-  return { root, folder, origin: web.url.origin, runtime, modal, request, pair, list, enroll };
+  const relay = (route: string, options: RequestInit) => fetch(new URL("/api/chat/" + route, web.url), {
+    ...options, headers: { ...options.headers, Cookie: cookies.get(owner)!, "X-Chat-User": String(owner),
+      Origin: telegramLoginConfig.WEB_PUBLIC_URL, "X-Chat-Request": "1" },
+  });
+  return { root, folder, origin: web.url.origin, runtime, modal, request, pair, list, enroll, relay, repos, repository };
 }
 
 it("requires a signed-in owner and a fresh single-use desktop enrollment", async () => {
@@ -105,7 +124,7 @@ it("requires a signed-in owner and a fresh single-use desktop enrollment", async
   await response.body?.cancel();
   expect((await f.enroll(next)).status).toBe(403);
   const [device] = await f.list();
-  expect(device).toMatchObject({ online: false, autoEnabled: false });
+  expect(device).toMatchObject({ online: false, autoEnabled: false, fullEnabled: false });
   expect(device).not.toHaveProperty("token");
   expect(await f.list(other)).toEqual([]);
   for (const action of ["full-access", "revoke"]) {
@@ -168,7 +187,8 @@ async function nativeTurn(runtime: RoutedRuntime, thread: ChatThread, cmd: strin
   }
 }
 
-// Point this at the built client next to the bundled executor. No installation, tray or user service.
+// Select the built client and optionally a specific installed native Codex
+// executable. Its settings and sandbox state stay inside the test fixture.
 const binary = process.env.KARILAA_TEST_CLIENT;
 it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams files and commands, and revokes live access", async () => {
   if (!binary || !path.isAbsolute(binary)) throw new Error("KARILAA_TEST_CLIENT must be an absolute path.");
@@ -177,13 +197,19 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
   const project = path.join(home, "My project");
   const windows = process.platform === "win32";
   const temporary = path.join(home, ".tmp");
+  const codexHome = path.join(home, ".codex");
+  const codex = process.env.KARILAA_TEST_CODEX;
+  if (codex && !path.isAbsolute(codex)) throw new Error("KARILAA_TEST_CODEX must be an absolute path.");
   const platformEnv = windows ? {
     USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TMP: temporary, TEMP: temporary,
     PATH: process.env.PATH, SystemDrive: process.env.SystemDrive, SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
     COMSPEC: process.env.COMSPEC, ProgramFiles: process.env.ProgramFiles, PATHEXT: process.env.PATHEXT,
   } : { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" };
   const run = (args: string[], input = "") => Bun.spawn([binary, ...args], {
-    cwd: home, env: { HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), TMPDIR: temporary, ...platformEnv },
+    cwd: home, env: {
+      HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), TMPDIR: temporary, CODEX_HOME: codexHome,
+      ...(codex ? { AI_KARILAA_CODEX: codex } : {}), ...platformEnv,
+    },
     stdin: input ? Buffer.from(input) : "ignore", stdout: "ignore", stderr: "ignore",
     timeout: args[0] === "run" ? 45_000 : 5_000,
   });
@@ -191,6 +217,7 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
   try {
     await fs.mkdir(project, { recursive: true });
     await fs.mkdir(temporary);
+    await fs.mkdir(codexHome, { mode: 0o700 });
     expect(await run(["status"]).exited).toBe(42);
     const code = await f.pair();
     const setup = run(["setup"], [f.origin, code, "Fixture PC", f.folder, ""].join("\n"));
@@ -202,10 +229,17 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
     client = run(["run"]);
     await vi.waitFor(async () => expect((await f.list())[0]?.online).toBe(true), { timeout: 5_000, interval: 75 });
     const [pc] = await f.list();
-    expect(pc).toMatchObject({ name: "Fixture PC", online: true, autoEnabled: true, defaultFolder: f.folder });
+    expect(pc).toMatchObject({ name: "Fixture PC", online: true, autoEnabled: true, fullEnabled: false, defaultFolder: f.folder });
     const deviceId = pc!.id;
     expect(await f.list(other)).toEqual([]);
     expect((await f.request("threads", { device: { deviceId } }, other)).status).toBe(404);
+    expect((await f.request(`devices/${deviceId}/full-access`, {})).status).toBe(409);
+    expect((await f.request("threads", { device: { deviceId, mode: "full" } })).status).toBe(409);
+    client.kill();
+    await client.exited;
+    client = run(["run", "--enable-full-access"]);
+    await vi.waitFor(async () => expect((await f.list())[0]).toMatchObject({ online: true, autoEnabled: true, fullEnabled: true }),
+      { timeout: 5000, interval: 75 });
     expect((await f.request("threads", { device: { deviceId, mode: "full" } })).status).toBe(403);
     const review = await f.request(`devices/${deviceId}/full-access`, {});
     expect(review.status).toBe(200);
@@ -236,9 +270,9 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
     await f.runtime.writeWorkspaceFile({ ...scope, bytes: Buffer.from("replace me") });
     await f.runtime.writeWorkspaceFile({ ...scope, bytes });
     expect((await fs.readFile(path.join(project, "inputs/large.bin"))).equals(bytes)).toBe(true);
-    const read = await f.runtime.readWorkspaceFile({ ...scope, maxBytes: bytes.length });
-    expect(read.bytes.equals(bytes)).toBe(true);
-    await expect(f.runtime.readWorkspaceFile({ ...scope, maxBytes: bytes.length - 1 })).rejects.toThrow("size limit");
+    expect(await f.runtime.computerFileSize({ ...scope, maxBytes: bytes.length })).toBe(bytes.length);
+    await expect(f.runtime.readWorkspaceFile({ ...scope, maxBytes: bytes.length })).rejects.toThrow("only available on the computer");
+    await expect(f.runtime.computerFileSize({ ...scope, maxBytes: bytes.length - 1 })).rejects.toThrow("size limit");
     await expect(f.runtime.readWorkspaceFile({ ...scope, userId: other, maxBytes: bytes.length })).rejects.toThrow("owner");
     await fs.symlink(folder, path.join(project, "elsewhere"), windows ? "junction" : "dir");
     await expect(f.runtime.writeWorkspaceFile({ ...scope, virtualPath: "/elsewhere/out.bin", bytes })).rejects.toThrow();
@@ -247,20 +281,55 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
     // remain usable immediately, even when the client has no open upload.
     const followup = { ...scope, virtualPath: "/inputs/after-cancel.txt" };
     await f.runtime.writeWorkspaceFile({ ...followup, bytes: Buffer.from("still online") });
-    expect((await f.runtime.readWorkspaceFile({ ...followup, maxBytes: 32 })).bytes.toString()).toBe("still online");
+    expect(await f.runtime.computerFileSize({ ...followup, maxBytes: 32 })).toBe("still online".length);
+    // Exercise the browser crypto with the real Blood client, crossing two
+    // packet boundaries. No server-side file storage or plaintext download.
+    const transfers = `threads/${custom.id}/device-files`;
+    const messages = `threads/${custom.id}/messages`;
+    const file = new File([bytes], "browser.bin", { type: "application/octet-stream" });
+    const multipart = new FormData();
+    multipart.append("files", file);
+    expect((await f.relay(messages, { method: "POST", body: multipart })).status).toBe(400);
+    const init = await f.request(transfers, { name: file.name, type: file.type, size: file.size });
+    expect(init.status).toBe(200);
+    const ticket = await init.json() as { key: string; session: string };
+    const session = await uploadComputerFile(file, ticket, async options => {
+      const sealed = Buffer.from(await (options.body as Blob).arrayBuffer());
+      expect(sealed.indexOf(bytes.subarray(0, 32))).toBe(-1);
+      return f.relay(transfers, options);
+    });
+    const payload = { text: "", requestId: crypto.randomUUID(), deviceUploads: [session] };
+    expect((await f.request(`threads/${auto.id}/messages`, payload)).status).toBe(409);
+    const accepted = await f.request(messages, payload);
+    expect(accepted.status).toBe(202);
+    const { messageId } = await accepted.json() as { messageId: number };
+    const [stored] = await f.repos.files.listForMessage(messageId);
+    expect(stored).toMatchObject({ name: file.name, size: bytes.length, content_sha256: null, content_md: null });
+    const sources = await f.repos.files.listSources(stored!.id);
+    expect(sources.map(s => s.transport)).toEqual(["device"]);
+    const target = path.join(project, JSON.parse(sources[0]!.locator_json).path);
+    expect((await fs.readFile(target)).equals(bytes)).toBe(true);
+    const fileUrl = `threads/${custom.id}/files/${stored!.id}`;
+    expect((await f.request(fileUrl, undefined, other)).status).toBe(404);
+    const manifest = await f.request(fileUrl);
+    expect(manifest.headers.get("Cache-Control")).toContain("no-store");
+    expect(manifest.headers.get("X-Karilaa-Computer")).toBe("1");
+    const preview = await previewComputerFile(manifest, async options => {
+      const response = await f.relay(fileUrl, options);
+      expect(response.ok).toBe(true);
+      expect(Buffer.from(await response.clone().arrayBuffer()).indexOf(bytes.subarray(0, 32))).toBe(-1);
+      return response;
+    });
+    expect(Buffer.from(await preview.arrayBuffer()).equals(bytes)).toBe(true);
+    await fs.rename(target, target + ".moved");
+    expect((await f.request(fileUrl)).status).toBe(404);
+    await fs.rename(target + ".moved", target);
+    await expect(fs.stat(path.join(f.root, "server-files", stored!.id))).rejects.toMatchObject({ code: "ENOENT" });
     await nativeTurn(f.runtime, custom, windows
       ? "Set-Content -NoNewline -Path proof.txt -Value inside; Set-Content -NoNewline -Path ../outside.txt -Value blocked"
       : "printf inside > proof.txt; printf blocked > ../outside.txt");
     expect(await fs.readFile(path.join(project, "proof.txt"), "utf8")).toBe("inside");
     await expect(fs.stat(path.join(home, "outside.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-    // Disabling Auto on the client should also stop existing Auto chats.
-    client.kill();
-    await client.exited;
-    client = run(["run", "--disable-auto"]);
-    await vi.waitFor(async () => expect((await f.list())[0]).toMatchObject({ online: true, autoEnabled: false }),
-      { timeout: 5_000, interval: 75 });
-    expect((await f.request("threads", { device: { deviceId } })).status).toBe(409);
-    await expect(f.runtime.readWorkspaceFile({ ...scope, maxBytes: bytes.length })).rejects.toThrow("Auto is disabled");
     await ready;
     const unrestricted = await create(full);
     expect(unrestricted.device).toMatchObject({ deviceId, mode: "full", folder: project });
@@ -269,13 +338,23 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
       ? "Set-Content -NoNewline -Path ../outside.txt -Value allowed"
       : "printf allowed > ../outside.txt");
     expect(await fs.readFile(path.join(home, "outside.txt"), "utf8")).toBe("allowed");
+    client.kill();
+    await client.exited;
+    client = run(["run"]);
+    await vi.waitFor(async () => expect((await f.list())[0]).toMatchObject({ online: true, fullEnabled: false, autoEnabled: true }),
+      { timeout: 5000, interval: 75 });
+    await expect(f.runtime.withCodex({ userId: owner, threadId: unrestricted.id }, async () => {}))
+      .rejects.toThrow("Enable Full access");
     expect(f.modal.readWorkspaceFile).not.toHaveBeenCalled();
     expect(f.modal.writeWorkspaceFile).not.toHaveBeenCalled();
     expect((await f.request(`devices/${deviceId}/revoke`, {})).status).toBe(200);
     expect(await raceWithAbort(client.exited, AbortSignal.timeout(5_000))).toBe(42);
     expect(await run(["status"]).exited).toBe(42);
     expect(await f.list()).toEqual([]);
-    await expect(f.runtime.readWorkspaceFile({ ...scope, maxBytes: bytes.length })).rejects.toThrow("offline");
+    await expect(f.runtime.computerFileSize({ ...scope, maxBytes: bytes.length })).rejects.toThrow("offline");
+    const offline = await f.request(fileUrl);
+    expect(offline.status).toBe(409);
+    expect(await offline.text()).toContain("Start the AI KaRiLaA client on your computer");
   } finally {
     if (client && client.exitCode === null) { client.kill(); await client.exited; }
   }
