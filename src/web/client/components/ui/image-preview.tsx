@@ -1,4 +1,4 @@
-import { verifyDownload } from "../../attachments.js";
+import { downloadFromComputer } from "../../attachments.js";
 import { createContext, useContext, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconChevronLeft, IconChevronRight, IconDownload, IconMinus, IconPlus, IconRotateClockwise, IconX } from "@tabler/icons-react";
@@ -23,8 +23,8 @@ export function useImageViewer(language: UiLanguage, gallery?: Gallery) {
   };
 }
 
-export function PreviewImage({ language, url, alt, name, children, fallback, verify }: {
-  language: UiLanguage; url?: string; alt: string; name: string; children: ReactNode; fallback?: ReactNode; verify?: () => Promise<boolean>;
+export function PreviewImage({ language, url, alt, name, children, fallback, verify, save }: {
+  language: UiLanguage; url?: string; alt: string; name: string; children: ReactNode; fallback?: ReactNode; verify?: () => Promise<boolean>; save?: (name: string) => void;
 }) {
   const gallery = useContext(GalleryViewer);
   const single = useImageViewer(language);
@@ -37,7 +37,7 @@ export function PreviewImage({ language, url, alt, name, children, fallback, ver
     {single.dialog}
     {stage && createPortal(url ? <>
       <ViewerImage key={url} url={url} alt={alt} language={language} />
-      <a className="image-viewer-save" href={url} download={name} onClick={verifyDownload(verify)} aria-label={t.saveImage} title={t.saveImage}><IconDownload /></a>
+      <a className="image-viewer-save" href={url} download={name} onClick={downloadFromComputer(save)} aria-label={t.saveImage} title={t.saveImage}><IconDownload /></a>
     </> : <div className="image-viewer-status">{fallback ?? children}</div>, stage)}
   </>;
 }

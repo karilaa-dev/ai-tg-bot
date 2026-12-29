@@ -376,7 +376,7 @@ export async function startWebServer(options: WebServerOptions) {
     });
     return { GET: respond, HEAD: respond };
   };
-  const live = liveSockets(api.browser.websocket, options.devices, controller.signal);
+  const live = liveSockets(api.browser.websocket, options.devices, controller.signal, options.config.WEB_TRUSTED_PROXY_IPS);
   let server: Server<LiveSocket>;
   try {
     server = serve({

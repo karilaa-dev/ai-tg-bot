@@ -11,20 +11,23 @@ const expired = () => new WebHttpError(409, "This connection request has expired
 // key's hash and an opaque, encrypted response travel through this relay.
 // Neither the return address nor a command can be supplied by the browser.
 export class DeviceCallbacks {
-  private readonly pending = new Map<string, { expires: number; payload: string }>();
+  private readonly pending = new Map<string, { expires: number; payload: string; source: string }>();
 
   private prune() {
     const now = Date.now();
     for (const [id, item] of this.pending) if (item.expires <= now) this.pending.delete(id);
   }
 
-  receive(input: unknown) {
+  receive(input: unknown, source: string) {
     const { id, start } = poll.parse(input);
     this.prune();
     if (start) {
       if (this.pending.has(id)) throw expired();
-      if (this.pending.size >= 512) throw new WebHttpError(429, "Too many pending connection requests.");
-      this.pending.set(id, { expires: Date.now() + 180_000, payload: "" });
+      // Only starts allocate slots. A desktop can change networks while polling.
+      if (this.pending.size >= 512 || [...this.pending.values()].filter(item => item.source === source).length >= 16) {
+        throw new WebHttpError(429, "Too many pending connection requests.");
+      }
+      this.pending.set(id, { source, expires: Date.now() + 180_000, payload: "" });
     }
     const entry = this.pending.get(id);
     if (!entry) throw expired();

@@ -1,10 +1,10 @@
-import { recordComputerFile } from "../devices/files.js";
+import { recordComputerFile, pendingComputerFiles } from "../devices/files.js";
 import { chatFileMarker } from "../files/contextMarker.js";
 import { workspace } from "../devices/workspace.js";
 import type { ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
 import type { Api } from "grammy";
 import { fileTypeFromBuffer } from "file-type";
-import { ChatSendSchema, type ChatSendInput } from "./chat-types.js";
+import { ChatSendSchema, type ChatSendInput, type ComputerUploadClaim } from "./chat-types.js";
 import type { SqlExecutor } from "../db/sql.js";
 import type { ApplicationServices } from "../application/services.js";
 import type { ConversationService } from "../application/conversations.js";
@@ -145,8 +145,17 @@ export class BotChatService implements ChatService {
       throw new WebHttpError(409, "This question is closed.");
     }
     if (thread.archived) throw new WebHttpError(409, "Fork this archived conversation to continue it.");
+    // Replays resolve above, even after the desktop connection and upload tickets expire.
+    const claim = await input.claimUploads?.();
+    try {
+      return await this.submit(userId, threadId, input, device, claim);
+    } finally { claim?.release(); }
+  }
+
+  private async submit(userId: number, threadId: ThreadRow["id"], input: ChatSendInput, device: ReturnType<typeof workspace>,
+    claim?: ComputerUploadClaim) {
     const files = input.files ?? [];
-    const computerFiles = input.computerFiles ?? [];
+    const computerFiles = claim?.files ?? [];
     if ((device && files.length) || (!device && computerFiles.length)) throw new WebHttpError(400, "Wrong upload destination.");
     const uploads = [...files, ...computerFiles];
     if (!input.text.trim() && !uploads.length) throw new WebHttpError(400, "Write a message or attach a file.");
@@ -165,6 +174,7 @@ export class BotChatService implements ChatService {
       if (device) for (const file of computerFiles) {
         const row = await recordComputerFile(this.repos.files, userId, threadId, device, file);
         createdIds.push(row.id);
+        if (claim) pendingComputerFiles.set(row.id, claim.publish);
         prepared.push({ fileId: row.id, name: row.name, type: row.type, inline: false,
           card: `${chatFileMarker(row.id)} File on the computer: ${row.name} (${row.size} bytes). Use materialize_chat_files for the path.` });
       }
@@ -198,11 +208,13 @@ export class BotChatService implements ChatService {
         kind, text, content: { ...content, webText: input.text.trim(), browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers },
         attachments: prepared.map(file => ({ fileId: file.fileId })),
       });
+      if (accepted.created) await claim?.publish();
       return sendResult(accepted);
     } catch (error) {
       if (error instanceof QuestionClosedError) throw new WebHttpError(409, error.message);
       throw error;
     } finally {
+      if (claim) for (const id of createdIds) pendingComputerFiles.delete(id);
       let cleanup: "checking" | "release" | "recover" = "checking";
       try {
         // Failed preparations and losing retries never leave unreferenced upload blobs. A removal that fails

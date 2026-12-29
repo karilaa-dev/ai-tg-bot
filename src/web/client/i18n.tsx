@@ -213,8 +213,6 @@ export function useSharedStrings(): SharedStrings { return shared[useUiLanguage(
 const serverErrors = new Map<string, Record<Exclude<UiLanguage, "en">, string>>([
   ...Object.values(deviceErrors).map(entry => [entry.en, entry] as const),
   ["Computer connections are unavailable.", { ru: "Подключение компьютеров недоступно.", uk: "Підключення комп’ютерів недоступне." }],
-  ["Start the AI KaRiLaA client on your computer to view this file.", { ru: "Чтобы открыть файл, запустите клиент AI KaRiLaA на компьютере.", uk: "Щоб відкрити файл, запустіть клієнт AI KaRiLaA на комп’ютері." }],
-  ["The file is no longer available at its original location on the computer.", { ru: "Файл больше недоступен по исходному пути на компьютере.", uk: "Файл більше недоступний за початковим шляхом на комп’ютері." }],
   ["This file transfer expired. Please try again.", { ru: "Время передачи файла истекло. Повторите попытку.", uk: "Час передавання файлу минув. Спробуйте ще раз." }],
   ["Use a current browser over HTTPS to open computer files.", { ru: "Для файлов с компьютера нужен современный браузер и HTTPS.", uk: "Для файлів із комп’ютера потрібні сучасний браузер і HTTPS." }],
   ["Computer disconnected. Reconnect it to continue.", { ru: "Компьютер отключился. Подключите его снова, чтобы продолжить.", uk: "Комп’ютер відключився. Щоб продовжити, підключіть його знову." }],

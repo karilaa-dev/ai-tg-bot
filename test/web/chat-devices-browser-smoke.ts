@@ -716,6 +716,9 @@ try {
   await button(/Choose a workspace.*Cloud/).click();
   await item(/Workstation/).click();
   await composer.fill("Look at this draft");
+  await page.reload();
+  await button(/Choose a workspace.*Workstation/).waitFor();
+  assert.equal(await composer.inputValue(), "Look at this draft");
   devices = devices.map(device => device.id === windows.id ? { ...device, online: false } : device);
   await page.clock.runFor(6_200);
   await page.getByText(/This computer is offline/).waitFor();

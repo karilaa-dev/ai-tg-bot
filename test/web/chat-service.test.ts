@@ -166,9 +166,11 @@ describe("shared web and Telegram conversations", () => {
     await expect(chat.send(env.user.id, thread.id, { text: "", requestId: randomUUID(), files: [plain] }))
       .rejects.toThrow("Wrong upload destination");
     expect(bytes).not.toHaveBeenCalled();
-    const request = { text: "", requestId: randomUUID(), computerFiles: [
-      { name: "note.txt", type: "text/plain", size: 7, path: ".karilaa-files/notes/note.txt" },
-    ] };
+    const claim = {
+      files: [{ name: "note.txt", type: "text/plain", size: 7, path: ".karilaa-files/notes/note.txt" }],
+      publish: vi.fn(async () => {}), release: vi.fn(),
+    };
+    const request = { text: "", requestId: randomUUID(), claimUploads: vi.fn(async () => claim) };
     const persist = vi.spyOn(env.services.fileResolver, "persistFile");
     const resolve = vi.spyOn(env.services.fileResolver, "resolveFile");
     const sent = await chat.send(env.user.id, thread.id, request);
@@ -179,7 +181,10 @@ describe("shared web and Telegram conversations", () => {
     expect(files).toHaveLength(1);
     const row = files[0]!;
     expect(row).toMatchObject({ name: "note.txt", size: 7, extraction_status: "source_only", content_sha256: null, content_md: null });
-    expect(await computerFilePath(env.repos.files, row, device)).toBe(request.computerFiles[0]!.path);
+    expect(request.claimUploads).toHaveBeenCalledOnce();
+    expect(claim.publish).toHaveBeenCalledOnce();
+    expect(claim.release).toHaveBeenCalledOnce();
+    expect(await computerFilePath(env.repos.files, row, device)).toBe(claim.files[0]!.path);
     await expect(computerFilePath(env.repos.files, row, { ...device, folder: "/home/elsewhere" })).rejects.toThrow("original location");
     await expect(env.services.fileResolver.resolveFile(row)).rejects.toThrow("only available on the computer");
     await expect(env.services.fileResolver.persistFile(row, Buffer.from("private"))).rejects.toThrow("cannot be persisted");

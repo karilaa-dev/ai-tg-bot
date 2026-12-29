@@ -68,12 +68,16 @@ async function fixture() {
   };
   chat.service.send = async (userId, threadId, input) => {
     const device = (await repository.computer(threadId))!;
-    const message = await repos.messages.insert({ threadId, role: "user", textPlain: input.text, content: { text: input.text } });
-    for (const data of input.computerFiles ?? []) {
-      const row = await recordComputerFile(repos.files, userId, threadId, device, data);
-      await repos.files.setMessageId(row.id, message.id);
-    }
-    return { messageId: message.id, turnId: 1, queued: false };
+    const claim = await input.claimUploads?.();
+    try {
+      const message = await repos.messages.insert({ threadId, role: "user", textPlain: input.text, content: { text: input.text } });
+      for (const data of claim?.files ?? []) {
+        const row = await recordComputerFile(repos.files, userId, threadId, device, data);
+        await repos.files.setMessageId(row.id, message.id);
+      }
+      await claim?.publish();
+      return { messageId: message.id, turnId: 1, queued: false };
+    } finally { claim?.release(); }
   };
   const hub = new DeviceHub(db.db, access);
   const modal = workspaceRuntime();
@@ -111,7 +115,7 @@ async function fixture() {
     ...options, headers: { ...options.headers, Cookie: cookies.get(owner)!, "X-Chat-User": String(owner),
       Origin: telegramLoginConfig.WEB_PUBLIC_URL, "X-Chat-Request": "1" },
   });
-  return { root, folder, origin: web.url.origin, runtime, modal, request, pair, list, enroll, relay, repos, repository };
+  return { root, folder, origin: web.url.origin, runtime, modal, request, pair, list, enroll, relay, repos, repository, hub };
 }
 
 it("requires a signed-in owner and a fresh single-use desktop enrollment", async () => {
@@ -371,6 +375,7 @@ it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated fo
     await vi.waitFor(async () => expect((await f.list())[0]).toMatchObject({ online: true, autoEnabled: true, fullEnabled: true }),
       { timeout: 5000, interval: 75 });
     expect((await f.request("threads", { device: { deviceId, mode: "full" } })).status).toBe(403);
+    f.hub.connection(owner, { deviceId, mode: "full" }).autoEnabled = false;
     const review = await f.request(`devices/${deviceId}/full-access`, {});
     expect(review.status).toBe(200);
     const { confirmation } = await review.json() as { confirmation: string };
@@ -428,6 +433,8 @@ it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated fo
       expect(sealed.indexOf(bytes.subarray(0, 32))).toBe(-1);
       return f.relay(transfers, options);
     });
+    const staged = path.join(project, ".karilaa-files", custom.id);
+    expect(await fs.readdir(staged)).toEqual([".karilaa-" + session + ".part"]);
     const payload = { text: "", requestId: crypto.randomUUID(), deviceUploads: [session] };
     expect((await f.request(`threads/${auto.id}/messages`, payload)).status).toBe(409);
     const accepted = await f.request(messages, payload);

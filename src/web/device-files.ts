@@ -14,29 +14,33 @@ const previewHeaders = { "Cache-Control": "private, no-store", "X-Karilaa-Comput
 const uploadSchema = z.strictObject({ name: z.string().min(1).max(512), type: z.string().max(255), size: z.number().int().positive() });
 const peerSchema = z.string().regex(/^[\w+/]{43}=$/);
 const offsetSchema = z.string().regex(/^(0|[1-9]\d{0,14})$/).transform(Number);
-const offline = () => new WebHttpError(409, "Start the AI KaRiLaA client on your computer to view this file.");
+const offline = () => new DeviceError("fileOffline");
 const invalid = () => new WebHttpError(409, "This file transfer expired. Please try again.");
 
 type Pending = {
   client: DeviceConnection; threadId: string; file: ComputerFile; offset: number;
   peer?: string; busy: boolean; expires: ReturnType<typeof setTimeout>;
+  tail?: Buffer; claimed?: boolean; expired?: boolean; onDisconnect: () => void;
 };
 
-// Only metadata and short-lived tickets enter the bot. The browser and the
-// paired computer are the two endpoints of each encrypted file transfer.
+// Only metadata, tickets and bounded ciphertext enter the relay. The browser
+// and the paired computer are the endpoints of each encrypted file transfer.
 export class ComputerFiles {
   private readonly pending = new Map<string, Pending>();
+  private stagedBytes = 0;
 
   constructor(private readonly options: Pick<WebServerOptions, "repository" | "devices" | "config">) {}
 
   clear() { for (const id of this.pending.keys()) this.forget(id); }
 
-  private forget(id: string) {
+  private forget(id: string, committed = false) {
     const item = this.pending.get(id);
     if (!item) return;
     clearTimeout(item.expires);
+    item.client.signal.removeEventListener("abort", item.onDisconnect);
     this.pending.delete(id);
-    if (item.offset < item.file.size) {
+    if (item.tail) this.stagedBytes -= item.tail.length;
+    if (!committed) {
       try { item.client.cancel(id); } catch { /* The client also removes partial files on disconnect. */ }
     }
   }
@@ -74,9 +78,16 @@ export class ComputerFiles {
       }
       const id = randomUUID();
       const file = { name: name.replace(/[\x00-\x1f/\\]/g, "_").slice(0, 240), type, size, path: uploadPath(threadId, id, name) };
-      const expires = setTimeout(() => this.forget(id), 10 * 60_000);
+      const expires = setTimeout(() => {
+        const item = this.pending.get(id);
+        if (item?.claimed) item.expired = true;
+        else this.forget(id);
+      }, 10 * 60_000);
       expires.unref();
-      this.pending.set(id, { client, threadId, file, offset: 0, busy: false, expires });
+      const onDisconnect = () => this.forget(id);
+      this.pending.set(id, { client, threadId, file, offset: 0, busy: false, expires, onDisconnect });
+      client.signal.addEventListener("abort", onDisconnect, { once: true });
+      if (client.signal.aborted) { this.forget(id); throw offline(); }
       return Response.json({ key, session: id });
     }
     const item = this.pending.get(session);
@@ -91,8 +102,16 @@ export class ComputerFiles {
       const data = await readBoundedBytes(request, count + 28);
       if (data.length !== count + 28 || !this.pending.has(session)) throw invalid();
       const end = offset + count === item.file.size;
-      await client.request({ action: "upload", session, mode, folder, offset, end, path: item.file.path,
-        peer, data: data.toString("base64") }, request.signal);
+      if (end) {
+        // The desktop renames .part on the authenticated final frame. Hold
+        // only that opaque frame in bounded RAM until the message commits.
+        if (this.stagedBytes + data.length > 64 * chunk) throw new WebHttpError(429, "Too many pending transfers. Please try again later.");
+        item.tail = data;
+        this.stagedBytes += data.length;
+      } else {
+        await client.request({ action: "upload", session, mode, folder, offset, end, path: item.file.path,
+          peer, data: data.toString("base64") }, request.signal);
+      }
       item.offset += count;
       return new Response(null, { status: 204 });
     } catch (error) {
@@ -101,17 +120,37 @@ export class ComputerFiles {
     } finally { item.busy = false; }
   }
 
-  async consume(userId: number, threadId: string, ids: string[]) {
+  async claim(userId: number, threadId: string, ids: string[]) {
     const device = await this.options.repository.computer(threadId);
     if (!device || new Set(ids).size !== ids.length) throw invalid();
     const client = this.connection(userId, device);
-    const files = ids.map(id => {
-      const item = this.pending.get(id);
-      if (!item || item.busy || item.client !== client || item.threadId !== threadId || item.offset !== item.file.size) throw invalid();
-      return item.file;
+    const items = ids.map(session => {
+      const item = this.pending.get(session);
+      if (!item || item.claimed || item.busy || item.client !== client || item.threadId !== threadId ||
+        !item.tail || !item.peer || item.offset !== item.file.size) throw invalid();
+      return { session, item, tail: item.tail, peer: item.peer };
     });
-    for (const id of ids) this.forget(id);
-    return files;
+    for (const { item } of items) item.claimed = true;
+    const commit = async () => {
+      for (const { session, item, peer, tail } of items) {
+        if (!this.pending.has(session) || this.connection(userId, device) !== client) throw invalid();
+        await client.request({ action: "upload", session, mode: device.mode, folder: device.folder, path: item.file.path,
+          peer, offset: item.offset - (tail.length - 28), end: true, data: tail.toString("base64") });
+        this.forget(session, true);
+      }
+    };
+    let publication: Promise<void> | undefined;
+    return {
+      files: items.map(({ item }) => item.file),
+      publish: () => publication ??= commit(),
+      release: () => {
+        for (const { session, item } of items) {
+          item.claimed = false;
+          // Before acceptance the same tickets can be reclaimed for retry.
+          if (publication || item.expired) this.forget(session);
+        }
+      },
+    };
   }
 
   async preview(request: Request, userId: number, threadId: string, fileId: string, device: DeviceWorkspace) {

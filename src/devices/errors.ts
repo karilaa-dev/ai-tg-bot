@@ -4,6 +4,8 @@ import type { Locale } from "../locales.js";
 // Turn failures are persisted as assistant messages. Use the same translations
 // for these and for HTTP errors shown by the web client.
 export const deviceErrors = {
+  fileOffline: { en: "Start the AI KaRiLaA client on your computer to view this file.", ru: "Чтобы открыть файл, запустите клиент AI KaRiLaA на компьютере.", uk: "Щоб відкрити файл, запустіть клієнт AI KaRiLaA на комп’ютері." },
+  fileMissing: { en: "The file is no longer available at its original location on the computer.", ru: "Файл больше недоступен по исходному пути на компьютере.", uk: "Файл більше недоступний за початковим шляхом на комп’ютері." },
   busy: {
     en: "Update unavailable. Wait until your computer is idle and check the client version.",
     ru: "Обновление недоступно. Дождитесь завершения работы и проверьте версию клиента.",

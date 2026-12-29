@@ -1,9 +1,10 @@
-import { localizeServerError, sharedStrings, type UiLanguage } from "./i18n.js";
+import { deviceErrors } from "../../devices/errors.js";
+import { sharedStrings, type UiLanguage } from "./i18n.js";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, buttonVariants } from "@cloudflare/kumo/components/button";
 import { Text } from "@cloudflare/kumo/components/text";
 import { IconDownload, IconPhoto, IconRefresh, IconPlayerPlay } from "@tabler/icons-react";
-import { verifyDownload, AttachmentLoader, type AttachmentSource, type LoadedAttachment } from "./attachments.js";
+import { downloadFromComputer, AttachmentLoader, type AttachmentSource, type LoadedAttachment } from "./attachments.js";
 import { imageMimeTypes } from "../media.js";
 import { PreviewImage } from "./components/ui/image-preview.js";
 import { isUuid } from "../../utils/uuid.js";
@@ -88,22 +89,24 @@ export function AuthenticatedImage({ source, alt, caption, className = "", langu
   const retry = language === "en" ? "Try again" : t.retry;
   const sandbox = language === "ru" ? "Запустить рабочую среду и загрузить" : t.sandboxLoad;
   const verify = state?.status === "ready" ? state.verify : undefined;
-  const unavailable = state?.status === "error" && state.error ? localizeServerError(state.error, language) : { en: "Picture unavailable", ru: "Изображение недоступно", uk: "Зображення недоступне" }[language];
+  const save = state?.status === "ready" ? state.save : undefined;
+  const fileError = state?.status === "error" && [deviceErrors.fileOffline, deviceErrors.fileMissing].find(error => error.en === state.error);
+  const unavailable = fileError ? fileError[language] : { en: "Picture unavailable", ru: "Изображение недоступно", uk: "Зображення недоступне" }[language];
   return <figure ref={ref} className={`${thumbnail ? "m-0 size-full" : "m-0 grid min-w-0 gap-2"} ${className}`} data-file-image={valid ? fileId : undefined}>
-    <PreviewImage language={language} verify={verify} url={url} name={saveName} alt={alt}>
+    <PreviewImage language={language} verify={verify} save={save} url={url} name={saveName} alt={alt}>
       {url ? <img src={url} alt={alt} decoding="async" referrerPolicy="no-referrer" className={thumbnail ? "block size-full object-cover" : "block max-h-96 w-full rounded-lg object-contain"} onError={() => setFailedUrl(url)} />
         : <div className={thumbnail ? "grid size-full place-content-center justify-items-center gap-1 bg-kumo-tint" : "grid min-h-28 place-content-center justify-items-center gap-2 rounded-lg bg-kumo-tint px-4 py-5 text-center"}>
           <IconPhoto size={thumbnail ? 20 : 24} role="img" aria-label={alt} />{!thumbnail && <Text>{alt}</Text>}
           <span className={thumbnail ? "sr-only" : "text-sm text-kumo-subtle"}>{loading ? language === "en" ? "Loading picture…" : t.loadingImage : undisplayable ? t.previewUnavailable : unavailable}</span>
           <div className="flex flex-wrap justify-center gap-1">
-            {undisplayable && <a href={undisplayable} download={saveName} onClick={verifyDownload(verify)} className={`${buttonVariants({ variant: "secondary", size: "sm", shape: thumbnail ? "square" : "base" })} ${thumbnail ? "size-7 p-0" : ""}`}
+            {undisplayable && <a href={undisplayable} download={saveName} onClick={downloadFromComputer(save)} className={`${buttonVariants({ variant: "secondary", size: "sm", shape: thumbnail ? "square" : "base" })} ${thumbnail ? "size-7 p-0" : ""}`}
               aria-label={saveLabel} title={saveLabel}><IconDownload size={16} aria-hidden="true" />{!thumbnail && saveText}</a>}
             {failed && !needsSandbox && loader && <Button type="button" variant="secondary" size="sm" className={thumbnail ? "size-7 p-0" : undefined} title={retry} aria-label={retry} onClick={() => loader.load(file, "download", true)}>{thumbnail ? <IconRefresh size={16} aria-hidden="true" /> : retry}</Button>}
             {needsSandbox && loader && <Button type="button" variant="secondary" size="sm" className={thumbnail ? "size-7 p-0" : undefined} title={sandbox} aria-label={sandbox} onClick={() => loader.load(file, "download", true, true)}>{thumbnail ? <IconPlayerPlay size={16} aria-hidden="true" /> : sandbox}</Button>}
           </div>
         </div>}
     </PreviewImage>
-    {url && <a href={url} download={saveName} onClick={verifyDownload(verify)} className="image-save" aria-label={saveLabel} title={t.saveImage}><IconDownload size={16} aria-hidden="true" /></a>}
+    {url && <a href={url} download={saveName} onClick={downloadFromComputer(save)} className="image-save" aria-label={saveLabel} title={t.saveImage}><IconDownload size={16} aria-hidden="true" /></a>}
     {caption && <figcaption className="text-sm text-kumo-subtle">{caption}</figcaption>}
   </figure>;
 }

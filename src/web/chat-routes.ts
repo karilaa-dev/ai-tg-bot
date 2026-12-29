@@ -280,8 +280,9 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
       }) },
       "/api/device/callback": { POST: guard(async (request, server) => {
         if (request.headers.has("origin") || request.headers.get("x-client-protocol") !== "2") throw new WebHttpError(403, "Client required.");
-        pairingPolls.take(address(request, server));
-        return Response.json(callbacks.receive(await json(request)));
+        const source = address(request, server);
+        pairingPolls.take(source);
+        return Response.json(callbacks.receive(await json(request), source));
       }) },
       "/api/device/pair": { POST: guard(async (request, server) => {
         const protocol = request.headers.get("x-client-protocol");
@@ -322,7 +323,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           // Text is small, size-bounded JSON under the write rate limit, so it never waits for an upload slot.
           if (!isMultipart(request)) {
             const { deviceUploads, ...input } = await textInput(request);
-            const files = deviceUploads ? { computerFiles: await computerFiles.consume(userId, threadId, deviceUploads) } : {};
+            const files = deviceUploads ? { claimUploads: () => computerFiles.claim(userId, threadId, deviceUploads) } : {};
             return Response.json(await chat.send(userId, threadId, { ...input, ...files }), { status: 202 });
           }
           if (await options.repository.computer?.(threadId)) {

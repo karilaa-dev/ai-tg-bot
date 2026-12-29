@@ -631,3 +631,25 @@ it("invalidates a computer preview before reopening it offline and never reuses 
   expect(second.state()).toMatchObject({ status: "error", error: expect.stringContaining("Start the AI KaRiLaA client") });
   expect(revoke).toHaveBeenCalledWith(ready.url);
 });
+
+it("downloads the new bytes after a same-size rewrite of an open computer preview", async () => {
+  const click = vi.fn();
+  const link = { href: "", download: "", click };
+  vi.stubGlobal("document", { createElement: () => link });
+  let text = "old";
+  const fetch = vi.fn(async () => new Response(text, { headers: {
+    "X-Karilaa-Computer": "1", "Cache-Control": "no-store", "Content-Type": "text/plain",
+  } }));
+  const view = mount(source(cache(), fetch));
+  view.loader.load(file(fixtureUuid(1)), "auto");
+  await vi.waitFor(() => expect(view.state()?.status).toBe("ready"));
+  const ready = view.state();
+  if (ready?.status !== "ready" || !ready.save) throw new Error("Expected a computer download action");
+  text = "new";
+  ready.save("report.txt");
+  await vi.waitFor(() => expect(click).toHaveBeenCalledOnce());
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(link.download).toBe("report.txt");
+  expect(link.href).not.toBe(ready.url);
+  expect(await (await readBlob(link.href)).text()).toBe("new");
+});

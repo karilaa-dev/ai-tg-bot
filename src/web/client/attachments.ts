@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { deviceErrors } from "../../devices/errors.js";
 import type { WebAttachment } from "../types.js";
 import { apiFetch } from "./api.js";
 
 export type LoadedAttachment =
   | { status: "loading" }
-  | { status: "ready"; url: string; mime: string; text?: string; verify?: () => Promise<boolean> }
+  | { status: "ready"; url: string; mime: string; text?: string; verify?: () => Promise<boolean>; save?: (name: string) => void }
   | { status: "error"; error?: string; needsSandbox?: false }
   | { status: "error"; needsSandbox: true; error?: never };
 type AttachmentMode = "auto" | "download";
@@ -145,7 +146,7 @@ export class AttachmentCache {
   }
 
   // Never carry computer blobs between views. While a view remains open,
-  // recheck the file periodically and before opening or saving its preview.
+  // recheck the file periodically and before opening its preview.
   private async verify(entry: CacheEntry, url: string) {
     const signal = entry.controller.signal;
     const current = () => !signal.aborted && entry.state?.status === "ready" && entry.state.url === url;
@@ -154,8 +155,8 @@ export class AttachmentCache {
     try {
       const response = await entry.source.fetch(entry.url, { method: "HEAD", cache: "no-store", signal });
       if (response.ok && response.headers.has("X-Karilaa-Computer")) return current();
-      if (response.status === 409) error = "Start the AI KaRiLaA client on your computer to view this file.";
-      if (response.status === 404) error = "The file is no longer available at its original location on the computer.";
+      if (response.status === 409) error = deviceErrors.fileOffline.en;
+      if (response.status === 404) error = deviceErrors.fileMissing.en;
     } catch { /* A failed check must never expose an earlier cached preview. */ }
     if (current()) this.set(entry, { status: "error", error });
     return false;
@@ -262,7 +263,9 @@ export class AttachmentLoader {
     if (previous) return previous;
     const subscription = this.cache.subscribe(this.source, this.threadId, file.id, state => {
       if (this.closed) return;
-      this.states.set(file.id, state);
+      // Only an explicit fresh download can satisfy Save on a mutable PC file.
+      this.states.set(file.id, state.status === "ready" && state.verify
+        ? { ...state, save: name => this.save({ id: file.id, name }) } : state);
       if (state.status === "ready") {
         const name = this.pendingSaves.get(file.id);
         this.pendingSaves.delete(file.id);
@@ -281,7 +284,7 @@ export class AttachmentLoader {
   }
 
   /** A gallery slide can unmount while its file is loading or awaiting sandbox consent. */
-  save(file: WebAttachment) {
+  save(file: Pick<WebAttachment, "id" | "name">) {
     const subscription = this.observe(file);
     if (!subscription) return;
     const state = this.states.get(file.id);
@@ -301,12 +304,11 @@ export class AttachmentLoader {
   }
 }
 
-export function verifyDownload(verify?: () => Promise<boolean>) {
-  if (!verify) return;
+export function downloadFromComputer(save?: (name: string) => void) {
+  if (!save) return;
   return (event: { preventDefault(): void; currentTarget: HTMLAnchorElement }) => {
     event.preventDefault();
-    const { href, download } = event.currentTarget;
-    void verify().then(ok => { if (ok) saveFile(href, download); });
+    save(event.currentTarget.download);
   };
 }
 

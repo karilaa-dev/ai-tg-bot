@@ -1,4 +1,5 @@
 import { ConversationError } from "../application/errors.js";
+import { DeviceError } from "./errors.js";
 import type { FilesRepo } from "../db/repos/files.js";
 import type { FileRow } from "../db/types.js";
 import { classifyFile } from "../files/ingest.js";
@@ -44,13 +45,18 @@ export async function recordComputerFile(repo: FilesRepo, userId: number, thread
   }
 }
 
-export const missingFile = () => new ConversationError(404, "The file is no longer available at its original location on the computer.");
+// A worker may start as soon as the message transaction commits, even
+// before accept() returns. Join the very same final write on a racing read.
+export const pendingComputerFiles = new Map<FileRow["id"], () => Promise<void>>();
+
+export const missingFile = () => new DeviceError("fileMissing", 404);
 
 export async function computerFilePath(repo: FilesRepo, file: FileRow, device: DeviceWorkspace) {
   const source = (await repo.listSources(file.id)).find(s => s.transport === "device" && s.remote_key === file.id);
   if (!source) throw missingFile();
   const loc = JSON.parse(source.locator_json);
   if (loc?.deviceId !== device.deviceId || loc?.folder !== device.folder || typeof loc?.path !== "string") throw missingFile();
+  if (file.message_id != null) await pendingComputerFiles.get(file.id)?.();
   return transferPath(loc.path);
 }
 

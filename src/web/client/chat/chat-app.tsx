@@ -75,7 +75,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
   const [route, setRoute] = useState(readRoute);
   const [searchOpen, setSearchOpen] = useState(false);
   const [toyboxOpen, setToyboxOpen] = useState(false);
-  const [computer, setComputer] = useState<ComputerChoice>();
+  const [computer, setComputer] = useState<ComputerChoice | undefined>(session.drafts.restoredComputer);
   const regularRoute = useRef<Route>({ view: "home" });
   const inToy = route.view === "kashka";
   const speech = useKashkaSpeech(session.user.id, inToy ? route : undefined);
@@ -232,7 +232,7 @@ function Home({ recent, scheduled, name, drafts, maxFileBytes, computer, setComp
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [creation, setCreation] = useState<RequestState>({ kind: "idle" });
-  const setDraft = (next: Draft) => { setDraftState(next); drafts.write("new", next); };
+  const setDraft = (next: Draft) => { setDraftState(next); drafts.write("new", next, computer); };
   const start = async (value: Draft) => {
     if (creation.kind === "pending" || !mounted.current || !drafts.active) return;
     setCreation({ kind: "pending" });
@@ -266,7 +266,7 @@ function Home({ recent, scheduled, name, drafts, maxFileBytes, computer, setComp
       {creation.kind === "failed" && <Banner variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(creation.error, t.startFailed, language)} />}
       <NewChatComposer draft={draft} onDraftChange={setDraft} onSubmit={value => void start(value)} maxFileBytes={maxFileBytes}
         choice={computer} onOpenComputers={onOpenComputers} disabled={creation.kind === "pending"}
-        onChange={value => { setComputer(value); setCreation({ kind: "idle" }); }} />
+        onChange={value => { drafts.write("new", draft, value); setComputer(value); setCreation({ kind: "idle" }); }} />
       {notice}
       {recent.length > 0 && <section className="chat-recents">
         <h2>{t.searchRecent}</h2>

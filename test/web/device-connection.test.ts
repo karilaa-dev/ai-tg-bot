@@ -171,10 +171,25 @@ it("returns a temporary failure when the server stops during a desktop handshake
   const data = deferred<DeviceConnection>();
   vi.spyOn(hub, "authenticate").mockReturnValue(data.promise);
   const live = liveSockets({ message() {} }, hub, shutdown.signal);
-  const server = { upgrade: vi.fn() } as unknown as Parameters<typeof live.upgrade>[1];
+  const server = { upgrade: vi.fn(), requestIP: () => null } as unknown as Parameters<typeof live.upgrade>[1];
   const response = live.upgrade(new Request("http://127.0.0.1/api/device/live", { headers: { Upgrade: "websocket" } }), server);
   shutdown.abort();
   data.resolve(testConnection(device.deviceId, owner));
   expect((await response)?.status).toBe(503);
   expect(server.upgrade).not.toHaveBeenCalled();
+});
+
+it("isolates upgrade limits by peer and honors forwarding only from trusted proxies", async () => {
+  const db = createDatabase(loadTestConfig());
+  onTestFinished(() => db.destroy());
+  const hub = new DeviceHub(db.db, { isAllowed: async () => true });
+  const shutdown = new AbortController();
+  const live = liveSockets({ message() {} }, hub, shutdown.signal, ["127.0.0.1"]);
+  const upgrade = (peer: string, forwarded: string) => live.upgrade(new Request("http://localhost/api/device/live", {
+    headers: { Upgrade: "websocket", "X-Forwarded-For": forwarded },
+  }), { requestIP: () => ({ address: peer }) } as unknown as Parameters<typeof live.upgrade>[1]);
+  for (let i = 1; i <= 60; i++) expect((await upgrade("192.0.2.1", "198.51.100." + i))?.status).toBe(401);
+  expect((await upgrade("127.0.0.1", "192.0.2.1"))?.status).toBe(429);
+  expect((await upgrade("127.0.0.1", "192.0.2.2"))?.status).toBe(401);
+  shutdown.abort();
 });

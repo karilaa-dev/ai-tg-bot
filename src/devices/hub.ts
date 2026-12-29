@@ -174,7 +174,7 @@ export class DeviceHub {
     versions: () => Promise<{ client?: string; codex?: string }>, signal?: AbortSignal) {
     const { component, connectionId } = z.strictObject({ component: z.enum(["client", "codex"]), connectionId: z.uuid() }).parse(input);
     await this.owned(userId, deviceId);
-    const client = this.connection(userId, { deviceId, mode: "auto" });
+    const client = this.connected(userId, deviceId);
     if (!client.verified || connectionId !== client.connectionId || client.busy) throw new DeviceError("busy");
     const latest = await versions();
     const status = client.status();
@@ -187,16 +187,21 @@ export class DeviceHub {
 
   async warn(userId: number, deviceId: string, acknowledged = false) {
     await this.owned(userId, deviceId);
-    const client = this.connection(userId, { deviceId, mode: "auto" });
+    const client = this.connected(userId, deviceId);
     await client.request({ action: "refresh" }, AbortSignal.timeout(6000));
     if (this.connection(userId, { deviceId, mode: "full" }) !== client) throw offline();
     const { code, expiresAt } = this.issue(userId, deviceId, acknowledged);
     return { confirmation: code, expiresAt };
   }
 
-  connection(userId: number, device: Pick<DeviceWorkspace, "deviceId" | "mode">) {
-    const client = this.clients.get(device.deviceId);
+  private connected(userId: number, deviceId: string) {
+    const client = this.clients.get(deviceId);
     if (!client || client.userId !== userId) throw offline();
+    return client;
+  }
+
+  connection(userId: number, device: Pick<DeviceWorkspace, "deviceId" | "mode">) {
+    const client = this.connected(userId, device.deviceId);
     if (device.mode === "auto" && !client.autoEnabled) throw new DeviceError("auto");
     if (device.mode === "full" && !client.fullEnabled) {
       throw new DeviceError("full");
