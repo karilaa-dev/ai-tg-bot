@@ -13,6 +13,17 @@ type Operation = { action: "prepare" | "open" | "write" | "stat" | "key" | "prev
   session?: string; peer?: string; path?: string; data?: string; offset?: number; end?: boolean; limit?: number };
 type Control = { action: "refresh" | "update-client" | "update-codex" };
 type Session = { packet(value: unknown): void; fail(error: DeviceError): void };
+
+// A resumed App Server can append a read grant for its own temporary
+// executable shim. That directory belongs to the server, never to the PC.
+// Keep the client's exact Auto policy check intact and only remove this grant.
+type SandboxEntry = { access?: string; path?: { type?: string; path?: string } };
+function stripServerShim(filesystem?: { type?: string; entries?: SandboxEntry[] }) {
+  if (filesystem?.type !== "restricted" || !Array.isArray(filesystem.entries)) return;
+  filesystem.entries = filesystem.entries.filter(entry =>
+    !(entry?.access === "read" && entry.path?.type === "path" && typeof entry.path.path === "string"
+      && /^file:\/\/\/.*\/bot-device-codex-[\w-]+\/tmp\/arg0-[\w-]+\/codex-arg0[\w-]+$/.test(entry.path.path)));
+}
 type CloseReason = "heartbeat" | "transport" | "access" | "revoked" | "replaced" | "protocol" | "shutdown" | "peer" | "authorization";
 
 export class DeviceConnection {
@@ -237,6 +248,7 @@ export class DeviceConnection {
                 config: { layers: [], cloudInsertionIndex: 0 }, requirements: { layers: [], cloudInsertionIndex: 0 } } }));
               return;
             }
+            if (device.mode === "auto") stripServerShim(packet.params?.sandbox?.permissions?.file_system);
             connection.send({ id: socket.data.session, action: "packet", packet });
           } catch (error) { stream.fail(error instanceof DeviceError ? error : new DeviceError("invalid")); }
         },

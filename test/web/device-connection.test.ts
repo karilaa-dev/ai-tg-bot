@@ -20,11 +20,13 @@ function desktop() {
   const logger = { debug: vi.fn(), warn: vi.fn() };
   const client = testConnection(device.deviceId, owner, logger);
   const sessions: string[] = [];
+  const sent = deferred<unknown>();
   const close = vi.fn();
   const ping = vi.fn(() => 1);
   client.connect({
     sendText(raw) {
       const { action, session, id } = JSON.parse(raw);
+      if (action === "packet") sent.resolve(JSON.parse(raw).packet);
       if (action === "open") {
         sessions.push(session);
         client.receive(JSON.stringify({ id, ok: true }));
@@ -34,7 +36,7 @@ function desktop() {
     }, close, ping,
   }, async () => true);
   onTestFinished(() => client.close());
-  return { client, sessions, logger, close, ping };
+  return { client, sessions, logger, close, ping, sent };
 }
 
 function connect(url: string, bearer: string) {
@@ -44,6 +46,25 @@ function connect(url: string, bearer: string) {
   socket.onerror = () => ready.reject(new Error("Unexpected relay failure"));
   return ready.promise;
 }
+
+it("removes only the server's read-only shim grant before Auto checks the resumed policy", async () => {
+  const { client, sent } = desktop();
+  await client.withExecutor(device, undefined, async ({ execServerUrl, authBearerToken }) => {
+    const socket = await connect(execServerUrl, authBearerToken);
+    const path = { type: "path", path: "file:///tmp/bot-device-codex-rQP7FS/tmp/arg0-linux/codex-arg0JDpT62" };
+    const retained = [
+      { access: "read", path: { type: "special", value: { kind: "minimal" } } },
+      { access: "write", path: { type: "special", value: { kind: "project_roots" } } },
+      { access: "write", path },
+      { access: "read", path: { type: "path", path: "file:///other" } },
+    ];
+    const packet = (entries: unknown[]) => ({ method: "process/start", params: { sandbox: {
+      permissions: { file_system: { type: "restricted", entries }, network: "restricted" },
+    } } });
+    socket.send(JSON.stringify(packet([...retained, { access: "read", path }])));
+    expect(await sent.promise).toEqual(packet(retained));
+  });
+});
 
 it.each(["sandbox", "invalid", "closed"] as const)("isolates a %s executor failure from other active sessions and late packets", async reason => {
   const { client, sessions, logger, close } = desktop();

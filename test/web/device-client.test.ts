@@ -139,21 +139,30 @@ it("requires a signed-in owner and a fresh single-use desktop enrollment", async
   expect((await f.request("threads", input)).status).toBe(404);
 });
 
-// Both Codex processes are real. Only the model's two Responses calls use synthetic local events.
-async function nativeTurn(runtime: RoutedRuntime, thread: ChatThread, cmd: string) {
-  let calls = 0;
+// Every turn gets a fresh App Server and an executor on the same paired
+// computer. Hold the first model responses until all the turns are in flight.
+type NativeTurn = { thread: ChatThread; cmd: string; resume?: string };
+async function nativeTurns(runtime: RoutedRuntime, turns: NativeTurn[]) {
+  const calls = turns.map(() => 0);
+  const barrier = Promise.withResolvers<void>();
+  const signal = AbortSignal.timeout(25_000);
   const model = Bun.serve({
     hostname: "127.0.0.1", port: 0,
-    fetch(req) {
+    async fetch(req) {
       if (req.method !== "POST") return new Response(null, { status: 426 });
-      if (new URL(req.url).pathname !== "/v1/responses" || req.headers.get("authorization") !== "Bearer test-openai") {
+      const i = turns.findIndex(({ thread }) => req.headers.get("authorization") === "Bearer test-" + thread.id);
+      if (new URL(req.url).pathname !== "/v1/responses" || i < 0) {
         return new Response(null, { status: 404 });
       }
-      ++calls;
-      return new Response(responseEvents(calls === 1 ? { item: {
-        type: "custom_tool_call", namespace: "functions", name: "exec", id: "test", call_id: "test-command",
+      const { cmd } = turns[i]!;
+      const call = ++calls[i]!;
+      if (calls.every(n => n > 0)) barrier.resolve();
+      await raceWithAbort(barrier.promise, signal);
+      const id = crypto.randomUUID();
+      return new Response(responseEvents(call === 1 ? { item: {
+        type: "custom_tool_call", namespace: "functions", name: "exec", id, call_id: id,
         input: "text(await tools.exec_command(" + JSON.stringify({ cmd, login: false }) + "))",
-      } } : "Done", calls), { headers: { "Content-Type": "text/event-stream" } });
+      } } : "Done", call), { headers: { "Content-Type": "text/event-stream" } });
     },
   });
   const write = fs.writeFile;
@@ -165,23 +174,30 @@ async function nativeTurn(runtime: RoutedRuntime, thread: ChatThread, cmd: strin
     }
     return write(file, contents, options);
   });
-  const signal = AbortSignal.timeout(15_000);
   try {
-    await runtime.withCodex({ userId: owner, threadId: thread.id, signal }, async rpc => {
-      expect(localProvider).toBe(true);
-      const info = await rpc.request("environment/info", { environmentId: "computer" }, signal);
-      expect(fileURLToPath(String(info.cwd))).toBe(thread.device!.folder);
-      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test-openai" }, signal);
-      const started = await rpc.request("thread/start", { model: "gpt-6.3-astra", ephemeral: true }, signal);
-      const done = Promise.withResolvers<string>();
-      rpc.onNotification = (method, params) => {
-        if (method === "turn/completed") done.resolve((params.turn as { status: string }).status);
-      };
-      await rpc.request("turn/start", { threadId: (started.thread as { id: string }).id,
-        input: [{ type: "text", text: "Test the connected computer." }] }, signal);
-      expect(await raceWithAbort(done.promise, signal)).toBe("completed");
-    });
-    expect(calls).toBe(2);
+    const ids = await Promise.all(turns.map(({ thread, resume }) =>
+      runtime.withCodex({ userId: owner, threadId: thread.id, signal }, async rpc => {
+        expect(localProvider).toBe(true);
+        const info = await rpc.request("environment/info", { environmentId: "computer" }, signal);
+        expect(fileURLToPath(String(info.cwd))).toBe(thread.device!.folder);
+        await rpc.request("account/login/start", { type: "apiKey", apiKey: "test-" + thread.id }, signal);
+        const started = resume
+          ? await rpc.request("thread/resume", { threadId: resume, excludeTurns: true }, signal)
+          : await rpc.request("thread/start", { model: "gpt-6.3-astra" }, signal);
+        const threadId = (started.thread as { id: string }).id;
+        if (resume) expect(threadId).toBe(resume);
+        const done = Promise.withResolvers<string>();
+        rpc.onNotification = (method, params) => {
+          if (method === "turn/completed") done.resolve((params.turn as { status: string }).status);
+        };
+        await rpc.request("turn/start", { threadId,
+          input: [{ type: "text", text: "Test the connected computer." }] }, signal);
+        expect(await raceWithAbort(done.promise, signal)).toBe("completed");
+        return threadId;
+      })));
+    expect(calls).toEqual(turns.map(() => 2));
+    expect(new Set(ids).size).toBe(turns.length);
+    return ids;
   } finally {
     override.mockRestore();
     await model.stop(true);
@@ -252,7 +268,7 @@ it.runIf(!!binary && process.platform === "linux" && !!Bun.which("/usr/bin/xdg-o
     expect(await f.list(other)).toEqual([]);
   }, 30_000);
 
-it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams files and commands, and revokes live access", async () => {
+it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated folders and permissions, streams files and revokes access", async () => {
   if (!binary || !path.isAbsolute(binary)) throw new Error("KARILAA_TEST_CLIENT must be an absolute path.");
   const f = await fixture();
   const home = path.join(f.root, "desktop");
@@ -273,7 +289,7 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
       ...(codex ? { AI_KARILAA_CODEX: codex } : {}), ...platformEnv,
     },
     stdin: input ? Buffer.from(input) : "ignore", stdout: "ignore", stderr: "ignore",
-    timeout: args[0] === "run" ? 45_000 : 5_000,
+    timeout: args[0] === "run" ? 85_000 : 5_000,
   });
   let client: ReturnType<typeof run> | undefined;
   try {
@@ -389,19 +405,35 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
     expect((await f.request(fileUrl)).status).toBe(404);
     await fs.rename(target + ".moved", target);
     await expect(fs.stat(path.join(f.root, "server-files", stored!.id))).rejects.toMatchObject({ code: "ENOENT" });
-    await nativeTurn(f.runtime, custom, windows
+    const connection = (await f.list())[0]!.connectionId;
+    const [saved] = await nativeTurns(f.runtime, [{ thread: custom, cmd: windows
       ? "Set-Content -NoNewline -Path proof.txt -Value inside; Set-Content -NoNewline -Path ../outside.txt -Value blocked"
-      : "printf inside > proof.txt; printf blocked > ../outside.txt");
+      : "printf inside > proof.txt; printf blocked > ../outside.txt" }]);
     expect(await fs.readFile(path.join(project, "proof.txt"), "utf8")).toBe("inside");
     await expect(fs.stat(path.join(home, "outside.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    const [, second] = await nativeTurns(f.runtime, [
+      { thread: custom, resume: saved, cmd: windows
+        ? "Add-Content -NoNewline -Path proof.txt -Value resumed" : "printf resumed >> proof.txt" },
+      { thread: auto, cmd: windows
+        ? "Set-Content -NoNewline -Path proof.txt -Value separate" : "printf separate > proof.txt" },
+    ]);
+    expect(await fs.readFile(path.join(project, "proof.txt"), "utf8")).toBe("insideresumed");
+    expect(await fs.readFile(path.join(folder, "proof.txt"), "utf8")).toBe("separate");
     await ready;
     const unrestricted = await create(full);
     expect(unrestricted.device).toMatchObject({ deviceId, mode: "full", folder: project });
     expect((await f.request("threads", full)).status).toBe(403);
-    await nativeTurn(f.runtime, unrestricted, windows
-      ? "Set-Content -NoNewline -Path ../outside.txt -Value allowed"
-      : "printf allowed > ../outside.txt");
+    await nativeTurns(f.runtime, [
+      { thread: auto, resume: second, cmd: windows
+        ? "Add-Content -NoNewline -Path proof.txt -Value again; Set-Content -Path ../forbidden.txt -Value blocked"
+        : "printf again >> proof.txt; printf blocked > ../forbidden.txt" },
+      { thread: unrestricted, cmd: windows
+        ? "Set-Content -NoNewline -Path ../outside.txt -Value allowed" : "printf allowed > ../outside.txt" },
+    ]);
+    expect(await fs.readFile(path.join(folder, "proof.txt"), "utf8")).toBe("separateagain");
+    await expect(fs.stat(path.join(f.folder, "forbidden.txt"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await fs.readFile(path.join(home, "outside.txt"), "utf8")).toBe("allowed");
+    expect((await f.list())[0]!.connectionId).toBe(connection);
     client.kill();
     await client.exited;
     client = run(["run"]);
@@ -422,4 +454,4 @@ it.runIf(!!binary)("pairs the built Blood client, persists workspaces, streams f
   } finally {
     if (client && client.exitCode === null) { client.kill(); await client.exited; }
   }
-}, 50_000);
+}, 90_000);

@@ -16,6 +16,7 @@ import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { CodexRuntimeManager } from "../../src/codex/runtime.js";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
+import { deferred } from "../helpers/async.js";
 import { testConnection } from "../helpers/device.js";
 import { DeviceHub } from "../../src/devices/hub.js";
 import { RoutedRuntime } from "../../src/devices/runtime.js";
@@ -41,6 +42,11 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
   const cli = createRequire(import.meta.url).resolve("@openai/codex/bin/codex.js");
   const payloads: Params[] = [];
   const executorMessages: string[] = [];
+  const fullStarted = deferred<void>();
+  const finishFull = deferred<void>();
+  const histories = async () => (await fs.readdir(controller, { recursive: true }))
+    .filter(file => /thread_history_\d+\.sqlite$/.test(file));
+  let concurrentHistories: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(req) {
@@ -52,6 +58,11 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
       if (req.headers.get("content-encoding") === "zstd") bytes = Bun.zstdDecompressSync(bytes);
       payloads.push(JSON.parse(new TextDecoder().decode(bytes)));
       const n = payloads.length;
+      if (n === 7) {
+        fullStarted.resolve();
+        await finishFull.promise;
+      }
+      if (n === 8) concurrentHistories = await histories();
       const cmd = n === 1 ? "printf \"$AI_TEST_COMPUTER\" > proof.txt; cat ../private.txt >> proof.txt; printf blocked > ../outside.txt"
         : n === 4 ? "printf resumed >> proof.txt" : "printf allowed > ../outside.txt";
       return new Response(responseEvents(n === 2 ? { name: "create_file", arguments: { path: path.join(pc, "proof.txt") } }
@@ -157,11 +168,23 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
     expect((await repos.threads.get(fork.id))!.codex_thread_id).toBeTruthy();
     const full = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Full", origin: "web",
       device: { ...device, mode: "full" } });
-    await run(full.id);
+    // Keep Full access active while reopening Auto on the same computer.
+    // Both private history databases must use the bot's storage volume.
+    const active = run(full.id);
+    try {
+      await Promise.race([fullStarted.promise, active.then(() => { throw Error("Full turn ended early"); })]);
+      expect(await run(thread.id)).toBe(id);
+      expect((await repos.messages.listThread(thread.id)).at(-1)?.text_plain).toBe("Done");
+      expect(concurrentHistories).toHaveLength(2);
+    } finally {
+      finishFull.resolve();
+      await active;
+    }
+    expect(await histories()).toEqual([]);
     expect(await fs.readFile(path.join(root, "outside.txt"), "utf8")).toBe("allowed");
     expect(executorMessages.join("")).not.toContain("test-openai");
     expect(executorMessages.join("")).not.toContain(controller);
-    expect(payloads).toHaveLength(7);
+    expect(payloads).toHaveLength(8);
     const operation = vi.fn(async () => { throw new DeviceError("closed"); });
     await expect(commandRuntime.withCodex({ userId: user.tg_id, threadId: thread.id, signal, retryStartup: true }, operation))
       .rejects.toMatchObject({ reason: "closed" });
@@ -173,7 +196,7 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
     expect(JSON.stringify(payloads[0])).toContain("Linux");
     expect(JSON.stringify(payloads[0])).not.toMatch(/schedule_chat|render_pdf_pages|office_files|\/home\/user\/workspace|generate-audio\/SKILL/);
     expect(draft).toHaveBeenCalled();
-    expect(confirmed).toHaveBeenCalledTimes(3);
+    expect(confirmed).toHaveBeenCalledTimes(4);
     expect(telegram).not.toHaveBeenCalled();
     for (const fn of [modal.readWorkspaceFile, modal.materializeFiles, modal.writeWorkspaceFile, modal.execute]) {
       expect(fn).not.toHaveBeenCalled();

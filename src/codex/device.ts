@@ -109,12 +109,18 @@ export async function withDeviceCodex<T>(session: DeviceSession, operation: (rpc
   signal?.throwIfAborted();
   const settings = serverConfig(device);
   const family = sha256Hex(JSON.stringify([config.SANDBOX_DEPLOYMENT_ID, session.userId, device.deviceId, session.familyId ?? session.threadId]));
-  const sessions = path.resolve(config.FILE_STORAGE_PATH, ".device-codex", family, "sessions");
+  const root = path.resolve(config.FILE_STORAGE_PATH, ".device-codex", family);
+  const sessions = path.join(root, "sessions");
   await fs.mkdir(sessions, { recursive: true, mode: 0o700 });
   // Share only the fork family's native rollouts. Config, auth, generated
   // images, logs, and local indexes are private to this invocation.
+  // Codex sends paths under CODEX_HOME to the remote sandbox. Keep that
+  // directory anonymous and put only SQLite indexes on the rollout volume
+  // so concurrent resumes don't compete for the system's /tmp quota.
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "bot-device-codex-"));
+  let index: string | undefined;
   try {
+    index = await fs.mkdtemp(path.join(root, "index-"));
     await fs.symlink(sessions, path.join(home, "sessions"), "junction");
     await fs.writeFile(path.join(home, "config.toml"), settings, { mode: 0o600 });
     await fs.writeFile(path.join(home, "environments.toml"), 'include_local = false\ndefault = "none"\n', { mode: 0o600 });
@@ -122,7 +128,7 @@ export async function withDeviceCodex<T>(session: DeviceSession, operation: (rpc
     const cli = createRequire(import.meta.url).resolve("@openai/codex/bin/codex.js");
     const child = spawn(process.execPath, [cli, "app-server", "--strict-config", "--stdio"], {
       cwd: home,
-      env: { HOME: home, CODEX_HOME: home, PATH: process.env.PATH },
+      env: { HOME: home, CODEX_HOME: home, CODEX_SQLITE_HOME: index, PATH: process.env.PATH },
     });
     const exit = new Promise<number>(resolve => {
       child.once("error", () => resolve(-1));
@@ -154,6 +160,9 @@ export async function withDeviceCodex<T>(session: DeviceSession, operation: (rpc
       await rpc.close();
     }
   } finally {
-    await fs.rm(home, { recursive: true, force: true });
+    await Promise.all([
+      fs.rm(home, { recursive: true, force: true }),
+      index && fs.rm(index, { recursive: true, force: true }),
+    ]);
   }
 }
