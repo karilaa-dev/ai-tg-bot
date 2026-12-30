@@ -238,7 +238,7 @@ function ActivityGroup({ steps, language, live, thinking }: { steps: ChainStep[]
   const name = running ? running.name : thinking ? null : calls[0]?.name;
   const Icon = name ? toolIcon(name) : IconBrain;
   const label = running ? liveToolLabel(running.name, language) : thinking ? t.thinkingNow
-    : calls.length ? toolGroupLabel(calls.map(call => call.name), language, callCount(calls.length, language), Boolean(failed || cancelled))
+    : calls.length ? toolGroupLabel(calls.map(call => call.name), language, callCount(calls.length, language))
     : steps.length === 1 ? t.thought : t.thoughts;
   return <details className="activity-group" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>

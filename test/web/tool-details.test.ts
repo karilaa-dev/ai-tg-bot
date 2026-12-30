@@ -108,7 +108,7 @@ it("keeps progress visible, groups adjacent tools and folds work as soon as the 
   const live = { state: "generating" as const, startedAt: Date.now() - 3200, queuedTurns: 0 };
   const props = { activity, language: "en" as const, grouped: true, live };
   const html = renderToStaticMarkup(createElement(ResponseChain, props));
-  expect(html).toMatch(/Working for .*First update.*Ran 2 commands.*Failed.*Second update.*Checking time zone.*Scheduling task.*Additional calls omitted/s);
+  expect(html).toMatch(/Working for .*First update.*Ran 2 commands.*Failed.*Second update.*Checking time zone.*Using task scheduler.*Additional calls omitted/s);
   expect(html).toContain("tabler-icon-calendar-clock");
   expect(html).not.toContain("printf");
   expect(renderToStaticMarkup(createElement(ResponseChain, { ...props, activity: undefined, answering: true }))).toBe("");

@@ -9,7 +9,7 @@ import {
 import { plural, type UiLanguage as Language } from "./i18n.js";
 
 const toolNames = {
-  schedule_chat: { en: "Schedule a task", ru: "Планирование задачи", uk: "Планування завдання" },
+  schedule_chat: { en: "Task scheduler", ru: "Планировщик задач", uk: "Планувальник завдань" },
   web_search: { en: "Search the web", ru: "Поиск в интернете", uk: "Пошук в інтернеті" },
   web_extract: { en: "Read a web page", ru: "Чтение веб-страницы", uk: "Читання вебсторінки" },
   bash: { en: "Run a command", ru: "Выполнение команды", uk: "Виконання команди" },
@@ -93,30 +93,37 @@ export function toolIcon(name: string): Icon {
   return Object.hasOwn(toolIcons, name) ? toolIcons[name as keyof typeof toolIcons] : name.startsWith("browser_") ? IconBrowser : IconTool;
 }
 
-const liveLabels: Partial<Record<keyof typeof toolNames, string>> = {
+const liveLabels: Record<keyof typeof toolNames, string> = {
   exec_command: "Running command", bash: "Running command", apply_patch: "Editing files", view_image: "Viewing image",
-  web_search: "Searching the web", web_extract: "Reading web page", schedule_chat: "Scheduling task",
+  web_search: "Searching the web", web_extract: "Reading web page", schedule_chat: "Using task scheduler",
   generate_image: "Generating image", generate_speech: "Generating speech", generate_audio: "Generating audio",
   memo: "Using memory", compact: "Compacting context", mcp: "Using MCP tool", search_thread: "Searching this chat",
+  read: "Reading file", write: "Writing file", edit: "Editing file", codemode: "Running script", tool_search: "Finding tools",
+  get_metadata: "Reading video metadata", load_message: "Opening earlier message", search_in_file: "Searching file",
+  read_file_section: "Reading file section", materialize_chat_files: "Preparing chat files", render_pdf_pages: "Previewing PDF pages",
+  inspect_office_file: "Reading document", render_office_preview: "Previewing document", validate_office_file: "Checking document",
+  inspect_workspace_images: "Viewing images", create_file: "Creating file", transcribe_audio: "Transcribing audio",
+  inspect_media: "Analyzing audio", video_view: "Viewing video", extend_audio: "Rendering audio", get_audio_result: "Checking audio",
+  list_voices: "Finding voices", search_voices: "Searching voices", get_voice: "Previewing voice",
+  browser_request_user_action: "Handing over the browser", browser_open: "Opening browser tab", browser_list_tabs: "Listing browser tabs",
+  browser_navigate: "Opening page", browser_snapshot: "Reading page", browser_click: "Clicking on page", browser_type: "Typing on page",
+  browser_press: "Pressing key", browser_scroll: "Scrolling page", browser_screenshot: "Taking screenshot",
+  browser_list_downloads: "Listing downloads", browser_send_file: "Sending downloaded file", browser_close_tab: "Closing browser tab",
+  browser_extend_session: "Extending browser session", browser_close_session: "Closing browser",
 };
 
 export function liveToolLabel(name: string, language: Language): string {
-  if (language === "en") {
-    if (Object.hasOwn(liveLabels, name)) return liveLabels[name as keyof typeof toolNames]!;
-    return `Running · ${toolLabel(name, language)}`;
-  }
-  return toolLabel(name, language);
+  return language === "en" && Object.hasOwn(liveLabels, name) ? liveLabels[name as keyof typeof toolNames] : toolLabel(name, language);
 }
 
 const countedActions = {
   exec_command: ["Ran", "command", "команда", "команды", "команд", "команда", "команди", "команд"],
   view_image: ["Viewed", "image", "изображение", "изображения", "изображений", "зображення", "зображення", "зображень"],
   web_search: ["Ran", "web search", "поиск", "поиска", "поисков", "пошук", "пошуки", "пошуків"],
-  schedule_chat: ["Scheduled", "task", "задача", "задачи", "задач", "завдання", "завдання", "завдань"],
 } as const;
 
 /** Count actions without exposing arguments or implying that a failed operation succeeded. */
-export function toolGroupLabel(names: string[], language: Language, fallback: string, failed: boolean): string {
+export function toolGroupLabel(names: string[], language: Language, fallback: string): string {
   const counts = new Map<string, number>();
   for (const name of names) {
     const key = name === "bash" ? "exec_command" : name;
@@ -124,7 +131,7 @@ export function toolGroupLabel(names: string[], language: Language, fallback: st
   }
   if (counts.size > 2 || !counts.size) return fallback;
   return [...counts].map(([name, count]) => {
-    if (!Object.hasOwn(countedActions, name) || failed && name === "schedule_chat") {
+    if (!Object.hasOwn(countedActions, name)) {
       return toolLabel(name, language) + (count > 1 ? ` × ${count}` : "");
     }
     const [verb, noun, one, few, many, oneUk, fewUk, manyUk] = countedActions[name as keyof typeof countedActions];
