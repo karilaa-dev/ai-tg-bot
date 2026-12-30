@@ -1,3 +1,4 @@
+import { DeviceError } from "../../src/devices/errors.js";
 import { DeviceHub } from "../../src/devices/hub.js";
 import { testConnection } from "../helpers/device.js";
 import { computerFilePath, uploadPath } from "../../src/devices/files.js";
@@ -270,7 +271,7 @@ describe("shared web and Telegram conversations", () => {
     env.config.CODEX_QUESTIONS_ENABLED = false;
     const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "linux" as const, name: "PC", folder: "/work" };
     const hub = new DeviceHub(env.db.db, env.services.access);
-    vi.spyOn(hub, "connection").mockReturnValue(testConnection(device.deviceId, env.user.id));
+    const connection = vi.spyOn(hub, "connection").mockReturnValue(testConnection(device.deviceId, env.user.id));
     chat = new BotChatService({ devices: hub, services: env.services, api: env.bot.api,
       repository: new ConversationRepository(env.db.db, env.repos) });
     const items = [{ title: "Choose multiple", multiple: true, choices: [{ label: "Red, dark" }, { label: "Blue" }] }];
@@ -286,10 +287,15 @@ describe("shared web and Telegram conversations", () => {
         continue;
       }
       expect(history.messages[0]).toMatchObject({ questionId: question.id, questionItems: items, questionAsync: true });
+      connection.mockImplementationOnce(() => { throw new DeviceError("offline"); });
+      await expect(chat.send(env.user.id, id, input)).rejects.toBeInstanceOf(DeviceError);
+      expect((await chat.history(env.user.id, id)).messages[0]?.questionId).toBe(question.id);
       const sent = await chat.send(env.user.id, id, input);
       expect((await chat.send(env.user.id, id, input)).messageId).toBe(sent.messageId);
       expect(JSON.parse((await env.repos.messages.get(sent.messageId))!.content_json).questionAnswers).toEqual(input.questionAnswers);
-      await expect(chat.send(env.user.id, id, { ...input, requestId: randomUUID() })).rejects.toThrow("closed");
+      await expect(chat.send(env.user.id, id, { ...input, requestId: randomUUID() })).rejects.toMatchObject({
+        status: 409, headers: { "X-Chat-Action-Closed": "1" },
+      });
     }
     hub.close();
   });

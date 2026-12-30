@@ -1,4 +1,5 @@
 import { sha256Hex } from "../../src/files/hash.js";
+import { computerUploadScope } from "../../src/devices/uploadInput.js";
 import { ConversationRepository } from "../../src/web/repository.js";
 import { DeviceError } from "../../src/devices/errors.js";
 import fs from "node:fs/promises";
@@ -71,9 +72,12 @@ async function pairedRuntime(drop?: Drop, afterDisconnect?: () => Promise<void>,
           { id: "size", header: "Size", question: "Which paper?", options: [
             { label: "A4", description: "Small" }, { label: "A3", description: "Large" },
           ] },
-        ] } } : n === 3 ? { name: "request_user_input_async", arguments: { questions: [
+        ] } } : n === 3 ? { item: {
+          type: "custom_tool_call", name: "exec", namespace: "functions", id: "scene", call_id: "call_scene",
+          input: 'image(await tools.view_image({path:"scene.png"}))',
+        } } : n === 4 ? { name: "request_user_input_async", arguments: { questions: [
           { title: "Choose multiple colors", options: ["Blue", "Red"] }, { title: "Rate from 1 to 5" }, { title: "Comments?" },
-        ] } } : "Done";
+        ] } } : n === 5 ? "I sent you the questions." : "Done";
         return new Response(responseEvents(item, n), { headers: { "Content-Type": "text/event-stream" } });
       }
       if (drop) {
@@ -419,7 +423,7 @@ it.each([
 });
 
 it.runIf(process.platform === "linux")("answers paired blocking questions and publishes grouped async questions on resume with cloud questions off", async () => {
-  const { user, repos, device, run, config, payloads, telegram } = await pairedRuntime(undefined, undefined, true);
+  const { repository, user, repos, device, run, config, payloads, telegram } = await pairedRuntime(undefined, undefined, true);
   config.CODEX_QUESTIONS_ENABLED = false;
   const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Forms", origin: "web", device });
   const applied = vi.fn(async () => {});
@@ -428,15 +432,24 @@ it.runIf(process.platform === "linux")("answers paired blocking questions and pu
     pending: async final => {
       const prompt = await repos.messages.latest(thread.id);
       if (final || prompt?.kind !== "question") return [];
-      const message = await repos.messages.insert({ threadId: thread.id, role: "user", content: { questionId: prompt.id }, textPlain: "2" });
+      const message = await repos.messages.insert({ threadId: thread.id, role: "user", kind: "file",
+        content: { questionId: prompt.id, webText: "2", computerUploadScope: computerUploadScope(device, thread.id),
+          files: [{ id: crypto.randomUUID(), type: "file", name: "paper.txt", uploadSession: crypto.randomUUID(), size: 12 }] },
+        textPlain: "2\n\npaper.txt" });
       return [{ run: { id: 1, origin: "web" }, message }] as never;
     },
   });
   expect(applied).toHaveBeenCalledOnce();
-  expect(JSON.stringify(payloads[1]!.input)).toContain("A3");
+  const output = (payloads[1]!.input as { type: string; output?: string }[]).findLast(item => item.type === "function_call_output");
+  expect(JSON.parse(output!.output!)).toMatchObject({ answers: { size: { answers: ["A3"] } } });
+  expect(JSON.stringify(payloads[1]!.input)).toContain("paper.txt");
   expect(await run(thread.id)).toBe(id);
   const forms = (await repos.messages.listThread(thread.id)).filter(m => m.kind === "question");
   expect(forms).toHaveLength(2);
+  expect((await repos.messages.latest(thread.id))?.id).toBe(forms[1]!.id);
+  const call = JSON.parse(forms[1]!.content_json).toolActivity.calls.find((item: { name: string }) => item.name === "view_image");
+  expect(call.imageIds[0]).toMatch(/^admin-/);
+  expect((await repository.toolImage(thread.id, call.imageIds[0], "full")).subarray(8, 12).toString()).toBe("WEBP");
   expect(JSON.parse(forms[1]!.content_json).question).toMatchObject({ async: true, items: [
     { multiple: true }, { choices: [1, 2, 3, 4, 5].map(n => ({ label: String(n) })) }, { choices: [] },
   ] });

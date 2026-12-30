@@ -36,6 +36,16 @@ it("encrypts the first attachment before history loads and keeps question answer
   expect(calls).toEqual(["device-files", "device-files", "device-files", "messages"]);
 });
 
+it("keeps disconnected answers retryable and dismisses only explicitly closed cards", async () => {
+  bindChatRequests(42);
+  const send = () => chatApi.send("paired", { questionId: 1, text: "A3", requestId: crypto.randomUUID(), files: [] });
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json({ error: "Computer offline." }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: "This question is closed." }, { status: 409, headers: { "X-Chat-Action-Closed": "1" } })));
+  await expect(send()).rejects.toMatchObject({ message: "Computer offline.", status: 409, actionClosed: false });
+  await expect(send()).rejects.toMatchObject({ status: 409, actionClosed: true });
+});
+
 it("never falls back to multipart when the destination is unknown or a computer is offline", async () => {
   bindChatRequests(42);
   const fetch = vi.fn().mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({ computer: true }))

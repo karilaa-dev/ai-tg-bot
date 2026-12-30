@@ -212,7 +212,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     } catch (error) {
       if (!drafts.active) return;
       drafts.failSend(threadId, requestId, error ?? new Error());
-      if ((questionId || browserMessageId) && error instanceof ChatApiError && error.status === 409) {
+      if ((questionId || browserMessageId) && error instanceof ChatApiError && error.actionClosed) {
         drafts.removeFailedSend(threadId, requestId);
         if (mounted.current) void load();
       }

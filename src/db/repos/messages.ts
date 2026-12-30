@@ -1,3 +1,4 @@
+import type { ToolActivity } from "../../ai/toolActivity.js";
 import { sql } from "drizzle-orm";
 import { insertReturning, queryOne, valueList, type SqlExecutor } from "../sql.js";
 import { createTextSearch, messageScopePredicate, type MessageSearchScope } from "../search.js";
@@ -57,15 +58,35 @@ export class MessagesRepo {
       );
       return inserted;
     });
-    // A failed optional preview write must never roll back an answer.
-    if (input.role === "assistant") for (const id of new Set(input.toolImageIds)) {
-      if (!id.startsWith("admin-")) continue;
-      const image = this.liveToolImages.get(id);
-      if (image?.threadId !== input.threadId) continue;
-      await this.db.execute(sql`insert into tool_images(id, message_id, thumbnail, full_image)
-        values (${id}, ${message.id}, ${image.thumbnail}, ${image.full})`).catch(() => {});
+    if (input.role === "assistant" && input.toolImageIds?.length) {
+      await this.saveAdminPreviews(input.threadId, message.id, input.toolImageIds);
     }
     return message;
+  }
+
+  // A failed optional preview write must never roll back an answer.
+  private async saveAdminPreviews(threadId: string, messageId: number, ids: string[]) {
+    for (const id of new Set(ids)) {
+      if (!id.startsWith("admin-")) continue;
+      const image = this.liveToolImages.get(id);
+      if (image?.threadId !== threadId) continue;
+      await this.db.execute(sql`insert into tool_images(id, message_id, thumbnail, full_image)
+        values (${id}, ${messageId}, ${image.thumbnail}, ${image.full})`).catch(() => {});
+    }
+  }
+
+  async finishComputerPrompt(threadId: string, messageId: number, turnId: string, toolActivity: ToolActivity) {
+    // Keep the published form and any subsequent edits while folding in the
+    // completed turn's activity. No second reply should cover the open card.
+    await this.db.transaction(async tx => {
+      await lockThreadTransaction(tx, threadId);
+      const message = await new MessagesRepo(tx).get(messageId);
+      if (message?.thread_id !== threadId || message.role !== "assistant") throw new Error("Missing computer prompt.");
+      const content = { ...JSON.parse(message.content_json), toolActivity };
+      await tx.execute(sql`update messages set codex_turn_id = ${turnId}, content_json = ${JSON.stringify(content)}
+        where id = ${messageId}`);
+    });
+    await this.saveAdminPreviews(threadId, messageId, toolActivity.calls.flatMap(call => call.imageIds ?? []));
   }
 
   async setCodexTurnId(messageId: number, turnId: string): Promise<void> {

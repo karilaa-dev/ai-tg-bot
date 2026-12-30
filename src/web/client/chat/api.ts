@@ -56,7 +56,7 @@ export function getChatAttachmentSource(): AttachmentSource {
 export type ChatMessage = WebMessage;
 
 export class ChatApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly actionClosed = false) { super(message); }
 }
 
 const fallbackMessage = (status: number) => status === 429 ? "Too many requests. Wait a moment and try again."
@@ -89,7 +89,8 @@ async function chatJson<T>(url: string, init?: RequestInit): Promise<T> {
   const raw = await response.text();
   let body: unknown = null;
   try { body = raw ? JSON.parse(raw) : null; } catch { /* Proxies can return HTML error pages. */ }
-  if (!response.ok) throw new ChatApiError(errorText(body) ?? fallbackMessage(response.status), response.status);
+  if (!response.ok) throw new ChatApiError(errorText(body) ?? fallbackMessage(response.status), response.status,
+    response.status === 409 && response.headers.get("X-Chat-Action-Closed") === "1");
   return body as T;
 }
 

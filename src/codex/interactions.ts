@@ -17,7 +17,8 @@ const questions = z.array(z.object({
   options: z.array(z.object({ label: z.string(), description: z.string().optional() })).nullish(),
 })).min(1);
 const asyncQuestions = z.array(z.object({ title: z.string(), options: z.array(z.string()).nullish() }));
-type Pending = { after: number; resolve(reply?: TurnRunMessage): void };
+type Reply = { child: TurnRunMessage; text: string; steered: boolean };
+type Pending = { after: number; resolve(reply?: Reply): void };
 
 function answersFor(text: string, { choices, multiple }: QuestionItem) {
   // A label can itself be a number or include a comma. Split a multi-select
@@ -190,7 +191,7 @@ export class Interactions {
       for (const question of list) {
         if (signal.aborted || this.deferred || !this.input.steering || this.input.steering.available?.() === false) break;
         let resolve!: Pending["resolve"];
-        const waiting = new Promise<TurnRunMessage | undefined>(done => { resolve = done; });
+        const waiting = new Promise<Reply | undefined>(done => { resolve = done; });
         const prompt = this.pending = { after: Infinity, resolve };
         try {
           const published = await this.publish([{ title: question.question, choices: question.options ?? [] }], false, false, signal)
@@ -206,9 +207,9 @@ export class Interactions {
             await published.dismiss();
             break;
           }
-          await this.applied(reply, false);
-          const text = reply.message.text_plain.trim();
-          const content = asRecord(turnMessageContent(reply.message));
+          const { child, text, steered } = reply;
+          if (!steered) await this.applied(child, false);
+          const content = asRecord(turnMessageContent(child.message));
           const values = content?.questionAnswers;
           const structured = published.item.multiple && content?.questionId === published.id && Array.isArray(values)
             && values.every(value => typeof value === "string" && value.trim()) && values.join(", ") === text;
@@ -255,7 +256,7 @@ export class Interactions {
       return false;
     }
     if (prompt && message.id > prompt.after && message.kind === "text" && message.text_plain.trim()) {
-      prompt.resolve(child);
+      prompt.resolve({ child, text: message.text_plain.trim(), steered: false });
       return false;
     }
     const update = await userInput(bridge, message, this.signal, true).catch(error => {
@@ -285,7 +286,13 @@ export class Interactions {
     }
     this.onCorrection();
     await this.applied(child, true);
-    if (prompt && message.id > prompt.after) prompt.resolve();
+    if (prompt && message.id > prompt.after) {
+      // Steering delivers the file cards and marks the message applied. Also
+      // answer the blocking request with just its submitted caption/choices.
+      const content = asRecord(turnMessageContent(message));
+      const text = content?.questionId === prompt.after && typeof content.webText === "string" && content.webText.trim();
+      prompt.resolve(text ? { child, text, steered: true } : undefined);
+    }
     return !prompt;
   }
 

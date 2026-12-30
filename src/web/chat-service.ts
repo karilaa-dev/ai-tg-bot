@@ -148,7 +148,7 @@ export class BotChatService implements ChatService {
       this.input.devices.connection(userId, device);
     }
     if (input.questionId && !questionsEnabled(this.input.services.config.CODEX_QUESTIONS_ENABLED, !!thread.device_workspace)) {
-      throw new WebHttpError(409, "This question is closed.");
+      throw new WebHttpError(409, "This question is closed.", { "X-Chat-Action-Closed": "1" });
     }
     if (thread.archived) throw new WebHttpError(409, "Fork this archived conversation to continue it.");
     // Replays resolve above, even after the desktop connection and upload tickets expire.
@@ -228,7 +228,7 @@ export class BotChatService implements ChatService {
       });
       return sendResult(accepted);
     } catch (error) {
-      if (error instanceof QuestionClosedError) throw new WebHttpError(409, error.message);
+      if (error instanceof QuestionClosedError) throw new WebHttpError(409, error.message, { "X-Chat-Action-Closed": "1" });
       throw error;
     } finally {
       let cleanup: "checking" | "release" | "recover" = "checking";
