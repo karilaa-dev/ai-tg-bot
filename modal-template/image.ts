@@ -12,7 +12,7 @@ export const MODAL_BASE = "ubuntu:26.10";
 const require = createRequire(import.meta.url);
 const codexVersion: string = require("@openai/codex/package.json").version;
 const bunVersion: string = require("../package.json").packageManager.split("@")[1];
-export const CODEX_SKILLS = ["baku", "blood", "bloodshot-video", "docx-cli", "generate-audio", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
+export const CODEX_SKILLS = ["baku", "blood", "bloodshot-video", "bot-guide", "docx-cli", "generate-audio", "openscad", "pptx-edit", "pptxgenjs", "sandbox-files", "speech", "web-preview", "xlsx"];
 const assets = new URL("./assets/", import.meta.url);
 const share = "/usr/local/share/ai-tg-bot";
 
