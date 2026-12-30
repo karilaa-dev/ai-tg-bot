@@ -14,7 +14,7 @@ import { SandboxConsentRequired } from "../files/source.js";
 import { isAudioMime, isVideoMime, imageMimeTypes } from "./media.js";
 import { maxChatBodyBytes } from "./chat-upload.js";
 import type { Logger } from "../logger.js";
-import { ConversationRepository, WebNotFound } from "./repository.js";
+import { ConversationRepository, WebNotFound, threadComputer } from "./repository.js";
 import { WebHttpError as HttpError, requireAdminMutation } from "./auth.js";
 import type { AdminDevice, AdminSession, CodexStatus } from "./admin-types.js";
 import type { ChatService } from "./chat-types.js";
@@ -309,7 +309,9 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
       }),
       "/api/users/:userId/threads": read<"/api/users/:userId/threads">(async request => {
         const query = new URL(request.url).searchParams;
-        return Response.json(await options.repository.threads(integer(request.params.userId), integer(query.get("offset"), 0, true)), { headers });
+        const page = await options.repository.threads(integer(request.params.userId), integer(query.get("offset"), 0, true));
+        return Response.json({ ...page, items: page.items.map(({ device, ...thread }) =>
+          ({ ...thread, computer: threadComputer(device) })) }, { headers });
       }),
       "/api/threads/:threadId/messages": read<"/api/threads/:threadId/messages">(async request => {
         const query = new URL(request.url).searchParams;
@@ -318,13 +320,13 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         if (before !== undefined && after !== undefined) throw new HttpError(400, "Use either before or after.");
         const threadId = uuid(request.params.threadId);
         return Response.json({
-          ...await options.repository.history(threadId, before, after),
+          ...await options.repository.history(threadId, before, after, { admin: true }),
           draft: options.turnDraft?.(threadId) ?? null,
           ...webFileLimits(options.config),
         }, { headers });
       }),
       "/api/threads/:threadId/tool-images/:imageId/:variant": read<"/api/threads/:threadId/tool-images/:imageId/:variant">(request =>
-        toolImageResponse(options.repository, request.params)),
+        toolImageResponse(options.repository, request.params, true)),
       "/api/threads/:threadId/files/:fileId": { ...read<"/api/threads/:threadId/files/:fileId">(attachment), POST: guard<"/api/threads/:threadId/files/:fileId">(attachment) },
     },
     fetch: (request: BunRequest) => request.method !== "GET" && request.method !== "HEAD"

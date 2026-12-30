@@ -240,7 +240,7 @@ export class DeviceConnection {
   async withExecutor<T>(device: DeviceWorkspace, signal: AbortSignal | undefined,
     operation: (endpoint: { execServerUrl: string; authBearerToken: string; signal: AbortSignal; imageReads?: ComputerImageReads; turnStarted(notify: () => void): void }) => Promise<T>) {
     this.signal.throwIfAborted();
-    const imageReads = this.verifiedToolImageSnapshots ? new ComputerImageReads(device) : undefined;
+    const imageReads = new ComputerImageReads(device);
     const sessions = new Map<string, ServerWebSocket<RelayData> | undefined>();
     const authBearerToken = randomBytes(32).toString("base64url");
     const lost = new AbortController();
@@ -299,7 +299,7 @@ export class DeviceConnection {
           packet(packet) {
             const socket = sessions.get(session);
             if (!socket || !packet || typeof packet !== "object") return fail(new DeviceError("invalid"));
-            imageReads?.reply(session, packet);
+            imageReads.reply(session, packet);
             try { if (!socket.sendText(JSON.stringify(packet))) fail(new DeviceError("closed")); }
             catch { fail(new DeviceError("closed")); }
           },
@@ -342,7 +342,7 @@ export class DeviceConnection {
               return;
             }
             if (device.mode === "auto") stripServerShim(packet.params?.sandbox?.permissions?.file_system);
-            imageReads?.request(socket.data.session, packet);
+            imageReads.request(socket.data.session, packet);
             connection.send({ id: socket.data.session, action: "packet", packet });
           } catch (error) { stream?.fail(error instanceof DeviceError ? error : new DeviceError("invalid")); }
         },

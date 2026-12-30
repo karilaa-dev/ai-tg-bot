@@ -134,7 +134,9 @@ export const runTurn: TurnRunner = async (input) => {
       deliveryStarted = true;
       await streamer?.stop();
       await status?.remove();
-      await input.repos.messages.setCodexTurnId(questionId, completionTurnId);
+      const activity = input.thread.device_workspace && toolActivity.snapshot(shaper.runSummary());
+      if (activity) await input.repos.messages.finishComputerPrompt(input.thread.id, questionId, completionTurnId, activity);
+      else await input.repos.messages.setCodexTurnId(questionId, completionTurnId);
       await input.onAwaitingDelivery?.({
         assistantMessageId: questionId, provider: inferenceBackend.inferenceProvider,
         model: inferenceBackend.inferenceModel, usage: inferenceUsage,

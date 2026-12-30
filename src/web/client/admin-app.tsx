@@ -23,7 +23,7 @@ import { adminAttachmentSource } from "./attachments.js";
 import { mergeMessages, TranscriptContent, useLiveChain, useTranscriptScroll } from "./chat/transcript.js";
 import { UserProfile } from "./user-profile.js";
 import { ThreadActivity, activityLabel } from "./thread-activity.js";
-import { MessageUsage, ThreadUsage, UsageDashboard } from "./usage.js";
+import { ComputerLabel, MessageUsage, ThreadUsage, UsageDashboard } from "./usage.js";
 import { isUuid } from "../../utils/uuid.js";
 
 async function get<T>(url: string, signal: AbortSignal): Promise<T> {
@@ -345,7 +345,7 @@ function ConversationList({ threads, activeId, onSelect }: {
   return <DirectoryList title="Conversations" pages={threads} empty={<Notice title="No conversations yet" />}>
     {threads.items.map(thread => {
       const active = activeId === thread.id;
-      const Icon = thread.archived ? IconArchive : IconMessage;
+      const Icon = thread.archived ? IconArchive : thread.computer ? platforms[thread.computer.platform].Icon : IconMessage;
       return <li key={thread.id}>
         <button type="button" className={cn("chat-thread admin-row", active && "is-active")} aria-current={active || undefined} onClick={() => onSelect(thread.id)}>
           <span className={cn("admin-thread-icon", thread.archived && "is-archived")}><Icon size={19} aria-hidden="true" /></span>
@@ -353,6 +353,7 @@ function ConversationList({ threads, activeId, onSelect }: {
             <span className="chat-thread-title" title={thread.title}>{thread.title}</span>
             {thread.preview && <span className="chat-thread-preview"><ThreadPreview text={thread.preview} /></span>}
             <span className="admin-thread-labels">
+              {thread.computer && <ComputerLabel computer={thread.computer} />}
               {thread.archived && <span>Archived</span>}
               {thread.parentThreadId && <span><IconGitFork aria-hidden="true" size={13} />Fork</span>}
               {!threads.error && thread.activity && <span className="admin-activity">{activityLabel(thread.activity)}</span>}
@@ -419,6 +420,7 @@ function Transcript({ threadId, back, openProfile, showUsage }: { threadId: stri
       description={data ? <>
         <button className="admin-profile-link" onClick={() => openProfile(data.user.id)} aria-label={`Open profile for ${userLabel(data.user)}`} title="Open profile">{userLabel(data.user)}</button>
         <span> · {data.thread.origin === "web" ? "Web chat" : data.thread.topicId !== null ? "Telegram topic" : "Telegram"}</span>
+        {data.thread.computer && <> · <ComputerLabel computer={data.thread.computer} /></>}
       </> : "Loading messages"}
       status={<ThreadActivity activity={data?.thread.activity} unavailable={Boolean(error && data)} />}
       actions={<div className="admin-thread-marks">
@@ -427,7 +429,7 @@ function Transcript({ threadId, back, openProfile, showUsage }: { threadId: stri
         <span className="admin-read-only" title="Read-only"><IconLock size={15} aria-hidden="true" /><span>Read-only</span></span>
       </div>} />
     {error && <div className="px-5"><Failure message={error} retry={() => setRevision(v => v + 1)} /></div>}
-    <ThreadUsage threadId={threadId} initiallyOpen={showUsage} />
+    <ThreadUsage threadId={threadId} computer={data?.thread.computer} initiallyOpen={showUsage} />
     {!data ? !error && <Loading /> : <>
       <div className="chat-view">
         <div className="chat-scroller">

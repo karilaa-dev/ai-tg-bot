@@ -1,3 +1,4 @@
+import { questionsEnabled } from "../application/question.js";
 import { withComputerImages } from "./computer-tool-images.js";
 import { recordComputerFile } from "../devices/files.js";
 import { computerUploadScope } from "../devices/uploadInput.js";
@@ -110,7 +111,7 @@ export class BotChatService implements ChatService {
   async history(userId: number, threadId: ThreadRow["id"], before?: number, after?: number) {
     const thread = await this.thread(userId, threadId);
     const history = await this.input.repository.history(threadId, before, after, {
-      questionsEnabled: this.input.services.config.CODEX_QUESTIONS_ENABLED,
+      questionsEnabled: questionsEnabled(this.input.services.config.CODEX_QUESTIONS_ENABLED, !!thread.device_workspace),
     });
     const device = await this.input.repository.chatDevice(thread);
     const draft = this.input.services.turnCoordinator.draft(threadId);
@@ -146,8 +147,8 @@ export class BotChatService implements ChatService {
       if (!this.input.devices) throw new WebHttpError(409, "Computer connections are unavailable.");
       this.input.devices.connection(userId, device);
     }
-    if (input.questionId && !this.input.services.config.CODEX_QUESTIONS_ENABLED) {
-      throw new WebHttpError(409, "This question is closed.");
+    if (input.questionId && !questionsEnabled(this.input.services.config.CODEX_QUESTIONS_ENABLED, !!thread.device_workspace)) {
+      throw new WebHttpError(409, "This question is closed.", { "X-Chat-Action-Closed": "1" });
     }
     if (thread.archived) throw new WebHttpError(409, "Fork this archived conversation to continue it.");
     // Replays resolve above, even after the desktop connection and upload tickets expire.
@@ -227,7 +228,7 @@ export class BotChatService implements ChatService {
       });
       return sendResult(accepted);
     } catch (error) {
-      if (error instanceof QuestionClosedError) throw new WebHttpError(409, error.message);
+      if (error instanceof QuestionClosedError) throw new WebHttpError(409, error.message, { "X-Chat-Action-Closed": "1" });
       throw error;
     } finally {
       let cleanup: "checking" | "release" | "recover" = "checking";

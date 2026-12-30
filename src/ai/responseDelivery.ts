@@ -2,7 +2,7 @@ import { asRecord } from "../util/records.js";
 import { workspace } from "../devices/workspace.js";
 import { computerFilePath } from "../devices/files.js";
 import type { InlineKeyboardMarkup } from "grammy/types";
-import { numberedQuestion } from "../application/question.js";
+import { questionsEnabled, numberedQuestion } from "../application/question.js";
 import { telegramQuestion } from "../telegram/question.js";
 import { activeTurnStatuses } from "../db/turnLifecycle.js";
 import { GrammyError, InputFile, type Api } from "grammy";
@@ -94,7 +94,7 @@ export async function sendFinalVisible(
     ? { openui, openuiLanguage: resolveOpenUiLanguage(initialPersistedText, inference?.openuiLanguage) }
     : undefined;
   const browserHandoff = inference?.browserHandoff;
-  const question = input.config.CODEX_QUESTIONS_ENABLED && !browserHandoff && !visualContent && !outboundAttachments.length
+  const question = questionsEnabled(input.config.CODEX_QUESTIONS_ENABLED, webOnly) && !browserHandoff && !visualContent && !outboundAttachments.length
     ? numberedQuestion(initialPersistedText) : undefined;
   const assistantMessage = await input.repos.messages.insert({
     threadId: input.thread.id,

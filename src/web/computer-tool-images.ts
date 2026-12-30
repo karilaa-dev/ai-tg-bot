@@ -8,7 +8,7 @@ type Source = number | "live";
 // The path is always recovered from a completed call, never from a browser
 // parameter. Bind live IDs to the path too, since tool numbers restart each turn.
 function reference(device: DeviceWorkspace, source: Source, call: ToolCallDetail) {
-  if (call.name !== "view_image" || call.status !== "succeeded" || call.imageIds?.length
+  if (call.name !== "view_image" || call.status !== "succeeded" || call.imageIds?.some(id => !id.startsWith("admin-"))
     || call.args?.format !== "json" || call.args.truncated) return;
   let path: unknown;
   try { path = JSON.parse(call.args.text)?.path; } catch { return; }
@@ -28,7 +28,7 @@ export function withComputerImages<T extends { toolActivity?: ToolActivity }>(it
   if (!activity) return item;
   const calls = activity.calls.map(call => {
     const ref = reference(device, source, call);
-    if (!ref) return call;
+    if (!ref) return call.imageIds?.some(id => id.startsWith("admin-")) ? { ...call, imageIds: undefined } : call;
     return { ...call, computerSnapshot: undefined, computerSnapshotVerified: undefined, imageIds: [ref.id] };
   });
   return { ...item, toolActivity: { ...activity, calls } };

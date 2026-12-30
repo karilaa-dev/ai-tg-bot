@@ -4,7 +4,7 @@ import { Collapsible } from "@base-ui/react/collapsible";
 import { Select } from "@cloudflare/kumo/components/select";
 import { AdminHeader } from "./admin-page.js";
 import { IconArrowUpRight, IconChartBar, IconChevronDown, IconCpu, IconRefresh } from "@tabler/icons-react";
-import type { WebMessageUsage, WebModelUsage, WebUsageReport, WebUsageTotals } from "../types.js";
+import type { ThreadComputer, WebMessageUsage, WebModelUsage, WebUsageReport, WebUsageTotals } from "../types.js";
 import { userLabel } from "../types.js";
 import { Button } from "@cloudflare/kumo/components/button";
 import { apiJson } from "./api.js";
@@ -25,6 +25,11 @@ function duration(ms: number) {
   const minutes = Math.floor(seconds / 60);
   if (minutes >= 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
   return minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
+}
+
+export function ComputerLabel({ computer }: { computer: ThreadComputer }) {
+  const os = { linux: "Linux", macos: "macOS", windows: "Windows" }[computer.platform];
+  return <span><bdi>{computer.name}</bdi> · {os} · {computer.mode === "full" ? "Full access" : "Auto"}</span>;
 }
 
 function vmSummary(vm: NonNullable<WebUsageTotals["vm"]>, reply = false) {
@@ -90,11 +95,11 @@ export function MessageUsage({ usage }: { usage?: WebMessageUsage | null }) {
       {modelName(model)} · <Tokens usage={model} /> tokens{model.estimatedCostUsd !== null && ` · ${money(model.estimatedCostUsd)}`}
     </span>)}
     {!models.length && usage.totalTokens > 0 && <span><Tokens usage={usage} /> tokens{usage.estimatedCostUsd !== null && ` · ${money(usage.estimatedCostUsd)}`}</span>}
-    {vm && <span>{vmSummary(vm, true)}</span>}
+    {usage.computer ? <ComputerLabel computer={usage.computer} /> : vm && <span>{vmSummary(vm, true)}</span>}
   </div>;
 }
 
-export function ThreadUsage({ threadId, initiallyOpen = false }: { threadId: string; initiallyOpen?: boolean }) {
+export function ThreadUsage({ threadId, computer, initiallyOpen = false }: { threadId: string; computer?: ThreadComputer; initiallyOpen?: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
   useEffect(() => setOpen(initiallyOpen), [threadId, initiallyOpen]);
   const { report, error, retry } = useUsageReport(null, threadId, 0);
@@ -107,7 +112,8 @@ export function ThreadUsage({ threadId, initiallyOpen = false }: { threadId: str
     {totals.totalTokens > 0 && <span className="thread-usage-metric"><strong><Tokens usage={totals} /></strong> tokens</span>}
     {totals.estimatedCostUsd !== null && <span className="thread-usage-metric">Models <strong>{money(totals.estimatedCostUsd)}</strong></span>}
     {totals.modalCost && <span className="thread-usage-metric" title={modalBasis[totals.modalCost.basis]}>Modal <strong>{modalMoney(totals.modalCost)}</strong></span>}
-    {totals.vm && <span className="thread-usage-metric thread-usage-vm"><IconCpu size={16} aria-hidden="true" /><strong>{vmSummary(totals.vm)}</strong></span>}
+    {computer ? <span className="thread-usage-metric"><ComputerLabel computer={computer} /></span>
+      : totals.vm && <span className="thread-usage-metric thread-usage-vm"><IconCpu size={16} aria-hidden="true" /><strong>{vmSummary(totals.vm)}</strong></span>}
   </>;
   return <div className="thread-usage">
     {error && <div className="failure" role="alert">{error}<Button onClick={retry}>Retry</Button></div>}

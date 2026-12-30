@@ -56,7 +56,7 @@ export function getChatAttachmentSource(): AttachmentSource {
 export type ChatMessage = WebMessage;
 
 export class ChatApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly actionClosed = false) { super(message); }
 }
 
 const fallbackMessage = (status: number) => status === 429 ? "Too many requests. Wait a moment and try again."
@@ -89,7 +89,8 @@ async function chatJson<T>(url: string, init?: RequestInit): Promise<T> {
   const raw = await response.text();
   let body: unknown = null;
   try { body = raw ? JSON.parse(raw) : null; } catch { /* Proxies can return HTML error pages. */ }
-  if (!response.ok) throw new ChatApiError(errorText(body) ?? fallbackMessage(response.status), response.status);
+  if (!response.ok) throw new ChatApiError(errorText(body) ?? fallbackMessage(response.status), response.status,
+    response.status === 409 && response.headers.get("X-Chat-Action-Closed") === "1");
   return body as T;
 }
 
@@ -169,7 +170,9 @@ export const chatApi = {
   },
   send: async (threadId: string, input: Reply & { text: string; requestId: string; files: File[] }) => {
     const url = `/api/chat/threads/${threadId}/messages`;
-    if (!input.files.length) return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers }));
+    const message = { text: input.text, requestId: input.requestId, browserMessageId: input.browserMessageId,
+      questionId: input.questionId, questionAnswers: input.questionAnswers };
+    if (!input.files.length) return chatJson<ChatSendResult>(url, json("POST", message));
     // The first draft can be sent before history loads. Positively identify
     // the destination before constructing multipart data, even on a retry.
     const session = requestSession;
@@ -198,7 +201,7 @@ export const chatApi = {
         deviceUploads.push(ticket.session);
       }
       checkSession();
-      return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, deviceUploads }));
+      return chatJson<ChatSendResult>(url, json("POST", { ...message, deviceUploads }));
     }
     if (computer !== false) throw new Error("Cannot verify the file destination.");
     const form = new FormData();

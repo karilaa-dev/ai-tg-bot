@@ -1,3 +1,4 @@
+import { questionsEnabled } from "../application/question.js";
 import { MissingCodexContext } from "../application/errors.js";
 import type { AppConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
@@ -103,8 +104,8 @@ export class CodexRuntimeManager implements CodexRuntimeService {
         "features.goals": false,
         "tools.update_plan.enabled": false,
         // Astra exposes both question tools independently of the default-mode flag.
-        "tools.experimental_request_user_input.enabled": config.CODEX_QUESTIONS_ENABLED,
-        "features.default_mode_request_user_input": config.CODEX_QUESTIONS_ENABLED,
+        "tools.experimental_request_user_input.enabled": questionsEnabled(config.CODEX_QUESTIONS_ENABLED, !!device),
+        "features.default_mode_request_user_input": questionsEnabled(config.CODEX_QUESTIONS_ENABLED, !!device),
         "features.image_generation": imageGeneration === "native",
         "features.plugins": false,
         "features.remote_plugin": false,

@@ -52,7 +52,10 @@ export interface WebThreadActivity {
   startedAt?: number | null;
 }
 
+export type ThreadComputer = Pick<import("./device-types.js").DeviceWorkspace, "name" | "platform" | "mode">;
+
 export interface WebThread {
+  computer?: ThreadComputer;
   id: string;
   userId: number;
   title: string;
@@ -142,6 +145,7 @@ export interface WebUsageCall extends InferenceUsageCall {
   estimatedCacheWriteTokens?: number;
 }
 export interface WebMessageUsage extends WebUsageTotals {
+  computer?: ThreadComputer;
   models: WebModelUsage[];
   modelCalls: number | null;
   calls?: WebUsageCall[];

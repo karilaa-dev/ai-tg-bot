@@ -415,6 +415,9 @@ try {
     assert.equal(await page.evaluate(() => navigator.serviceWorker.getRegistration("/chat/").then(Boolean)), false);
     const rootInstall = await cdp.send("Page.getInstallabilityErrors");
     assert.deepEqual(rootInstall.installabilityErrors, []);
+    // Leave the signed-in page first. Its in-flight session check can renew
+    // the cookie after clearCookies() and hide the cancelled sign-in notice.
+    await page.goto("about:blank");
     await context.clearCookies();
     await page.bringToFront();
     await page.goto(new URL("/chat/?signin=cancelled", url).href);

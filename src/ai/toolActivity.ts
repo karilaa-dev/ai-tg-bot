@@ -16,7 +16,7 @@ const callSchema = z.object({
   id: z.string().min(1).max(160),
   name: z.string().regex(/^[a-zA-Z0-9_.:-]{1,120}$/),
   status: z.enum(["running", "succeeded", "error", "cancelled"]),
-  imageIds: z.array(z.uuid()).max(24).optional().catch(undefined),
+  imageIds: z.array(z.union([z.uuid(), z.templateLiteral(["admin-", z.uuid()])])).max(24).optional().catch(undefined),
   computerSnapshot: z.uuid().optional().catch(undefined),
   computerSnapshotVerified: z.literal(true).optional().catch(undefined),
   args: payloadSchema.nullable(),

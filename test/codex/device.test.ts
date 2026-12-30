@@ -1,4 +1,6 @@
 import { sha256Hex } from "../../src/files/hash.js";
+import { computerUploadScope } from "../../src/devices/uploadInput.js";
+import { ConversationRepository } from "../../src/web/repository.js";
 import { DeviceError } from "../../src/devices/errors.js";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -13,6 +15,7 @@ import { loadTestConfig } from "../../src/config.js";
 import { renderDeliveryPrompt, renderSystemPrompt } from "../../src/ai/prompt.js";
 import { buildTool, type ToolBuildInput } from "../../src/ai/tools/index.js";
 import { DeviceCodexRpc, withDeviceCodex } from "../../src/codex/device.js";
+import type { TurnInput } from "../../src/ai/types.js";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { savedToolActivity } from "../../src/ai/toolActivity.js";
 import { CodexRuntimeManager } from "../../src/codex/runtime.js";
@@ -33,7 +36,7 @@ import { CodexRpc, type Params } from "../../src/codex/rpc.js";
 // native sandbox and a fresh App Server on resume. Inference and the desktop
 // transport are local fixtures. No provider network connection is required.
 type Drop = "before acknowledgement" | "after acknowledgement" | "during inference";
-async function pairedRuntime(drop?: Drop, afterDisconnect?: () => Promise<void>) {
+async function pairedRuntime(drop?: Drop, afterDisconnect?: () => Promise<void>, questions = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "device-test-"));
   const pc = path.join(root, "User project");
   const controller = path.join(root, "storage");
@@ -64,6 +67,19 @@ async function pairedRuntime(drop?: Drop, afterDisconnect?: () => Promise<void>)
       if (req.headers.get("content-encoding") === "zstd") bytes = Bun.zstdDecompressSync(bytes);
       payloads.push(JSON.parse(new TextDecoder().decode(bytes)));
       const n = payloads.length;
+      if (questions) {
+        const item = n === 1 ? { name: "request_user_input", arguments: { questions: [
+          { id: "size", header: "Size", question: "Which paper?", options: [
+            { label: "A4", description: "Small" }, { label: "A3", description: "Large" },
+          ] },
+        ] } } : n === 3 ? { item: {
+          type: "custom_tool_call", name: "exec", namespace: "functions", id: "scene", call_id: "call_scene",
+          input: 'image(await tools.view_image({path:"scene.png"}))',
+        } } : n === 4 ? { name: "request_user_input_async", arguments: { questions: [
+          { title: "Choose multiple colors", options: ["Blue", "Red"] }, { title: "Rate from 1 to 5" }, { title: "Comments?" },
+        ] } } : n === 5 ? "I sent you the questions." : "Done";
+        return new Response(responseEvents(item, n), { headers: { "Content-Type": "text/event-stream" } });
+      }
       if (drop) {
         if (n === 1 && drop === "during inference") {
           connection.close(1006, "peer");
@@ -181,12 +197,12 @@ async function pairedRuntime(drop?: Drop, afterDisconnect?: () => Promise<void>)
   api.config.use(async () => { telegram(); throw new Error("Unexpected Telegram delivery"); });
   const confirmed = vi.fn(async () => {});
   const draft = vi.fn();
-  const run = async (threadId: string) => {
+  const run = async (threadId: string, steering?: TurnInput["steering"]) => {
     const thread = (await repos.threads.get(threadId))!;
     const text = "Test";
     const message = await repos.messages.insert({ threadId, role: "user", textPlain: text, content: { text } });
     await runTurn({ config, repos, db, logger, codex, user, thread, signal, chatId: user.tg_id, origin: "web",
-      api, text, userMessageId: message.id, t: key => key, onDeliveryConfirmed: confirmed, onDraft: draft });
+      api, text, steering, userMessageId: message.id, t: key => key, onDeliveryConfirmed: confirmed, onDraft: draft });
     return (await repos.threads.get(threadId))!.codex_thread_id!;
   };
   onTestFinished(async () => {
@@ -198,14 +214,14 @@ async function pairedRuntime(drop?: Drop, afterDisconnect?: () => Promise<void>)
     await server.stop(true);
     await fs.rm(root, { recursive: true, force: true });
   });
-  return { hub, repos, user, device, run, payloads, executorMessages, reconnect, confirmed, modal, telegram, controller,
+  return { hub, repository: new ConversationRepository(db.db, repos), repos, user, device, run, payloads, executorMessages, reconnect, confirmed, modal, telegram, controller,
     pc, root, connection, signal, config, codex, workspaceRead, workerPreview, commandRuntime, draft,
     fullStarted, finishFull, histories, concurrentHistories: () => concurrentHistories,
     injectSandboxFailure: () => { injectedFailure = "sandbox"; } };
 }
 
 it.runIf(process.platform === "linux")("binds native commands and view_image snapshots to the PC, isolates rollouts and applies Auto vs Full", async () => {
-  const { repos, user, device, run, payloads, executorMessages, reconnect, confirmed, modal, telegram, controller,
+  const { repository, repos, user, device, run, payloads, executorMessages, reconnect, confirmed, modal, telegram, controller,
     pc, root, connection, signal, config, codex, workspaceRead, workerPreview, commandRuntime, draft,
     fullStarted, finishFull, histories, concurrentHistories, injectSandboxFailure } = await pairedRuntime();
   const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Computer", origin: "web", device });
@@ -232,10 +248,14 @@ it.runIf(process.platform === "linux")("binds native commands and view_image sna
   const reply = (await repos.messages.listThread(thread.id)).at(-1)!;
   const activity = savedToolActivity(JSON.parse(reply.content_json).toolActivity);
   expect(activity?.calls).toContainEqual(viewed);
-  expect(reply.content_json).not.toMatch(/base64|imageIds/);
+  expect(reply.content_json).not.toMatch(/base64/);
+  const preview = activity!.calls.find(call => call.name === "view_image")!.imageIds?.[0];
+  expect(preview).toMatch(/^admin-/);
   expect(reply.content_json).not.toContain(sha256Hex(TEST_PNG));
   expect(workspaceRead).not.toHaveBeenCalled();
-  expect(workerPreview).not.toHaveBeenCalled();
+  expect(workerPreview).toHaveBeenCalledWith(preview, expect.objectContaining({ threadId: thread.id }));
+  expect(repos.messages.liveToolImages.size).toBe(0);
+  expect((await repository.toolImage(thread.id, preview!, "full")).subarray(8, 12).toString()).toBe("WEBP");
   expect(reconnect).toHaveBeenCalledTimes(1);
   expect(await fs.readFile(path.join(pc, "proof.txt"), "utf8")).toBe("computer");
   await expect(fs.access(path.join(root, "outside.txt"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -401,3 +421,37 @@ it.each([
       execServerUrl: "", authBearerToken: "" }, async () => {})).rejects.toThrow("Windows sandbox");
   }
 });
+
+it.runIf(process.platform === "linux")("answers paired blocking questions and publishes grouped async questions on resume with cloud questions off", async () => {
+  const { repository, user, repos, device, run, config, payloads, telegram } = await pairedRuntime(undefined, undefined, true);
+  config.CODEX_QUESTIONS_ENABLED = false;
+  const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Forms", origin: "web", device });
+  const applied = vi.fn(async () => {});
+  const id = await run(thread.id, {
+    open: async () => {}, applied,
+    pending: async final => {
+      const prompt = await repos.messages.latest(thread.id);
+      if (final || prompt?.kind !== "question") return [];
+      const message = await repos.messages.insert({ threadId: thread.id, role: "user", kind: "file",
+        content: { questionId: prompt.id, webText: "2", computerUploadScope: computerUploadScope(device, thread.id),
+          files: [{ id: crypto.randomUUID(), type: "file", name: "paper.txt", uploadSession: crypto.randomUUID(), size: 12 }] },
+        textPlain: "2\n\npaper.txt" });
+      return [{ run: { id: 1, origin: "web" }, message }] as never;
+    },
+  });
+  expect(applied).toHaveBeenCalledOnce();
+  const output = (payloads[1]!.input as { type: string; output?: string }[]).findLast(item => item.type === "function_call_output");
+  expect(JSON.parse(output!.output!)).toMatchObject({ answers: { size: { answers: ["A3"] } } });
+  expect(JSON.stringify(payloads[1]!.input)).toContain("paper.txt");
+  expect(await run(thread.id)).toBe(id);
+  const forms = (await repos.messages.listThread(thread.id)).filter(m => m.kind === "question");
+  expect(forms).toHaveLength(2);
+  expect((await repos.messages.latest(thread.id))?.id).toBe(forms[1]!.id);
+  const call = JSON.parse(forms[1]!.content_json).toolActivity.calls.find((item: { name: string }) => item.name === "view_image");
+  expect(call.imageIds[0]).toMatch(/^admin-/);
+  expect((await repository.toolImage(thread.id, call.imageIds[0], "full")).subarray(8, 12).toString()).toBe("WEBP");
+  expect(JSON.parse(forms[1]!.content_json).question).toMatchObject({ async: true, items: [
+    { multiple: true }, { choices: [1, 2, 3, 4, 5].map(n => ({ label: String(n) })) }, { choices: [] },
+  ] });
+  expect(telegram).not.toHaveBeenCalled();
+}, 30_000);

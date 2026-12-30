@@ -265,7 +265,7 @@ export class ConversationRepository {
     return { thread, chain, scopes };
   }
 
-  async history(threadId: string, before?: number, after?: number, options?: { questionsEnabled?: boolean }) {
+  async history(threadId: string, before?: number, after?: number, options?: { questionsEnabled?: boolean; admin?: boolean }) {
     const { thread, chain, scopes } = await this.scope(threadId);
     // Capture the acknowledgement bound before rendering. A delivery that
     // completes during projection must be acknowledged on a subsequent read.
@@ -290,10 +290,13 @@ export class ConversationRepository {
     const messages = selected.map(m => messageView(m, attachments.get(m.id) ?? [], transcripts,
       delivering.some(run => run.id === attachmentDeliveryTurnId(m) && run.thread_id === m.thread_id), options?.questionsEnabled && threadId === m.thread_id));
     const replyIds = selected.filter(m => m.role === "assistant").map(m => m.id);
+    const computers = new Map(options?.admin ? chain.map(t => [t.id, threadComputer(workspace(t))]) : []);
     const usage = await this.usage.messages(replyIds);
     const turns = await this.replyTurns(replyIds);
     for (const message of messages) if (message.role === "assistant") {
       message.usage = usage.get(message.id) ?? null;
+      const computer = computers.get(message.threadId);
+      if (computer && message.usage) message.usage.computer = computer;
       const turn = turns.get(message.id);
       if (turn?.scheduled) message.scheduledReply = true;
       const startedAt = turn?.startedAt;
@@ -302,7 +305,7 @@ export class ConversationRepository {
     const activities = await this.threadActivities([threadId]);
     const lastMessageId = selected.findLast(message => message.id <= (reads?.lastMessageId ?? 0))?.id ?? null;
     return {
-      user: await this.user(thread.user_id), thread: { ...threadView(thread, activities.get(threadId)),
+      user: await this.user(thread.user_id), thread: { ...threadView(thread, activities.get(threadId)), computer: computers.get(threadId),
         origin: thread.origin, topicId: thread.topic_id, unread: reads?.unread ?? false, lastMessageId },
       chain: chain.map(t => ({ id: t.id, title: t.title, parentThreadId: t.parent_thread_id, forkPointMessageId: t.fork_point_message_id })),
       messages,
@@ -483,6 +486,13 @@ export class ConversationRepository {
     if (!file) throw new WebNotFound();
     return file;
   }
+}
+
+// Use the saved binding, even for an offline, renamed or revoked computer.
+export function threadComputer(device?: DeviceWorkspace) {
+  if (!device) return;
+  const { name, platform, mode } = device;
+  return { name, platform, mode };
 }
 
 function threadView(t: ThreadRow & { lastActivity?: number }, activity: WebThreadActivity | null = null): WebThread {

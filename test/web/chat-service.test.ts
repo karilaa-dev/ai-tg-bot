@@ -1,3 +1,4 @@
+import { DeviceError } from "../../src/devices/errors.js";
 import { DeviceHub } from "../../src/devices/hub.js";
 import { testConnection } from "../helpers/device.js";
 import { computerFilePath, uploadPath } from "../../src/devices/files.js";
@@ -263,6 +264,39 @@ describe("shared web and Telegram conversations", () => {
     await expect(env.services.fileResolver.resolveFile(row)).rejects.toThrow("only available on the computer");
     await expect(env.services.fileResolver.persistFile(row, Buffer.from("private"))).rejects.toThrow("cannot be persisted");
     expect(calls.filter(call => ["sendDocument", "sendPhoto", "createForumTopic"].includes(call.method))).toHaveLength(0);
+    hub.close();
+  });
+
+  it("lets the owner submit paired questions once while leaving cloud cards closed", async () => {
+    env.config.CODEX_QUESTIONS_ENABLED = false;
+    const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "linux" as const, name: "PC", folder: "/work" };
+    const hub = new DeviceHub(env.db.db, env.services.access);
+    const connection = vi.spyOn(hub, "connection").mockReturnValue(testConnection(device.deviceId, env.user.id));
+    chat = new BotChatService({ devices: hub, services: env.services, api: env.bot.api,
+      repository: new ConversationRepository(env.db.db, env.repos) });
+    const items = [{ title: "Choose multiple", multiple: true, choices: [{ label: "Red, dark" }, { label: "Blue" }] }];
+    for (const paired of [false, true]) {
+      const { id } = await chat.createThread(env.user.id, "Forms", paired ? device : undefined);
+      const question = await env.repos.messages.insert({ threadId: id, role: "assistant", kind: "question",
+        textPlain: "Choose multiple", content: { question: { items, async: true } } });
+      const history = await chat.history(env.user.id, id);
+      const input = { requestId: randomUUID(), text: "Red, dark, Blue", questionId: question.id, questionAnswers: ["Red, dark", "Blue"] };
+      if (!paired) {
+        expect(history.messages[0].questionItems).toBeUndefined();
+        await expect(chat.send(env.user.id, id, input)).rejects.toThrow("closed");
+        continue;
+      }
+      expect(history.messages[0]).toMatchObject({ questionId: question.id, questionItems: items, questionAsync: true });
+      connection.mockImplementationOnce(() => { throw new DeviceError("offline"); });
+      await expect(chat.send(env.user.id, id, input)).rejects.toBeInstanceOf(DeviceError);
+      expect((await chat.history(env.user.id, id)).messages[0]?.questionId).toBe(question.id);
+      const sent = await chat.send(env.user.id, id, input);
+      expect((await chat.send(env.user.id, id, input)).messageId).toBe(sent.messageId);
+      expect(JSON.parse((await env.repos.messages.get(sent.messageId))!.content_json).questionAnswers).toEqual(input.questionAnswers);
+      await expect(chat.send(env.user.id, id, { ...input, requestId: randomUUID() })).rejects.toMatchObject({
+        status: 409, headers: { "X-Chat-Action-Closed": "1" },
+      });
+    }
     hub.close();
   });
 

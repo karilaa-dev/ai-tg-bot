@@ -39,9 +39,11 @@ const SettingsSchema = z.object({
 }).strict().refine(value => Object.keys(value).length > 0, "Choose a setting to update.");
 const responseHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
 
-export async function toolImageResponse(repository: WebServerOptions["repository"], params: { threadId: string; imageId: string; variant: string }) {
+export async function toolImageResponse(repository: WebServerOptions["repository"], params: { threadId: string; imageId: string; variant: string }, admin = false) {
   const variant = z.enum(["thumbnail", "full"]).parse(params.variant);
-  const bytes = await repository.toolImage(uuid(params.threadId), uuid(params.imageId), variant);
+  // Only the authenticated read-only admin route accepts archived PC previews.
+  const id = admin && params.imageId.startsWith("admin-") ? "admin-" + uuid(params.imageId.slice(6)) : uuid(params.imageId);
+  const bytes = await repository.toolImage(uuid(params.threadId), id, variant);
   return new Response(new Uint8Array(bytes), { headers: { ...responseHeaders, "Content-Type": "image/webp" } });
 }
 

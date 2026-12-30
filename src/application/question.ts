@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { asRecord } from "../util/records.js";
 
+// Paired chats are web-only and always have the interactive form. Cloud
+// and Telegram chats keep the worker's existing opt-in.
+export function questionsEnabled(cloudEnabled: boolean | undefined, paired: boolean) {
+  return paired || cloudEnabled === true;
+}
+
 const label = z.string().trim().min(1).max(512);
 const questionItem = z.object({
   title: z.string().trim().min(1),
