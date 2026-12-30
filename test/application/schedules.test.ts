@@ -71,12 +71,15 @@ it("limits scheduled computer turns to a single re-arm of the original job withi
       buildInput: () => ({ config, db, repos, user, thread, device, scheduledTurnId }),
     }).find(t => t.name === "schedule_chat")!;
     const first = Date.now() + 60_000;
-    const deadline = first + 90_000;
+    const deadline = first + 24 * 3_600_000;
     const create = { action: "create", title: "Build", prompt: "Check job 42", nextRunAt: first, intervalMinutes: null };
+    expect((await tool().execute("too-long", { request: create, followUpUntil: deadline + 1 })).isError).toBe(true);
     expect((await tool().execute("start", { request: create, followUpUntil: deadline })).details).toMatchObject({
       schedule: { followUpUntil: deadline },
     });
     const { id } = (await repos.schedules.list(user.tg_id))[0]!;
+    const edit = { action: "update", id, patch: { nextRunAt: first } };
+    expect((await tool().execute("extend-before-run", { request: edit, followUpUntil: deadline + 1 })).isError).toBe(true);
     const run = (await repos.schedules.enqueue(user.tg_id, id, first, () => true))!;
     const message = (await repos.messages.listThread(thread.id)).at(-1)!;
     expect(scheduledInput(message, true)).toContain(String(deadline));

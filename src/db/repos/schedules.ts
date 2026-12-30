@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { workspace } from "../../devices/workspace.js";
 import type { DeviceWorkspace } from "../../web/device-types.js";
-import { ScheduleError, ScheduleInputSchema, SchedulePatchSchema, CLOUD_MIN_INTERVAL_MS, CLOUD_MIN_MINUTES,
+import { ScheduleError, ScheduleInputSchema, SchedulePatchSchema, CLOUD_MIN_INTERVAL_MS, CLOUD_MIN_MINUTES, MAX_FOLLOW_UP_HOURS,
   type ChatSchedule, type ChatScheduleInput, type ChatSchedulePatch } from "../../scheduling/types.js";
 import { createTextSearch } from "../search.js";
 import { insertReturning, queryOne, type SqlExecutor } from "../sql.js";
@@ -154,8 +154,12 @@ export class SchedulesRepo {
 }
 
 function validateDeadline(deadline: number | undefined, interval: number | null, next: number, device?: DeviceWorkspace) {
-  if (deadline !== undefined && (!device || interval !== null || deadline <= next)) {
+  if (deadline === undefined) return;
+  if (!device || interval !== null || deadline <= next) {
     throw new ScheduleError(400, "A follow-up deadline must be after a one-time computer check.");
+  }
+  if (deadline - next > MAX_FOLLOW_UP_HOURS * 3_600_000) {
+    throw new ScheduleError(400, `Set followUpUntil no more than ${MAX_FOLLOW_UP_HOURS} hours after the first check.`);
   }
 }
 

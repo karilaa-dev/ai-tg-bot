@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const CLOUD_MIN_MINUTES = 60;
 export const CLOUD_MIN_INTERVAL_MS = CLOUD_MIN_MINUTES * 60_000;
+export const MAX_FOLLOW_UP_HOURS = 24;
 const timestamp = z.number().int().positive().max(8_640_000_000_000_000);
 export const ScheduleInputSchema = z.object({
   threadId: z.uuid(),
