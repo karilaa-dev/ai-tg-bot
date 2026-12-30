@@ -97,17 +97,33 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
       )
     `);
     await tx.execute(sql`create index if not exists web_passkeys_user_idx on web_passkeys(user_id)`);
+    // The original CHECK applied the cloud minimum to every chat. SQLite
+    // requires rebuilding this table to change that constraint.
+    const legacySchedules = dialect === "sqlite" && (await tx.query(sql`
+      select 1 from sqlite_master where type = 'table' and name = 'chat_schedules'
+        and lower(sql) like '%between 60 and 525600%'
+    `)).length > 0;
+    if (legacySchedules) await tx.execute(sql`alter table chat_schedules rename to chat_schedules_hourly`);
     await tx.execute(sql`
       create table if not exists chat_schedules (
         id text primary key, user_id ${timeType} not null references users(tg_id),
         thread_id text not null unique references threads(id) on delete cascade,
         title text not null, prompt text not null,
-        interval_minutes integer check(interval_minutes is null or interval_minutes between 60 and 525600),
+        interval_minutes integer constraint schedule_interval_range check(interval_minutes between 1 and 525600),
         next_run_at ${timeType} not null, enabled integer not null default 1 check(enabled in (0, 1)),
         last_run_at ${timeType}, last_turn_id ${timeType} references turn_runs(id),
         created_at ${timeType} not null, updated_at ${timeType} not null
       )
     `);
+    if (legacySchedules) {
+      await tx.execute(sql`insert into chat_schedules select * from chat_schedules_hourly`);
+      await tx.execute(sql`drop table chat_schedules_hourly`);
+    } else if (dialect === "postgres" && (await tx.query(sql`
+      select 1 from pg_constraint where conrelid = 'chat_schedules'::regclass and conname = 'chat_schedules_interval_minutes_check'
+    `)).length) {
+      await tx.execute(sql`alter table chat_schedules drop constraint chat_schedules_interval_minutes_check,
+        add constraint schedule_interval_range check(interval_minutes between 1 and 525600)`);
+    }
     await tx.execute(sql`create index if not exists chat_schedules_due_idx on chat_schedules(next_run_at) where enabled = 1`);
     await tx.execute(sql`create index if not exists chat_schedules_user_idx on chat_schedules(user_id)`);
     await tx.execute(sql`create unique index if not exists turn_runs_web_request_idx on turn_runs(user_id, thread_id, web_request_id) where web_request_id is not null`);
@@ -129,6 +145,7 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
       ["optmem_stores", "revision", "revision integer not null default 0"],
       // An IANA time zone such as Europe/Berlin; tz_offset_min keeps its offset at save time for older readers.
       ["users", "tz_name", "tz_name text"],
+      ["users", "cloud_activity", "cloud_activity integer not null default 0 check(cloud_activity in (0, 1))"],
     ]) {
       if (dialect === "postgres") await tx.execute(sql.raw(`alter table ${table} add column if not exists ${definition}`));
       else {

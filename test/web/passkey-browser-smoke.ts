@@ -48,7 +48,7 @@ const chat = signInOnlyChat("passkey_test_bot");
 const profile = chat.service.profile.bind(chat.service);
 chat.service.profile = async (id: number) => { if (id === ADMIN_ONLY || id === ADMIN_OTHER) throw new WebNotFound(); return await profile(id); };
 chat.service.avatar = async () => null;
-chat.service.settings = async () => ({ language: "en", timeZone: "UTC", timezoneOffsetMinutes: 0, streaming: true, memoryEnabled: true });
+chat.service.settings = async () => ({ language: "en", timeZone: "UTC", timezoneOffsetMinutes: 0, streaming: true, cloudActivity: false, memoryEnabled: true });
 chat.service.threads = async () => ({ items: [], nextOffset: null });
 chat.service.schedules = async () => ({ items: [] });
 chat.service.memories = async (id: number) => ({ items: [], total: 0, nextOffset: null, enabled: true, user: { id, name: null, username: null, lastActivity: 0, threadCount: 0 } });

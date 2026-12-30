@@ -19,7 +19,7 @@
 .chat-message-actions .chat-action-button { gap: 6px; padding: 4px 6px; font-size: var(--chat-meta-size); font-weight: 450; }
 .chat-message[data-role="assistant"] .chat-action-button:first-of-type { margin-left: -6px; }
 .chat-message .chain-trigger { font-size: var(--chat-meta-size); }
-.chat-message .chain[data-live] .chain-label::before { content: ""; display: inline-block; vertical-align: middle; margin-inline-end: 8px; width: 8px; height: 8px; background: var(--color-kumo-brand); border-radius: 50%; }
+.chat-message .chain[data-live]:not(.activity-flow) .chain-label::before { content: ""; display: inline-block; vertical-align: middle; margin-inline-end: 8px; width: 8px; height: 8px; background: var(--color-kumo-brand); border-radius: 50%; }
 .chat-message[data-role="user"] .chat-message-time { margin-right: 6px; }
 .chat-message-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chat-action-button { color: var(--chat-subtle); }
@@ -38,6 +38,14 @@
 .chat-prose .markdown a, .chat-bubble .markdown a { color: var(--text-color-kumo-link); text-underline-offset: 3px; }
 .chat-bubble { max-width: 72%; min-width: 0; padding: 12px 17px; border-radius: 20px; background: var(--chat-bubble); overflow-wrap: anywhere; }
 .chat-bubble .markdown { line-height: 1.55; }
+.chat-scheduled-message { max-width: 100%; border: 1px solid var(--color-kumo-line); border-radius: 14px; background: var(--chat-highlight); overflow-wrap: anywhere; }
+.chat-scheduled-message summary { display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; list-style: none; }
+.chat-scheduled-message summary::-webkit-details-marker { display: none; }
+.chat-scheduled-message summary span { flex: 1; font-weight: 500; }
+.chat-scheduled-message small { display: block; color: var(--chat-subtle); font-size: var(--chat-caption-size); }
+.chat-scheduled-message svg { flex: none; color: var(--text-color-kumo-link); }
+.chat-scheduled-message[open] svg:last-child { transform: rotate(180deg); }
+.chat-scheduled-message .chat-plain { padding: 0 14px 12px; }
 .chat-plain { white-space: pre-wrap; line-height: 1.55; }
 .chat-message[data-pending] .chat-bubble { opacity: .7; }
 .chat-message[data-pending="failed"] .chat-bubble { opacity: 1; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-color-kumo-danger) 45%, transparent); }
@@ -117,4 +125,61 @@
   cursor: pointer;
   padding-block: 10px;
   overflow-wrap: anywhere;
+}
+
+/* Inline activity uses the message column. Only the tool details are indented. */
+.chat-message .activity-flow { width: 100%; justify-items: stretch; }
+.activity-flow > .chain-trigger {
+  left: 0; width: 100%; justify-content: flex-start; gap: 5px;
+  padding: 3px 0 9px; border-radius: 0; border-bottom: 1px solid var(--color-kumo-line);
+}
+.activity-flow > button.chain-trigger:hover { background: transparent; color: var(--text-color-kumo-default); }
+.activity-flow .chain-trigger .chain-label { font-weight: 450; }
+.activity-flow .chain-panel { margin: 12px 0 6px; }
+.activity-elapsed { margin-bottom: 12px; font-size: var(--chat-meta-size); font-variant-numeric: tabular-nums; }
+.activity-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.activity-update { color: var(--text-color-kumo-default); overflow-wrap: anywhere; }
+.activity-update + .activity-update { margin-top: 6px; }
+.activity-group > summary {
+  list-style: none; cursor: pointer; margin-inline-start: -6px; padding: 0 6px; border-radius: 8px;
+  transition: background .14s, color .14s;
+}
+.activity-group > summary::-webkit-details-marker { display: none; }
+.activity-group > summary:hover { background: var(--chat-hover); color: var(--text-color-kumo-default); }
+.activity-group > summary:focus-visible { outline: 2px solid var(--color-kumo-brand); outline-offset: 1px; }
+.activity-line {
+  display: flex; align-items: center; min-height: 30px; padding-block: 3px; gap: 8px;
+  font-size: 14px; line-height: 22px; overflow-wrap: anywhere;
+}
+.activity-line > svg { flex: none; }
+.activity-line .chain-label { white-space: normal; min-width: 0; flex-shrink: 1; font-weight: 450; }
+.activity-chevron { margin-left: -4px; opacity: .75; transition: transform .15s ease-out; }
+.activity-group[open] > summary .activity-chevron { transform: rotate(90deg); }
+.activity-error { display: inline-flex; align-items: center; gap: 4px; color: var(--text-color-kumo-danger); font-size: var(--chat-meta-size); }
+.activity-preview { align-items: flex-start; }
+.activity-preview > svg { margin-top: 3px; }
+.activity-preview > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.activity-group[open] > summary .activity-preview { display: none; }
+.activity-details {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 4px 0 8px 8px;
+  padding: 0 8px 0 14px; border-left: 1px solid var(--color-kumo-line);
+  max-height: min(360px, 48dvh); overflow-y: auto;
+}
+.activity-details .chain-reasoning { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
+.activity-details .chain-reasoning > svg { margin: 3px 2px; }
+.activity-details .tool-summary { cursor: auto; }
+.activity-details summary.tool-summary { cursor: pointer; }
+.activity-flow .tool-details-note { padding-left: 0; font-size: var(--chat-meta-size); }
+@media (max-width: 520px) {
+  .activity-details { padding-left: 9px; margin-left: 6px; }
+  .activity-details .tool-summary { column-gap: 6px; }
+  .activity-error { font-size: var(--chat-caption-size); }
+}
+@media (pointer: coarse) {
+  .activity-group > summary, .activity-details summary.tool-summary, .activity-flow > button.chain-trigger { min-height: 44px; }
+  .activity-group > summary { display: grid; align-content: center; }
+  .activity-list { gap: 5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-chevron, .activity-group > summary { transition: none; }
 }

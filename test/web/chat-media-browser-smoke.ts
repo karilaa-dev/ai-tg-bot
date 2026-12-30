@@ -54,7 +54,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   }
   if (url.pathname.startsWith("/api/chat/")) {
     if (userId === null || request.headers.get("X-Chat-User") !== String(userId)) return Response.json({ error: "Session ended" }, { status: 401 });
-    if (url.pathname === "/api/chat/settings") return Response.json({ language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true });
+    if (url.pathname === "/api/chat/settings") return Response.json({ language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, cloudActivity: false, memoryEnabled: true });
     if (url.pathname === "/api/chat/avatar") return new Response(null, { status: 204 });
     if (url.pathname === "/api/chat/threads") return Response.json({ items: [thread(fixtureUuid(157)), thread(fixtureUuid(158))], nextOffset: null });
     if (url.pathname.endsWith("/messages")) { historyRevision++; return Response.json(history(url.pathname.split("/")[4]!)); }

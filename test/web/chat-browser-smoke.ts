@@ -77,7 +77,7 @@ try {
     }
     if (url.pathname === "/api/chat/schedules") return route.fulfill({ json: { items: [] } });
     if (url.pathname === "/api/chat/settings") {
-      const current = settings.get(userId) ?? { language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true };
+      const current = settings.get(userId) ?? { language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, cloudActivity: false, memoryEnabled: true };
       if (request.method() === "PATCH") {
         assert.equal(request.headers()["x-chat-request"], "1");
         settings.set(userId, { ...current, ...request.postDataJSON() });
@@ -394,7 +394,7 @@ try {
   assert.equal(posts, 4);
 
   // A Ukrainian new chat uses the same recorder and keeps silence out of the draft.
-  settings.set(1002, { language: "uk", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true });
+  settings.set(1002, { language: "uk", timeZone: null, timezoneOffsetMinutes: null, streaming: true, cloudActivity: false, memoryEnabled: true });
   await page.reload();
   await page.getByRole("button", { name: "Продиктувати повідомлення" }).click();
   await page.locator(".chat-recording-time").filter({ hasNotText: "0:00" }).waitFor();

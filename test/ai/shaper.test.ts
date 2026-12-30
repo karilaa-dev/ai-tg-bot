@@ -3,6 +3,16 @@ import { StreamShaper } from "../../src/ai/shaper.js";
 import { fixtureUuid } from "./uuid.js";
 
 describe("StreamShaper", () => {
+  it("tracks public summaries separately from assistant updates after filtering hidden sections", () => {
+    const shaper = new StreamShaper();
+    shaper.onReasoningDelta("<!-- hidden -->", true);
+    shaper.onReasoningDelta("Checking");
+    shaper.onReasoningDelta(" files");
+    shaper.onReasoningDelta("Reviewing results", true);
+    shaper.onReasoningDelta("Tests passed");
+    expect(shaper.runSummary()).toMatchObject({ reasoningSummaries: ["Checking files", "Reviewing results", "Tests passed"], summaryIndices: [1] });
+  });
+
   it("keeps a literal trailing bracket once a reasoning block is complete", () => {
     const shaper = new StreamShaper();
     shaper.onReasoningDelta("Checking [");

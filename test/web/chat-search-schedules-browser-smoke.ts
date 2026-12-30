@@ -135,9 +135,27 @@ try {
     assert(!reads.includes(`/api/chat/threads/${fixtureUuid(2)}/read`), "Telegram chats are not acknowledged");
     console.log("PASS: unread state and acknowledgements apply only to web chats; favicon is rounded");
 
+    await page.route(`**/api/chat/threads/${fixtureUuid(1)}/messages*`, async route => {
+      const response = await route.fetch();
+      const history: ChatHistory = await response.json();
+      const prompt = history.messages.findLast(m => m.role === "user");
+      const reply = history.messages.findLast(m => m.role === "assistant");
+      if (prompt) {
+        prompt.scheduled = { title: "Morning check", time: prompt.createdAt };
+        prompt.text = "Check the forecast.";
+      }
+      if (reply) reply.scheduledReply = true;
+      return route.fulfill({ response, json: history });
+    });
     // Schedules from the chat menu.
     await page.locator(".chat-sidebar .chat-thread").filter({ hasText: "Planning the autumn trip" }).click();
     await page.getByRole("heading", { name: "Planning the autumn trip", exact: true }).waitFor();
+    const check = page.locator(".chat-scheduled-message");
+    await check.getByText("Morning check").waitFor();
+    assert.equal(await check.getByText("Check the forecast.").isVisible(), false);
+    await check.locator("summary").click();
+    await check.getByText("Check the forecast.").waitFor();
+    await page.locator(".chat-message-actions").getByText("Scheduled", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Chat actions" }).click();
     await page.getByRole("menuitem", { name: "Schedule…" }).click();
     const dialog = page.getByRole("dialog", { name: "Schedule this chat" });
@@ -202,6 +220,18 @@ try {
     await preciseEdit.waitFor({ state: "hidden" });
     assert.deepEqual(scheduleWrites.at(-1)?.body, { title: "Weather check" });
     await row.getByText("Every 90 minutes").waitFor();
+    schedules = schedules.map(item => ({ ...item, device: { name: "Laptop", mode: "auto" }, intervalMinutes: 5 }));
+    await page.reload();
+    await row.getByText("Every 5 minutes").waitFor();
+    await row.getByRole("button", { name: "Actions for Weather check" }).click();
+    await page.getByRole("menuitem", { name: "Edit schedule" }).click();
+    const minutes = preciseEdit.getByLabel("Minutes between runs");
+    assert.equal(await minutes.inputValue(), "5");
+    await minutes.fill("1");
+    await preciseEdit.getByRole("button", { name: "Save", exact: true }).click();
+    await preciseEdit.waitFor({ state: "hidden" });
+    assert.deepEqual(scheduleWrites.at(-1)?.body, { intervalMinutes: 1 });
+    await row.getByText("Every minute").waitFor();
     await row.getByRole("button", { name: "Actions for Weather check" }).click();
     await page.getByRole("menuitem", { name: "Delete" }).click();
     await page.getByRole("dialog", { name: "Delete this schedule?" }).getByRole("button", { name: "Delete" }).click();

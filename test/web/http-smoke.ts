@@ -140,7 +140,7 @@ const repository = new ConversationRepository(db.db, repos, 999, pricing, {
   deploymentId, appName, load: async days => new Map(days.map(day => [day, new Map(billingDays.has(day) ? [["vo-test", 0.002]] : [])])),
 });
 chat.service.avatar = async () => null;
-chat.service.settings = async () => ({ language: "en", timeZone: "UTC", timezoneOffsetMinutes: 0, streaming: true, memoryEnabled: true });
+chat.service.settings = async () => ({ language: "en", timeZone: "UTC", timezoneOffsetMinutes: 0, streaming: true, cloudActivity: false, memoryEnabled: true });
 chat.service.threads = async () => ({ items: [], nextOffset: null });
 chat.service.schedules = async () => ({ items: [] });
 chat.service.requireThread = async (userId, threadId) => {

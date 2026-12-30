@@ -1,3 +1,5 @@
+import { scheduledInput } from "../../src/scheduling/message.js";
+import { messageView } from "../../src/web/message-view.js";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +8,7 @@ import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos, type Repos } from "../../src/db/repos/index.js";
-import { MIN_SCHEDULE_INTERVAL_MS as HOUR } from "../../src/scheduling/types.js";
+import { CLOUD_MIN_INTERVAL_MS as HOUR } from "../../src/scheduling/types.js";
 import { DeviceHub } from "../../src/devices/hub.js";
 import { registerComputer } from "../helpers/device.js";
 
@@ -101,6 +103,58 @@ describe("durable scheduled chats", () => {
     advance(HOUR);
     expect(await repos.schedules.enqueue(42, recreated.id)).not.toBeNull();
     expect(await repos.turnRuns.listForThread(threadId)).toHaveLength(2);
+  });
+
+  it("upgrades existing hourly schedules without losing their state or indexes", async () => {
+    const saved = await repos.schedules.create(42, input());
+    const [table] = await db.db.query<{ sql: string }>(sql`select sql from sqlite_master where name = 'chat_schedules'`);
+    await db.db.execute(sql`alter table chat_schedules rename to original`);
+    await db.db.execute(sql.raw(table!.sql.replace("constraint schedule_interval_range check(interval_minutes between 1",
+      "check(interval_minutes is null or interval_minutes between 60")));
+    await db.db.execute(sql`insert into chat_schedules select * from original`);
+    await db.db.execute(sql`drop table original`);
+    await expect(db.db.execute(sql`update chat_schedules set interval_minutes = 2`)).rejects.toThrow();
+    await db.initialize();
+    await db.initialize();
+    expect(await repos.schedules.list(42)).toEqual([saved]);
+    expect(await db.db.query(sql`select name from sqlite_master where name in ('chat_schedules_user_idx','chat_schedules_due_idx')`)).toHaveLength(2);
+    await db.db.execute(sql`update chat_schedules set interval_minutes = 2`);
+  });
+
+  it("runs short computer repeats and one-shot continuations without overlap or a cloud cooldown", async () => {
+    const hub = new DeviceHub(db.db, { isAllowed: async () => true });
+    const machine = { name: "Laptop", platform: "linux" as const, defaultFolder: "/home/test/Desktop" };
+    const { id: deviceId } = await registerComputer(hub, 42, machine);
+    const device = { deviceId, name: machine.name, platform: machine.platform, folder: "/project", mode: "auto" as const };
+    const local = await repos.threads.create({ userId: 42, topicId: null, title: "Local", device, origin: "web" });
+    const saved = await repos.schedules.create(42, { ...input(), threadId: local.id, intervalMinutes: 1, nextRunAt: now + 1 });
+    const enqueue = () => repos.schedules.enqueue(42, saved.id, now, () => true);
+    advance(1);
+    expect(await enqueue()).toBeTruthy();
+    expect((await repos.schedules.list(42))[0]?.nextRunAt).toBe(now + 60_000);
+    advance(60_000);
+    expect(await repos.schedules.due(now)).toEqual([]);
+    expect(await enqueue()).toBeNull();
+    await db.db.execute(sql`update turn_runs set status = 'succeeded', started_at = ${now}`);
+    expect(await repos.schedules.due(now)).toHaveLength(1);
+    expect(await enqueue()).toBeTruthy();
+    for (let i = 0; i < 2; i++) {
+      await repos.schedules.update(42, saved.id, { intervalMinutes: null, enabled: true, nextRunAt: now + 30_000 });
+      await db.db.execute(sql`update turn_runs set status = 'succeeded'`);
+      advance(30_000);
+      expect(await repos.schedules.due(now)).toHaveLength(1);
+      expect(await enqueue()).toBeTruthy();
+      expect((await repos.schedules.list(42))[0]?.enabled).toBe(false);
+    }
+    const last = (await repos.messages.listThread(local.id)).at(-1)!;
+    expect(scheduledInput(last, true)).toContain("re-arm");
+    expect(scheduledInput(last, false)).toContain("explicitly requests");
+    expect(messageView(last, [])).toMatchObject({ text: saved.prompt, scheduled: { title: saved.title, time: now } });
+    const legacy = { ...last, content_json: JSON.stringify({ scheduledTaskId: saved.id, scheduledFor: now }),
+      text_plain: '[Scheduled check: "Forecast"]\nRun this saved task now. Only change schedules on request.\n\nCheck weather' };
+    expect(messageView(legacy, [])).toMatchObject({ text: "Check weather", scheduled: { title: saved.title, time: now } });
+    expect(messageView({ ...legacy, content_json: "{}" }, []).scheduled).toBeUndefined();
+    hub.close();
   });
 
   it("does not run an archived chat or enqueue behind a user turn", async () => {

@@ -34,6 +34,7 @@ export interface ChatSettings {
   /** The current offset in minutes, from the named zone or an offset saved in Telegram; read-only. */
   timezoneOffsetMinutes: number | null;
   streaming: boolean;
+  cloudActivity: boolean;
   memoryEnabled: boolean;
 }
 

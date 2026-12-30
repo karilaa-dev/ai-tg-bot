@@ -18,8 +18,6 @@ import { chatApi, ChatApiError, describeError, type ChatSchedulePatch } from "./
 import { PageHeader, PageTitle } from "./shell-parts.js";
 import { chatFormat, useChatStrings, type ChatStrings } from "./strings.js";
 
-/** Repeating schedules support intervals from one hour through one year. */
-const MIN_INTERVAL_MINUTES = 60;
 const MAX_INTERVAL_MINUTES = 525_600;
 const MAX_TITLE = 120;
 const MAX_PROMPT = 4_000;
@@ -96,14 +94,14 @@ const defaultFirstRun = (now = Date.now()) => {
 };
 const deviceZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ""; } };
 
-interface Form { title: string; prompt: string; when: string; repeat: Repeat; hours: string; enabled: boolean }
-type Problems = Partial<Record<"title" | "prompt" | "when" | "hours", string>>;
+interface Form { title: string; prompt: string; when: string; repeat: Repeat; custom: string; enabled: boolean }
+type Problems = Partial<Record<"title" | "prompt" | "when" | "custom", string>>;
 
-function initialForm(schedule: ChatSchedule | null, threadTitle: string): Form {
-  if (!schedule) return { title: threadTitle.slice(0, MAX_TITLE), prompt: "", when: toLocalInput(defaultFirstRun()), repeat: "daily", hours: "24", enabled: true };
+function initialForm(schedule: ChatSchedule | null, threadTitle: string, computer: boolean): Form {
+  if (!schedule) return { title: threadTitle.slice(0, MAX_TITLE), prompt: "", when: toLocalInput(defaultFirstRun()), repeat: "daily", custom: computer ? "5" : "24", enabled: true };
   const repeat = repeatFor(schedule.intervalMinutes);
   return { title: schedule.title, prompt: schedule.prompt, when: toLocalInput(schedule.nextRunAt), repeat,
-    hours: schedule.intervalMinutes === null ? "24" : String(schedule.intervalMinutes / 60), enabled: schedule.enabled };
+    custom: String((schedule.intervalMinutes ?? 1_440) / (computer ? 1 : 60)), enabled: schedule.enabled };
 }
 
 function ScheduleComputer({ device, workspace }: { device: NonNullable<ChatSchedule["device"]>; workspace?: ChatThread["device"] }) {
@@ -128,8 +126,8 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
   const t = useChatStrings();
   const language = useUiLanguage();
   const id = useId();
-  const [form, setForm] = useState<Form>(() => initialForm(schedule, thread?.title ?? ""));
   const device = schedule?.device ?? thread?.device;
+  const [form, setForm] = useState<Form>(() => initialForm(schedule, thread?.title ?? "", !!device));
   const openingSchedule = useRef(schedule);
   const [problems, setProblems] = useState<Problems>({});
   const [editor, setEditor] = useState<ScheduleEditor>({ kind: "editing" });
@@ -142,7 +140,7 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
   useEffect(() => {
     if (!open) return;
     openingSchedule.current = schedule;
-    const next = initialForm(schedule, thread?.title ?? "");
+    const next = initialForm(schedule, thread?.title ?? "", !!device);
     setForm(resume ? { ...next, enabled: true } : next);
     setProblems({}); setEditor({ kind: "editing" });
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps -- reset only when the dialog opens
@@ -153,10 +151,10 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
   };
   const interval = (): number | null | undefined => {
     if (form.repeat !== "custom") return presets[form.repeat];
-    const hours = Number(form.hours);
-    const minutes = Math.round(hours * 60);
-    return Number.isFinite(hours) && minutes >= MIN_INTERVAL_MINUTES && minutes <= MAX_INTERVAL_MINUTES
-      && Math.abs(hours * 60 - minutes) < 1e-7 ? minutes : undefined;
+    const value = Number(form.custom) * (device ? 1 : 60);
+    const minutes = Math.round(value);
+    return minutes >= (device ? 1 : 60) && minutes <= MAX_INTERVAL_MINUTES
+      && Math.abs(value - minutes) < 1e-7 ? minutes : undefined;
   };
 
   const save = async () => {
@@ -170,7 +168,7 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
     if (!prompt) found.prompt = t.scheduleNeedsPrompt;
     const when = fromLocalInput(form.when);
     const minutes = interval();
-    if (minutes === undefined) found.hours = t.scheduleNeedsHours;
+    if (minutes === undefined) found.custom = device ? t.scheduleNeedsMinutes : t.scheduleNeedsHours;
     // An unchanged time may be overdue by seconds while it runs; only new times and resumed schedules must lie ahead.
     const timeChanged = !original || when !== fromLocalInput(toLocalInput(original.nextRunAt));
     const resuming = Boolean(original && !original.enabled && form.enabled);
@@ -244,8 +242,9 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
               description={zone ? t.scheduleZone(zone) : undefined} onChange={event => set("when", event.target.value)} />
             <Select<Repeat> label={t.scheduleRepeat} items={repeatItems} value={form.repeat} onValueChange={value => { if (value) set("repeat", value); }} />
           </div>
-          {form.repeat === "custom" && <Input type="number" inputMode="decimal" min={1} max={MAX_INTERVAL_MINUTES / 60} step="any" label={t.repeatHours}
-            description={t.repeatHoursDescription} value={form.hours} error={problems.hours} onChange={event => set("hours", event.target.value)} />}
+          {form.repeat === "custom" && <Input type="number" inputMode={device ? "numeric" : "decimal"} min={1} max={device ? MAX_INTERVAL_MINUTES : MAX_INTERVAL_MINUTES / 60}
+            step={device ? 1 : "any"} label={device ? t.repeatMinutes : t.repeatHours}
+            description={device ? undefined : t.repeatHoursDescription} value={form.custom} error={problems.custom} onChange={event => set("custom", event.target.value)} />}
           {schedule && <div className="chat-schedule-active">
             <div className="chat-setting-copy"><span className="chat-setting-label" id={`${id}-active`}>{t.scheduleActive}</span><p className="chat-muted">{t.scheduleActiveDescription}</p></div>
             <Switch aria-labelledby={`${id}-active`} checked={form.enabled} onCheckedChange={checked => set("enabled", checked)} />

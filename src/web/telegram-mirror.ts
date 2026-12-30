@@ -1,3 +1,4 @@
+import { scheduledMessage } from "../scheduling/message.js";
 import { Api, InputFile } from "grammy";
 import { z } from "zod";
 import type { Repos } from "../db/repos/index.js";
@@ -38,7 +39,9 @@ export async function mirrorWebMessage(input: {
 }): Promise<void> {
   const { api, run, message, repos, signal } = input;
   const parsed = webContent.safeParse(JSON.parse(message.content_json));
-  const text = parsed.success ? parsed.data.webText : message.text_plain;
+  const check = scheduledMessage(message);
+  const text = check?.prompt ?? (parsed.success ? parsed.data.webText : message.text_plain);
+  const prefix = check ? `⏰ <b>${escapeHtml(check.title)}</b>\n` : "🌐 ";
   const topic = run.message_thread_id === null ? {} : { message_thread_id: run.message_thread_id };
   const echoOptions = { disable_notification: true, parse_mode: "HTML", link_preview_options: { is_disabled: true } } as const;
   let firstId: number | null = null;
@@ -47,7 +50,7 @@ export async function mirrorWebMessage(input: {
   const characters = Array.from(text || (run.locale === "uk" ? "Прикріплено файл" : run.locale === "ru" ? "Прикреплён файл" : "Shared an attachment"));
   while (characters.length) {
     signal.throwIfAborted();
-    const chunk: string = `${firstId === null ? "🌐 " : ""}${escapeHtml(characters.splice(0, 1800).join(""))}`;
+    const chunk: string = `${firstId === null ? prefix : ""}${escapeHtml(characters.splice(0, 1800).join(""))}`;
     const sent = await withThreadNotFoundFallback({ messageThreadId: run.message_thread_id ?? undefined },
       () => api.sendMessage(run.chat_id, chunk, { ...topic, ...echoOptions }, signal as Parameters<Api["sendMessage"]>[3]),
       () => api.sendMessage(run.chat_id, prefixPlainForThreadFallback(input.title, chunk, true), echoOptions, signal as Parameters<Api["sendMessage"]>[3]));

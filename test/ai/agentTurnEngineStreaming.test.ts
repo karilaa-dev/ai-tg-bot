@@ -257,6 +257,11 @@ describe("turn streaming", () => {
         type: "tool_execution_end", toolCallId: "build", toolName: "exec_command",
         result: { content: [{ type: "text", text: "Build complete" }], details: {} }, isError: false,
       });
+      emit!({ type: "commentary", delta: "Inspecting the generated file.", summary: true });
+      emit!({ type: "commentary", delta: "The build finished." });
+      const activity = onDraft.mock.calls.at(-1)?.[0]?.toolActivity;
+      expect(activity.reasoning.slice(-2)).toEqual(["Inspecting the generated file.", "The build finished."]);
+      expect(activity.summaryIndices).toEqual([1]);
       const openui = 'root = Stack([Text("Private DSL")])';
       emit!({ type: "tool_execution_start", toolCallId: "finish", toolName: "prepare_response", args: { text: "Fallback", openui } });
       emit!({

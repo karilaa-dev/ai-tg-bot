@@ -8,7 +8,7 @@ import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Select } from "@cloudflare/kumo/components/select";
 import { Switch } from "@cloudflare/kumo/components/switch";
-import { IconAlertCircle, IconBolt, IconBookmarks, IconBrain, IconCheck, IconChevronRight, IconDeviceDesktop, IconLanguage, IconRefresh, IconWorld } from "@tabler/icons-react";
+import { IconAlertCircle, IconBolt, IconBookmarks, IconBrain, IconCheck, IconChevronRight, IconDeviceDesktop, IconLanguage, IconListDetails, IconRefresh, IconWorld } from "@tabler/icons-react";
 import type { ChatSettings, ChatSettingsPatch } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { palettes } from "../palettes.js";
@@ -112,6 +112,13 @@ export function ChatSettingsView({ onOpenComputers, onOpenMemories, passkeys, on
               <IconBolt size={18} aria-hidden="true" />
               <div className="chat-setting-copy"><span className="chat-setting-label" id="setting-streaming">{t.streamReplies}</span><p className="chat-muted">{t.streamDescription}</p></div>
               <Switch aria-labelledby="setting-streaming" checked={settings.streaming} transitioning={saving("streaming")} onCheckedChange={checked => void change("streaming", checked)} />
+            </div>
+            <div className="chat-setting">
+              <IconListDetails size={18} aria-hidden="true" />
+              <div className="chat-setting-copy"><span className="chat-setting-label" id="setting-cloud-activity">{t.cloudActivity}</span>
+                <p className="chat-muted" id="setting-cloud-activity-hint">{t.cloudActivityDescription}</p></div>
+              <Switch aria-labelledby="setting-cloud-activity" aria-describedby="setting-cloud-activity-hint" checked={settings.cloudActivity}
+                transitioning={saving("cloudActivity")} onCheckedChange={checked => void change("cloudActivity", checked)} />
             </div>
           </LayerCard>
         </section>

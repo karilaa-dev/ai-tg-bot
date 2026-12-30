@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { workspace } from "../../devices/workspace.js";
 import type { DeviceWorkspace } from "../../web/device-types.js";
-import { ScheduleError, ScheduleInputSchema, SchedulePatchSchema, MIN_SCHEDULE_INTERVAL_MS,
+import { ScheduleError, ScheduleInputSchema, SchedulePatchSchema, CLOUD_MIN_INTERVAL_MS, CLOUD_MIN_MINUTES,
   type ChatSchedule, type ChatScheduleInput, type ChatSchedulePatch } from "../../scheduling/types.js";
 import { createTextSearch } from "../search.js";
 import { insertReturning, queryOne, type SqlExecutor } from "../sql.js";
@@ -38,6 +38,7 @@ export class SchedulesRepo {
     return this.db.transaction(async tx => {
       await lockThreadTransaction(tx, input.threadId);
       const device = await requireThread(tx, userId, input.threadId);
+      validateInterval(input.intervalMinutes, device);
       if (await queryOne(tx, sql`select id from chat_schedules where thread_id = ${input.threadId}`)) {
         throw new ScheduleError(409, "This chat already has a schedule. Edit it instead.");
       }
@@ -55,6 +56,7 @@ export class SchedulesRepo {
       const nextRunAt = input.nextRunAt ?? row.next_run_at;
       if (input.nextRunAt !== undefined || input.enabled === true) future(nextRunAt, now);
       const device = await requireThread(tx, userId, row.thread_id, input.enabled === false);
+      validateInterval(input.intervalMinutes, device);
       return view(await insertReturning<ScheduleRow>(tx, sql`
         update chat_schedules set title = ${input.title ?? row.title}, prompt = ${input.prompt ?? row.prompt},
           interval_minutes = ${input.intervalMinutes === undefined ? row.interval_minutes : input.intervalMinutes},
@@ -85,7 +87,7 @@ export class SchedulesRepo {
       ${after ? sql`and (s.next_run_at, s.id) > (${after.next_run_at}, ${after.id})` : sql``}
       and not exists (select 1 from turn_runs r where r.thread_id = s.thread_id
         and (r.status in (${unfinishedTurnStatuses})
-          or (r.schedule_id is not null and coalesce(r.started_at, r.accepted_at) > ${now - MIN_SCHEDULE_INTERVAL_MS})))
+          or (t.device_workspace is null and r.schedule_id is not null and coalesce(r.started_at, r.accepted_at) > ${now - CLOUD_MIN_INTERVAL_MS})))
       order by s.next_run_at, s.id limit ${SCHEDULE_PAGE_SIZE}`);
   }
 
@@ -109,23 +111,19 @@ export class SchedulesRepo {
         }
         const busy = await queryOne(tx, sql`select id from turn_runs where thread_id = ${thread.id}
           and (status in (${unfinishedTurnStatuses})
-            or (schedule_id is not null and coalesce(started_at, accepted_at) > ${now - MIN_SCHEDULE_INTERVAL_MS})) limit 1`);
+            ${device ? sql`` : sql`or (schedule_id is not null and coalesce(started_at, accepted_at) > ${now - CLOUD_MIN_INTERVAL_MS})`}) limit 1`);
         if (busy) return null;
-        const text = [
-          `[Scheduled check: ${JSON.stringify(row.title)}]`,
-          "Run this saved task now. Check time-sensitive facts for this run. Complete the parts you can verify and report any gaps. Only change schedules if the saved task explicitly requests it.",
-          "",
-          row.prompt,
-        ].join("\n");
         const turns = new TurnRunsRepo(tx, createTextSearch(tx, tx.dialect));
         const accepted = await turns.accept({
           userId, threadId: thread.id, chatId: userId, messageThreadId: device ? null : thread.topic_id, locale: user.lang,
-          kind: "text", textPlain: text, content: { text, scheduledTaskId: id, scheduledFor: row.next_run_at },
+          kind: "text", textPlain: row.prompt,
+          content: { text: row.prompt, scheduledTaskId: id, scheduledFor: row.next_run_at, scheduledTitle: row.title,
+            scheduledOnce: row.interval_minutes === null },
           sources: [], webRequestId: `schedule_${id}_${row.next_run_at}`,
           scheduled: { id, origin: device ? "web" : thread.origin },
         });
         const interval = row.interval_minutes === null ? null : row.interval_minutes * 60_000;
-        const next = interval === null ? row.next_run_at : Math.max(now + MIN_SCHEDULE_INTERVAL_MS,
+        const next = interval === null ? row.next_run_at : Math.max(now + (device ? 0 : CLOUD_MIN_INTERVAL_MS),
           row.next_run_at + (Math.floor((now - row.next_run_at) / interval) + 1) * interval);
         await tx.execute(sql`update chat_schedules set enabled = ${interval === null ? 0 : 1}, next_run_at = ${next},
           last_run_at = ${now}, last_turn_id = ${accepted.turnRun.id}, updated_at = ${now} where id = ${id}`);
@@ -136,6 +134,10 @@ export class SchedulesRepo {
       throw error;
     }
   }
+}
+
+function validateInterval(minutes: number | null | undefined, device?: DeviceWorkspace) {
+  if (!device && minutes != null && minutes < CLOUD_MIN_MINUTES) throw new ScheduleError(400, "Cloud checks must be at least an hour apart.");
 }
 
 function future(time: number, now: number) {

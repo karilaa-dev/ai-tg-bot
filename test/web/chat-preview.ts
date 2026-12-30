@@ -25,7 +25,7 @@ let signedIn = !process.argv.includes("--signed-out");
 const admin = !process.argv.includes("--member");
 // Stands in for the Telegram profile photo; --no-avatar shows the initial instead.
 const avatar = process.argv.includes("--no-avatar") ? undefined : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="b" x2="0" y2="1"><stop offset="0" stop-color="#f6c28b"/><stop offset="1" stop-color="#e07a5f"/></linearGradient></defs><rect width="96" height="96" fill="url(#b)"/><circle cx="48" cy="38" r="17" fill="#3d405b"/><path d="M14 96c4-22 18-32 34-32s30 10 34 32z" fill="#3d405b"/></svg>`;
-let settings: ChatSettings = { language: process.argv.includes("--ru") ? "ru" : "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true };
+let settings: ChatSettings = { language: process.argv.includes("--ru") ? "ru" : "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, cloudActivity: false, memoryEnabled: true };
 // Like the server, a named zone decides the reported offset.
 const withOffset = (value: ChatSettings): ChatSettings => value.timeZone ? { ...value, timezoneOffsetMinutes: zoneOffsetMinutes(value.timeZone) } : value;
 const failedOnce = new Set<string>();

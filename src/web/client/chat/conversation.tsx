@@ -11,6 +11,7 @@ import { useUiLanguage } from "../i18n.js";
 import { activityLabel } from "../thread-activity.js";
 import { ChatApiError, chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
 import { Composer } from "./composer.js";
+import { usePreferences } from "./preferences.js";
 import { ComputerDetails } from "./devices.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore, type PendingSend, type Reply } from "./drafts.js";
 import { MobileNavButton } from "./shell-parts.js";
@@ -57,6 +58,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   schedules: Schedules;
 }) {
   const t = useChatStrings();
+  const { state: preferences } = usePreferences();
   const language = useUiLanguage();
   const format = useMemo(() => chatFormat(language), [language]);
   const [history, setHistory] = useState<ChatHistory | null>(null);
@@ -317,7 +319,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
             <h2>{t.startConversation}</h2>
             <p className="chat-muted">{thread?.device ? t.device.webOnly : t.emptyChat}</p>
           </div>}
-          <TranscriptContent history={history} threadId={threadId} source={chatFiles} onFork={forkFrom} onAction={followUp}
+          <TranscriptContent cloudActivity={preferences.kind === "ready" && preferences.settings.cloudActivity} history={history} threadId={threadId} source={chatFiles} onFork={forkFrom} onAction={followUp}
             sending={pending.some(item => item.status !== "failed")} live={live} onRendered={scheduleAck}>
             {pending.map(item => {
               const fileNames = item.status === "sent" ? item.fileNames : item.files.map(file => file.name);

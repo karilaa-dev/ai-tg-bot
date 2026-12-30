@@ -376,7 +376,10 @@ it.each([
   expect(prompt).not.toContain(device.name);
   expect(prompt).toContain("Cloud computer tools");
   expect(prompt).not.toMatch(/search_in_file|read_file_section|transcribe_audio|inspect_media/);
-  expect(prompt).toContain("schedule_chat");
+  expect(renderDeliveryPrompt(input)).toContain("tools.chat__schedule_chat");
+  expect(prompt).toContain("end the turn");
+  expect(prompt).toContain("Do not sleep or poll in a loop");
+  expect(prompt).not.toContain("at least an hour apart");
   expect(prompt).toContain("same folder and access mode");
   expect(buildTool(input, "schedule_chat")).toBeDefined();
   expect(prompt).not.toMatch(/bloodshot|render_office_preview|baku skill|\/home\/user\/|modal-only/i);

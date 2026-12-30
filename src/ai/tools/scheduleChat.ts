@@ -1,19 +1,31 @@
 import { z } from "zod";
 import { AccessControl } from "../../access/control.js";
-import { ScheduleInputSchema, SchedulePatchSchema, ScheduleError } from "../../scheduling/types.js";
+import { ScheduleInputSchema, SchedulePatchSchema, ScheduleError, CLOUD_MIN_MINUTES, type ChatSchedule } from "../../scheduling/types.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
 
-const schema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("list") }).strict(),
-  ScheduleInputSchema.omit({ threadId: true }).extend({ action: z.literal("create") }).strict(),
-  z.object({ action: z.literal("update"), id: z.uuid(), patch: SchedulePatchSchema }).strict(),
-  z.object({ action: z.literal("delete"), id: z.uuid() }).strict(),
-]);
+function scheduleRequest(computer: boolean) {
+  const intervalMinutes = ScheduleInputSchema.shape.intervalMinutes.unwrap().min(computer ? 1 : CLOUD_MIN_MINUTES).nullable();
+  return z.discriminatedUnion("action", [
+    z.object({ action: z.literal("list") }).strict(),
+    ScheduleInputSchema.omit({ threadId: true }).extend({ action: z.literal("create"), intervalMinutes }).strict(),
+    z.object({ action: z.literal("update"), id: z.uuid(), patch: SchedulePatchSchema.safeExtend({ intervalMinutes: intervalMinutes.optional() }) }).strict(),
+    z.object({ action: z.literal("delete"), id: z.uuid() }).strict(),
+  ]);
+}
 
 export function createScheduleChatTool(input: ToolBuildInput) {
+  const saved = (schedule: ChatSchedule) => ({
+    schedule,
+    ...(schedule.device && schedule.enabled && schedule.intervalMinutes === null && {
+      next: "The follow-up is saved. If only waiting remains, report the next check and end the turn now. Do not poll.",
+    }),
+  });
   return defineBotTool({
-    description: "Manage this user's scheduled checks only on request. Create one per current chat. Write a self-contained prompt with the task, relevant constraints and expected result for each run. Results go to the same chat. nextRunAt is a future Unix timestamp in milliseconds. Use intervalMinutes null for once or 60–525600 for elapsed minutes, which can drift across DST. List to find the right id before editing. Pause via update with enabled:false. Resume overdue schedules with a future nextRunAt. Confirm only a successful change.",
-    inputSchema: z.object({ request: schema }).strict(),
+    description: (input.device
+      ? "Schedule reminders or continue an independent long-running job in this computer chat. When only waiting remains, schedule a one-time check and end the turn. Re-arm a finished one-shot with update, enabled:true and a new nextRunAt. Preserve unrelated schedules."
+      : "Manage this user's scheduled checks only on request.")
+      + ` Create one per current chat. Write a self-contained prompt with the task, relevant constraints and expected result for each run. Results go to the same chat. nextRunAt is a future Unix timestamp in milliseconds. Use intervalMinutes null for once or ${input.device ? 1 : CLOUD_MIN_MINUTES}–525600 for elapsed minutes, which can drift across DST. List to find the right id before editing. Pause via update with enabled:false. Resume overdue schedules with a future nextRunAt. Confirm only a successful change.`,
+    inputSchema: z.object({ request: scheduleRequest(!!input.device) }).strict(),
     execute: async ({ request: args }, signal) => {
       signal?.throwIfAborted();
       const userId = input.user.tg_id;
@@ -30,9 +42,9 @@ export function createScheduleChatTool(input: ToolBuildInput) {
         switch (args.action) {
           case "create": {
             const { action: _action, ...value } = args;
-            return { schedule: await input.repos.schedules.create(userId, { ...value, threadId: input.thread.id }) };
+            return saved(await input.repos.schedules.create(userId, { ...value, threadId: input.thread.id }));
           }
-          case "update": return { schedule: await input.repos.schedules.update(userId, args.id, args.patch) };
+          case "update": return saved(await input.repos.schedules.update(userId, args.id, args.patch));
           case "delete": await input.repos.schedules.delete(userId, args.id); return { deleted: true };
         }
       } catch (error) {

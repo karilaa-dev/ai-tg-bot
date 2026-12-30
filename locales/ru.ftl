@@ -48,6 +48,7 @@ stream-off = 📴 Потоковые черновики выключены.
 stream-state-on = 🌊 вкл
 stream-state-off = 📴 выкл
 thinking-placeholder = 💭 Думаю...
+scheduled-reply = По расписанию
 thinking-done = ✅ Готово.
 thinking-incomplete = ⚠️ Работа прервана.
 answer-incomplete = ⚠️ Ответ прерван. Текст ниже может быть неполным.

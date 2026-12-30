@@ -20,7 +20,7 @@ import { soundAccess, soundActivity, saveSoundFiles } from "./sound.js";
 import { videoAccess, videoActivity } from "./video.js";
 import { possibleFileRequest } from "./fileReuse.js";
 
-export type TurnEvent = ToolEvent | { type: "reset" } | { type: "answer" | "commentary"; delta: string };
+export type TurnEvent = ToolEvent | { type: "reset" } | { type: "answer" | "commentary"; delta: string; summary?: boolean };
 export type Emit = (event: TurnEvent) => void;
 type Prompt = { bridge: ThreadBridge; input: TurnInput; emit: Emit };
 
@@ -322,7 +322,7 @@ async function runNativeTurn(options: TurnOptions) {
       const delta = item.summary.filter(v => typeof v === "string").join("\n");
       if (delta && !bridge?.requestsExistingFile(delta)) {
         seenWork = true;
-        emit?.({ type: "commentary", delta: "\n" + delta });
+        emit?.({ type: "commentary", delta: "\n" + delta, summary: true });
       }
     }
     if (kind === "imageGeneration" && imageGeneration === "native" && !starting) images.set(id, item);

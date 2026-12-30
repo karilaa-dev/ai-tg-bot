@@ -48,6 +48,7 @@ stream-off = 📴 Потокові відповіді вимкнено.
 stream-state-on = 🌊 увімкнено
 stream-state-off = 📴 вимкнено
 thinking-placeholder = 💭 Думаю…
+scheduled-reply = За розкладом
 thinking-done = ✅ Готово.
 thinking-incomplete = ⚠️ Роботу зупинено до завершення.
 answer-incomplete = ⚠️ Відповідь перервано. Текст нижче може бути неповним.

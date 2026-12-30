@@ -22,9 +22,15 @@ it("runs a tool-created check through the normal conversation engine and surface
   const tool = testTools({ buildInput: () => ({ config: env.config, db: env.db, repos: env.repos, user, thread }) }).find(tool => tool.name === "schedule_chat");
   if (!tool) throw new Error("Scheduling tool is not registered");
   expect(tool.parameters).toMatchObject({ type: "object" });
+  const telegram: string[] = [];
+  env.bot.api.config.use(async (prev, method, data, signal) => {
+    if (method === "sendRichMessage") telegram.push(JSON.stringify(data));
+    return prev(method, data, signal);
+  });
   const nextRunAt = Date.now() + 1000;
   const result = await tool.execute("schedule-call", { request: { action: "create", title: "Weather", prompt: "Check today's weather", nextRunAt, intervalMinutes: null } }, new AbortController().signal);
   expect(result.isError).not.toBe(true);
+  expect(result.details).not.toHaveProperty("next");
   const chat = new BotChatService({ services: env.services, api: env.bot.api, repository: new ConversationRepository(env.db.db, env.repos) });
   const listed = await chat.schedules(user.tg_id);
   expect(listed.items).toHaveLength(1);
@@ -33,7 +39,9 @@ it("runs a tool-created check through the normal conversation engine and surface
   await scheduler.tick(nextRunAt);
   await env.services.turnCoordinator.waitForIdle(thread.id);
   const history = await chat.history(user.tg_id, thread.id);
-  expect(history.messages.at(-1)).toMatchObject({ role: "assistant", text: expect.stringContaining("Check today's weather") });
+  expect(history.messages.at(-2)).toMatchObject({ role: "user", text: "Check today's weather", scheduled: { title: "Weather", time: nextRunAt } });
+  expect(history.messages.at(-1)).toMatchObject({ role: "assistant", scheduledReply: true, text: expect.stringContaining("Check today's weather") });
+  expect(telegram.some(text => text.includes("⏰") && text.includes("Echo:"))).toBe(true);
   expect(history.thread.unread).toBe(false);
   expect((await chat.schedules(user.tg_id)).items[0]).toMatchObject({ enabled: false, lastRunAt: nextRunAt });
   await scheduler.stop();
@@ -64,8 +72,10 @@ it.each(["auto", "full"] as const)("waits for the paired computer in %s mode and
   const tool = testTools({ buildInput: () => ({ config, db, repos, user, thread, device }) }).find(t => t.name === "schedule_chat")!;
   const nextRunAt = Date.now() + 60_000;
   const response = await tool.execute("local", { request: { action: "create", title: "Build", prompt: "Run the tests", nextRunAt,
-    intervalMinutes: mode === "auto" ? null : 60 } });
+    intervalMinutes: mode === "auto" ? null : 2 } });
   expect(response.isError).toBe(false);
+  if (mode === "auto") expect(JSON.stringify(response.content)).toContain("end the turn now");
+  else expect(response.details).not.toHaveProperty("next");
   const [schedule] = await repos.schedules.list(userId);
   expect(schedule).toMatchObject({ enabled: true, threadId: thread.id, device: { name: "My PC", mode } });
   const cloud = await repos.threads.activeForUserTopic(userId, null);
@@ -107,7 +117,7 @@ it.each(["auto", "full"] as const)("waits for the paired computer in %s mode and
     expect(last).toMatchObject({ role: "assistant", text_plain: expect.stringContaining("Run the tests"), tg_message_id: null });
     expect(telegram).not.toHaveBeenCalled();
     expect((await repos.schedules.list(userId))[0]).toMatchObject({
-      lastRunAt: resumed, enabled: mode === "full", nextRunAt: mode === "full" ? resumed + 3_600_000 : nextRunAt,
+      lastRunAt: resumed, enabled: mode === "full", nextRunAt: mode === "full" ? resumed + 120_000 : nextRunAt,
     });
   } finally {
     await scheduler.stop();

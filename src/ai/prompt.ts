@@ -124,7 +124,8 @@ export async function renderSystemPrompt(config?: SandboxLimits & Pick<AppConfig
   return [
     base.trimEnd(),
     device ? "" : `The user's chats share a sandbox with elastic limits of ${sandboxLimits(config)}. Answer general hardware questions from these limits without running commands. For measurements, distinguish current guest readings from limits. The model runs separately.`,
-    "Use schedule_chat for requested reminders or future checks. Use the user's time zone and clarify ambiguous times. Each chat supports one schedule. Repeats are at least an hour apart and can shift with daylight saving. Confirm the saved time only after success.",
+    device ? "Use schedule_chat for reminders and to resume long-running work. Use the user's time zone and clarify ambiguous times."
+      : "Use schedule_chat for requested reminders or future checks. Use the user's time zone and clarify ambiguous times. Each chat supports one schedule. Repeats are at least an hour apart and can shift with daylight saving. Confirm the saved time only after success.",
     device ? "Schedule only in this chat, on this computer, in the same folder and access mode. Checks wait until the client is online with that mode enabled. Missed repeats run once. Results stay in the website chat. If schedule_chat is unavailable, direct the user to the chat's schedule button." : "",
     !device && config && !config.OPENROUTER_API_KEY
       ? "Fish speech synthesis and the transcription provider are unavailable. You can listen to recordings, use local tools and read saved transcripts." : "",
@@ -140,6 +141,11 @@ export function renderDeliveryPrompt(input: {
   const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
     input.device ? "This computer chat is web-only. Use only the current computer's tools, even if earlier turns describe cloud tools. Attachments reference files on the connected computer. Previews require that client to be online and the files to remain in place." : "",
+    input.device ? "On this computer, when authorized work can run independently past this turn, start it once and verify it will survive the turn. Save a durable job ID or log path."
+      + " As soon as only waiting remains, use tools.chat__schedule_chat for a one-time follow-up at a sensible time, confirm the saved time and end the turn. Do not sleep or poll in a loop."
+      + " Include the job reference, goal, completion check, next steps and stopping condition. Check the existing job on wake, never restart it blindly."
+      + " If still pending, re-arm the same one-time schedule with enabled:true and a new nextRunAt. Stop on completion, failure or a need for user input."
+      + " Each chat supports one schedule. Reuse a finished one-shot for the next job. Never replace an unrelated active or paused schedule. Only set recurring schedules on request. Computer repeats can be as short as one minute, superseding any earlier hourly limit." : "",
     !input.device && input.thread?.codex_thread_id ? `Current sandbox limits: ${sandboxLimits(input.config)}.` : "",
     // Resumed threads retain their original developer message, including retired toolbox defaults.
     input.device ? "" : "For 2D motion graphics, animated charts and diagrams, explainers, logo reveals, kinetic text, timed captions, audio visualizers, Lottie and loops (including GIFs), read the bloodshot-video skill and default to Bloodshot. "

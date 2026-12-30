@@ -99,6 +99,27 @@ it("orders reasoning and tool calls into one chronological chain", () => {
   expect(saved.toolActivity?.calls[0]?.reasoningBefore).toBe(1);
 });
 
+it("keeps progress visible, groups adjacent tools and folds work as soon as the answer starts", () => {
+  const activity = messageView(row({ toolActivity: { version: 1, reasoning: ["First update", "Second update", "Checking time zone"],
+    summaryIndices: [2], omittedCalls: 4, calls: [
+      { ...call, reasoningBefore: 1 }, { ...call, reasoningBefore: 1, status: "succeeded" },
+      { ...call, reasoningBefore: 3, name: "schedule_chat", status: "running" },
+    ] } }), []).toolActivity;
+  const live = { state: "generating" as const, startedAt: Date.now() - 3200, queuedTurns: 0 };
+  const props = { activity, language: "en" as const, grouped: true, live };
+  const html = renderToStaticMarkup(createElement(ResponseChain, props));
+  expect(html).toMatch(/Working for .*First update.*Ran 2 commands.*Failed.*Second update.*Checking time zone.*Scheduling task.*Additional calls omitted/s);
+  expect(html).toContain("tabler-icon-calendar-clock");
+  expect(html).not.toContain("printf");
+  expect(renderToStaticMarkup(createElement(ResponseChain, { ...props, activity: undefined, answering: true }))).toBe("");
+  for (const closed of [{ ...props, answering: true }, { ...props, live: null, durationMs: 6000 }]) {
+    const folded = renderToStaticMarkup(createElement(ResponseChain, closed));
+    expect(folded).toContain("Worked for");
+    expect(folded).not.toContain("First update");
+    expect(folded).toContain('aria-expanded="false"');
+  }
+});
+
 it("renders raw numeric and JSON file output literally without number conversion", () => {
   for (const text of ["0.123456789012345678901234567890", "123.4500", '{ "large": 9007199254740993, "decimal": 123.4500 }', "\n\n123.4500  "]) {
     const view = messageView(row({ toolActivity: { version: 1, calls: [{ ...call, name: "read", result: { format: "text", text, truncated: false } }], reasoning: [], omittedCalls: 0 } }), []);

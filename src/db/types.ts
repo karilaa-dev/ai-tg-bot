@@ -24,6 +24,7 @@ interface UsersTable {
   /** IANA time zone; when set it decides the offset, including daylight saving. */
   tz_name: string | null;
   stream_mode: number;
+  cloud_activity: number;
   memory_enabled: number;
   created_at: number;
 }

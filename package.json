@@ -13,7 +13,7 @@
     "build": "rm -rf dist && bun --bun tsc -p tsconfig.json && bun dist/scripts/copy-modal-template-assets.js && bun run build:web",
     "typecheck": "bun --bun tsc --noEmit && bun --bun tsc -p tsconfig.web.json --noEmit",
     "test": "bun node_modules/vitest/vitest.mjs run",
-    "test:web:browser": "bun test/web/browser-smoke.ts && bun test/web/chat-browser-smoke.ts --production && bun test/web/chat-polish-browser-smoke.ts --production && bun test/web/chat-read-browser-smoke.ts --production && bun test/web/chat-devices-browser-smoke.ts --production && bun test/web/chat-toybox-browser-smoke.ts && bun test/web/chat-media-browser-smoke.ts && bun test/web/openui-browser-smoke.ts && bun test/web/chat-openui-language-browser-smoke.ts && bun test/web/chat-search-schedules-browser-smoke.ts --production && bun test/web/passkey-browser-smoke.ts --production",
+    "test:web:browser": "bun test/web/browser-smoke.ts && bun test/web/chat-browser-smoke.ts --production && bun test/web/chat-polish-browser-smoke.ts --production && bun test/web/chat-activity-browser-smoke.ts --production && bun test/web/chat-read-browser-smoke.ts --production && bun test/web/chat-devices-browser-smoke.ts --production && bun test/web/chat-toybox-browser-smoke.ts && bun test/web/chat-media-browser-smoke.ts && bun test/web/openui-browser-smoke.ts && bun test/web/chat-openui-language-browser-smoke.ts && bun test/web/chat-search-schedules-browser-smoke.ts --production && bun test/web/passkey-browser-smoke.ts --production",
     "live:codex-tools-check": "bun scripts/modal-check/check.ts --live --codex",
     "modal:check": "bun scripts/modal-check/check.ts",
     "modal:build": "bun modal-template/build.ts",

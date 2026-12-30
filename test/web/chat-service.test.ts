@@ -478,6 +478,13 @@ describe("shared web and Telegram conversations", () => {
     expect((await env.bot.sendCommand(env.user, env.chat, "/stream")).text).toContain("вимкнено");
   });
 
+  it("opts cloud chats into grouped progress independently of reply streaming", async () => {
+    expect((await chat.settings(env.user.id)).cloudActivity).toBe(false);
+    await chat.updateSettings(env.user.id, { cloudActivity: true });
+    expect(await chat.updateSettings(env.user.id, { streaming: false })).toMatchObject({ cloudActivity: true, streaming: false });
+    expect(await chat.updateSettings(env.user.id, { cloudActivity: false })).toMatchObject({ cloudActivity: false, streaming: false });
+  });
+
   it("shares settings and paginated memory with Telegram without exposing another user", async () => {
     await chat.updateSettings(env.user.id, { language: "ru", timeZone: "europe/moscow", streaming: false, memoryEnabled: false });
     expect(await env.repos.users.get(env.user.id)).toMatchObject({ lang: "ru", tz_name: "Europe/Moscow", tz_offset_min: 180, stream_mode: 0, memory_enabled: 0 });

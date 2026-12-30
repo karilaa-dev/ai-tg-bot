@@ -291,10 +291,12 @@ export class ConversationRepository {
       delivering.some(run => run.id === attachmentDeliveryTurnId(m) && run.thread_id === m.thread_id), options?.questionsEnabled && threadId === m.thread_id));
     const replyIds = selected.filter(m => m.role === "assistant").map(m => m.id);
     const usage = await this.usage.messages(replyIds);
-    const durations = await this.replyDurations(replyIds);
+    const turns = await this.replyTurns(replyIds);
     for (const message of messages) if (message.role === "assistant") {
       message.usage = usage.get(message.id) ?? null;
-      const startedAt = durations.get(message.id);
+      const turn = turns.get(message.id);
+      if (turn?.scheduled) message.scheduledReply = true;
+      const startedAt = turn?.startedAt;
       if (startedAt !== undefined && message.createdAt >= startedAt) message.durationMs = message.createdAt - startedAt;
     }
     const activities = await this.threadActivities([threadId]);
@@ -309,15 +311,14 @@ export class ConversationRepository {
     };
   }
 
-  /** Start times of the turns that produced these replies, keyed by reply message ID. */
-  private async replyDurations(messageIds: number[]): Promise<Map<number, number>> {
+  private async replyTurns(messageIds: number[]): Promise<Map<number, { startedAt: number; scheduled: boolean }>> {
     if (!messageIds.length) return new Map();
-    const rows = await this.db.query<{ id: number; started: number }>(sql`
-      select result_message_id as id, min(started_at) as started from turn_runs
+    const rows = await this.db.query<{ id: number; started: number; scheduled: number }>(sql`
+      select result_message_id as id, min(started_at) as started, count(schedule_id) as scheduled from turn_runs
       where result_message_id in (${valueList(messageIds)}) and started_at is not null
       group by result_message_id
     `);
-    return new Map(rows.map(row => [Number(row.id), Number(row.started)]));
+    return new Map(rows.map(row => [Number(row.id), { startedAt: Number(row.started), scheduled: Number(row.scheduled) > 0 }]));
   }
 
   private async threadActivities(threadIds: string[]): Promise<Map<string, WebThreadActivity>> {
