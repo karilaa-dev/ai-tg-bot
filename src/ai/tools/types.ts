@@ -18,6 +18,7 @@ export type ImageGeneration = "native" | "api" | "off";
 
 export interface ToolBuildInput {
   device?: DeviceWorkspace;
+  scheduledTurnId?: number;
   config: AppConfig;
   db: AppDatabase;
   repos: Repos;

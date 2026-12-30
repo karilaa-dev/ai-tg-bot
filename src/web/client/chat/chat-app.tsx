@@ -181,7 +181,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
         </button>}
       </div>
       <Sidebar.Content className="chat-sidebar-content" key={inToy ? "toybox" : "regular"}>
-        {inToy ? <ToyboxThreads paused={speech.phase === "sending" || speech.phase === "preparing"} activeId={route.threadId} saved={route.saved}
+        {inToy ? <ToyboxThreads paused={speech.phase === "sending"} activeId={route.threadId} saved={route.saved}
           onSelect={(view, threadId) => navigate(view === route.view && threadId === route.threadId ? route : { view, threadId })} /> : <>
           {threads.status === "loading" && <div className="chat-thread-skeleton" aria-label={t.loadingChats}>{[80, 60, 70, 50].map(width => <SkeletonLine key={width} minWidth={width - 20} maxWidth={width} />)}</div>}
           {threads.error !== null && <Banner className="chat-sidebar-banner" variant="error" size="sm" icon={<IconAlertCircle aria-hidden="true" />} description={describeError(threads.error, t.chatsFailed, language)}

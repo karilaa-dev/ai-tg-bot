@@ -21,6 +21,7 @@ const settingsSchema = z.object({
   language: z.enum(locales).optional(),
   timeZone: z.string().max(64).nullable().optional(),
   streaming: z.boolean().optional(),
+  cloudActivity: z.boolean().optional(),
   memoryEnabled: z.boolean().optional(),
 }).strict();
 
@@ -243,7 +244,7 @@ export class ConversationService {
   async settings(userId: number) {
     const user = await this.user(userId);
     return { language: user.lang, timeZone: user.tz_name, timezoneOffsetMinutes: userOffsetMinutes(user),
-      streaming: Boolean(user.stream_mode), memoryEnabled: Boolean(user.memory_enabled) };
+      streaming: Boolean(user.stream_mode), cloudActivity: Boolean(user.cloud_activity), memoryEnabled: Boolean(user.memory_enabled) };
   }
 
   async updateSettings(userId: number, patch: ConversationSettingsPatch) {
@@ -259,6 +260,7 @@ export class ConversationService {
           tz_name = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone} else tz_name end,
           tz_offset_min = case when ${value.timeZone !== undefined ? 1 : 0} = 1 then ${zone ? zoneOffsetMinutes(zone) : null} else tz_offset_min end,
           stream_mode = coalesce(${value.streaming === undefined ? null : Number(value.streaming)}, stream_mode),
+          cloud_activity = coalesce(${value.cloudActivity === undefined ? null : Number(value.cloudActivity)}, cloud_activity),
           memory_enabled = coalesce(${value.memoryEnabled === undefined ? null : Number(value.memoryEnabled)}, memory_enabled)
         where tg_id = ${userId}
       `);

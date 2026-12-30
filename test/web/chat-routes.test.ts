@@ -76,8 +76,8 @@ beforeEach(async () => {
     createThread: vi.fn(async () => thread(fixtureUuid(1))),
     send: vi.fn(async () => ({ turnId: 3, messageId: 4, queued: false })),
     stop: vi.fn(async () => {}), fork: vi.fn(async () => thread(fixtureUuid(1))), compact: vi.fn(async () => ({ messageId: 1 })),
-    settings: vi.fn<ChatService["settings"]>(async () => ({ language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true })),
-    updateSettings: vi.fn(async (_id, patch) => ({ language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true, ...patch })),
+    settings: vi.fn<ChatService["settings"]>(async () => ({ language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, cloudActivity: false, memoryEnabled: true })),
+    updateSettings: vi.fn(async (_id, patch) => ({ language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, cloudActivity: false, memoryEnabled: true, ...patch })),
     memories: vi.fn(), deleteMemory: vi.fn(), usage: vi.fn(),
     avatar: vi.fn<ChatService["avatar"]>(async () => null),
   };
@@ -397,6 +397,9 @@ it("uses the session identity for lists, settings, memories and usage and reject
   expect(chat.updateSettings).not.toHaveBeenCalled();
   expect((await request("/api/chat/settings", { method: "PATCH", headers, body: '{"language":"ru","streaming":false}' })).status).toBe(200);
   expect(chat.updateSettings).toHaveBeenCalledWith(84, { language: "ru", streaming: false });
+  expect((await request("/api/chat/settings", { method: "PATCH", headers, body: '{"cloudActivity":true}' })).status).toBe(200);
+  expect(chat.updateSettings).toHaveBeenCalledWith(84, { cloudActivity: true });
+  expect((await request("/api/chat/settings", { method: "PATCH", headers, body: '{"cloudActivity":"yes"}' })).status).toBe(400);
   expect((await request("/api/chat/settings", { method: "PATCH", headers, body: '{"language":"uk"}' })).status).toBe(200);
   expect(chat.updateSettings).toHaveBeenCalledWith(84, { language: "uk" });
 });
@@ -735,13 +738,13 @@ it("authenticates schedule endpoints, binds ownership to the session, and valida
   const headers = { ...mutation, Cookie: cookie };
   expect((await request("/api/chat/schedules", { headers })).status).toBe(200);
   expect(chat.schedules).toHaveBeenCalledWith(42);
-  for (const body of [{ ...input, intervalMinutes: 59 }, { ...input, userId: 84 }, { ...input, nextRunAt: "tomorrow" }]) {
+  for (const body of [{ ...input, intervalMinutes: 0 }, { ...input, userId: 84 }, { ...input, nextRunAt: "tomorrow" }]) {
     expect((await request("/api/chat/schedules", { method: "POST", headers, body: JSON.stringify(body) })).status).toBe(400);
   }
   expect(chat.createSchedule).not.toHaveBeenCalled();
   expect((await request("/api/chat/schedules", { method: "POST", headers, body: JSON.stringify(input) })).status).toBe(201);
   expect(chat.createSchedule).toHaveBeenCalledWith(42, input);
-  expect((await request(`/api/chat/schedules/${id}`, { method: "PATCH", headers, body: JSON.stringify({ intervalMinutes: 1 }) })).status).toBe(400);
+  expect((await request(`/api/chat/schedules/${id}`, { method: "PATCH", headers, body: JSON.stringify({ intervalMinutes: 0 }) })).status).toBe(400);
   expect((await request(`/api/chat/schedules/${id}`, { method: "PATCH", headers, body: JSON.stringify({ enabled: false }) })).status).toBe(200);
   expect(chat.updateSchedule).toHaveBeenCalledWith(42, id, { enabled: false });
   const { "X-Chat-Request": _csrf, ...noMarker } = headers;

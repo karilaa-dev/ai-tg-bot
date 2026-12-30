@@ -3,7 +3,7 @@ import type { ChatSettings, ChatSettingsPatch } from "../../src/web/chat-types.j
 import { SettingsSync } from "../../src/web/client/chat/settings-sync.js";
 import { deferred } from "../helpers/async.js";
 
-const base: ChatSettings = { language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true };
+const base: ChatSettings = { language: "en", timeZone: null, timezoneOffsetMinutes: null, streaming: true, cloudActivity: false, memoryEnabled: true };
 
 function harness() {
   const saves: { patch: ChatSettingsPatch; reply: ReturnType<typeof deferred<ChatSettings>> }[] = [];

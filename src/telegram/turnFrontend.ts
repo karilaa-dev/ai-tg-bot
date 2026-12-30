@@ -59,7 +59,7 @@ export function telegramTurnFrontend(options: {
           await mirrorWebMessage({ api, run, message, title: thread.title, repos: options.repos, resolver: options.fileResolver, signal: input.signal ?? new AbortController().signal });
         } catch (error) {
           input.signal?.throwIfAborted();
-          options.logger.warn("web message Telegram mirror failed; continuing assistant turn", {
+          options.logger.warn("Telegram mirror failed; continuing assistant turn", {
             turnRunId: run.id, threadId: run.thread_id, error: String(error),
           });
           const current = await options.repos.messages.get(message.id);
@@ -68,8 +68,12 @@ export function telegramTurnFrontend(options: {
             tgMessageId: current?.tg_message_id ?? null });
         }
       };
-      if (run.origin === "web" && !thread.device_workspace) {
+      if (!thread.device_workspace && (run.origin === "web" || run.schedule_id)) {
         await mirror(api, { run, message });
+      }
+      // Only web turns have a private API client. Telegram drafts must keep the
+      // bot's client for Stop, without adding reply parameters to other turns.
+      if (run.origin === "web" && !thread.device_workspace) {
         const mirrored = await options.repos.messages.get(message.id);
         if (mirrored?.tg_message_id) replyToWebMessage(api, run.chat_id, mirrored.tg_message_id);
       }

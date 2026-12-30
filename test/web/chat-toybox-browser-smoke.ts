@@ -33,7 +33,7 @@ await repos.users.ensure({ tgId: 42, firstName: "Alice" });
 const login = await fakeTelegramLogin();
 const chat = signInOnlyChat();
 let language: "en" | "ru" = "en";
-chat.service.settings = async () => ({ language, timeZone: "UTC", timezoneOffsetMinutes: 0, streaming: true, memoryEnabled: true });
+chat.service.settings = async () => ({ language, timeZone: "UTC", timezoneOffsetMinutes: 0, streaming: true, cloudActivity: false, memoryEnabled: true });
 chat.service.avatar = async () => null;
 chat.service.schedules = async () => ({ items: [] });
 chat.service.threads = async () => ({ items: [{ id: fixtureUuid(1), userId: 42, title: "Regular chat", origin: "web",
@@ -60,6 +60,13 @@ try {
     await page.route("**/api/chat/transcribe", route => route.fulfill({ json: { text: "Привет!" } }));
     // Observe the actual decoded MP3 starting, including the first turn's switch from new to saved.
     await page.addInitScript(() => {
+      const connect = AudioBufferSourceNode.prototype.connect;
+      AudioBufferSourceNode.prototype.connect = function (this: AudioBufferSourceNode, target: AudioNode, ...args: number[]) {
+        if (target instanceof GainNode) {
+          Object.defineProperty(window, "speechGain", { value: target.gain, configurable: true });
+        }
+        return Reflect.apply(connect, this, [target, ...args]);
+      } as typeof connect;
       const start = AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start = function (...args) {
         start.apply(this, args);
@@ -86,9 +93,19 @@ try {
     assert.equal(await input.inputValue(), "");
     assert.equal(await page.locator('input[type="file"], .chat-toybox').count(), 0);
     const toggle = page.getByRole("button", { name: mobile ? "Озвучивание ответов" : "Spoken replies" });
+    const slider = page.getByRole("slider", { name: mobile ? "Громкость" : "Volume" });
+    const toggleMute = async () => {
+      await toggle.click();
+      await page.locator(".chat-volume button").click();
+    };
+    await toggle.click();
+    await slider.fill("42");
+    await page.getByText("42%", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await slider.waitFor({ state: "hidden" });
     const dictate = page.getByRole("button", { name: mobile ? "Продиктовать сообщение" : "Dictate message" });
     await dictate.waitFor();
-    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+    assert.equal(await toggle.getAttribute("data-enabled"), "true");
     if (mobile) await page.locator(".chat-nav-button").click();
     const back = sidebar.getByRole("button", { name: mobile ? "К обычным чатам" : "Back to regular chats" });
     await back.waitFor();
@@ -113,8 +130,9 @@ try {
       await page.getByText("Preparing audio…").waitFor();
       const first = await speech.promise;
       assert.deepEqual(first.request().postDataJSON(), { revision: 1 });
-      assert.equal(await page.getByText("Мяу!", { exact: true }).count(), 0);
-      assert.equal(await page.locator(".chat-thread").count(), 0);
+      await page.locator(".kashka-answer").filter({ hasText: "Мяу!" }).waitFor();
+      assert.equal(await page.locator("html").getAttribute("data-played"), null);
+      await sidebar.locator('.chat-thread[aria-current="page"]').waitFor();
       const holdPlayback = () => page.evaluate(() => {
         const start = AudioBufferSourceNode.prototype.start;
         AudioBufferSourceNode.prototype.start = function (...args) {
@@ -129,7 +147,15 @@ try {
       await holdPlayback();
       await first.fulfill({ body: audioFixture("mp3"), contentType: "audio/mpeg" });
       await page.locator(".kashka-answer").filter({ hasText: "Мяу!" }).waitFor();
-      assert.equal(await page.locator("html").getAttribute("data-played"), "Мяу!");
+      await page.locator('html[data-played="Мяу!"]').waitFor();
+      await toggle.click();
+      assert.equal(await slider.inputValue(), "42");
+      const checkGain = (target: number) => page.waitForFunction(value =>
+        Math.abs((window as Window & { speechGain?: AudioParam }).speechGain!.value - value) < 0.01, target);
+      await checkGain(0.42);
+      await slider.fill("67");
+      await checkGain(0.67);
+      await page.keyboard.press("Escape");
       // The initial unsaved route must never inherit the saved queue on Back.
       const firstUrl = page.url();
       const active = sidebar.locator('.chat-thread[aria-current="page"]');
@@ -147,20 +173,23 @@ try {
       await page.goForward();
       await queued.filter({ hasText: "Как дела?" }).waitFor();
       assert.equal(page.url(), firstUrl);
-      await toggle.click();
-      assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+      await toggleMute();
+      assert.equal(await toggle.getAttribute("data-enabled"), "false");
       const retry = page.getByRole("button", { name: "Retry", exact: true });
       await retry.click();
       await page.locator(".kashka-answer").filter({ hasText: "Мурр!" }).waitFor();
       assert.equal(requests, 1);
       await page.reload();
       await page.locator(".kashka-answer").filter({ hasText: "Мурр!" }).waitFor();
-      assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+      assert.equal(await toggle.getAttribute("data-enabled"), "false");
       assert.equal(await page.locator("html").getAttribute("data-played"), null);
       await sidebar.locator(".chat-new").click();
       await page.locator(".kashka-welcome").waitFor();
       assert.equal(await page.locator(".chat-message").count(), 0);
+      await toggleMute();
       await toggle.click();
+      assert.equal(await slider.inputValue(), "67");
+      await page.keyboard.press("Escape");
       speech = deferred<Route>();
       // New chat must reset an unsaved turn even though its URL hasn't changed.
       const starts = "**/api/chat/toybox/kashka/threads";
@@ -188,7 +217,7 @@ try {
       assert.equal(new URL(page.url()).searchParams.has("thread"), false);
 
       // Lose the response after commit. A retry after reload should recover that exact thread.
-      await toggle.click();
+      await toggleMute();
       const committed = deferred<string>();
       await page.route(starts, async route => {
         const response = await route.fetch();
@@ -254,7 +283,7 @@ try {
       await page.locator(".kashka-welcome").waitFor();
       assert.equal(await input.inputValue(), "Source draft");
       await input.fill("");
-      await toggle.click();
+      await toggleMute();
       speech = deferred<Route>();
       await input.fill("No audio");
       await input.press("Enter");
@@ -267,12 +296,12 @@ try {
       await input.press("Enter");
       await page.getByText("Preparing audio…").waitFor();
       const delayed = await speech.promise;
-      await toggle.click();
+      await toggleMute();
       await page.locator(".kashka-answer").filter({ hasText: "Мурр!" }).waitFor();
       await delayed.abort();
       assert.equal(await page.locator("html").getAttribute("data-played"), null);
 
-      await toggle.click();
+      await toggleMute();
       speech = deferred<Route>();
       await input.fill("Switch while waiting");
       await input.press("Enter");
@@ -312,7 +341,7 @@ try {
       assert.equal(turns.length, 1);
       await page.evaluate(() => window.dispatchEvent(new Event("finish-playback")));
       for (const revision of [2, 3, 4]) {
-        await page.locator('[data-pending="sending"]').waitFor();
+        await page.getByText("Preparing audio…").waitFor();
         const audio = await speech.promise;
         assert.equal(audio.request().postDataJSON().revision, revision);
         speech = deferred<Route>();
@@ -327,7 +356,7 @@ try {
       await page.unroute(starts);
 
       // A failed head must hold back later messages, including after a reload.
-      await toggle.click();
+      await toggleMute();
       await sidebar.locator(".chat-new").click();
       const failed = deferred<Route>();
       await page.route(starts, route => failed.resolve(route), { times: 1 });
@@ -344,7 +373,7 @@ try {
       await page.getByRole("button", { name: "Retry", exact: true }).click();
       await page.locator(".kashka-answer").nth(1).waitFor();
       assert.deepEqual(await page.locator(".chat-bubble").allTextContents(), ["Retry first", "After retry"]);
-      await toggle.click();
+      await toggleMute();
       await sidebar.locator(".chat-thread").filter({ hasText: "No audio" }).click();
       await page.locator(".chat-bubble").filter({ hasText: "Switch while waiting" }).waitFor();
       assert.equal(await input.inputValue(), "");
@@ -364,10 +393,10 @@ try {
       await input.fill("Ещё раз!");
       await page.locator(".chat-composer-send").click();
       await page.getByText("Готовим озвучку…").waitFor();
-      assert.equal(await page.locator(".kashka-answer").count(), 2);
+      assert.equal(await page.locator(".kashka-answer").count(), 3);
       await (await speech.promise).fulfill({ body: audioFixture("mp3"), contentType: "audio/mpeg" });
       await page.locator(".kashka-answer").nth(2).waitFor();
-      assert.equal(await page.locator("html").getAttribute("data-played"), "Мурр!");
+      await page.locator('html[data-played="Мурр!"]').waitFor();
       await page.locator(".kashka-view .chat-return").click();
     } else await back.click();
     await page.locator(".chat-home").waitFor();
@@ -377,7 +406,7 @@ try {
     await page.close();
   }
   assert.deepEqual(errors, []);
-  console.log("PASS: Kashka dictation, ordered queue, synchronized playback, mute, fallback, history and draft isolation on desktop and mobile");
+  console.log("PASS: Kashka dictation, ordered queue, immediate text, delayed playback, volume, mute, fallback, history and draft isolation on desktop and mobile");
 } finally {
   await browser.close();
   await web.stop();

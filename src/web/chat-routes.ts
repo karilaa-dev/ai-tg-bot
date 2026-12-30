@@ -35,7 +35,7 @@ const ReadSchema = z.object({ messageId: z.number().int().positive().max(Number.
 const SettingsSchema = z.object({
   language: z.enum(locales).optional(),
   timeZone: z.string().trim().min(1).max(64).nullable().optional(),
-  streaming: z.boolean().optional(), memoryEnabled: z.boolean().optional(),
+  streaming: z.boolean().optional(), memoryEnabled: z.boolean().optional(), cloudActivity: z.boolean().optional(),
 }).strict().refine(value => Object.keys(value).length > 0, "Choose a setting to update.");
 const responseHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
 

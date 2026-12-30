@@ -33,7 +33,7 @@ const messages: WebMessage[] = [
 ];
 const labels = { en: { issue: "Failure point", region: "Interactive response" }, ru: { issue: "Точка сбоя", region: "Интерактивный ответ" } } as const;
 const answerLanguages = { 501: "en", 502: "ru", 503: "en", 504: "ru" } as const;
-let settings: ChatSettings = { language: "ru", timeZone: null, timezoneOffsetMinutes: null, streaming: true, memoryEnabled: true };
+let settings: ChatSettings = { language: "ru", timeZone: null, timezoneOffsetMinutes: null, streaming: true, cloudActivity: false, memoryEnabled: true };
 const profile = { id: 1001, name: "Alice", username: null };
 const thread: ChatThread = { id: fixtureUuid(401), userId: 1001, title: "Language mix", origin: "web", topicId: null, parentThreadId: null, forkPointMessageId: null,
   archived: false, lastActivity: 1, activity: null, unread: false, lastMessageId: 504 };

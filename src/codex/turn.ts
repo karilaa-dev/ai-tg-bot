@@ -20,7 +20,7 @@ import { soundAccess, soundActivity, saveSoundFiles } from "./sound.js";
 import { videoAccess, videoActivity } from "./video.js";
 import { possibleFileRequest } from "./fileReuse.js";
 
-export type TurnEvent = ToolEvent | { type: "reset" } | { type: "answer" | "commentary"; delta: string };
+export type TurnEvent = ToolEvent | { type: "reset" } | { type: "answer" | "commentary"; delta: string; summary?: boolean };
 export type Emit = (event: TurnEvent) => void;
 type Prompt = { bridge: ThreadBridge; input: TurnInput; emit: Emit };
 
@@ -210,7 +210,9 @@ async function runNativeTurn(options: TurnOptions) {
             return { success: false, contentItems: [{ type: "inputText", text: "Reuse the existing file without a browser handoff." }] };
           }
         }
-        const result = await callTool(prompt.bridge.buildInput(imageGeneration), params, callSignal, prompt.emit, prompt.bridge.toolImages);
+        const tools = prompt.bridge.buildInput(imageGeneration);
+        tools.scheduledTurnId = prompt.input.scheduledTurnId;
+        const result = await callTool(tools, params, callSignal, prompt.emit, prompt.bridge.toolImages);
         if (result.success && prompt.bridge.responseDraft.browserHandoff) handOver();
         return result;
       };
@@ -322,7 +324,7 @@ async function runNativeTurn(options: TurnOptions) {
       const delta = item.summary.filter(v => typeof v === "string").join("\n");
       if (delta && !bridge?.requestsExistingFile(delta)) {
         seenWork = true;
-        emit?.({ type: "commentary", delta: "\n" + delta });
+        emit?.({ type: "commentary", delta: "\n" + delta, summary: true });
       }
     }
     if (kind === "imageGeneration" && imageGeneration === "native" && !starting) images.set(id, item);

@@ -22,7 +22,7 @@ function interval(minutes: number | null) {
   if (minutes === null) return "Once";
   if (minutes % 1440 === 0) return minutes === 1440 ? "Every day" : minutes === 10080 ? "Every week" : `Every ${minutes / 1440} days`;
   if (minutes % 60 === 0) return minutes === 60 ? "Every hour" : `Every ${minutes / 60} hours`;
-  return `Every ${minutes} minutes`;
+  return minutes === 1 ? "Every minute" : `Every ${minutes} minutes`;
 }
 
 /** A read-only view of one person's account, saved settings and activity. */

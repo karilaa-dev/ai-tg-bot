@@ -5,6 +5,7 @@ import { escapeHtml } from "../util/text.js";
 
 type ReasoningThinkingItem = {
   kind: "reasoning";
+  summary: boolean;
   text: string;
 };
 
@@ -20,6 +21,7 @@ type ThinkingItem = ReasoningThinkingItem | ToolThinkingItem;
 
 type ThinkingRunSummary = {
   reasoningSummaries: string[];
+  summaryIndices?: number[];
   toolCallCount: number;
   toolCounts: ToolCountSummary[];
 };
@@ -67,13 +69,13 @@ export class StreamShaper {
     this.startsNewReasoningBlock = true;
   }
 
-  onReasoningDelta(text: string): void {
+  onReasoningDelta(text: string, summary = false): void {
     const startsNewSection = /^\s*\n/.test(text);
     const delta = startsNewSection ? text.trimStart() : text;
     if (!delta) return;
     const last = this.thinking.at(-1);
-    if (!this.startsNewReasoningBlock && !startsNewSection && last?.kind === "reasoning") last.text += delta;
-    else this.thinking.push({ kind: "reasoning", text: delta });
+    if (!this.startsNewReasoningBlock && !startsNewSection && last?.kind === "reasoning" && last.summary === summary) last.text += delta;
+    else this.thinking.push({ kind: "reasoning", text: delta, summary });
     this.startsNewReasoningBlock = false;
   }
 
@@ -127,12 +129,17 @@ export class StreamShaper {
   }
 
   runSummary(streaming = false): ThinkingRunSummary {
+    const reasoningSummaries: string[] = [], summaryIndices: number[] = [];
+    for (const item of this.thinking) {
+      if (item.kind !== "reasoning") continue;
+      const text = cleanReasoningMarkdown(this.sanitizeThinking(item.text), streaming);
+      if (!text) continue;
+      if (item.summary) summaryIndices.push(reasoningSummaries.length);
+      reasoningSummaries.push(text);
+    }
     return {
-      reasoningSummaries: this.thinking.flatMap((item) => {
-        if (item.kind !== "reasoning") return [];
-        const summary = cleanReasoningMarkdown(this.sanitizeThinking(item.text), streaming);
-        return summary ? [summary] : [];
-      }),
+      reasoningSummaries,
+      ...(summaryIndices.length && { summaryIndices }),
       toolCallCount: this.toolCalls.filter((tool) => tool.called).length,
       toolCounts: aggregateToolCounts(this.toolCalls),
     };

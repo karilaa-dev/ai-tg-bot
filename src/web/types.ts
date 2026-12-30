@@ -78,6 +78,8 @@ export interface WebAttachment {
 }
 
 export interface WebMessage {
+  scheduled?: { title: string; time: number };
+  scheduledReply?: boolean;
   browserOrigin?: string;
   browserSignIn?: boolean;
   browserThumbnail?: boolean;

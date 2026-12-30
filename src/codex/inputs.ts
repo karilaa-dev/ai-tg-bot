@@ -1,3 +1,4 @@
+import { scheduledInput } from "../scheduling/message.js";
 import { savedBrowserHandoff } from "../browserUse/handoff.js";
 import { fitsNativeAudio, nativeAudio } from "../audio/native.js";
 import type { FileRow, MessageRow, ThreadRow } from "../db/types.js";
@@ -32,7 +33,7 @@ export class MediaPreparationError extends Error {}
 export async function userInput(bridge: ThreadBridge, message: MessageRow, signal: AbortSignal, steering = false) {
   // The server model gets a file card. Only the paired computer can open its path.
   const upload = bridge.device && computerUploadInput(message, bridge.device, bridge.thread.id);
-  const input: UserInput[] = [{ type: "text", text: upload ?? message.text_plain, text_elements: [] }];
+  const input: UserInput[] = [{ type: "text", text: upload ?? scheduledInput(message, !!bridge.device) ?? message.text_plain, text_elements: [] }];
   if (bridge.device) return { input, clientUserMessageId: String(message.id) };
   const files = await bridge.repos.files.listForMessage(message.id);
   const selected = files.filter(nativeKind);

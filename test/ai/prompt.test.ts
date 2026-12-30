@@ -33,6 +33,7 @@ const baseUser: UserRow = {
   tz_name: null,
   stream_mode: 1,
   memory_enabled: 1,
+  cloud_activity: 0,
   created_at: 1,
 };
 

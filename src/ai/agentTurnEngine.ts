@@ -62,7 +62,7 @@ export const runTurn: TurnRunner = async (input) => {
 
   const saveCancelledTools = async () => {
     if (deliveryStarted || cancelledToolsSaved) return;
-    const activity = toolActivity.snapshot(shaper.runSummary().reasoningSummaries, "cancelled");
+    const activity = toolActivity.snapshot(shaper.runSummary(), "cancelled");
     if (!activity) return;
     await input.repos.messages.insert({
       threadId: input.thread.id, role: "assistant", textPlain: "", thinking: "",
@@ -184,7 +184,7 @@ export const runTurn: TurnRunner = async (input) => {
         browserHandoff: assistantResult.browserHandoff,
         openui: !assistantResult.browserHandoff && !failureCode && turnAllowsOpenUi(input) ? assistantResult.openui : undefined,
         openuiLanguage: turnAllowsOpenUi(input) ? assistantResult.openuiLanguage : undefined,
-        toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries),
+        toolActivity: toolActivity.snapshot(shaper.runSummary()),
       },
       () => { deliveryStarted = true; },
     );
@@ -279,7 +279,7 @@ export const runTurn: TurnRunner = async (input) => {
       ? err instanceof DeviceError ? err.localized(input.user.lang) : err.message
       : input.t(startupFailed ? "error-sandbox-startup" : "error-generic");
     await sendFinal(input, "", `${explanation}\n\n${label}: ${reference}`, 0, [], {
-      toolActivity: toolActivity.snapshot(shaper.runSummary().reasoningSummaries),
+      toolActivity: toolActivity.snapshot(shaper.runSummary()),
     });
   } finally {
     try {
@@ -347,12 +347,14 @@ function createStreamPresenter(
 ): Emit {
   let liveActivity: ToolActivity | undefined;
   let draftThinking = "", telegramThinking = "";
-  const refreshActivity = () => { liveActivity = toolActivity.snapshot(shaper.runSummary(true).reasoningSummaries, "running"); };
-  const updatePresenter = (textOnly = false) => {
-    // Text deltas change only the answer. Refresh both views on any reasoning
-    // or tool event, which may also introduce new values to redact.
-    if (!textOnly) {
-      if (input.onDraft && input.user.stream_mode) draftThinking = shaper.runSummary(true).reasoningSummaries.join("\n\n");
+  const showProgress = input.user.stream_mode || input.thread.device_workspace || input.user.cloud_activity;
+  const updatePresenter = (change: "text" | "reasoning" | "tool" = "reasoning") => {
+    if (change !== "text") {
+      if (input.onDraft && (showProgress || change === "tool")) {
+        const summary = shaper.runSummary(true);
+        if (showProgress) draftThinking = summary.reasoningSummaries.join("\n\n");
+        liveActivity = change === "tool" ? toolActivity.snapshot(summary, "running") : toolActivity.updateDraft(liveActivity, summary);
+      }
       if (streamer) telegramThinking = shaper.streamingThinkingMd();
     }
     // Wait for the complete result to distinguish a receipt from real work.
@@ -373,20 +375,19 @@ function createStreamPresenter(
       updatePresenter();
     } else if (event.type === "answer") {
       shaper.onTextDelta(event.delta);
-      updatePresenter(true);
+      updatePresenter("text");
     } else if (event.type === "commentary") {
-      shaper.onReasoningDelta(event.delta);
+      shaper.onReasoningDelta(event.delta, event.summary);
       updatePresenter();
     } else if ("toolName" in event) {
       if (event.toolName === "prepare_response") return;
       toolActivity.onEvent(event, input.signal?.aborted,
         event.type === "tool_execution_start" ? shaper.runSummary(true).reasoningSummaries.length : undefined);
-      refreshActivity();
       if (event.type === "tool_execution_start") shaper.onToolCall(event.toolName);
       if (event.type === "tool_execution_end") {
         shaper.onToolResult(event.toolName, summarizeToolOutput(event.toolName, event.result, event.isError));
       }
-      updatePresenter();
+      updatePresenter("tool");
       updateStatus();
     }
   };

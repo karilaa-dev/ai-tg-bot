@@ -1,3 +1,4 @@
+import { asRecord } from "../util/records.js";
 import { workspace } from "../devices/workspace.js";
 import { computerFilePath } from "../devices/files.js";
 import type { InlineKeyboardMarkup } from "grammy/types";
@@ -142,10 +143,12 @@ export async function sendFinalVisible(
     inline_keyboard: [[{ text: input.t(browserHandoff.signIn ? "browser-sign-in" : "browser-open"),
       url: `${input.config.WEB_PUBLIC_URL}/?thread=${input.thread.id}&browser=${assistantMessage.id}` }]],
   } : undefined;
+  const scheduled = typeof asRecord(input.userMessageContent)?.scheduledTaskId === "string";
+  const label = scheduled ? `⏰ **${input.t("scheduled-reply")}**\n\n` : "";
   const answerMessages = renderFinalAnswer({
-    answerMd: visualContent
+    answerMd: label + (visualContent
       ? `${closeOpenStructures(visibleAnswer)}\n\n${webVisualizationMarker(input, visualContent.openuiLanguage)}`
-      : card?.text ?? visibleAnswer,
+      : card?.text ?? visibleAnswer),
   });
   input.logger.debug("sending final answer", {
     threadId: input.thread.id,
@@ -170,8 +173,8 @@ export async function sendFinalVisible(
     // Telegram photos open its image viewer. The attached URL button opens
     // the interactive view after sign-in. Keep web-only login images off the mirror.
     const preview = input.origin !== "web" && input.replyOrigin !== "web"
-      && browserButton && browserHandoff?.thumbnail && visibleAnswer.length <= TG_CAPTION_LIMIT
-      ? await sendBrowserPreview(input, browserHandoff.thumbnail, visibleAnswer, browserButton) : undefined;
+      && browserButton && browserHandoff?.thumbnail && label.length + visibleAnswer.length <= TG_CAPTION_LIMIT
+      ? await sendBrowserPreview(input, browserHandoff.thumbnail, label + visibleAnswer, browserButton) : undefined;
     if (preview) {
       answerIds.push(preview.message_id);
       if (input.deliveryTiming) input.deliveryTiming.firstTextMs ??= Date.now() - input.deliveryTiming.startedAt;

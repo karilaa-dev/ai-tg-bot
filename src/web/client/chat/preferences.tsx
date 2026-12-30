@@ -116,4 +116,4 @@ export function ChatPreferences({ userId, fallback, children }: { userId: number
 }
 
 const sameSettings = (a: ChatSettings, b: ChatSettings) => a.language === b.language && a.timeZone === b.timeZone && a.timezoneOffsetMinutes === b.timezoneOffsetMinutes
-  && a.streaming === b.streaming && a.memoryEnabled === b.memoryEnabled;
+  && a.streaming === b.streaming && a.cloudActivity === b.cloudActivity && a.memoryEnabled === b.memoryEnabled;

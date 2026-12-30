@@ -140,6 +140,9 @@ export const uk: ChatStrings = {
   repeatDaily: "Кожні 24 години",
   repeatWeekly: "Кожні 7 днів",
   repeatCustom: "Власний інтервал",
+  volume: "Гучність",
+  repeatMinutes: "Хвилин між запусками",
+  scheduleNeedsMinutes: "Введіть ціле число хвилин від 1 до 525600.",
   repeatHours: "Годин між запусками",
   repeatHoursDescription: "Від 1 до 8760 годин із точністю до хвилини (наприклад, 1,5 години). Інтервал сталий, тому після переведення годинника місцевий час запуску може змінитися.",
   scheduleZone: zone => `Часовий пояс браузера — ${zone}.`,
@@ -159,6 +162,7 @@ export const uk: ChatStrings = {
   scheduleNeedsHours: "Введіть від 1 до 8760 годин із точністю до хвилини.",
   scheduleRepeatLabel: minutes => {
     if (minutes === null) return "Один раз";
+    if (minutes === 1) return "Щохвилини";
     const hours = minutes / 60;
     if (hours === 1) return "Щогодини";
     if (Number.isInteger(hours)) {
@@ -321,6 +325,8 @@ export const uk: ChatStrings = {
   zoneSet: zone => `Вибрано часовий пояс ${zone}. Його можна змінити в налаштуваннях.`,
   streamReplies: "Потокові відповіді",
   streamDescription: "Показувати відповідь поступово під час написання.",
+  cloudActivity: "Хід роботи в хмарних чатах",
+  cloudActivityDescription: "Показувати повідомлення про хід роботи й групувати виклики інструментів між ними. У чатах із комп’ютером завжди ввімкнено.",
   memory: "Пам’ять",
   rememberMe: "Запам’ятовувати інформацію про мене",
   rememberDescription: "Помічник може зберігати короткі нотатки, щоб точніше відповідати в майбутньому. Якщо вимкнути пам’ять, збережені нотатки залишаться.",

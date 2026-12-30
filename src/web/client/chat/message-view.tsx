@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
-import { IconChevronDown, IconGitFork, IconPaperclip } from "@tabler/icons-react";
+import { IconCalendarClock, IconChevronDown, IconGitFork, IconPaperclip } from "@tabler/icons-react";
 import { isQuestionReceipt } from "../../../application/question.js";
 import { resolveOpenUiLanguage } from "../../../openui/language.js";
 import { attachmentKind } from "../../media.js";
@@ -43,6 +43,7 @@ interface MessagesProps {
   history: ChatHistory;
   threadId: string;
   files: TranscriptFiles;
+  groupedActivity: boolean;
   onFork?: (message: ChatMessage) => void;
   onAction?: (text: string, reply?: Reply) => void;
   sending?: boolean;
@@ -51,7 +52,8 @@ interface MessagesProps {
 }
 
 /** Both readers share the rendering logic, but each owns its file subscriptions and permissions. */
-export function TranscriptBody({ history, threadId, source, live, children, ...actions }: Omit<MessagesProps, "files"> & {
+export function TranscriptBody({ history, threadId, source, live, children, cloudActivity = false, ...actions }: Omit<MessagesProps, "files" | "groupedActivity"> & {
+  cloudActivity?: boolean;
   source: AttachmentSource;
   live: LiveChainState | null;
   children?: ReactNode;
@@ -67,6 +69,7 @@ export function TranscriptBody({ history, threadId, source, live, children, ...a
   }, [loader]);
   const resources = useMemo(() => ({ files, imageSource, autoLoad, load }), [files, imageSource, autoLoad, load]);
   const { messages, autoLoadMaxBytes } = history;
+  const groupedActivity = Boolean(history.thread.device) || cloudActivity;
   useEffect(() => {
     for (const message of messages) for (const file of message.attachments) {
       if (loadsWhenVisible(message, file)) loader.observe(file);
@@ -75,14 +78,14 @@ export function TranscriptBody({ history, threadId, source, live, children, ...a
   }, [messages, autoLoadMaxBytes, loader, autoLoad]);
 
   return <ToolImageSource.Provider value={imageSource}>
-    <TranscriptMessages history={history} threadId={threadId} files={resources} {...actions} />
+    <TranscriptMessages history={history} threadId={threadId} files={resources} groupedActivity={groupedActivity} {...actions} />
     {children}
-    <LiveDraft draft={history.draft} live={live} />
+    <LiveDraft draft={history.draft} live={live} grouped={groupedActivity} />
   </ToolImageSource.Provider>;
 }
 
 /** Typing in the composer should not walk the whole conversation. */
-const TranscriptMessages = memo(function TranscriptMessages({ history, threadId, files, onFork, onAction, after, sending }: MessagesProps) {
+const TranscriptMessages = memo(function TranscriptMessages({ history, threadId, files, onFork, onAction, after, sending, groupedActivity }: MessagesProps) {
   const t = useChatStrings();
   const language = useUiLanguage();
   const format = useMemo(() => chatFormat(language), [language]);
@@ -105,7 +108,7 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
     return <div key={message.id} className="chat-turn">
       {newDay && (index > 0 || new Date(message.createdAt).toDateString() !== today) && <div className="chat-day" role="separator"><span>{format.day(message.createdAt)}</span></div>}
       {boundary && <div className="chat-boundary">{message.threadId === threadId ? t.continuedInFork : t.fromChat(history.chain.find(item => item.id === message.threadId)?.title ?? t.originalChat)}</div>}
-      <MessageView message={message} format={format} files={message.attachments.length ? files.files : undefined} maxBytes={history.maxFileBytes} autoLoadMaxBytes={history.autoLoadMaxBytes} autoLoad={files.autoLoad} language={language}
+      <MessageView groupedActivity={groupedActivity} message={message} format={format} files={message.attachments.length ? files.files : undefined} maxBytes={history.maxFileBytes} autoLoadMaxBytes={history.autoLoadMaxBytes} autoLoad={files.autoLoad} language={language}
         imageSource={files.imageSource} load={files.load} onFork={message.canFork ? onFork : undefined} onAction={onAction}
         sending={sending} answerable={current && answerable} />
       {after?.(message)}
@@ -114,8 +117,8 @@ const TranscriptMessages = memo(function TranscriptMessages({ history, threadId,
 });
 
 /** Messages re-render only when their own data, files, or language change. */
-const MessageView = memo(function MessageView({ message, format, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction, answerable, sending }: {
-  answerable: boolean; sending?: boolean;
+const MessageView = memo(function MessageView({ message, groupedActivity, format, files, maxBytes, autoLoadMaxBytes, autoLoad, language, imageSource, load, onFork, onAction, answerable, sending }: {
+  answerable: boolean; sending?: boolean; groupedActivity: boolean;
   message: ChatMessage; format: ReturnType<typeof chatFormat>; files?: Map<string, LoadedAttachment>; maxBytes: number; autoLoadMaxBytes: number; autoLoad: (file: WebAttachment) => void; language: UiLanguage;
   imageSource: { threadId: string; source: AttachmentSource };
   load: TranscriptFiles["load"]; onFork?: (message: ChatMessage) => void; onAction?: (text: string, reply?: Reply) => void;
@@ -152,7 +155,7 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
     <BrowserPreview threadId={message.threadId} messageId={message.id} origin={message.browserOrigin}
       signIn={message.browserSignIn} hasThumbnail={message.browserThumbnail} send={text => onAction(text, { browserMessageId: message.id })} />;
   return <article className="chat-message" data-role={message.role} data-message-id={message.id}>
-    {assistant && !questions && <ResponseChain activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
+    {assistant && !questions && <ResponseChain grouped={groupedActivity} activity={message.toolActivity} thinking={message.toolActivity ? null : message.thinking} language={language}
       durationMs={message.durationMs ?? null} stopped={stopped} />}
     {message.browserSignIn && browser}
     {questions && onAction ? <div hidden={sending}>
@@ -162,6 +165,15 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
       : assistant && message.questionItems && message.questionItems.length > 1 && onAction
         ? <details className="chat-question-history"><summary>{message.questionItems[0].title} (+{message.questionItems.length - 1})</summary>
           <RichText text={message.text} /></details>
+      : message.scheduled ? <details className="chat-scheduled-message">
+          <summary>
+            <IconCalendarClock size={17} aria-hidden="true" />
+            <span><small>{t.scheduled} · <time dateTime={new Date(message.scheduled.time).toISOString()}>{format.when(message.scheduled.time)}</time></small>
+              <bdi>{message.scheduled.title}</bdi></span>
+            <IconChevronDown size={15} aria-hidden="true" />
+          </summary>
+          <div className="chat-plain">{message.text}</div>
+        </details>
       : message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
     {!message.browserSignIn && browser}
     {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}
@@ -180,6 +192,7 @@ const MessageView = memo(function MessageView({ message, format, files, maxBytes
     })}</div>}
     {message.telegramSyncFailed && <p className="chat-message-meta" role="note">{t.syncFailed}</p>}
     {hasContent && !questions && <footer className="chat-message-actions" role="group" aria-label={assistant ? t.responseActions : t.messageActions}>
+      {message.scheduledReply && <span className="chat-message-meta"><IconCalendarClock size={15} aria-hidden="true" />{t.scheduled}</span>}
       <time className="chat-message-time" dateTime={new Date(message.createdAt).toISOString()} title={format.full(message.createdAt)}>{format.time(message.createdAt)}</time>
       {message.text && <CopyButton variant="message" text={message.text} />}
       {onFork && <Tooltip content={t.forkFromHere} render={<Button variant="ghost" size="sm" className="chat-action-button" aria-label={t.forkFromHere} onClick={() => onFork(message)}><IconGitFork size={16} aria-hidden="true" />{t.fork}</Button>} />}

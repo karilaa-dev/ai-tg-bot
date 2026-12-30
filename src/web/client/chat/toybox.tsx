@@ -209,8 +209,9 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
     setActive(next);
     try {
       const result = await speech.send({ text: next.text, revision: history?.revision ?? 0, requestId: next.requestId },
-        controller.signal, stored => reconcile(stored, next.requestId));
+        controller.signal);
       if (controller.signal.aborted || !drafts.active) return;
+      reconcile(result, next.requestId);
       setActive(undefined);
       onSaved(result);
     } catch (err) {
@@ -252,12 +253,10 @@ export function KashkaConversation({ threadId, drafts, saved, speech, maxFileByt
             {history?.messages.map((message, index) => <article key={index} className="chat-message" data-role={message.role} aria-label={message.role === "user" ? t.you : t.kashka}>
               <p className={message.role === "user" ? "chat-bubble" : "kashka-answer"}>{message.content}</p>
             </article>)}
-            {active && <>
-              <div className="chat-message" data-role="user" data-pending="sending"><p className="chat-bubble">{active.text}</p></div>
-              <div className="kashka-audio-status" role="status"><Loader size={16} />
-                {speech.phase === "preparing" ? t.kashkaPreparing : <span className="sr-only">{t.sending}</span>}
-              </div>
-            </>}
+            {active && <div className="chat-message" data-role="user" data-pending="sending"><p className="chat-bubble">{active.text}</p></div>}
+            {(active || speech.phase === "preparing") && <div className="kashka-audio-status" role="status"><Loader size={16} />
+              {speech.phase === "preparing" ? t.kashkaPreparing : <span className="sr-only">{t.sending}</span>}
+            </div>}
             {queue.map(item => item.requestId === active?.requestId ? null :
               <div key={item.requestId} className="chat-message" data-role="user" data-pending="queued">
                 <p className="chat-bubble">{item.text}</p>

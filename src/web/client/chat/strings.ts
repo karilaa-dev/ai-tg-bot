@@ -147,6 +147,9 @@ const en = {
   repeatDaily: "Every 24 hours",
   repeatWeekly: "Every 7 days",
   repeatCustom: "Custom",
+  volume: "Volume",
+  repeatMinutes: "Minutes between runs",
+  scheduleNeedsMinutes: "Enter 1 to 525,600 whole minutes.",
   repeatHours: "Hours between runs",
   repeatHoursDescription: "From 1 to 8,760 hours, in whole minutes (for example, 1.5 hours). Repeats count elapsed time, so clock changes can shift the local time.",
   scheduleZone: (zone: string) => `Uses your browser’s time zone, ${zone}.`,
@@ -166,6 +169,7 @@ const en = {
   scheduleNeedsHours: "Enter 1 to 8,760 hours, in whole minutes.",
   scheduleRepeatLabel: (minutes: number | null): string => {
     if (minutes === null) return "Once";
+    if (minutes === 1) return "Every minute";
     const hours = minutes / 60;
     if (hours === 1) return "Every hour";
     if (Number.isInteger(hours)) return hours % 24 === 0 && hours > 24 ? `Every ${hours / 24} days` : `Every ${hours} hours`;
@@ -329,6 +333,8 @@ const en = {
   zoneSet: (zone: string) => `Time zone set to ${zone}. You can change it in Settings.`,
   streamReplies: "Stream replies",
   streamDescription: "Show replies while they are written instead of all at once.",
+  cloudActivity: "Show progress in cloud chats",
+  cloudActivityDescription: "Show updates as the assistant works and group tool calls between them. Always on in computer chats.",
   memory: "Memory",
   rememberMe: "Remember things about me",
   rememberDescription: "The assistant can save short notes to personalize later replies. Turning this off keeps notes already saved.",
@@ -519,6 +525,9 @@ const ru: ChatStrings = {
   repeatDaily: "Каждые 24 часа",
   repeatWeekly: "Каждые 7 дней",
   repeatCustom: "Свой интервал",
+  volume: "Громкость",
+  repeatMinutes: "Минут между запусками",
+  scheduleNeedsMinutes: "Введите целое число минут от 1 до 525600.",
   repeatHours: "Часов между запусками",
   repeatHoursDescription: "От 1 до 8760 часов с точностью до минуты (например, 1,5 часа). Интервал отсчитывается по прошедшему времени, поэтому при переводе часов местное время запуска может сдвинуться.",
   scheduleZone: zone => `Часовой пояс браузера — ${zone}.`,
@@ -538,6 +547,7 @@ const ru: ChatStrings = {
   scheduleNeedsHours: "Введите от 1 до 8760 часов с точностью до минуты.",
   scheduleRepeatLabel: minutes => {
     if (minutes === null) return "Однократно";
+    if (minutes === 1) return "Каждую минуту";
     const hours = minutes / 60;
     if (hours === 1) return "Каждый час";
     if (Number.isInteger(hours)) {
@@ -700,6 +710,8 @@ const ru: ChatStrings = {
   zoneSet: zone => `Часовой пояс: ${zone}. Его можно изменить в настройках.`,
   streamReplies: "Потоковые ответы",
   streamDescription: "Показывать ответ по мере написания, а не целиком.",
+  cloudActivity: "Ход работы в облачных чатах",
+  cloudActivityDescription: "Показывать сообщения о ходе работы и группировать вызовы инструментов между ними. В чатах с компьютером всегда включено.",
   memory: "Память",
   rememberMe: "Запоминать информацию обо мне",
   rememberDescription: "Ассистент может сохранять короткие записи, чтобы точнее отвечать в будущем. При отключении уже сохранённые записи остаются.",

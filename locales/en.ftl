@@ -48,6 +48,7 @@ stream-off = 📴 Streaming drafts are off.
 stream-state-on = 🌊 on
 stream-state-off = 📴 off
 thinking-placeholder = 💭 Thinking...
+scheduled-reply = Scheduled check
 thinking-done = ✅ Done.
 thinking-incomplete = ⚠️ Stopped before completion.
 answer-incomplete = ⚠️ The response was interrupted. The text below may be incomplete.

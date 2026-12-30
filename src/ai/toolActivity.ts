@@ -31,8 +31,12 @@ export interface ToolActivity {
   version: 1;
   calls: ToolCallDetail[];
   reasoning: string[];
+  /** Indices of provider-supplied summaries. Other entries are assistant updates. */
+  summaryIndices?: number[];
   omittedCalls: number;
 }
+
+type ActivityText = { reasoningSummaries: readonly string[]; summaryIndices?: readonly number[] };
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export type ToolEvent = { toolName: string; toolCallId: string } & (
@@ -466,7 +470,7 @@ export class ToolActivityCollector {
     }
   }
 
-  snapshot(reasoning: readonly string[] = [], unfinished: "running" | "error" | "cancelled" = "error"): ToolActivity | undefined {
+  snapshot(reasoning: readonly string[] | ActivityText = [], unfinished: "running" | "error" | "cancelled" = "error"): ToolActivity | undefined {
     if (!this.calls.size && !this.omittedCalls) return undefined;
     let remaining = TOOL_ACTIVITY_LIMITS.totalChars;
     const bounded = (payload: ToolPayload | null): ToolPayload | null => {
@@ -483,15 +487,33 @@ export class ToolActivityCollector {
         args: remaining > 512 ? bounded(call.args) : { format: "text", text: OMITTED, truncated: true },
         result: remaining > 512 ? bounded(call.result) : { format: "text", text: OMITTED, truncated: true } });
     }
-    const safeReasoning = reasoning.slice(0, TOOL_ACTIVITY_LIMITS.reasoning).flatMap(text => {
-      if (remaining <= 512) return [];
-      const payload = safePayload(text, this.secrets, Math.min(8_000, remaining));
-      if (!payload) return [];
-      remaining -= payload.text.length;
-      return [payload.text];
-    });
-    return { version: 1, calls, reasoning: safeReasoning, omittedCalls: this.omittedCalls };
+    const text = "reasoningSummaries" in reasoning ? reasoning : { reasoningSummaries: reasoning };
+    return { version: 1, calls, ...activityText(text.reasoningSummaries, text.summaryIndices, this.secrets, remaining), omittedCalls: this.omittedCalls };
   }
+
+  /** Reuse sanitized tool payloads while commentary streams between calls. */
+  updateDraft(activity: ToolActivity | undefined, text: ActivityText): ToolActivity | undefined {
+    if (!activity && !text.summaryIndices?.length) return undefined;
+    const calls = activity?.calls ?? [];
+    const used = calls.reduce((sum, call) => sum + (call.args?.text.length ?? 0) + (call.result?.text.length ?? 0), 0);
+    return { version: 1, calls, omittedCalls: activity?.omittedCalls ?? 0,
+      ...activityText(text.reasoningSummaries, text.summaryIndices, this.secrets, TOOL_ACTIVITY_LIMITS.totalChars - used) };
+  }
+}
+
+function activityText(input: readonly unknown[], indices: unknown, secrets: ActivitySecrets, remaining: number) {
+  const marked = new Set(Array.isArray(indices) ? indices.slice(0, TOOL_ACTIVITY_LIMITS.reasoning) : []);
+  const reasoning: string[] = [], summaryIndices: number[] = [];
+  for (const [index, text] of input.slice(0, TOOL_ACTIVITY_LIMITS.reasoning).entries()) {
+    if (remaining <= 512) break;
+    if (typeof text !== "string") continue;
+    const payload = safePayload(text, secrets, Math.min(8_000, remaining));
+    if (!payload) continue;
+    remaining -= payload.text.length;
+    if (marked.has(index)) summaryIndices.push(reasoning.length);
+    reasoning.push(payload.text);
+  }
+  return { reasoning, ...(summaryIndices.length && { summaryIndices }) };
 }
 
 /** Validate old/untrusted database payloads and reapply privacy and size limits. */
@@ -535,13 +557,7 @@ export function savedToolActivity(input: unknown): ToolActivity | undefined {
     calls.push({ ...call, id: `tool-${calls.length + 1}`, args: safe(call.args), result: safe(call.result) });
   }
   if (!calls.length) return undefined;
-  const reasoning = Array.isArray(record.reasoning) ? record.reasoning.slice(0, TOOL_ACTIVITY_LIMITS.reasoning).flatMap(text => {
-    if (typeof text !== "string" || remaining < 512) return [];
-    const safe = safePayload(text, secrets, Math.min(8_000, remaining));
-    if (!safe) return [];
-    remaining -= safe.text.length;
-    return [safe.text];
-  }) : [];
+  const text = activityText(Array.isArray(record.reasoning) ? record.reasoning : [], record.summaryIndices, secrets, remaining);
   const omittedCalls = typeof record.omittedCalls === "number" && Number.isSafeInteger(record.omittedCalls) && record.omittedCalls >= 0 ? record.omittedCalls : 0;
-  return { version: 1, calls, reasoning, omittedCalls: omittedCalls + Math.max(0, record.calls.length - TOOL_ACTIVITY_LIMITS.calls) };
+  return { version: 1, calls, ...text, omittedCalls: omittedCalls + Math.max(0, record.calls.length - TOOL_ACTIVITY_LIMITS.calls) };
 }

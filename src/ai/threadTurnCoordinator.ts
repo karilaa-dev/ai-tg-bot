@@ -632,6 +632,7 @@ export class ThreadTurnCoordinator {
         userMessageContent: turnMessageContent(message),
         userMessageId: message.id,
         turnRunId: run.id,
+        scheduledTurnId: run.schedule_id ? run.id : undefined,
         origin: run.origin,
         signal: controller.signal,
         steering: {

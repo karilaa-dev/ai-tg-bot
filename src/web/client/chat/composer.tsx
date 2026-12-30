@@ -1,3 +1,4 @@
+import { Popover } from "@base-ui/react/popover";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Loader } from "@cloudflare/kumo/components/loader";
@@ -114,7 +115,7 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
   onSubmit: (draft: Draft) => void;
   maxFileBytes: number;
   textOnly?: boolean;
-  speech?: { enabled: boolean; toggle: () => void; phase: string };
+  speech?: { enabled: boolean; volume: number; changeVolume: (level: number) => void; toggle: () => void; phase: string };
   placeholder?: string;
   stop?: { visible: boolean; busy: boolean; onStop: () => void };
   disabled?: boolean;
@@ -205,10 +206,26 @@ export function Composer({ draft, onDraftChange, onSubmit, maxFileBytes, textOnl
     {!dictating && state.problem && <p className="chat-composer-problem" role="alert">{t[state.problem]}</p>}
     <div className={cn("chat-composer-bar", accessControl && "has-access")}>
       {dictating ? <Button type="button" variant="ghost" shape="circle" className="chat-composer-tool" aria-label={t.cancelVoiceInput} title={t.cancelVoiceInput} onClick={voice.cancel}><IconX size={18} aria-hidden="true" /></Button>
-        : speech ? <Button type="button" variant="ghost" shape="circle" className="chat-composer-tool chat-speech-toggle"
-          aria-label={t.spokenReplies} aria-pressed={speech.enabled} title={speech.enabled ? t.muteReplies : t.unmuteReplies} onClick={speech.toggle}>
-          {speech.enabled ? <IconVolume size={18} aria-hidden="true" /> : <IconVolumeOff size={18} aria-hidden="true" />}
-        </Button> : !textOnly && <>
+        : speech ? <Popover.Root>
+          <Popover.Trigger render={<Button type="button" variant="ghost" shape="circle" className="chat-composer-tool chat-speech-toggle" aria-label={t.spokenReplies} />}
+            data-enabled={speech.enabled} title={t.spokenReplies}>
+            {speech.enabled ? <IconVolume size={18} aria-hidden="true" /> : <IconVolumeOff size={18} aria-hidden="true" />}
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner side="top" align="start" sideOffset={10} className="chat-volume-position">
+              <Popover.Popup className="chat-volume" aria-label={t.spokenReplies}>
+                <label>{t.volume}<span>{speech.volume}%</span>
+                  <input type="range" min="0" max="100" aria-label={t.volume} value={speech.volume}
+                    onChange={event => speech.changeVolume(event.target.valueAsNumber)} />
+                </label>
+                <Popover.Close render={<Button type="button" variant="ghost" size="sm" />} onClick={speech.toggle}>
+                  {speech.enabled ? <IconVolumeOff size={16} aria-hidden="true" /> : <IconVolume size={16} aria-hidden="true" />}
+                  {speech.enabled ? t.muteReplies : t.unmuteReplies}
+                </Popover.Close>
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root> : !textOnly && <>
           <input ref={picker} type="file" multiple hidden tabIndex={-1} onChange={event => { addFiles([...event.target.files ?? []]); event.target.value = ""; }} />
           <Button variant="ghost" shape="circle" className="chat-composer-tool" aria-label={t.attachFiles} title={t.attachFiles} disabled={disabled || draft.files.length >= MAX_FILES} onClick={() => picker.current?.click()}><IconPaperclip size={18} aria-hidden="true" /></Button>
         </>}

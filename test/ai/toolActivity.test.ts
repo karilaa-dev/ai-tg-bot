@@ -31,6 +31,21 @@ it("records how much reasoning preceded each call so the web can order one chain
   expect(savedToolActivity({ version: 1, calls: [{ ...calls[0], reasoningBefore: -1 }], reasoning: [], omittedCalls: 0 })).toBeUndefined();
 });
 
+it("streams sanitized commentary after a tool without waiting for another call", () => {
+  const collector = new ToolActivityCollector({ apiKey: "synthetic-secret-key" });
+  const initial = { reasoningSummaries: ["Checking", "Reading"], summaryIndices: [1] };
+  expect(collector.updateDraft(undefined, initial)?.summaryIndices).toEqual([1]);
+  collector.onEvent({ type: "tool_execution_start", toolCallId: "a", toolName: "read", args: {} }, false, 2);
+  const first = collector.snapshot(initial, "running");
+  const latest = { ...initial, reasoningSummaries: [...initial.reasoningSummaries, "Checked synthetic-secret-key"] };
+  const next = collector.updateDraft(first, latest);
+  expect(next?.calls).toBe(first?.calls);
+  expect(next?.reasoning).toHaveLength(3);
+  expect(next?.reasoning[2]).not.toContain("synthetic-secret-key");
+  expect(savedToolActivity(collector.snapshot(latest))?.summaryIndices).toEqual([1]);
+  expect(savedToolActivity({ ...next, summaryIndices: [999, "1", 0, 0] })?.summaryIndices).toEqual([0]);
+});
+
 it("bounds cyclic, deep and large results without invalid JSON or unbounded call logs", () => {
   const activity = new ToolActivityCollector();
   const cyclic: Record<string, unknown> = { output: Array.from({ length: 10_000 }, () => "A detailed row with useful data.") };
