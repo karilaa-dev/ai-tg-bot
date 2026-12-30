@@ -210,7 +210,9 @@ async function runNativeTurn(options: TurnOptions) {
             return { success: false, contentItems: [{ type: "inputText", text: "Reuse the existing file without a browser handoff." }] };
           }
         }
-        const result = await callTool(prompt.bridge.buildInput(imageGeneration), params, callSignal, prompt.emit, prompt.bridge.toolImages);
+        const tools = prompt.bridge.buildInput(imageGeneration);
+        tools.scheduledTurnId = prompt.input.scheduledTurnId;
+        const result = await callTool(tools, params, callSignal, prompt.emit, prompt.bridge.toolImages);
         if (result.success && prompt.bridge.responseDraft.browserHandoff) handOver();
         return result;
       };

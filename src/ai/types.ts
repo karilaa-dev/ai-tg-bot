@@ -45,6 +45,8 @@ export interface TurnInput {
   userMessageContent?: unknown;
   userMessageId?: number;
   turnRunId?: number;
+  /** Set by the durable queue, independent of user text or subsequent steering. */
+  scheduledTurnId?: number;
   /** Transport that started the turn and owns its drafts and placeholder. */
   origin?: TurnRunRow["origin"];
   /** Most recent client if a follow-up arrived before delivery. */

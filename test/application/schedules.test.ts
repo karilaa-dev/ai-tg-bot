@@ -5,12 +5,15 @@ import { ConversationRepository } from "../../src/web/repository.js";
 import { testTools } from "../helpers/codexTools.js";
 import { deferred } from "../helpers/async.js";
 import { ChatScheduler } from "../../src/scheduling/runner.js";
+import { scheduledInput } from "../../src/scheduling/message.js";
 import { DeviceHub } from "../../src/devices/hub.js";
 import { registerComputer, testCapabilities, testConnection } from "../helpers/device.js";
 
 let env: GrammyEmulator;
+const turnGate = vi.fn(async (_input: { scheduledTurnId?: number }) => {});
 beforeEach(async () => {
-  env = await createGrammyEmulator({ privateTopics: true });
+  turnGate.mockClear();
+  env = await createGrammyEmulator({ privateTopics: true, turnGate });
   await env.bot.sendCommand(env.user, env.chat, "/start");
 });
 afterEach(async () => { await env.dispose(); });
@@ -54,6 +57,45 @@ it("runs a tool-created check through the normal conversation engine and surface
   expect(history.thread.unread).toBe(false);
   expect((await chat.schedules(user.tg_id)).items[0]).toMatchObject({ enabled: false, lastRunAt: nextRunAt });
   await scheduler.stop();
+});
+
+it("limits scheduled computer turns to a single re-arm of the original job within its fixed deadline", async () => {
+  const { config, db, repos, services } = env;
+  const user = (await repos.users.get(env.user.id))!;
+  const hub = new DeviceHub(db.db, services.access);
+  try {
+    const { id: deviceId } = await registerComputer(hub, user.tg_id, { name: "PC", platform: "linux", defaultFolder: "/work" });
+    const device = { deviceId, name: "PC", folder: "/work", mode: "auto" as const, platform: "linux" as const };
+    const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, origin: "web", device, title: "Build" });
+    const tool = (scheduledTurnId?: number) => testTools({
+      buildInput: () => ({ config, db, repos, user, thread, device, scheduledTurnId }),
+    }).find(t => t.name === "schedule_chat")!;
+    const first = Date.now() + 60_000;
+    const deadline = first + 90_000;
+    const create = { action: "create", title: "Build", prompt: "Check job 42", nextRunAt: first, intervalMinutes: null };
+    expect((await tool().execute("start", { request: create, followUpUntil: deadline })).details).toMatchObject({
+      schedule: { followUpUntil: deadline },
+    });
+    const { id } = (await repos.schedules.list(user.tg_id))[0]!;
+    const run = (await repos.schedules.enqueue(user.tg_id, id, first, () => true))!;
+    const message = (await repos.messages.listThread(thread.id)).at(-1)!;
+    expect(scheduledInput(message, true)).toContain(String(deadline));
+    const wake = tool(run.turnId);
+    const patch = { enabled: true, nextRunAt: first + 30_000 };
+    const update = { action: "update", id, patch };
+    for (const request of [{ action: "delete", id }, { ...update, patch: { ...patch, prompt: "Other job" } },
+      { ...update, patch: { ...patch, intervalMinutes: 1 } }, { ...update, patch: { ...patch, nextRunAt: deadline + 1 } }]) {
+      expect((await wake.execute("denied", { request })).isError).toBe(true);
+    }
+    expect((await wake.execute("extend", { request: update, followUpUntil: deadline + 1 })).isError).toBe(true);
+    expect((await tool(run.turnId + 1).execute("stale", { request: update })).isError).toBe(true);
+    expect((await wake.execute("continue", { request: update })).isError).toBe(false);
+    expect((await wake.execute("duplicate", { request: update })).isError).toBe(true);
+    await repos.schedules.update(user.tg_id, id, { enabled: false });
+    expect((await wake.execute("resume", { request: update })).isError).toBe(true);
+    await repos.schedules.delete(user.tg_id, id);
+    expect((await wake.execute("replace", { request: create })).isError).toBe(true);
+  } finally { hub.close(); }
 });
 
 it("pauses scheduled checks for revoked accounts before enqueueing any work", async () => {
@@ -122,6 +164,12 @@ it.each(["auto", "full"] as const)("waits for the paired computer in %s mode and
     expect(await repos.turnRuns.listForThread(thread.id)).toEqual([expect.objectContaining({
       status: "succeeded", origin: "web", message_thread_id: null,
     })]);
+    const triggered = (await repos.turnRuns.listForThread(thread.id))[0]!;
+    expect(turnGate).toHaveBeenCalledWith(expect.objectContaining({ scheduledTurnId: triggered.id }));
+    const automatic = testTools({ buildInput: () => ({ config, db, repos, user, thread, device, scheduledTurnId: triggered.id }) })
+      .find(t => t.name === "schedule_chat")!;
+    expect((await automatic.execute("unauthorized", { request: { action: "update", id: schedule!.id,
+      patch: { enabled: true, nextRunAt: resumed + 30_000 } } })).isError).toBe(true);
     const last = (await repos.messages.listThread(thread.id)).at(-1);
     expect(last).toMatchObject({ role: "assistant", text_plain: expect.stringContaining("Run the tests"), tg_message_id: null });
     expect(telegram).not.toHaveBeenCalled();

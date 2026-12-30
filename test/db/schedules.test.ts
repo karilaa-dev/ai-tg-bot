@@ -150,7 +150,7 @@ describe("durable scheduled chats", () => {
       expect((await repos.schedules.list(42))[0]?.enabled).toBe(false);
     }
     const last = (await repos.messages.listThread(local.id)).at(-1)!;
-    expect(scheduledInput(last, true)).toContain("re-arm");
+    expect(scheduledInput(last, true)).toContain("no automatic follow-ups");
     expect(scheduledInput(last, false)).toContain("explicitly requests");
     expect(messageView(last, [])).toMatchObject({ text: saved.prompt, scheduled: { title: saved.title, time: now } });
     const legacy = { ...last, content_json: JSON.stringify({ scheduledTaskId: saved.id, scheduledFor: now }),

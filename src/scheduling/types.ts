@@ -18,6 +18,7 @@ export type ChatScheduleInput = z.infer<typeof ScheduleInputSchema>;
 export type ChatSchedulePatch = z.infer<typeof SchedulePatchSchema>;
 export interface ChatSchedule extends ChatScheduleInput {
   id: string;
+  followUpUntil?: number;
   device?: { name: string; mode: "auto" | "full" };
   enabled: boolean;
   lastRunAt: number | null;

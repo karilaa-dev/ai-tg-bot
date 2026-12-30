@@ -16,6 +16,7 @@ interface ScheduleRow {
   id: string; user_id: number; thread_id: string; title: string; prompt: string;
   interval_minutes: number | null; next_run_at: number; enabled: number;
   last_run_at: number | null; last_turn_id: number | null; created_at: number; updated_at: number;
+  follow_up_until: number | null;
 }
 
 export type DeviceReady = (userId: number, device: DeviceWorkspace) => boolean;
@@ -32,36 +33,51 @@ export class SchedulesRepo {
     `)).map(row => view(row, workspace(row)));
   }
 
-  async create(userId: number, raw: ChatScheduleInput, now = Date.now()): Promise<ChatSchedule> {
+  async create(userId: number, raw: ChatScheduleInput, now = Date.now(), followUpUntil?: number): Promise<ChatSchedule> {
     const input = ScheduleInputSchema.parse(raw);
     future(input.nextRunAt, now);
     return this.db.transaction(async tx => {
       await lockThreadTransaction(tx, input.threadId);
       const device = await requireThread(tx, userId, input.threadId);
       validateInterval(input.intervalMinutes, device);
+      validateDeadline(followUpUntil, input.intervalMinutes, input.nextRunAt, device);
       if (await queryOne(tx, sql`select id from chat_schedules where thread_id = ${input.threadId}`)) {
         throw new ScheduleError(409, "This chat already has a schedule. Edit it instead.");
       }
       return view(await insertReturning<ScheduleRow>(tx, sql`
-        insert into chat_schedules(id, user_id, thread_id, title, prompt, interval_minutes, next_run_at, enabled, created_at, updated_at)
+        insert into chat_schedules(id, user_id, thread_id, title, prompt, interval_minutes, next_run_at, enabled, created_at, updated_at, follow_up_until)
         values (${randomUUID()}, ${userId}, ${input.threadId}, ${input.title}, ${input.prompt}, ${input.intervalMinutes},
-          ${input.nextRunAt}, 1, ${now}, ${now}) returning *
+          ${input.nextRunAt}, 1, ${now}, ${now}, ${followUpUntil ?? null}) returning *
       `), device);
     });
   }
 
-  async update(userId: number, id: string, raw: ChatSchedulePatch, now = Date.now()): Promise<ChatSchedule> {
+  async update(userId: number, id: string, raw: ChatSchedulePatch, now = Date.now(),
+    options: { followUpUntil?: number; scheduledTurnId?: number } = {}): Promise<ChatSchedule> {
     const input = SchedulePatchSchema.parse(raw);
     return this.withOwned(userId, id, async (tx, row) => {
       const nextRunAt = input.nextRunAt ?? row.next_run_at;
       if (input.nextRunAt !== undefined || input.enabled === true) future(nextRunAt, now);
       const device = await requireThread(tx, userId, row.thread_id, input.enabled === false);
       validateInterval(input.intervalMinutes, device);
+      // A scheduled computer turn can only move its own consumed one-shot.
+      // User edits clear the grant. Check under the same lock as the write.
+      let deadline = options.followUpUntil;
+      if (options.scheduledTurnId !== undefined) {
+        if (!device || row.last_turn_id !== options.scheduledTurnId || row.enabled || row.interval_minutes !== null ||
+          !row.follow_up_until || nextRunAt > row.follow_up_until || deadline !== undefined ||
+          input.enabled !== true || input.nextRunAt === undefined || Object.keys(input).length !== 2) {
+          throw new ScheduleError(409, "Only the original pending job can be checked again within its saved deadline. Stop and report the current status.");
+        }
+        deadline = row.follow_up_until;
+      } else {
+        validateDeadline(deadline, input.intervalMinutes === undefined ? row.interval_minutes : input.intervalMinutes, nextRunAt, device);
+      }
       return view(await insertReturning<ScheduleRow>(tx, sql`
         update chat_schedules set title = ${input.title ?? row.title}, prompt = ${input.prompt ?? row.prompt},
           interval_minutes = ${input.intervalMinutes === undefined ? row.interval_minutes : input.intervalMinutes},
           next_run_at = ${nextRunAt}, enabled = ${input.enabled === undefined ? row.enabled : Number(input.enabled)},
-          updated_at = ${now} where id = ${id} and user_id = ${userId} returning *
+          follow_up_until = ${deadline ?? null}, updated_at = ${now} where id = ${id} and user_id = ${userId} returning *
       `), device);
     });
   }
@@ -118,7 +134,7 @@ export class SchedulesRepo {
           userId, threadId: thread.id, chatId: userId, messageThreadId: device ? null : thread.topic_id, locale: user.lang,
           kind: "text", textPlain: row.prompt,
           content: { text: row.prompt, scheduledTaskId: id, scheduledFor: row.next_run_at, scheduledTitle: row.title,
-            scheduledOnce: row.interval_minutes === null },
+            followUpUntil: row.follow_up_until },
           sources: [], webRequestId: `schedule_${id}_${row.next_run_at}`,
           scheduled: { id, origin: device ? "web" : thread.origin },
         });
@@ -134,6 +150,12 @@ export class SchedulesRepo {
       if (error instanceof ScheduleError && error.status === 404) return null;
       throw error;
     }
+  }
+}
+
+function validateDeadline(deadline: number | undefined, interval: number | null, next: number, device?: DeviceWorkspace) {
+  if (deadline !== undefined && (!device || interval !== null || deadline <= next)) {
+    throw new ScheduleError(400, "A follow-up deadline must be after a one-time computer check.");
   }
 }
 
@@ -162,6 +184,7 @@ async function requireThread(tx: SqlExecutor, userId: number, id: string, pausin
 }
 function view(row: ScheduleRow, device?: DeviceWorkspace): ChatSchedule {
   return { id: row.id, threadId: row.thread_id, title: row.title, prompt: row.prompt, intervalMinutes: row.interval_minutes,
+    ...(row.follow_up_until && { followUpUntil: row.follow_up_until }),
     ...(device && { device: { name: device.name, mode: device.mode } }),
     nextRunAt: row.next_run_at, enabled: Boolean(row.enabled), lastRunAt: row.last_run_at, lastTurnId: row.last_turn_id,
     createdAt: row.created_at, updatedAt: row.updated_at };

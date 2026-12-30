@@ -116,7 +116,8 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
       )
     `);
     if (legacySchedules) {
-      await tx.execute(sql`insert into chat_schedules select * from chat_schedules_hourly`);
+      await tx.execute(sql`insert into chat_schedules select id, user_id, thread_id, title, prompt, interval_minutes,
+        next_run_at, enabled, last_run_at, last_turn_id, created_at, updated_at from chat_schedules_hourly`);
       await tx.execute(sql`drop table chat_schedules_hourly`);
     } else if (dialect === "postgres" && (await tx.query(sql`
       select 1 from pg_constraint where conrelid = 'chat_schedules'::regclass and conname = 'chat_schedules_interval_minutes_check'
@@ -146,6 +147,7 @@ export async function initializeSchema(db: SqlExecutor, dialect: DialectName): P
       // An IANA time zone such as Europe/Berlin; tz_offset_min keeps its offset at save time for older readers.
       ["users", "tz_name", "tz_name text"],
       ["users", "cloud_activity", "cloud_activity integer not null default 0 check(cloud_activity in (0, 1))"],
+      ["chat_schedules", "follow_up_until", "follow_up_until bigint"],
     ]) {
       if (dialect === "postgres") await tx.execute(sql.raw(`alter table ${table} add column if not exists ${definition}`));
       else {
