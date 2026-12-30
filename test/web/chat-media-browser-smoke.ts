@@ -409,6 +409,7 @@ if (process.argv.includes("--preview")) {
     // Preview content stays out of the conversation. Loading a text file manually opens it directly.
     const toolsPage = await filesContext.newPage();
     toolsPage.setDefaultTimeout(6_000);
+    let toolImageId = fixtureUuid(999);
     const variants: string[] = [];
     const documentText = 'PID    USER   COMMAND\n1      root   <script>alert("x")</script>\n' + "column ".repeat(12000);
     await toolsPage.route("**/messages*", route => {
@@ -417,7 +418,7 @@ if (process.argv.includes("--preview")) {
       data.messages = [{ ...message(320, "I checked the image and attached the list."), toolActivity: {
         version: 1, omittedCalls: 0, reasoning: [], calls: [
           { id: "1", name: "view_image", status: "succeeded", args: null, result: { format: "json", text: '{"status":"completed"}', truncated: false },
-            imageIds: [fixtureUuid(999)], durationMs: 400 },
+            imageIds: [toolImageId], durationMs: 400 },
           { id: "2", name: "compact", status: "succeeded", args: { format: "json", text: "{}", truncated: false }, result: null, durationMs: 100 },
         ],
       }, attachments: [{ ...documentFile, name: "processes.txt", mimeType: "text/plain", size: documentText.length }] }];
@@ -462,6 +463,9 @@ if (process.argv.includes("--preview")) {
     const large = toolsPage.locator(".image-viewer img");
     await large.waitFor();
     assert.equal(await large.evaluate(image => (image as HTMLImageElement).naturalWidth), 720);
+    const currentFile = "Current file on the computer";
+    const savedCopy = "Copy saved after viewing. It may differ from what the agent saw.";
+    assert.equal(await toolsPage.getByText(currentFile).count() + await toolsPage.getByText(savedCopy).count(), 0);
     assert.deepEqual(variants, ["thumbnail", "full"]);
     await toolsPage.keyboard.press("Escape");
     await large.waitFor({ state: "hidden" });
@@ -470,6 +474,100 @@ if (process.argv.includes("--preview")) {
     await toolsPage.locator(".tool-call summary").click();
     await thumb.waitFor();
     assert.deepEqual(variants, ["thumbnail", "full"], "Reopening uses the session cache");
+
+    // A paired PC serves the original directly to the browser in encrypted chunks.
+    const keys = await crypto.subtle.generateKey("X25519", false, ["deriveBits"]) as CryptoKeyPair;
+    const key = Buffer.from(await crypto.subtle.exportKey("raw", keys.publicKey)).toString("base64");
+    toolImageId = "pc-file-320-" + "a".repeat(64);
+    const deviceRequests: string[] = [];
+    let offline = false;
+    let bytes = Buffer.from("invalid PNG");
+    await toolsPage.route("**/tool-images/**", async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      assert(url.pathname.endsWith("/thumbnail"), "A PC has no separate full image to fetch");
+      assert.equal(request.headers()["x-chat-user"], String(userId));
+      deviceRequests.push(request.method() + url.search);
+      if (offline) return route.fulfill({ status: 409 });
+      const headers = { "X-Karilaa-Computer": "1", "Cache-Control": "private, no-store" };
+      if (request.method() === "HEAD") return route.fulfill({ headers });
+      if (url.searchParams.get("mode") === "auto") {
+        return route.fulfill({ status: 413, json: { error: "Load this attachment manually." } });
+      }
+      if (request.method() === "GET") {
+        return route.fulfill({ headers, json: { key, session: crypto.randomUUID(), size: bytes.length, mime: "image/png" } });
+      }
+      assert.equal(request.method(), "POST");
+      assert.equal(request.headers()["x-chat-request"], "1");
+      const peer = await crypto.subtle.importKey("raw", Buffer.from(request.headers()["x-file-peer"]!, "base64"), "X25519", false, []);
+      const shared = await crypto.subtle.deriveBits({ name: "X25519", public: peer }, keys.privateKey, 256);
+      const input = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+      const aes = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: Buffer.from(request.headers()["x-file-session"]!),
+        info: Buffer.from("ai-karilaa-file-v1/preview") }, input, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: Buffer.from("0/1") }, aes, bytes);
+      return route.fulfill({ headers, body: Buffer.concat([iv, Buffer.from(cipher)]) });
+    });
+    await toolsPage.reload();
+    await toolsPage.locator(".chain-trigger").click();
+    assert.deepEqual(deviceRequests, []);
+    await toolsPage.locator(".tool-call summary").click();
+    await toolsPage.locator(".tool-pictures").getByText(currentFile).waitFor();
+    await toolsPage.getByRole("button", { name: "Load image" }).click();
+    const retryToolImage = toolsPage.locator(".tool-thumbnail").getByRole("button", { name: "Retry" });
+    await retryToolImage.waitFor();
+    assert.deepEqual(deviceRequests, ["GET?mode=auto", "GET?mode=download", "POST?mode=download"]);
+    bytes = png;
+    await retryToolImage.click();
+    await thumb.waitFor();
+    offline = true;
+    await thumb.click();
+    await retryToolImage.waitFor();
+    assert.equal(deviceRequests.at(-1), "HEAD");
+    assert.equal(await large.count(), 0, "A disconnected computer invalidates its thumbnail before opening");
+    offline = false;
+    await retryToolImage.click();
+    await thumb.click();
+    await large.waitFor();
+    assert.equal(await large.getAttribute("src"), await thumb.getAttribute("src"));
+    await toolsPage.locator(".image-viewer").getByText(currentFile).waitFor();
+    assert.equal(await toolsPage.getByText(savedCopy).count(), 0);
+    assert.deepEqual(deviceRequests.slice(-3), ["GET?mode=download", "POST?mode=download", "HEAD"]);
+    const saved = toolsPage.waitForEvent("download");
+    await toolsPage.locator(".image-viewer-save").click();
+    assert.equal((await saved).suggestedFilename(), "preview-1.png");
+    assert.deepEqual(deviceRequests.slice(-2), ["GET?mode=download", "POST?mode=download"], "Save fetches fresh PC bytes");
+    await toolsPage.keyboard.press("Escape");
+    await toolsPage.locator(".tool-call summary").click();
+    await thumb.waitFor({ state: "detached" });
+    await toolsPage.locator(".tool-call summary").click();
+    await toolsPage.getByRole("button", { name: "Load image" }).waitFor();
+    assert.equal(deviceRequests.at(-1), "GET?mode=auto", "Reopening never reuses decrypted PC blobs");
+
+    // A historical post-view copy may not be the version the agent inspected.
+    // Its caption stays visible even when the dialog covers the conversation.
+    for (const kind of ["snapshot", "verified"]) {
+      toolImageId = `pc-${kind}-320-` + "b".repeat(64);
+      await toolsPage.reload();
+      await toolsPage.locator(".chain-trigger").click();
+      await toolsPage.locator(".tool-call summary").click();
+      await toolsPage.getByRole("button", { name: "Load image" }).click();
+      await thumb.waitFor();
+      if (kind === "snapshot") await toolsPage.locator(".tool-pictures").getByText(savedCopy).waitFor();
+      await thumb.click();
+      await large.waitFor();
+      assert.equal(await toolsPage.getByText(currentFile).count(), 0);
+      if (kind === "snapshot") {
+        const caption = toolsPage.locator(".image-viewer").getByText(savedCopy);
+        await caption.waitFor();
+        assert(await caption.evaluate(node => {
+          const rect = node.getBoundingClientRect();
+          return rect.top >= document.querySelector(".image-viewer-frame")!.getBoundingClientRect().bottom
+            && rect.bottom <= innerHeight && node.scrollWidth <= node.clientWidth;
+        }), "The copy notice fits below the image on a narrow screen");
+      } else assert.equal(await toolsPage.getByText(savedCopy).count(), 0);
+      await toolsPage.keyboard.press("Escape");
+    }
 
     // Model a browser that leaves volume control to the hardware, as on iOS.
     const audioPage = await filesContext.newPage();

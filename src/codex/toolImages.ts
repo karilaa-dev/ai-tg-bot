@@ -1,5 +1,6 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { computerImage } from "../devices/files.js";
 import { detectImageMediaType } from "../files/mediaType.js";
 import { sha256Hex } from "../files/hash.js";
 import { SANDBOX_TELEGRAM_FILES, SANDBOX_WORKSPACE } from "../sandbox/paths.js";
@@ -20,6 +21,7 @@ const visibleTools = new Set(["load_message", "render_pdf_pages", "render_office
 export class ToolImages {
   private readonly ids = new Map<string, string>();
   private remaining = maxBytes;
+  private snapshots = 0;
   private disposed = false;
   private tail = Promise.resolve();
 
@@ -43,6 +45,36 @@ export class ToolImages {
       if (id) ids.add(id);
     }
     return [...ids];
+  }
+
+  async preview(filePath: string, signal: AbortSignal, snapshotSha256?: string) {
+    const { device, commandRuntime, thread, user } = this.bridge;
+    if (!device) {
+      const imageIds = await this.fromPath(filePath, signal);
+      return imageIds.length ? { imageIds } : {};
+    }
+    // A PC can overwrite the same screenshot many times. Keep a bounded
+    // copy on that computer, never a copy of its bytes on the worker.
+    const image = computerImage(device, filePath);
+    if (!image || !snapshotSha256 || !commandRuntime?.snapshotComputerImage || this.disposed || signal.aborted) return {};
+    // Include time spent waiting behind other images. A slow desktop should
+    // not block the end of the turn for a full timeout per queued call.
+    const active = AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
+    const task = this.tail.then(async () => {
+      if (this.disposed || active.aborted || this.snapshots + this.ids.size >= maxImages || !this.remaining) return {};
+      const snapshot = randomUUID();
+      const maxBytes = Math.min(maxInput, this.remaining);
+      const size = await commandRuntime.snapshotComputerImage!({
+        userId: user.tg_id, threadId: thread.id, virtualPath: image.path, snapshot, snapshotSha256, maxBytes,
+        signal: active,
+      });
+      if (this.disposed || active.aborted || !size || !Number.isSafeInteger(size) || size < 0 || size > maxBytes) return {};
+      this.snapshots++;
+      this.remaining -= size;
+      return { computerSnapshot: snapshot, computerSnapshotVerified: true };
+    }).catch(() => ({}));
+    this.tail = task.then(() => {});
+    return task;
   }
 
   async fromPath(filePath: string, signal: AbortSignal) {
@@ -81,7 +113,7 @@ export class ToolImages {
       const hash = sha256Hex(bytes);
       const previous = this.ids.get(hash);
       if (previous) return previous;
-      if (this.ids.size >= maxImages || !this.remaining) return;
+      if (this.snapshots + this.ids.size >= maxImages || !this.remaining) return;
       // Re-encode pixels to leave metadata and any embedded file data behind.
       const thumbnail = await new Bun.Image(bytes, { maxPixels }).resize(240, 240, { fit: "inside", withoutEnlargement: true })
         .webp({ quality: 80 }).buffer();

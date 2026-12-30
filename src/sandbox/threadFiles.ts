@@ -1,4 +1,6 @@
 import type { ToolBuildInput } from "../ai/tools/types.js";
+import { computerUploadKey } from "../devices/files.js";
+import { workspace } from "../devices/workspace.js";
 import { threadChainScope } from "../memory/retrieval.js";
 import type { SandboxThreadFile } from "../sandbox/types.js";
 
@@ -21,10 +23,13 @@ export async function resolveThreadFiles(input: FileScopeInput, signal?: AbortSi
     ? [...new Set(selectedFileIds)].filter(fileId => visible.has(fileId))
     : [...visible];
   signal?.throwIfAborted();
+  const device = workspace(input.thread);
   const [files, refs, sourceIds] = await Promise.all([
     input.repos.files.listByIds(selected, scope.messageScopes),
-    input.repos.files.listTelegramFileRefs(selected),
-    input.repos.files.listIdsWithSources(selected, input.thread.device_workspace ? ["device"] : ["web", "local"], "default"),
+    device ? [] : input.repos.files.listTelegramFileRefs(selected),
+    device
+      ? input.repos.files.listIdsWithSources(selected, ["device"], "default", computerUploadKey(device))
+      : input.repos.files.listIdsWithSources(selected, ["web", "local"], "default"),
   ]);
   signal?.throwIfAborted();
   const storedIds = new Set(sourceIds);

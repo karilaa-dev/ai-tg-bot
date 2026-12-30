@@ -116,7 +116,10 @@ export interface SandboxStagedFile {
 }
 
 export interface CommandRuntime {
-  deviceWorkspace?(userId: number, threadId: string): Promise<import("../web/device-types.js").DeviceWorkspace | undefined>;
+  deviceTurn?(userId: number, threadId: string): Promise<{
+    device: import("../web/device-types.js").DeviceWorkspace;
+    commandRuntime: CommandRuntime;
+  } | undefined>;
   withCodex?<T>(
     // A queued chat turn can keep waiting until its cancellation or deadline.
     scope: { userId: number; threadId: string; signal?: AbortSignal; retryStartup?: boolean },
@@ -126,6 +129,7 @@ export interface CommandRuntime {
   materializeFiles(request: SandboxFileMaterializeRequest): Promise<SandboxThreadFileSyncResult>;
   execute(request: SandboxCommandRequest): Promise<SandboxCommandResult>;
   computerFileSize?(request: SandboxFileReadRequest): Promise<number>;
+  snapshotComputerImage?(request: SandboxFileReadRequest & { snapshot: string; snapshotSha256: string }): Promise<number | undefined>;
   stageWorkspaceFile?(request: SandboxFileReadRequest): Promise<SandboxStagedFile>;
   readWorkspaceFile(request: SandboxFileReadRequest): Promise<SandboxFileReadResult>;
   writeWorkspaceFile?(request: SandboxFileWriteRequest): Promise<void>;

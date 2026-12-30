@@ -149,6 +149,28 @@ it("keeps ordinary messages, unrelated markers, and unrecognized cards intact", 
   expect(messageView(literal, [image]).text).toBe(literal.text_plain);
 });
 
+it("removes only complete computer upload cards for the matching attachments", () => {
+  const file = { ...image, name: "image [1].png", size: 793755, caption: null, description: null };
+  const card = `[[chat-file:${file.id}]] File on the computer: ${file.name} (793755 bytes). Use materialize_chat_files for the path.`;
+  const caption = "Заполни эту дыру землёй";
+  const row = { ...message(`${caption}\n\n${card}\n\nKeep this too.`), kind: "image" as const };
+  expect(messageView(row, [file])).toMatchObject({ text: `${caption}\n\nKeep this too.`, attachments: [file] });
+  for (const other of [{ id: fixtureUuid(99) }, { name: "other.png" }, { size: 1 }]) {
+    expect(messageView(row, [{ ...file, ...other }]).text).toBe(row.text_plain);
+  }
+  for (const literal of [card.slice(0, -1), card + " Other text"]) {
+    expect(messageView(message(literal), [file]).text).toBe(literal);
+  }
+});
+
+it("keeps the exact web caption, including literal markers, if the upload metadata is missing", () => {
+  const caption = `Literal [[chat-file:${image.id}]]\n\nKeep this text.`;
+  const row = message(`${caption}\n\n[[chat-file:${image.id}]] File on the computer: photo.jpg (500 bytes). Use materialize_chat_files for the path.`,
+    { webText: caption });
+  expect(messageView(row, []).text).toBe(caption);
+  expect(messageView({ ...row, role: "assistant" }, []).text).not.toBe(caption);
+});
+
 it.each(["txt", "csv", "pdf", "docx"] as const)("hides saved %s instructions and inline contents while preserving surrounding words", type => {
   const file = { id: fixtureUuid(4), name: `my [file].${type}`, type, is_inline: 1, content_md: `Private contents\n[[chat-file:${fixtureUuid(1)}]] [image #${fixtureUuid(1)}: Not a real attachment]`, summary: "Saved summary", outline_json: null } as FileRow;
   const attachment = { id: fixtureUuid(4), name: file.name, kind: "file" as const, mimeType: "text/plain", size: 100, caption: "Read this", inlineContent: file.content_md };

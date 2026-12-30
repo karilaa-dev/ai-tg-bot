@@ -1,4 +1,7 @@
 import { enrollment } from "../helpers/device.js";
+import { TEST_PNG } from "../helpers/codexMedia.js";
+import { ToolActivityCollector } from "../../src/ai/toolActivity.js";
+import { withComputerImages } from "../../src/web/computer-tool-images.js";
 import { previewComputerFile, uploadComputerFile } from "../../src/web/client/chat/device-files.js";
 import { recordComputerFile, uploadPath } from "../../src/devices/files.js";
 import { ComputerFiles } from "../../src/web/device-files.js";
@@ -484,6 +487,32 @@ it.runIf(!!binary)("pairs the Blood client, runs parallel chats with isolated fo
     expect((await f.request(fileUrl)).status).toBe(404);
     await fs.rename(target + ".moved", target);
     await expect(fs.stat(path.join(f.root, "server-files", stored!.id))).rejects.toMatchObject({ code: "ENOENT" });
+    // Keep this integration test compatible with the last published desktop.
+    // A snapshot-capable client must return the exact frame after replacement.
+    const device = custom.device!;
+    const imagePath = path.join(project, "screen.png");
+    await fs.writeFile(imagePath, TEST_PNG);
+    const snapshot = crypto.randomUUID();
+    const capable = f.hub.connection(owner, device).verifiedToolImageSnapshots;
+    const capture = { ...scope, virtualPath: "screen.png", snapshot, maxBytes: TEST_PNG.length };
+    if (capable) {
+      await expect(f.runtime.snapshotComputerImage({ ...capture, snapshotSha256: "f".repeat(64) })).rejects.toThrow();
+    }
+    const size = await f.runtime.snapshotComputerImage({ ...capture, snapshotSha256: createHash("sha256").update(TEST_PNG).digest("hex") });
+    expect(size).toBe(capable ? TEST_PNG.length : undefined);
+    if (capable) await fs.writeFile(imagePath, "overwritten");
+    const collector = new ToolActivityCollector();
+    collector.onEvent({ type: "tool_execution_end", toolName: "view_image", toolCallId: "image", args: { path: imagePath },
+      result: { details: { status: "completed" } }, isError: false, computerSnapshot: capable ? snapshot : undefined, computerSnapshotVerified: capable });
+    const content = { toolActivity: collector.snapshot()! };
+    const reply = await f.repos.messages.insert({ threadId: custom.id, role: "assistant", textPlain: "Viewed", content });
+    const id = withComputerImages(content, device, reply.id).toolActivity.calls[0]!.imageIds![0]!;
+    expect(id).toMatch(capable ? /^pc-verified-/ : /^pc-file-/);
+    const route = `threads/${custom.id}/tool-images/${id}/thumbnail`;
+    expect((await f.request(route, undefined, other)).status).toBe(404);
+    const picture = await previewComputerFile(await f.request(route), options => f.relay(route, options));
+    expect(picture.headers.get("Content-Type")).toBe("image/png");
+    expect(Buffer.from(await picture.arrayBuffer())).toEqual(TEST_PNG);
     const connection = (await f.list())[0]!.connectionId;
     const [saved] = await nativeTurns(f.runtime, [{ thread: custom, cmd: windows
       ? "Set-Content -NoNewline -Path proof.txt -Value inside; Set-Content -NoNewline -Path ../outside.txt -Value blocked"

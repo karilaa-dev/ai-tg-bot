@@ -1,6 +1,7 @@
 import { savedBrowserHandoff } from "../browserUse/handoff.js";
 import { fitsNativeAudio, nativeAudio } from "../audio/native.js";
 import type { FileRow, MessageRow, ThreadRow } from "../db/types.js";
+import { computerUploadInput } from "../devices/uploadInput.js";
 import { audioFormat } from "../audio/transcription.js";
 import { renderDeliveryPrompt, renderMemoryPrompt, renderThreadSessionContext } from "../ai/prompt.js";
 import { englishLanguageNames } from "../locales.js";
@@ -29,8 +30,9 @@ export class MediaPreparationError extends Error {}
 
 // Never interpret file ids in user-supplied text as permissions or local paths.
 export async function userInput(bridge: ThreadBridge, message: MessageRow, signal: AbortSignal, steering = false) {
-  const input: UserInput[] = [{ type: "text", text: message.text_plain, text_elements: [] }];
   // The server model gets a file card. Only the paired computer can open its path.
+  const upload = bridge.device && computerUploadInput(message, bridge.device, bridge.thread.id);
+  const input: UserInput[] = [{ type: "text", text: upload ?? message.text_plain, text_elements: [] }];
   if (bridge.device) return { input, clientUserMessageId: String(message.id) };
   const files = await bridge.repos.files.listForMessage(message.id);
   const selected = files.filter(nativeKind);
@@ -109,9 +111,19 @@ export async function additionalContext(
     context.computer = { kind: "untrusted", value: JSON.stringify({
       computer_name: bridge.device.name, working_directory: bridge.device.folder,
     }) };
+    context.commands = { kind: "application", value: [
+      bridge.device.platform === "windows"
+        ? "PowerShell can report errors with exit code 0. Check the executable path, use Start-Process -ErrorAction Stop and verify the target process or window before claiming success."
+        : bridge.device.platform === "linux"
+        ? "If Linux denies access, check the path, file permissions and current access mode. Never bypass the sandbox. Elevation in Full requires the user's authorization."
+        : "",
+      "After a timeout or disconnect, even during a requested restart, the outcome of unconfirmed changes is unknown. Never replay them. Continue reasoning offline and verify the result when reconnected.",
+    ].filter(Boolean).join(" ") };
     context.files = { kind: "application", value:
-      "The tools and preinstalled skills of the cloud computer are unavailable here. Only use the tools listed for this turn and programs you verify on this PC. Use materialize_chat_files with file_ids to locate existing computer files. Use the returned native paths for commands. "
-      + "For create_file, prepare_response and other chat tools, /file.txt is relative to the selected working folder. Attach requested files as references to their current locations. Never send file contents to a server for previews." };
+      "The tools and preinstalled skills of the cloud computer are unavailable here. Only use the tools listed for this turn and programs you verify on this PC. "
+      + "Use an upload's native path directly for commands and view_image. For files without a path, use materialize_chat_files with file_ids. "
+      + "For create_file, prepare_response and other chat tools, /file.txt is relative to the selected working folder. Attach requested files as references to their current locations. Never send file contents to a server for previews. "
+      + "For view_image previews, keep screenshots in the selected folder and use a distinct filename for each capture." };
     context.sound = { kind: "application", value: [
       "Native Sound is unavailable on this computer. Computer files cannot be sent for transcription.",
       bridge.config.OPENROUTER_API_KEY

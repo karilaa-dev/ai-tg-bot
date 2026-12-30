@@ -38,7 +38,7 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
     ...(message.role === "assistant" && message.codex_turn_id ? { canFork: true } : {}),
     ...(savedFlag(message.content_json, "telegramSyncFailed") ? { telegramSyncFailed: true } : {}), ...(action ? { action } : {}) };
   if (message.kind === "text" && message.role !== "assistant") return view;
-  const captions = applyUploadMetadata(message, files);
+  const { captions, webText } = applyUploadMetadata(message, files);
   const visible: string[] = [];
   let cursor = 0;
   for (const marker of message.text_plain.matchAll(/^\[\[chat-file:([\da-f-]+)\]\] /gm)) {
@@ -102,7 +102,9 @@ export function messageView(message: MessageRow, attachments: SavedAttachment[],
     }
   }
   visible.push(message.text_plain.slice(cursor));
-  view.text = visible.map(part => part.trim()).filter(Boolean).join("\n\n");
+  // Web uploads save the original caption separately from the model's file instructions.
+  // An empty string is a valid attachment-only message.
+  view.text = webText ?? visible.map(part => part.trim()).filter(Boolean).join("\n\n");
   // Older assistant messages sometimes echoed a bare marker after the prose.
   if (message.role === "assistant") view.text = withoutChatFileMarkers(view.text);
   return view;
@@ -117,6 +119,10 @@ export function attachmentDeliveryTurnId(message: MessageRow): number | undefine
 }
 
 function fileCardEnd(text: string, file: WebAttachment, inlineContent?: string | null): number | null {
+  if (file.size !== null && text.startsWith("File on the computer: ")) {
+    const card = `File on the computer: ${file.name} (${file.size} bytes). Use materialize_chat_files for the path.`;
+    return text === card || text.startsWith(card + "\n\n") ? card.length : null;
+  }
   const prefix = `File #${file.id}: ${file.name} (`;
   if (!text.startsWith(prefix)) return null;
   const body = text.slice(prefix.length);
@@ -134,10 +140,12 @@ function fileCardEnd(text: string, file: WebAttachment, inlineContent?: string |
   return card ? prefix.length + card[0].length : null;
 }
 
-function applyUploadMetadata(message: MessageRow, files: WebAttachment[]): string[] {
+function applyUploadMetadata(message: MessageRow, files: WebAttachment[]) {
   const captions = files.flatMap(file => file.caption ? [file.caption] : []);
+  let webText: string | undefined;
   try {
     const parsed = JSON.parse(message.content_json);
+    if (message.role === "user" && typeof parsed?.webText === "string") webText = parsed.webText;
     // A Telegram file reference can move to a later message on redelivery or reuse.
     if (message.role === "user" && Array.isArray(parsed?.files)) {
       for (const item of parsed.files) {
@@ -149,7 +157,7 @@ function applyUploadMetadata(message: MessageRow, files: WebAttachment[]): strin
     if (typeof parsed?.caption === "string") captions.unshift(parsed.caption);
     if (Array.isArray(parsed?.captions)) captions.unshift(...parsed.captions.filter((c: unknown) => typeof c === "string"));
   } catch { /* Older messages may have no structured caption. */ }
-  return [...new Set(captions.map(c => c.trim()).filter(Boolean))];
+  return { captions: [...new Set(captions.map(c => c.trim()).filter(Boolean))], webText };
 }
 
 function savedOpenUi(content: string, text: string) {
@@ -160,7 +168,7 @@ function savedOpenUi(content: string, text: string) {
   } catch { return undefined; }
 }
 
-function savedMessageToolActivity(content: string) {
+export function savedMessageToolActivity(content: string) {
   try { return savedToolActivity(asRecord(JSON.parse(content))?.toolActivity); } catch { return undefined; }
 }
 

@@ -1,3 +1,4 @@
+import { ComputerImageReads } from "./imageReads.js";
 import { Capabilities, type liveChannel } from "./channel.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { serve, type ServerWebSocket } from "bun";
@@ -9,8 +10,8 @@ import { DeviceError } from "./errors.js";
 const MESSAGE_BYTES = 16 * 1024 * 1024;
 export const DEVICE_FRAME_BYTES = Math.ceil((MESSAGE_BYTES + 16) / 3) * 4;
 type Reply = { id: string; ok: boolean; size?: number; folder?: string; data?: string; end?: boolean; packet?: unknown; executorError?: unknown };
-type Operation = { action: "prepare" | "open" | "write" | "stat" | "key" | "preview" | "upload" | "publish" | "discard-upload"; mode: DeviceWorkspace["mode"]; folder: string;
-  stage?: boolean; session?: string; peer?: string; path?: string; data?: string; offset?: number; end?: boolean; limit?: number };
+type Operation = { action: "prepare" | "open" | "write" | "stat" | "key" | "preview" | "snapshot" | "upload" | "publish" | "discard-upload"; mode: DeviceWorkspace["mode"]; folder: string;
+  stage?: boolean; snapshot?: string; snapshotSha256?: string; session?: string; peer?: string; path?: string; data?: string; offset?: number; end?: boolean; limit?: number };
 type Control = { action: "refresh" | "update-client" | "update-codex" };
 type Session = { packet(value: unknown): void; fail(error: DeviceError): void };
 
@@ -26,10 +27,43 @@ function stripServerShim(filesystem?: { type?: string; entries?: SandboxEntry[] 
 }
 type CloseReason = "heartbeat" | "transport" | "access" | "revoked" | "replaced" | "protocol" | "shutdown" | "peer" | "authorization";
 
+// A device can reconnect while an earlier inference is still finishing.
+// Keep only its cancellation handles, independent of the live socket.
+export class OfflineTurns {
+  private readonly turns = new Map<string, Map<AbortController, string>>();
+
+  register(id: string, connectionId: string, turn: AbortController) {
+    const group = this.turns.get(id) ?? new Map<AbortController, string>();
+    this.turns.set(id, group);
+    group.set(turn, connectionId);
+    return () => {
+      group.delete(turn);
+      if (!group.size && this.turns.get(id) === group) this.turns.delete(id);
+    };
+  }
+
+  cancel(id: string, error: DeviceError, connectionId?: string) {
+    const group = this.turns.get(id);
+    if (!group) return;
+    for (const [turn, origin] of group) {
+      if (connectionId !== undefined && origin !== connectionId) continue;
+      group.delete(turn);
+      turn.abort(error);
+    }
+    if (!group.size) this.turns.delete(id);
+  }
+
+  close() {
+    for (const id of this.turns.keys()) this.cancel(id, new DeviceError("disconnected"));
+  }
+}
+
 export class DeviceConnection {
   private readonly pending = new Map<string, (reply: Reply) => void>();
   private readonly streams = new Map<string, Session>();
   private readonly closed = new AbortController();
+  private transportLost = false;
+  private offlineTurns?: OfflineTurns;
   readonly signal = this.closed.signal;
   private timer?: ReturnType<typeof setInterval>;
   private socket?: Pick<ServerWebSocket, "sendText" | "ping" | "close">;
@@ -48,6 +82,7 @@ export class DeviceConnection {
   private onReady?: (unlink: boolean) => void;
   private handshakeTimeout?: ReturnType<typeof setTimeout>;
   private capabilities?: ReturnType<typeof Capabilities.parse>;
+  get verifiedToolImageSnapshots() { return this.capabilities?.verifiedToolImageSnapshots === true; }
   get uploadRevisions() { return this.capabilities?.uploadRevisions === true; }
   get verified() { return !!this.capabilities; }
   get busy() { return !!(this.streams.size || this.pending.size); }
@@ -67,8 +102,9 @@ export class DeviceConnection {
     if (!socket.sendText(this.auth.challenge)) this.close(1011, "transport");
   }
 
-  connect(socket: NonNullable<DeviceConnection["socket"]>, allowed: () => Promise<boolean>) {
+  connect(socket: NonNullable<DeviceConnection["socket"]>, allowed: () => Promise<boolean>, offlineTurns = new OfflineTurns()) {
     this.socket = socket;
+    this.offlineTurns = offlineTurns;
     this.pong();
     let checking = false;
     this.timer = setInterval(() => {
@@ -88,6 +124,14 @@ export class DeviceConnection {
   pong() { this.lastSeen = Date.now(); this.missed = 0; }
 
   close(code = 1001, reason: CloseReason = "shutdown") {
+    const transportLost = reason === "peer" || reason === "heartbeat" || reason === "transport";
+    const failure = new DeviceError(reason === "revoked" || reason === "access" ? reason : reason === "protocol" ? "invalid" : "disconnected");
+    // A late close can still end turns from this socket. Only revocation
+    // and confirmed loss of access apply across different connections.
+    if (!transportLost) {
+      const deviceWide = reason === "revoked" || reason === "access";
+      this.offlineTurns?.cancel(this.id, failure, deviceWide ? undefined : this.connectionId);
+    }
     if (this.signal.aborted) return;
     clearTimeout(this.handshakeTimeout);
     clearInterval(this.timer);
@@ -98,8 +142,8 @@ export class DeviceConnection {
     this.logger?.[this.pending.size || this.streams.size || reason === "heartbeat" || reason === "protocol" ? "warn" : "debug"](
       "computer connection closed", { reason, code, idleMs: Date.now() - this.lastSeen, missed: this.missed,
         sessions: this.streams.size, pending: this.pending.size });
-    const failure = reason === "revoked" || reason === "access" ? reason : reason === "protocol" ? "invalid" : "disconnected";
-    this.closed.abort(new DeviceError(failure));
+    this.transportLost = transportLost;
+    this.closed.abort(failure);
     this.streams.clear();
     if (reason !== "peer") this.socket?.close(code);
   }
@@ -194,13 +238,29 @@ export class DeviceConnection {
   // App Server is a WebSocket client. Only this invocation holds the random bearer.
   // The desktop dials out, so the computer never needs a listening port.
   async withExecutor<T>(device: DeviceWorkspace, signal: AbortSignal | undefined,
-    operation: (endpoint: { execServerUrl: string; authBearerToken: string; signal: AbortSignal }) => Promise<T>) {
-    const sessions = new Set<string>();
+    operation: (endpoint: { execServerUrl: string; authBearerToken: string; signal: AbortSignal; imageReads?: ComputerImageReads; turnStarted(notify: () => void): void }) => Promise<T>) {
+    this.signal.throwIfAborted();
+    const imageReads = this.verifiedToolImageSnapshots ? new ComputerImageReads(device) : undefined;
+    const sessions = new Map<string, ServerWebSocket<RelayData> | undefined>();
     const authBearerToken = randomBytes(32).toString("base64url");
     const lost = new AbortController();
-    const active = AbortSignal.any([this.signal, lost.signal, ...(signal ? [signal] : [])]);
+    const active = signal ? AbortSignal.any([lost.signal, signal]) : lost.signal;
     active.throwIfAborted();
     const connection = this;
+    let notifyOffline: (() => void) | undefined;
+    let unregisterOffline: (() => void) | undefined;
+    let offline = false;
+    const disconnected = () => {
+      // Only a running inference can continue without the computer. Preserve
+      // hard stops on revocation, policy failure, replacement and shutdown.
+      if (!notifyOffline || !this.transportLost || active.aborted) return lost.abort(this.signal.reason);
+      offline = true;
+      unregisterOffline = this.offlineTurns?.register(this.id, this.connectionId, lost);
+      this.logger?.warn("computer turn continuing offline", { platform: device.platform, mode: device.mode });
+      notifyOffline();
+      // End in-flight commands without inventing exit codes or retrying them.
+      for (const socket of sessions.values()) socket?.close(1011);
+    };
     const release = (session: string) => {
       if (!sessions.delete(session)) return;
       this.streams.delete(session);
@@ -212,11 +272,19 @@ export class DeviceConnection {
         if (sessions.size >= 8 || active.aborted || request.headers.has("origin")
           || request.headers.get("authorization") !== "Bearer " + authBearerToken) return new Response(null, { status: 403 });
         const session = randomUUID();
-        sessions.add(session);
-        let socket: ServerWebSocket<RelayData> | undefined;
+        sessions.set(session, undefined);
+        // The App Server reconnects to resume its exec-server session. A
+        // rejected HTTP upgrade causes repeated retries. Accept the authenticated
+        // socket and reject the RPC instead, without opening a new executor.
+        if (offline) {
+          if (server.upgrade(request, { data: { session } })) return;
+          release(session);
+          return new Response(null, { status: 503 });
+        }
         const failed = new AbortController();
         const fail = (error: DeviceError) => {
-          if (!sessions.has(session)) return;
+          if (offline || !sessions.has(session)) return;
+          const socket = sessions.get(session);
           connection.logger?.warn("computer executor ended", { reason: error.reason, platform: device.platform,
             mode: device.mode, phase: socket ? "connected" : "opening" });
           release(session);
@@ -229,7 +297,9 @@ export class DeviceConnection {
         connection.streams.set(session, {
           fail,
           packet(packet) {
+            const socket = sessions.get(session);
             if (!socket || !packet || typeof packet !== "object") return fail(new DeviceError("invalid"));
+            imageReads?.reply(session, packet);
             try { if (!socket.sendText(JSON.stringify(packet))) fail(new DeviceError("closed")); }
             catch { fail(new DeviceError("closed")); }
           },
@@ -238,7 +308,7 @@ export class DeviceConnection {
         try {
           await connection.request({ action: "open", mode: device.mode, folder: device.folder, session }, opening);
           if (!opening.aborted) {
-            if (server.upgrade(request, { data: { session, bind: peer => { socket = peer; } } })) return;
+            if (server.upgrade(request, { data: { session } })) return;
             fail(new DeviceError("closed"));
           }
         } catch (error) {
@@ -251,12 +321,20 @@ export class DeviceConnection {
         data: {} as RelayData,
         maxPayloadLength: MESSAGE_BYTES, backpressureLimit: MESSAGE_BYTES * 2,
         closeOnBackpressureLimit: true, idleTimeout: 0,
-        open(socket) { socket.data.bind(socket); },
+        open(socket) { sessions.set(socket.data.session, socket); },
         message(socket, raw) {
+          if (active.aborted) return;
           const stream = connection.streams.get(socket.data.session);
-          if (!stream || active.aborted) return;
           try {
             const packet = JSON.parse(raw.toString());
+            if (offline) {
+              if (typeof packet.id === "number" || typeof packet.id === "string") {
+                socket.sendText(JSON.stringify({ id: packet.id, error: { code: -32603,
+                  message: "Paired computer disconnected. Computer access is unavailable for this turn. Any unconfirmed command outcome is unknown. Do not repeat it." } }));
+              }
+              return;
+            }
+            if (!stream) return;
             // A PC is untrusted. Never let it register MCP servers or inject host configuration.
             if (packet.method === "environmentConfig/read") {
               socket.sendText(JSON.stringify({ id: packet.id, result: { userHomeDir: null, codexHomeDir: "file:///.codex", hostname: null,
@@ -264,19 +342,24 @@ export class DeviceConnection {
               return;
             }
             if (device.mode === "auto") stripServerShim(packet.params?.sandbox?.permissions?.file_system);
+            imageReads?.request(socket.data.session, packet);
             connection.send({ id: socket.data.session, action: "packet", packet });
-          } catch (error) { stream.fail(error instanceof DeviceError ? error : new DeviceError("invalid")); }
+          } catch (error) { stream?.fail(error instanceof DeviceError ? error : new DeviceError("invalid")); }
         },
         close(socket) { release(socket.data.session); },
       },
     });
+    this.signal.addEventListener("abort", disconnected, { once: true });
     try {
-      return await raceWithAbort(operation({ execServerUrl: "ws://127.0.0.1:" + relay.port, authBearerToken, signal: active }), active);
+      return await raceWithAbort(operation({ execServerUrl: "ws://127.0.0.1:" + relay.port, authBearerToken, signal: active, imageReads,
+        turnStarted(notify) { notifyOffline = notify; } }), active);
     } finally {
-      for (const session of sessions) release(session);
+      this.signal.removeEventListener("abort", disconnected);
+      unregisterOffline?.();
+      for (const session of sessions.keys()) release(session);
       await relay.stop(true);
     }
   }
 }
 
-type RelayData = { session: string; bind(socket: ServerWebSocket<RelayData>): void };
+type RelayData = { session: string };

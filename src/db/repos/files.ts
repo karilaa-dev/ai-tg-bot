@@ -235,12 +235,12 @@ export class FilesRepo {
     return rows.map((row) => row.id);
   }
 
-  async listIdsWithSources(fileIds: string[], transports: string[], connectionKey: string): Promise<string[]> {
-    if (!fileIds.length || !transports.length) return [];
+  async listIdsWithSources(fileIds: string[], transports: string[], ...connectionKeys: string[]): Promise<string[]> {
+    if (!fileIds.length || !transports.length || !connectionKeys.length) return [];
     const rows = await this.db.query<{ file_id: string }>(sql`
       select distinct file_id from file_sources
       where file_id in (${valueList(fileIds)}) and transport in (${valueList(transports)})
-        and connection_key = ${connectionKey}
+        and connection_key in (${valueList(connectionKeys)})
     `);
     return rows.map(row => row.file_id);
   }

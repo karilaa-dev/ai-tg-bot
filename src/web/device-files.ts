@@ -1,3 +1,4 @@
+import { computerImageSource, findComputerImage } from "./computer-tool-images.js";
 import { DeviceError } from "../devices/errors.js";
 import { workspace } from "../devices/workspace.js";
 import { randomUUID } from "node:crypto";
@@ -35,7 +36,7 @@ export class ComputerFiles {
   private stagedBytes = 0;
   private recoveryCursor = "";
 
-  constructor(private readonly options: Pick<WebServerOptions, "repository" | "devices" | "config">) {}
+  constructor(private readonly options: Pick<WebServerOptions, "repository" | "devices" | "config" | "turnDraft">) {}
 
   clear() { for (const id of this.pending.keys()) this.forget(id); }
 
@@ -226,8 +227,27 @@ export class ComputerFiles {
   }
 
   async preview(request: Request, userId: number, threadId: string, fileId: string, device: DeviceWorkspace) {
-    const client = this.connection(userId, device);
     const { path, file } = await this.options.repository.computerFile(userId, threadId, fileId, device);
+    return this.transfer(request, userId, device, path, file.mime_type);
+  }
+
+  async toolPreview(request: Request, userId: number, threadId: string, id: string) {
+    const source = computerImageSource(id);
+    if (!source) throw missingFile();
+    const device = await this.options.repository.computer(threadId);
+    if (!device) throw missingFile();
+    const activity = source === "live" ? this.options.turnDraft?.(threadId)?.toolActivity
+      : await this.options.repository.computerToolActivity(threadId, source, device);
+    const image = findComputerImage(activity, device, source, id);
+    if (!image) throw missingFile();
+    return this.transfer(request, userId, device, image.path, image.mime, image.snapshot);
+  }
+
+  private async transfer(request: Request, userId: number, device: DeviceWorkspace, path: string, mime: string | null, snapshot?: string) {
+    const client = this.connection(userId, device);
+    // Older clients ignore unknown fields. Never let one substitute today's
+    // file for a snapshot taken before that file was overwritten.
+    if (snapshot && !client.verifiedToolImageSnapshots) throw missingFile();
     const policy = new URL(request.url).searchParams.get("mode") ?? "download";
     if (policy !== "auto" && policy !== "download") throw new WebHttpError(400, "Invalid file mode.");
     const { maxFileBytes, autoLoadMaxBytes } = webFileLimits(this.options.config);
@@ -235,19 +255,19 @@ export class ComputerFiles {
     const { mode, folder } = device;
     try {
       if (request.method !== "POST") {
-        const size = await computerFileSize(client, device, path, request.signal);
+        const size = await computerFileSize(client, device, path, request.signal, snapshot);
         if (size > maxFileBytes) throw new WebHttpError(413, "Attachment exceeds the download limit.");
         if (policy === "auto" && (!size || size > limit)) throw new WebHttpError(413, "Load this attachment manually.");
         if (request.method === "HEAD") return new Response(null, { headers: previewHeaders });
         const key = await this.key(client, device, request.signal);
-        return Response.json({ key, session: randomUUID(), size, mime: file.mime_type }, { headers: previewHeaders });
+        return Response.json({ key, session: randomUUID(), size, mime }, { headers: previewHeaders });
       }
       const session = z.uuid().parse(request.headers.get("X-File-Session"));
       const peer = peerSchema.parse(request.headers.get("X-File-Peer"));
       const offset = offsetSchema.parse(request.headers.get("X-File-Offset"));
       const size = offsetSchema.parse(request.headers.get("X-File-Size"));
       if (offset > size || size > limit || offset % chunk !== 0) throw invalid();
-      const reply = await client.request({ action: "preview", session, mode, folder, path, peer, offset, limit: chunk }, request.signal);
+      const reply = await client.request({ action: "preview", session, mode, folder, path, peer, offset, limit: chunk, ...(snapshot && { snapshot }) }, request.signal);
       const bytes = Buffer.from(reply.data ?? "", "base64");
       if (reply.size !== size || !!reply.end !== (offset + chunk >= size) || bytes.length !== Math.min(chunk, size - offset) + 28) {
         throw missingFile();

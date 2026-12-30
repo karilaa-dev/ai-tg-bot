@@ -10,6 +10,11 @@ import { loadTestConfig } from "../../src/config.js";
 import { createDatabase, type AppDatabase } from "../../src/db/index.js";
 import { createRepos, type Repos } from "../../src/db/repos/index.js";
 import type { FileRow, ThreadRow, UserRow } from "../../src/db/types.js";
+import { recordComputerFile, uploadPath } from "../../src/devices/files.js";
+import { DeviceHub } from "../../src/devices/hub.js";
+import { RoutedRuntime } from "../../src/devices/runtime.js";
+import { workspace } from "../../src/devices/workspace.js";
+import { testConnection } from "../helpers/device.js";
 import { createLogger } from "../../src/logger.js";
 import type { CommandRuntime, SandboxCommandResult } from "../../src/sandbox/types.js";
 import { telegramFileSource } from "../../src/files/telegramSource.js";
@@ -267,6 +272,53 @@ describe("sandbox document tools", () => {
     expect(toolResultFailed(failed)).toBe(true);
     expect(failed).toMatchObject({ files: missing.map(file_id => ({ file_id, status: "source_unavailable" })) });
     expect(runtime.materializeFiles).toHaveBeenCalledOnce();
+  });
+
+  it("locates paired uploads and assistant outputs on the bound PC within the visible chat history", async ({ onTestFinished }) => {
+    const device = { deviceId: crypto.randomUUID(), name: "PC", folder: "C:\\Projects", platform: "windows", mode: "full" } as const;
+    const props = { userId: user.tg_id, topicId: null, title: "Files", origin: "web", device } as const;
+    const chat = await repos.threads.create(props);
+    const session = crypto.randomUUID();
+    const path = uploadPath(chat.id, session, "image.png");
+    const image = { name: "image.png", type: "image/png", size: 793_755 };
+    const upload = await recordComputerFile(repos.files, user.tg_id, chat.id, device, { ...image, session, path });
+    const message = await repos.messages.insert({ threadId: chat.id, role: "user", content: {}, textPlain: "See image" });
+    await repos.files.setMessageId(upload.id, message.id);
+    const output = await recordComputerFile(repos.files, user.tg_id, chat.id, device, { ...image, path: "result.png" });
+    const reply = await repos.messages.insert({ threadId: chat.id, role: "assistant", content: {}, textPlain: "Done" });
+    await repos.files.setMessageId(output.id, reply.id);
+
+    const hub = new DeviceHub(db.db, { isAllowed: async () => true });
+    const pc = testConnection(device.deviceId, user.tg_id);
+    vi.spyOn(hub, "connection").mockReturnValue(pc);
+    const stat = vi.spyOn(pc, "request").mockResolvedValue({ id: "", ok: true, size: image.size });
+    const modal = fakeRuntime(pdf.id);
+    const runtime = new RoutedRuntime({ config: loadTestConfig(), repos }, modal, hub);
+    onTestFinished(() => runtime.dispose());
+    const tool = (thread: ThreadRow) => createMaterializeChatFilesTool({ ...buildInput(runtime), thread, device: workspace(thread) });
+    const input = { file_ids: [upload.id, output.id] };
+    const native = device.folder + "\\" + path.replaceAll("/", "\\");
+    expect(await tool(chat).execute(input)).toMatchObject({ files: [
+      { file_id: upload.id, status: "available", path: native },
+      { file_id: output.id, status: "available", path: "C:\\Projects\\result.png" },
+    ] });
+    const fork = await repos.threads.create({ ...props, parentThreadId: chat.id, forkPointMessageId: message.id });
+    expect(await tool(fork).execute(input)).toMatchObject({ files: [
+      { file_id: upload.id, status: "available", path: native },
+      { file_id: output.id, error_code: "file_not_found_in_thread" },
+    ] });
+    const other = await repos.threads.create({ ...props, device: { ...device, deviceId: crypto.randomUUID() } });
+    const linked = await repos.messages.insert({ threadId: other.id, role: "user", content: {}, textPlain: "Other PC" });
+    // A message link makes metadata visible, but cannot make an upload from another PC or a Telegram file local.
+    await repos.files.attachToMessage(linked.id, upload.id);
+    await repos.files.attachToMessage(linked.id, pdf.id);
+    const unavailable = [upload.id, pdf.id];
+    expect(await tool(other).execute({ file_ids: unavailable })).toMatchObject({
+      files: unavailable.map(file_id => ({ file_id, status: "source_unavailable", error_code: "restorable_source_missing" })),
+    });
+    expect(stat).toHaveBeenCalledTimes(3);
+    expect(stat.mock.calls.every(([request]) => request.action === "stat" && request.folder === device.folder)).toBe(true);
+    expect(modal.materializeFiles).not.toHaveBeenCalled();
   });
 
   it("materializes only requested scoped IDs and returns exact read-only paths", async () => {

@@ -1,3 +1,4 @@
+import { sha256Hex } from "../../src/files/hash.js";
 import { DeviceError } from "../../src/devices/errors.js";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -6,33 +7,38 @@ import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { Api } from "grammy";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { responseEvents } from "../../scripts/modal-check/responses.js";
 import { loadTestConfig } from "../../src/config.js";
 import { renderDeliveryPrompt, renderSystemPrompt } from "../../src/ai/prompt.js";
 import { buildTool, type ToolBuildInput } from "../../src/ai/tools/index.js";
 import { DeviceCodexRpc, withDeviceCodex } from "../../src/codex/device.js";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
+import { savedToolActivity } from "../../src/ai/toolActivity.js";
 import { CodexRuntimeManager } from "../../src/codex/runtime.js";
 import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { deferred } from "../helpers/async.js";
-import { testConnection } from "../helpers/device.js";
+import { testCapabilities, testConnection } from "../helpers/device.js";
 import { DeviceHub } from "../../src/devices/hub.js";
 import { RoutedRuntime } from "../../src/devices/runtime.js";
 import { createLogger } from "../../src/logger.js";
+import { TEST_PNG } from "../helpers/codexMedia.js";
 import { workspaceRuntime } from "../helpers/workspaceRuntime.js";
+import { isUuid } from "../../src/utils/uuid.js";
 import type { DeviceWorkspace } from "../../src/web/device-types.js";
-import type { Params } from "../../src/codex/rpc.js";
+import { CodexRpc, type Params } from "../../src/codex/rpc.js";
 
 // Exercise the actual pinned App Server, authenticated loopback environment,
 // native sandbox and a fresh App Server on resume. Inference and the desktop
 // transport are local fixtures. No provider network connection is required.
-it.runIf(process.platform === "linux")("binds native commands to the PC on every turn, isolates rollouts and applies Auto vs Full", async () => {
+type Drop = "before acknowledgement" | "after acknowledgement" | "during inference";
+async function pairedRuntime(drop?: Drop, afterDisconnect?: () => Promise<void>) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "device-test-"));
   const pc = path.join(root, "User project");
   const controller = path.join(root, "storage");
   await fs.mkdir(pc);
+  await fs.writeFile(path.join(pc, "scene.png"), TEST_PNG);
   await fs.writeFile(path.join(root, "private.txt"), "private");
   const signal = AbortSignal.timeout(20_000);
   const config = loadTestConfig({ FILE_STORAGE_PATH: controller, OPENROUTER_API_KEY: undefined,
@@ -58,6 +64,20 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
       if (req.headers.get("content-encoding") === "zstd") bytes = Bun.zstdDecompressSync(bytes);
       payloads.push(JSON.parse(new TextDecoder().decode(bytes)));
       const n = payloads.length;
+      if (drop) {
+        if (n === 1 && drop === "during inference") {
+          connection.close(1006, "peer");
+          await notice.promise;
+          await afterDisconnect?.();
+        }
+        // Do not issue a real restart. The marker tests that the same command
+        // is never replayed, even if its result was lost.
+        const response = responseEvents(n === 1 ? drop === "during inference" ? "Stale answer" : { item: {
+          type: "custom_tool_call", name: "exec", namespace: "functions", id: "once", call_id: "call_once",
+          input: 'text(await tools.exec_command({cmd:"printf restart_marker >> attempt.txt",login:false}))',
+        } } : "The PC disconnected. The result is unverified.", n);
+        return new Response(response, { headers: { "Content-Type": "text/event-stream" } });
+      }
       if (n === 7) {
         fullStarted.resolve();
         await finishFull.promise;
@@ -69,6 +89,7 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
         : [1, 4, 6].includes(n) ? { item: {
         type: "custom_tool_call", name: "exec", namespace: "functions", id: "command_" + n, call_id: "call_" + n,
         input: "text(await tools.exec_command(" + JSON.stringify({ cmd, login: false }) + "))"
+          + (n === 1 ? '; image(await tools.view_image({path:"scene.png"}))' : "")
           + (n === 4 ? `;
             if (Object.keys(tools).some(name => name.startsWith("audio__"))) throw Error("Unexpected audio namespace");
             text(await tools.search_thread({search_voices:{query:"narrator",language:"en"}}))
@@ -82,8 +103,19 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
   const user = await repos.users.ensure({ tgId: 123 });
   const hub = new DeviceHub(db.db, { isAllowed: async () => true });
   const connection = testConnection(device.deviceId, user.tg_id);
+  connection.receive(JSON.stringify({ ...JSON.parse(testCapabilities), full: true, verifiedToolImageSnapshots: true }));
   const children = new Map<string, ReturnType<typeof spawn>>();
-  let injectedFailure: "closed" | "sandbox" | undefined = "closed";
+  let injectedFailure: "closed" | "sandbox" | undefined = drop ? undefined : "closed";
+  let pendingStart: number | string | undefined;
+  const notice = deferred<void>();
+  if (drop === "during inference") {
+    const request = CodexRpc.prototype.request;
+    vi.spyOn(CodexRpc.prototype, "request").mockImplementation(async function(this: CodexRpc, method, ...rest) {
+      const result = await request.call(this, method, ...rest);
+      if (method === "thread/inject_items") notice.resolve();
+      return result;
+    });
+  }
   // The only simulated client code is the desktop envelope around exec-server.
   connection.connect({
     sendText(raw) {
@@ -104,12 +136,26 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
         });
         children.set(session, child);
         child.stderr.resume();
-        createInterface({ input: child.stdout }).on("line", line =>
-          connection.receive(JSON.stringify({ id: session, packet: JSON.parse(line) })));
+        createInterface({ input: child.stdout }).on("line", line => {
+          if (connection.signal.aborted) return;
+          const response = JSON.parse(line);
+          connection.receive(JSON.stringify({ id: session, packet: response }));
+          if (pendingStart !== undefined && response.id === pendingStart) connection.close(1006, "peer");
+        });
         connection.receive(JSON.stringify({ id, ok: true }));
-      } else if (action === "packet") children.get(id)!.stdin!.write(JSON.stringify(packet) + "\n");
-      else if (action === "close") children.get(session)?.stdin!.end();
-      else if (action === "stat" && requested === "proof.txt") {
+      } else if (action === "packet") {
+        if (drop && packet.method === "process/start" && raw.includes("restart_marker")) {
+          if (drop === "before acknowledgement") {
+            connection.close(1006, "peer");
+            return 1;
+          }
+          pendingStart = packet.id;
+        }
+        children.get(id)!.stdin!.write(JSON.stringify(packet) + "\n");
+      } else if (action === "close") children.get(session)?.stdin!.end();
+      else if (action === "snapshot" && requested === "scene.png") {
+        connection.receive(JSON.stringify({ id, ok: true, size: TEST_PNG.length }));
+      } else if (action === "stat" && requested === "proof.txt") {
         void fs.stat(path.join(folder, requested)).then(({ size }) =>
           connection.receive(JSON.stringify({ id, size, ok: true })), () => connection.receive(JSON.stringify({ id, ok: false })));
       } else throw Error("Unexpected device action");
@@ -122,6 +168,8 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
   const logger = createLogger(config);
   const modal = workspaceRuntime();
   const commandRuntime = new RoutedRuntime({ config, repos }, modal, hub);
+  const workspaceRead = vi.spyOn(commandRuntime, "readWorkspaceFile");
+  const workerPreview = vi.spyOn(repos.messages.liveToolImages, "set");
   const codex = new CodexRuntimeManager({ config, repos, db, logger, commandRuntime });
   const write = fs.writeFile;
   vi.spyOn(fs, "writeFile").mockImplementation(async (file, body, options) => {
@@ -141,89 +189,7 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
       api, text, userMessageId: message.id, t: key => key, onDeliveryConfirmed: confirmed, onDraft: draft });
     return (await repos.threads.get(threadId))!.codex_thread_id!;
   };
-  try {
-    const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Computer", origin: "web", device });
-    // Older computer chats without a speech key saved no audio tools at all.
-    const request = DeviceCodexRpc.prototype.request;
-    const legacy = vi.spyOn(DeviceCodexRpc.prototype, "request").mockImplementation(function (this: DeviceCodexRpc, method, params, ...rest) {
-      if (method === "thread/start" && params) {
-        params = { ...params, dynamicTools: (params.dynamicTools as Params[]).filter(spec => spec.name !== "audio") };
-      }
-      return request.call(this, method, params, ...rest);
-    });
-    const id = await run(thread.id).finally(() => legacy.mockRestore());
-    expect(id).toBeTruthy();
-    expect(reconnect).toHaveBeenCalledTimes(1);
-    expect(await fs.readFile(path.join(pc, "proof.txt"), "utf8")).toBe("computer");
-    await expect(fs.access(path.join(root, "outside.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-    const voice = "933563129e564b19a115bedd57b7406a";
-    const catalog = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
-      items: [{ _id: voice, title: "Narrator", type: "tts", state: "trained", visibility: "public" }],
-    }));
-    expect(await run(thread.id)).toBe(id);
-    expect(catalog).toHaveBeenCalledOnce();
-    expect(String(catalog.mock.calls[0]![0])).toContain("https://api.fish.audio/model?");
-    catalog.mockRestore();
-    expect(JSON.stringify(payloads[3]!.input)).toContain("tools.search_thread({search_voices:");
-    expect(JSON.stringify(payloads[4]!.input)).toContain(voice);
-    expect(await fs.readFile(path.join(pc, "proof.txt"), "utf8")).toBe("computerresumed");
-    const assistant = (await repos.messages.listThread(thread.id)).filter(message => message.role === "assistant");
-    expect(assistant.map(message => message.text_plain)).toEqual(["Done", "Done"]);
-    const [file] = await repos.files.listForMessage(assistant[0]!.id);
-    expect(file?.name).toBe("proof.txt");
-    expect((await repos.files.listSources(file!.id)).map(source => source.transport)).toEqual(["device"]);
-    expect(file!.content_sha256).toBeNull();
-    expect(file!.content_md).toBeNull();
-    expect(executorMessages.some(raw => JSON.parse(raw).action === "read")).toBe(false);
-    // A guessed native UUID does not authorize another account to replay this rollout.
-    await expect(connection.withExecutor(device, signal, endpoint => withDeviceCodex({
-      config, userId: 999, threadId: thread.id, ...endpoint, device,
-    }, async rpc => {
-      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test-openai" }, signal);
-      await expect(rpc.request("fs/readFile", { path: "/tmp/proof.txt" }, signal)).rejects.toThrow("disabled");
-      return rpc.request("thread/resume", { threadId: id, excludeTurns: true }, signal);
-    }))).rejects.toThrow("thread/resume");
-    const fork = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Fork", origin: "web", device,
-      parentThreadId: thread.id, forkPointMessageId: assistant[0]!.id });
-    await codex.fork(thread, fork, user, assistant[0]!.codex_turn_id, signal);
-    expect((await repos.threads.get(fork.id))!.codex_thread_id).toBeTruthy();
-    const full = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Full", origin: "web",
-      device: { ...device, mode: "full" } });
-    // Keep Full access active while reopening Auto on the same computer.
-    // Both private history databases must use the bot's storage volume.
-    const active = run(full.id);
-    try {
-      await Promise.race([fullStarted.promise, active.then(() => { throw Error("Full turn ended early"); })]);
-      expect(await run(thread.id)).toBe(id);
-      expect((await repos.messages.listThread(thread.id)).at(-1)?.text_plain).toBe("Done");
-      expect(concurrentHistories).toHaveLength(2);
-    } finally {
-      finishFull.resolve();
-      await active;
-    }
-    expect(await histories()).toEqual([]);
-    expect(await fs.readFile(path.join(root, "outside.txt"), "utf8")).toBe("allowed");
-    expect(executorMessages.join("")).not.toContain("test-openai");
-    expect(executorMessages.join("")).not.toContain(controller);
-    expect(payloads).toHaveLength(8);
-    const operation = vi.fn(async () => { throw new DeviceError("closed"); });
-    await expect(commandRuntime.withCodex({ userId: user.tg_id, threadId: thread.id, signal, retryStartup: true }, operation))
-      .rejects.toMatchObject({ reason: "closed" });
-    injectedFailure = "sandbox";
-    await expect(commandRuntime.withCodex({ userId: user.tg_id, threadId: thread.id, signal, retryStartup: true }, operation))
-      .rejects.toMatchObject({ reason: "sandbox" });
-    expect(operation).toHaveBeenCalledTimes(1);
-    expect(reconnect).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(payloads[0])).toContain("Linux");
-    expect(JSON.stringify(payloads[0])).toContain("schedule_chat");
-    expect(JSON.stringify(payloads[0])).not.toMatch(/render_pdf_pages|office_files|\/home\/user\/workspace|generate-audio\/SKILL/);
-    expect(draft).toHaveBeenCalled();
-    expect(confirmed).toHaveBeenCalledTimes(4);
-    expect(telegram).not.toHaveBeenCalled();
-    for (const fn of [modal.readWorkspaceFile, modal.materializeFiles, modal.writeWorkspaceFile, modal.execute]) {
-      expect(fn).not.toHaveBeenCalled();
-    }
-  } finally {
+  onTestFinished(async () => {
     vi.restoreAllMocks();
     connection.close();
     for (const child of children.values()) child.stdin?.end();
@@ -231,8 +197,172 @@ it.runIf(process.platform === "linux")("binds native commands to the PC on every
     await db.destroy();
     await server.stop(true);
     await fs.rm(root, { recursive: true, force: true });
+  });
+  return { hub, repos, user, device, run, payloads, executorMessages, reconnect, confirmed, modal, telegram, controller,
+    pc, root, connection, signal, config, codex, workspaceRead, workerPreview, commandRuntime, draft,
+    fullStarted, finishFull, histories, concurrentHistories: () => concurrentHistories,
+    injectSandboxFailure: () => { injectedFailure = "sandbox"; } };
+}
+
+it.runIf(process.platform === "linux")("binds native commands and view_image snapshots to the PC, isolates rollouts and applies Auto vs Full", async () => {
+  const { repos, user, device, run, payloads, executorMessages, reconnect, confirmed, modal, telegram, controller,
+    pc, root, connection, signal, config, codex, workspaceRead, workerPreview, commandRuntime, draft,
+    fullStarted, finishFull, histories, concurrentHistories, injectSandboxFailure } = await pairedRuntime();
+  const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Computer", origin: "web", device });
+  // Older computer chats without a speech key saved no audio tools at all.
+  const request = DeviceCodexRpc.prototype.request;
+  const legacy = vi.spyOn(DeviceCodexRpc.prototype, "request").mockImplementation(function (this: DeviceCodexRpc, method, params, ...rest) {
+    if (method === "thread/start" && params) {
+      params = { ...params, dynamicTools: (params.dynamicTools as Params[]).filter(spec => spec.name !== "audio") };
+    }
+    return request.call(this, method, params, ...rest);
+  });
+  const id = await run(thread.id).finally(() => legacy.mockRestore());
+  expect(id).toBeTruthy();
+  // The model sees the picture. The draft and saved call reference the snapshot on the PC.
+  expect(JSON.stringify(payloads[1]!.input)).toContain("input_image");
+  const snapshots = executorMessages.map(raw => JSON.parse(raw)).filter(message => message.action === "snapshot");
+  expect(snapshots).toMatchObject([{ folder: pc, mode: "auto", path: "scene.png", snapshotSha256: sha256Hex(TEST_PNG), limit: 12 * 1024 * 1024 }]);
+  const { snapshot } = snapshots[0];
+  expect(isUuid(snapshot)).toBe(true);
+  const viewed = expect.objectContaining({ name: "view_image", status: "succeeded", computerSnapshot: snapshot, computerSnapshotVerified: true });
+  expect(draft).toHaveBeenCalledWith(expect.objectContaining({ toolActivity: expect.objectContaining({
+    calls: expect.arrayContaining([viewed]),
+  }) }));
+  const reply = (await repos.messages.listThread(thread.id)).at(-1)!;
+  const activity = savedToolActivity(JSON.parse(reply.content_json).toolActivity);
+  expect(activity?.calls).toContainEqual(viewed);
+  expect(reply.content_json).not.toMatch(/base64|imageIds/);
+  expect(reply.content_json).not.toContain(sha256Hex(TEST_PNG));
+  expect(workspaceRead).not.toHaveBeenCalled();
+  expect(workerPreview).not.toHaveBeenCalled();
+  expect(reconnect).toHaveBeenCalledTimes(1);
+  expect(await fs.readFile(path.join(pc, "proof.txt"), "utf8")).toBe("computer");
+  await expect(fs.access(path.join(root, "outside.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  const voice = "933563129e564b19a115bedd57b7406a";
+  const catalog = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+    items: [{ _id: voice, title: "Narrator", type: "tts", state: "trained", visibility: "public" }],
+  }));
+  expect(await run(thread.id)).toBe(id);
+  expect(catalog).toHaveBeenCalledOnce();
+  expect(String(catalog.mock.calls[0]![0])).toContain("https://api.fish.audio/model?");
+  catalog.mockRestore();
+  expect(JSON.stringify(payloads[3]!.input)).toContain("tools.search_thread({search_voices:");
+  expect(JSON.stringify(payloads[4]!.input)).toContain(voice);
+  expect(await fs.readFile(path.join(pc, "proof.txt"), "utf8")).toBe("computerresumed");
+  const assistant = (await repos.messages.listThread(thread.id)).filter(message => message.role === "assistant");
+  expect(assistant.map(message => message.text_plain)).toEqual(["Done", "Done"]);
+  const [file] = await repos.files.listForMessage(assistant[0]!.id);
+  expect(file?.name).toBe("proof.txt");
+  expect((await repos.files.listSources(file!.id)).map(source => source.transport)).toEqual(["device"]);
+  expect(file!.content_sha256).toBeNull();
+  expect(file!.content_md).toBeNull();
+  expect(executorMessages.some(raw => JSON.parse(raw).action === "read")).toBe(false);
+  // A guessed native UUID does not authorize another account to replay this rollout.
+  await expect(connection.withExecutor(device, signal, endpoint => withDeviceCodex({
+    config, userId: 999, threadId: thread.id, ...endpoint, device,
+  }, async rpc => {
+    await rpc.request("account/login/start", { type: "apiKey", apiKey: "test-openai" }, signal);
+    await expect(rpc.request("fs/readFile", { path: "/tmp/proof.txt" }, signal)).rejects.toThrow("disabled");
+    return rpc.request("thread/resume", { threadId: id, excludeTurns: true }, signal);
+  }))).rejects.toThrow("thread/resume");
+  const fork = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Fork", origin: "web", device,
+    parentThreadId: thread.id, forkPointMessageId: assistant[0]!.id });
+  await codex.fork(thread, fork, user, assistant[0]!.codex_turn_id, signal);
+  expect((await repos.threads.get(fork.id))!.codex_thread_id).toBeTruthy();
+  const full = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Full", origin: "web",
+    device: { ...device, mode: "full" } });
+  // Keep Full access active while reopening Auto on the same computer.
+  // Both private history databases must use the bot's storage volume.
+  const active = run(full.id);
+  try {
+    await Promise.race([fullStarted.promise, active.then(() => { throw Error("Full turn ended early"); })]);
+    expect(await run(thread.id)).toBe(id);
+    expect((await repos.messages.listThread(thread.id)).at(-1)?.text_plain).toBe("Done");
+    expect(concurrentHistories()).toHaveLength(2);
+  } finally {
+    finishFull.resolve();
+    await active;
+  }
+  expect(await histories()).toEqual([]);
+  expect(await fs.readFile(path.join(root, "outside.txt"), "utf8")).toBe("allowed");
+  expect(executorMessages.join("")).not.toContain("test-openai");
+  expect(executorMessages.join("")).not.toContain(controller);
+  expect(payloads).toHaveLength(8);
+  const operation = vi.fn(async () => { throw new DeviceError("closed"); });
+  await expect(commandRuntime.withCodex({ userId: user.tg_id, threadId: thread.id, signal, retryStartup: true }, operation))
+    .rejects.toMatchObject({ reason: "closed" });
+  injectSandboxFailure();
+  await expect(commandRuntime.withCodex({ userId: user.tg_id, threadId: thread.id, signal, retryStartup: true }, operation))
+    .rejects.toMatchObject({ reason: "sandbox" });
+  expect(operation).toHaveBeenCalledTimes(1);
+  expect(reconnect).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(payloads[0])).toContain("Linux");
+  expect(JSON.stringify(payloads[0])).toContain("schedule_chat");
+  expect(JSON.stringify(payloads[0])).not.toMatch(/render_pdf_pages|office_files|\/home\/user\/workspace|generate-audio\/SKILL/);
+  expect(draft).toHaveBeenCalled();
+  expect(confirmed).toHaveBeenCalledTimes(4);
+  expect(telegram).not.toHaveBeenCalled();
+  for (const fn of [modal.readWorkspaceFile, modal.materializeFiles, modal.writeWorkspaceFile, modal.execute]) {
+    expect(fn).not.toHaveBeenCalled();
   }
 }, 30_000);
+
+it.runIf(process.platform === "linux").each(["before acknowledgement", "after acknowledgement", "during inference"] as const)(
+  "finishes the same turn offline when the PC disconnects %s", async drop => {
+    const { user, repos, device, run, payloads, executorMessages, reconnect, confirmed, modal, connection } = await pairedRuntime(drop);
+    const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Offline", origin: "web",
+      device: { ...device, mode: "full" } });
+    expect(await run(thread.id)).toBeTruthy();
+    expect(connection.signal.aborted).toBe(true);
+    expect(payloads).toHaveLength(2);
+    const input = payloads[1]!.input as Params[];
+    const notices = input.filter(item => item.role === "developer" && JSON.stringify(item).includes("paired computer disconnected"));
+    expect(notices).toHaveLength(1);
+    expect(JSON.stringify(notices)).toContain("Never replay");
+    expect(reconnect).not.toHaveBeenCalled();
+    const commands = executorMessages.filter(raw => raw.includes("restart_marker") && JSON.parse(raw).packet?.method === "process/start");
+    expect(commands).toHaveLength(drop === "during inference" ? 0 : 1);
+    expect(modal.execute).not.toHaveBeenCalled();
+    const messages = await repos.messages.listThread(thread.id);
+    expect(messages.map(message => message.text_plain)).toEqual(["Test", "The PC disconnected. The result is unverified."]);
+    expect(messages[0]!.codex_turn_id).toBeTruthy();
+    expect(messages[0]!.codex_turn_id).toBe(messages[1]!.codex_turn_id);
+    expect(confirmed).toHaveBeenCalledOnce();
+  }, 25_000);
+
+it.runIf(process.platform === "linux")("pins host-side tools to the original PC even when it reconnects during inference", async () => {
+  const offline = deferred<void>();
+  const resume = deferred<void>();
+  const { user, repos, device, hub, run, commandRuntime, codex } = await pairedRuntime("during inference", () => {
+    offline.resolve();
+    return resume.promise;
+  });
+  const thread = await repos.threads.create({ userId: user.tg_id, topicId: null, title: "Offline", origin: "web", device });
+  const runtimes = vi.spyOn(codex, "runtime");
+  const finished = run(thread.id);
+  try {
+    await Promise.race([offline.promise, finished.then(() => { throw new Error("Expected the PC to drop during inference"); })]);
+    const { bridge } = await runtimes.mock.results[0]!.value;
+    const runtime = bridge.commandRuntime!;
+    const scope = { userId: user.tg_id, threadId: thread.id };
+    const next = testConnection(device.deviceId, user.tg_id);
+    const request = vi.spyOn(next, "request").mockResolvedValue({ ok: true, size: 1, id: "new" });
+    vi.mocked(hub.connection).mockReturnValue(next);
+    const file = { ...scope, virtualPath: "clip.wav", maxBytes: 10, bytes: Buffer.from("test") };
+    await expect(runtime.writeWorkspaceFile!(file)).rejects.toMatchObject({ reason: "disconnected" });
+    await expect(runtime.computerFileSize!(file)).rejects.toMatchObject({ reason: "disconnected" });
+    await expect(runtime.snapshotComputerImage!({ ...file, virtualPath: "screen.png", snapshot: crypto.randomUUID(),
+      snapshotSha256: sha256Hex(TEST_PNG) })).rejects.toMatchObject({ reason: "disconnected" });
+    expect(request).not.toHaveBeenCalled();
+    // Independent uploads can still use the new connection.
+    await commandRuntime.writeWorkspaceFile(file);
+    expect(request).toHaveBeenCalledOnce();
+  } finally {
+    resume.resolve();
+    await finished;
+  }
+}, 15_000);
 
 it.each([
   { platform: "macos", label: "macOS", folder: "/Users/test/Code", native: "/Users/test/Code/docs/report.txt" },

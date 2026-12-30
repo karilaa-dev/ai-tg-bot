@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import type { AppConfig } from "../config.js";
+import type { ComputerImageReads } from "../devices/imageReads.js";
 import { DeviceError } from "../devices/errors.js";
 import { sha256Hex } from "../files/hash.js";
 import { asRecord } from "../util/records.js";
@@ -20,6 +21,8 @@ type DeviceSession = {
   signal?: AbortSignal;
   execServerUrl: string;
   authBearerToken: string;
+  imageReads?: ComputerImageReads;
+  turnStarted?: (notifyOffline: () => void) => void;
 };
 
 // One App Server and one remote environment per operation. An environment ID
@@ -74,7 +77,8 @@ ${device.platform === "windows" && device.mode === "auto" ? `[windows]\nsandbox 
 /** Bind the target at the RPC boundary, including after a cold resume and
  * secondary turns (e.g. file reuse). Never use a PC path as the server cwd. */
 export class DeviceCodexRpc extends CodexRpc {
-  constructor(process: StdioProcess, readonly device: DeviceWorkspace) { super(process); }
+  constructor(process: StdioProcess, readonly device: DeviceWorkspace, private readonly turnStarted?: DeviceSession["turnStarted"],
+    readonly imageReads?: ComputerImageReads) { super(process); }
 
   override async request(method: string, params: Params = {}, signal?: AbortSignal, timeoutMs?: number) {
     if (/^(?:fs|command|process)\//.test(method)) {
@@ -96,6 +100,19 @@ export class DeviceCodexRpc extends CodexRpc {
       if (method === "thread/start" || method === "turn/start") params.environments = environments;
     }
     const result = await super.request(method, params, signal, timeoutMs);
+    if (method === "turn/start" && asRecord(result.turn)?.id) {
+      this.turnStarted?.(() => {
+        // This can arrive between commands. Inform the running model without
+        // fabricating a user message, restarting the turn or replacing its context.
+        // The turn may already be finishing. The relay also reports offline on RPCs.
+        void super.request("thread/inject_items", { threadId: params.threadId, items: [{
+          type: "message", role: "developer", content: [{ type: "input_text", text:
+            "The paired computer disconnected during this turn. You no longer have access to it for the rest of this turn. "
+            + "A restart may cause this, but the disconnect does not confirm what completed. Never replay an unconfirmed command. "
+            + "Continue any work that needs no computer access. Tell the user what is known and what needs verification after reconnecting." }],
+        }] }, signal, 3_000).catch(() => {});
+      });
+    }
     if (setup && (result.approvalPolicy !== "never" || (full ? asRecord(result.sandbox)?.type !== "dangerFullAccess"
       : asRecord(result.activePermissionProfile)?.id !== "computer"))) {
       throw new Error("Codex could not apply the selected computer permissions.");
@@ -139,7 +156,7 @@ export async function withDeviceCodex<T>(session: DeviceSession, operation: (rpc
       stdout: Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>,
       stderr: Readable.toWeb(child.stderr) as unknown as ReadableStream<Uint8Array>,
       wait: () => exit, kill: async () => { child.kill("SIGKILL"); },
-    }, device);
+    }, device, session.turnStarted, session.imageReads);
     const stop = () => { void rpc.close().catch(() => undefined); };
     signal?.addEventListener("abort", stop, { once: true });
     try {

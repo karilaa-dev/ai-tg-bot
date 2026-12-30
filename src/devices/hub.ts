@@ -11,7 +11,7 @@ import { deviceIcons, fullAccessDelaySeconds, type ClientDevice, type DeviceTarg
 import { raceWithAbort } from "../files/cancel.js";
 import type { Logger } from "../logger.js";
 import { DeviceError } from "./errors.js";
-import { DeviceConnection } from "./connection.js";
+import { DeviceConnection, OfflineTurns } from "./connection.js";
 import { checkFolder, DeviceName, nativePath, Platform } from "./workspace.js";
 
 type Registration = { id: string; user_id: number; name: string; platform: ClientDevice["platform"]; default_folder: string };
@@ -25,6 +25,7 @@ const offline = () => new DeviceError("offline");
 
 export class DeviceHub {
   private readonly clients = new Map<string, DeviceConnection>();
+  private readonly offlineTurns = new OfflineTurns();
   private readonly grants = new Map<string, Grant>();
 
   private readonly arrivals = new EventTarget();
@@ -109,7 +110,7 @@ export class DeviceHub {
       this.clients.delete(client.id);
       for (const [key, grant] of this.grants) if (grant.deviceId === client.id) this.grants.delete(key);
     }, { once: true });
-    client.connect(socket, () => this.access.isAllowed(client.userId));
+    client.connect(socket, () => this.access.isAllowed(client.userId), this.offlineTurns);
     void this.owned(client.userId, client.id).then(() => {
       if (this.clients.get(client.id) === client) this.arrivals.dispatchEvent(new Event(client.id));
     }).catch(error => {
@@ -159,7 +160,9 @@ export class DeviceHub {
         where user_id = ${userId} and enabled = 1 and thread_id in
           (select id from threads where user_id = ${userId} and ${deviceId} = ${id})`);
     });
-    this.clients.get(id)?.close(4001, "revoked");
+    const client = this.clients.get(id);
+    if (client) client.close(4001, "revoked");
+    else this.offlineTurns.cancel(id, new DeviceError("revoked"));
     this.arrivals.dispatchEvent(new Event(id));
   }
 
@@ -261,6 +264,7 @@ export class DeviceHub {
   close() {
     this.shutdown.abort(offline());
     this.grants.clear();
+    this.offlineTurns.close();
     for (const connection of this.clients.values()) connection.close();
   }
 }
