@@ -22,6 +22,9 @@ export class ToolImages {
   private readonly ids = new Map<string, string>();
   private remaining = maxBytes;
   private snapshots = 0;
+  private readonly previews = new Map<string, string>();
+  private previewBudget = 4 * 1024 * 1024;
+  private previewTail = Promise.resolve();
   private disposed = false;
   private tail = Promise.resolve();
 
@@ -31,6 +34,8 @@ export class ToolImages {
     this.disposed = true;
     for (const id of this.ids.values()) this.bridge.repos.messages.liveToolImages.delete(id);
     this.ids.clear();
+    for (const id of this.previews.values()) this.bridge.repos.messages.liveToolImages.delete(id);
+    this.previews.clear();
   }
 
   async fromContent(name: string, items: ContentItem[], signal: AbortSignal) {
@@ -47,16 +52,18 @@ export class ToolImages {
     return [...ids];
   }
 
-  async preview(filePath: string, signal: AbortSignal, snapshotSha256?: string) {
+  async preview(filePath: string, signal: AbortSignal, snapshotSha256?: string, bytes?: Buffer) {
     const { device, commandRuntime, thread, user } = this.bridge;
     if (!device) {
       const imageIds = await this.fromPath(filePath, signal);
       return imageIds.length ? { imageIds } : {};
     }
-    // A PC can overwrite the same screenshot many times. Keep a bounded
-    // copy on that computer, never a copy of its bytes on the worker.
     const image = computerImage(device, filePath);
-    if (!image || !snapshotSha256 || !commandRuntime?.snapshotComputerImage || this.disposed || signal.aborted) return {};
+    if (!image || !snapshotSha256 || this.disposed || signal.aborted) return {};
+    // Local snapshot and admin rendering are independent. Never read a path
+    // again for the admin view or substitute a preview for a missing file.
+    const preview = this.adminPreview(snapshotSha256, bytes, signal);
+    if (!commandRuntime?.snapshotComputerImage) return preview;
     // Include time spent waiting behind other images. A slow desktop should
     // not block the end of the turn for a full timeout per queued call.
     const active = AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
@@ -74,6 +81,32 @@ export class ToolImages {
       return { computerSnapshot: snapshot, computerSnapshotVerified: true };
     }).catch(() => ({}));
     this.tail = task.then(() => {});
+    return { ...await task, ...await preview };
+  }
+
+  private adminPreview(hash: string, bytes: Buffer | undefined, signal: AbortSignal) {
+    const task = this.previewTail.then(async () => {
+      if (this.disposed || signal.aborted) return {};
+      const saved = this.previews.get(hash);
+      if (saved) return { imageIds: [saved] };
+      if (!bytes || !bytes.length || bytes.length > maxInput || this.previews.size >= maxImages || !this.previewBudget
+        || !detectImageMediaType(bytes) || sha256Hex(bytes) !== hash) return {};
+      // Both variants are re-encoded, metadata-free previews. Even the
+      // expanded admin viewer never receives the original file.
+      const resize = (size: number) => new Bun.Image(bytes, { maxPixels })
+        .resize(size, size, { fit: "inside", withoutEnlargement: true }).webp({ quality: 75 }).buffer();
+      const full = await resize(768);
+      if (this.disposed || signal.aborted || full.length > this.previewBudget) return {};
+      const thumbnail = await resize(240);
+      const size = full.length + thumbnail.length;
+      if (this.disposed || signal.aborted || size > this.previewBudget) return {};
+      const id = "admin-" + randomUUID();
+      this.previewBudget -= size;
+      this.previews.set(hash, id);
+      this.bridge.repos.messages.liveToolImages.set(id, { threadId: this.bridge.thread.id, thumbnail, full });
+      return { imageIds: [id] };
+    }).catch(() => ({}));
+    this.previewTail = task.then(() => {});
     return task;
   }
 

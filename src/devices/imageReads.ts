@@ -5,11 +5,14 @@ import type { DeviceWorkspace } from "../web/device-types.js";
 import { computerImage } from "./files.js";
 
 // A native imageView notification names the path, not the fs/readFile RPC.
-// Keep only digests until the notification arrives. Overlapping reads of
-// different versions cannot be attributed to individual views by order.
+// Retain bounded input only until the corresponding successful view can
+// be rendered. Overlapping reads of different versions are ambiguous.
+const maxInput = 12 * 1024 * 1024;
+type Read = { count: number; digest?: string; bytes?: Buffer };
 export class ComputerImageReads {
   private readonly pending = new Map<string, string>();
-  private readonly completed = new Map<string, { count: number; digest?: string }>();
+  private readonly completed = new Map<string, Read>();
+  private remaining = 2 * maxInput;
   private overflow = false;
 
   constructor(private readonly device: DeviceWorkspace) {}
@@ -26,6 +29,8 @@ export class ComputerImageReads {
     // Stop taking snapshots if correlation is lost. Never block the tool.
     if (this.pending.size + this.completed.size >= 64 || this.pending.has(key)) {
       this.overflow = true;
+      this.completed.clear();
+      this.pending.clear();
       return;
     }
     this.pending.set(key, image.path);
@@ -41,13 +46,21 @@ export class ComputerImageReads {
     this.pending.delete(key);
     const encoded = asRecord(response.result)?.dataBase64;
     if (response.error || typeof encoded !== "string" || !encoded) return;
-    const digest = createHash("sha256").update(encoded, "base64").digest("hex");
     const previous = this.completed.get(path);
-    if (!previous) this.completed.set(path, { count: 1, digest });
-    else {
+    const bytes = !previous && encoded.length <= Math.min(maxInput, this.remaining) * 4 / 3
+      ? Buffer.from(encoded, "base64") : undefined;
+    const hash = createHash("sha256");
+    const digest = (bytes ? hash.update(bytes) : hash.update(encoded, "base64")).digest("hex");
+    if (previous) {
       previous.count++;
-      if (previous.digest !== digest) previous.digest = undefined;
+      if (previous.digest !== digest) {
+        previous.digest = undefined;
+        previous.bytes = undefined;
+      }
+      return;
     }
+    if (bytes) this.remaining -= bytes.length;
+    this.completed.set(path, { count: 1, digest, bytes });
   }
 
   take(filePath: string) {
@@ -57,6 +70,6 @@ export class ComputerImageReads {
     const read = this.completed.get(path);
     if (!read) return;
     if (--read.count === 0) this.completed.delete(path);
-    return read.digest;
+    if (read.digest) return { digest: read.digest, bytes: read.bytes };
   }
 }

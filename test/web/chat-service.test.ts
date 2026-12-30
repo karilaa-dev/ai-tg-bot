@@ -266,6 +266,34 @@ describe("shared web and Telegram conversations", () => {
     hub.close();
   });
 
+  it("lets the owner submit paired questions once while leaving cloud cards closed", async () => {
+    env.config.CODEX_QUESTIONS_ENABLED = false;
+    const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "linux" as const, name: "PC", folder: "/work" };
+    const hub = new DeviceHub(env.db.db, env.services.access);
+    vi.spyOn(hub, "connection").mockReturnValue(testConnection(device.deviceId, env.user.id));
+    chat = new BotChatService({ devices: hub, services: env.services, api: env.bot.api,
+      repository: new ConversationRepository(env.db.db, env.repos) });
+    const items = [{ title: "Choose multiple", multiple: true, choices: [{ label: "Red, dark" }, { label: "Blue" }] }];
+    for (const paired of [false, true]) {
+      const { id } = await chat.createThread(env.user.id, "Forms", paired ? device : undefined);
+      const question = await env.repos.messages.insert({ threadId: id, role: "assistant", kind: "question",
+        textPlain: "Choose multiple", content: { question: { items, async: true } } });
+      const history = await chat.history(env.user.id, id);
+      const input = { requestId: randomUUID(), text: "Red, dark, Blue", questionId: question.id, questionAnswers: ["Red, dark", "Blue"] };
+      if (!paired) {
+        expect(history.messages[0].questionItems).toBeUndefined();
+        await expect(chat.send(env.user.id, id, input)).rejects.toThrow("closed");
+        continue;
+      }
+      expect(history.messages[0]).toMatchObject({ questionId: question.id, questionItems: items, questionAsync: true });
+      const sent = await chat.send(env.user.id, id, input);
+      expect((await chat.send(env.user.id, id, input)).messageId).toBe(sent.messageId);
+      expect(JSON.parse((await env.repos.messages.get(sent.messageId))!.content_json).questionAnswers).toEqual(input.questionAnswers);
+      await expect(chat.send(env.user.id, id, { ...input, requestId: randomUUID() })).rejects.toThrow("closed");
+    }
+    hub.close();
+  });
+
   it("gives view_image the exact published Windows upload path without another desktop request", async () => {
     const device = { deviceId: randomUUID(), mode: "auto" as const, platform: "windows" as const,
       name: "PC", folder: "D:\\Работа\\My project" };

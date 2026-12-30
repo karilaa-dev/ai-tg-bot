@@ -2,6 +2,7 @@ import { serve } from "bun";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { ToolActivityCollector } from "../../src/ai/toolActivity.js";
 import { ThreadBridge } from "../../src/codex/threadBridge.js";
+import { TEST_PNG } from "../helpers/codexMedia.js";
 import { sha256Hex } from "../../src/files/hash.js";
 import { ComputerImageReads } from "../../src/devices/imageReads.js";
 import { computerImage } from "../../src/devices/files.js";
@@ -74,21 +75,21 @@ it("matches native image reads by session and request and drops ambiguous versio
   expect(reads.take(screenshot)).toBeUndefined();
   reads.reply("one", reply("first"));
   expect(reads.take("other.png")).toBeUndefined();
-  expect(reads.take(screenshot)).toBe(sha256Hex("first"));
+  expect(reads.take(screenshot)).toEqual({ digest: sha256Hex("first"), bytes: Buffer.from("first") });
   expect(reads.take(screenshot)).toBeUndefined();
   for (const same of [false, true]) {
     reads.request("one", request);
     reads.request("two", request);
     reads.reply("two", reply(same ? "first" : "replacement"));
     reads.reply("one", reply("first"));
-    for (let n = 0; n < 2; n++) expect(reads.take(screenshot)).toBe(same ? sha256Hex("first") : undefined);
+    for (let n = 0; n < 2; n++) expect(reads.take(screenshot)?.digest).toBe(same ? sha256Hex("first") : undefined);
   }
   reads.request("one", request);
   reads.reply("one", { id: 1, error: { code: 123 } });
   expect(reads.take(screenshot)).toBeUndefined();
   reads.request("one", request);
   reads.reply("one", reply("final"));
-  expect(reads.take(screenshot)).toBe(sha256Hex("final"));
+  expect(reads.take(screenshot)?.digest).toBe(sha256Hex("final"));
 });
 
 it("keeps separate local captures when a screenshot is overwritten and bounds the per-turn budget", async () => {
@@ -116,14 +117,36 @@ it("keeps separate local captures when a screenshot is overwritten and bounds th
   expect(env.repos.messages.liveToolImages.size).toBe(0);
 });
 
-it("serves only scoped live and historical computer tool images over the encrypted chat routes", async () => {
-  const { env, repository, devices, owner, thread, capabilities, request, key, access, fileResolver, logger } = await fixture();
+it("keeps admin previews independent of snapshot support and skips unusable transfers", async () => {
+  const { capabilities, bridge, env, request } = await fixture();
+  capabilities(false);
+  const images = bridge.toolImages!;
+  const signal = new AbortController().signal;
+  const invalid = Buffer.from("invalid image");
+  expect(await images.preview(screenshot, signal, sha256Hex(invalid), invalid)).toEqual({});
+  expect(await images.preview(screenshot, signal, sha256Hex(invalid), TEST_PNG)).toEqual({});
+  expect(await images.preview(screenshot, AbortSignal.abort(), sha256Hex(TEST_PNG), TEST_PNG)).toEqual({});
+  expect(env.repos.messages.liveToolImages.size).toBe(0);
+  const result = await images.preview(screenshot, signal, sha256Hex(TEST_PNG), TEST_PNG);
+  expect(result).toEqual({ imageIds: [expect.stringMatching(/^admin-/)] });
+  expect(await images.preview(screenshot, signal, sha256Hex(TEST_PNG), TEST_PNG)).toEqual(result);
+  expect(env.repos.messages.liveToolImages.size).toBe(1);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("isolates saved admin previews from the owner's encrypted live and historical computer images", async () => {
+  const { env, repository, devices, owner, thread, capabilities, request, key, access, fileResolver, logger, bridge } = await fixture();
   const { db, repos, services, config } = env;
   const chat = new BotChatService({ services, repository, api: env.bot.api, devices });
   const collector = new ToolActivityCollector();
+  const preview = await bridge.toolImages!.preview(screenshot, new AbortController().signal, sha256Hex(TEST_PNG), TEST_PNG);
+  if (!("imageIds" in preview)) throw Error("Missing preview");
+  const imageIds = preview.imageIds as string[];
+  expect(imageIds[0]).toMatch(/^admin-/);
+  request.mockClear();
   const record = (path: string, snapshot?: string, isError = false) => collector.onEvent({
     type: "tool_execution_end", toolCallId: crypto.randomUUID(), toolName: "view_image", args: { path },
-    result: { details: { status: "completed" } }, isError, computerSnapshot: snapshot,
+    result: { details: { status: "completed" } }, isError, computerSnapshot: snapshot, imageIds: snapshot ? imageIds : undefined,
   });
   const snapshot = crypto.randomUUID();
   record(screenshot, snapshot);
@@ -133,7 +156,7 @@ it("serves only scoped live and historical computer tool images over the encrypt
   const activity = collector.snapshot()!;
   const draft = vi.spyOn(services.turnCoordinator, "draft").mockReturnValue({ text: "", thinking: "", toolActivity: activity });
   const save = () => repos.messages.insert({ threadId: thread.id, role: "assistant", textPlain: "done", content: { toolActivity: activity } });
-  const first = await save();
+  const first = await repos.messages.insert({ threadId: thread.id, role: "assistant", textPlain: "done", content: { toolActivity: activity }, toolImageIds: imageIds });
   const fork = await repos.threads.create({ title: "Child", userId: owner, topicId: null, origin: "web",
     device, parentThreadId: thread.id, forkPointMessageId: first.id });
   await save();
@@ -157,9 +180,31 @@ it("serves only scoped live and historical computer tool images over the encrypt
   expect(original).toMatch(/^pc-file-/);
   expect([failed, outside]).toEqual([undefined, undefined]);
   expect(live).toMatch(/^pc-snapshot-live-/);
-  expect(activity.calls[0].imageIds).toBeUndefined();
+  expect(activity.calls[0].imageIds).toEqual(imageIds);
+  expect(JSON.stringify(history)).not.toContain(imageIds[0]);
   expect(JSON.stringify(history)).not.toContain(snapshot);
-  expect((await repository.history(thread.id)).messages[0]!.toolActivity!.calls[0]!.imageIds).toBeUndefined();
+  const adminRead = (path: string) => fetch(new URL(path, server.url), { headers: admin });
+  const transcript = await (await adminRead(`/api/threads/${thread.id}/messages`)).json() as ChatHistory;
+  expect(transcript.thread.computer).toEqual({ name: "PC", platform: "windows", mode: "full" });
+  expect(transcript.thread).not.toHaveProperty("device");
+  const list = await (await adminRead(`/api/users/${owner}/threads`)).json() as { items: ChatHistory["thread"][] };
+  expect(list.items[0].computer).toEqual(transcript.thread.computer);
+  expect(list.items[0]).not.toHaveProperty("device");
+  expect(transcript.messages[0].toolActivity!.calls[0].imageIds).toEqual(imageIds);
+  const adminImage = (id: string) => `/api/threads/${id}/tool-images/${imageIds[0]}/full`;
+  expect((await adminRead(adminImage(thread.id))).status).toBe(200);
+  expect((await fetch(url(imageIds[0]), { headers })).status).toBe(400);
+  await bridge.endTurn();
+  expect(repos.messages.liveToolImages.size).toBe(0);
+  const saved = await adminRead(adminImage(fork.id));
+  expect(saved.status).toBe(200);
+  expect(saved.headers.get("Content-Type")).toBe("image/webp");
+  const data = Buffer.from(await saved.arrayBuffer());
+  expect(data.subarray(8, 12).toString()).toBe("WEBP");
+  expect(data).not.toEqual(TEST_PNG);
+  const unrelated = await repos.threads.create({ title: "Other", userId: owner, topicId: null, origin: "web", device });
+  expect((await adminRead(adminImage(unrelated.id))).status).toBe(404);
+  expect(request).not.toHaveBeenCalled();
   expect((await fetch(url(captured!))).status).toBe(401);
   expect((await fetch(url(captured!), { headers: admin })).status).toBe(403);
   expect((await fetch(url(captured!), { headers: other })).status).toBe(404);

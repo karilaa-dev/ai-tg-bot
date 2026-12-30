@@ -169,7 +169,9 @@ export const chatApi = {
   },
   send: async (threadId: string, input: Reply & { text: string; requestId: string; files: File[] }) => {
     const url = `/api/chat/threads/${threadId}/messages`;
-    if (!input.files.length) return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, browserMessageId: input.browserMessageId, questionId: input.questionId, questionAnswers: input.questionAnswers }));
+    const message = { text: input.text, requestId: input.requestId, browserMessageId: input.browserMessageId,
+      questionId: input.questionId, questionAnswers: input.questionAnswers };
+    if (!input.files.length) return chatJson<ChatSendResult>(url, json("POST", message));
     // The first draft can be sent before history loads. Positively identify
     // the destination before constructing multipart data, even on a retry.
     const session = requestSession;
@@ -198,7 +200,7 @@ export const chatApi = {
         deviceUploads.push(ticket.session);
       }
       checkSession();
-      return chatJson<ChatSendResult>(url, json("POST", { text: input.text, requestId: input.requestId, deviceUploads }));
+      return chatJson<ChatSendResult>(url, json("POST", { ...message, deviceUploads }));
     }
     if (computer !== false) throw new Error("Cannot verify the file destination.");
     const form = new FormData();

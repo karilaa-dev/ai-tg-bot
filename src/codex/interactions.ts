@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { interactiveQuestion, questionText, type QuestionItem } from "../application/question.js";
+import { questionsEnabled, interactiveQuestion, questionText, type QuestionItem } from "../application/question.js";
 import { telegramQuestion } from "../telegram/question.js";
 import { sendPlainWithThreadFallback } from "../ai/responseDelivery.js";
 import type { TurnInput } from "../ai/types.js";
@@ -14,7 +14,7 @@ import type { ThreadBridge } from "./threadBridge.js";
 
 const questions = z.array(z.object({
   id: z.string().min(1), question: z.string().min(1), isSecret: z.boolean(),
-  options: z.array(z.object({ label: z.string(), description: z.string() })).nullish(),
+  options: z.array(z.object({ label: z.string(), description: z.string().optional() })).nullish(),
 })).min(1);
 const asyncQuestions = z.array(z.object({ title: z.string(), options: z.array(z.string()).nullish() }));
 type Pending = { after: number; resolve(reply?: TurnRunMessage): void };
@@ -166,7 +166,7 @@ export class Interactions {
   async announce(item: Params) {
     const parsed = asyncQuestions.safeParse(item.questions);
     if (parsed.success && parsed.data.length) {
-      if (!this.input.config.CODEX_QUESTIONS_ENABLED) return;
+      if (!questionsEnabled(this.input.config.CODEX_QUESTIONS_ENABLED, !!this.input.thread.device_workspace)) return;
       await this.publish(parsed.data.map(({ title, options }) => ({
         title, choices: (options ?? []).map(label => ({ label })),
       })), true);
@@ -176,7 +176,7 @@ export class Interactions {
   }
 
   request(params: Params, cancelled: AbortSignal) {
-    if (!this.input.config.CODEX_QUESTIONS_ENABLED) return Promise.resolve({ answers: {} });
+    if (!questionsEnabled(this.input.config.CODEX_QUESTIONS_ENABLED, !!this.input.thread.device_workspace)) return Promise.resolve({ answers: {} });
     const timeout = typeof params.autoResolutionMs === "number" && params.autoResolutionMs > 0
       ? params.autoResolutionMs : 15 * 60_000;
     const signal = AbortSignal.any([this.signal, cancelled, AbortSignal.timeout(timeout)]);

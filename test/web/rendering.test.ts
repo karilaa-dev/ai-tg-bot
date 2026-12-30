@@ -61,6 +61,16 @@ it("distinguishes a new VM, reuse and no VM without inventing a price", () => {
   expect(render(0, 0, 0)).not.toMatch(/unavailable|\$/i);
 });
 
+it("labels paired replies with the saved computer and mode instead of No VM", () => {
+  const html = renderToStaticMarkup(createElement(MessageUsage, { usage: {
+    ...emptyUsage(), totalTokens: 30, modelCalls: 1, models: [], vm: { starts: 0, operations: 0, activeMs: 0 },
+    computer: { name: "Studio", platform: "macos", mode: "full" },
+  } }));
+  expect(html).toContain("Studio");
+  expect(html).toContain("macOS · Full access");
+  expect(html).not.toContain("No VM");
+});
+
 it("renders empty and zero-value graphs with finite coordinates and a keyboard day selector", () => {
   expect(renderToStaticMarkup(createElement(UsageGraphs, { daily: [] }))).toBe("");
   const html = renderToStaticMarkup(createElement(UsageGraphs, { daily: [{ ...emptyUsage(), date: "2026-09-13" }] }));

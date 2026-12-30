@@ -341,12 +341,12 @@ async function runNativeTurn(options: TurnOptions) {
         : { status: item.status ?? "completed" };
       // Consume the evidence immediately, before the capture queue can
       // observe another read of this filename. Discard failed views too.
-      const digest = kind === "imageView" && typeof item.path === "string" && rpc instanceof DeviceCodexRpc
+      const read = kind === "imageView" && typeof item.path === "string" && rpc instanceof DeviceCodexRpc
         ? rpc.imageReads?.take(item.path) : undefined;
       if (kind === "imageView" && !isError && !["cancelled", "canceled", "error"].includes(String(item.status))
         && typeof item.path === "string" && bridge?.toolImages) {
         const filePath = item.path;
-        track(bridge.toolImages.preview(filePath, active, digest).then(preview => {
+        track(bridge.toolImages.preview(filePath, active, read?.digest, read?.bytes).then(preview => {
           if (!active.aborted) emit?.({ ...common, type: "tool_execution_end", isError, args: { path: filePath },
             result: { details }, ...preview });
         }));

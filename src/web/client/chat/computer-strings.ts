@@ -2,7 +2,7 @@ import { useUiLanguage, type UiLanguage } from "../i18n.js";
 
 const en = {
   beta: "Beta",
-  warning: "While the app runs, this site can run commands and access your files. The website owner may also have access.",
+  warning: "While the app runs, this site can run commands and access your files. The website owner may also have access. Admins can review small previews of images the assistant opens, even when this computer is offline.",
   rename: "Rename computer",
   renameName: (name: string) => `Rename ${name}`,
   renameHint: "This name and icon appear on the website. Your computer keeps its system name.",
@@ -60,7 +60,7 @@ const en = {
 
 const ru: typeof en = {
   beta: "Бета",
-  warning: "Пока приложение работает, сайт может выполнять команды и работать с вашими файлами. Такой доступ может быть и у владельца сайта.",
+  warning: "Пока приложение работает, сайт может выполнять команды и работать с вашими файлами. Такой доступ может быть и у владельца сайта. Администраторы видят миниатюры открытых ассистентом изображений, даже когда компьютер не в сети.",
   rename: "Переименовать компьютер",
   renameName: name => `Переименовать ${name}`,
   renameHint: "Имя и значок видны на сайте. Системное имя компьютера останется прежним.",
@@ -118,7 +118,7 @@ const ru: typeof en = {
 
 const uk: typeof en = {
   beta: "Бета",
-  warning: "Поки застосунок працює, сайт може виконувати команди й отримувати доступ до файлів. Такий доступ може мати й власник сайту.",
+  warning: "Поки застосунок працює, сайт може виконувати команди й отримувати доступ до файлів. Такий доступ може мати й власник сайту. Адміністратори бачать мініатюри відкритих асистентом зображень, навіть коли комп’ютер не в мережі.",
   rename: "Перейменувати комп’ютер",
   renameName: name => `Перейменувати ${name}`,
   renameHint: "Назву та значок видно на сайті. Системна назва комп’ютера залишиться без змін.",

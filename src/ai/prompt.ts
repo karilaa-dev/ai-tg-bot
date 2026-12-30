@@ -1,3 +1,4 @@
+import { questionsEnabled } from "../application/question.js";
 import { officeFormat } from "../office/formats.js";
 import fs from "node:fs/promises";
 import type { ThreadRow, UserRow } from "../db/types.js";
@@ -160,7 +161,7 @@ export function renderDeliveryPrompt(input: {
         + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only when asked to reopen this chat.` : "")
       : "This bot has no configured website. Never invent a chat link or substitute a provider's site.",
     // The native thread can outlive a change to the worker's question setting.
-    input.config?.CODEX_QUESTIONS_ENABLED
+    questionsEnabled(input.config?.CODEX_QUESTIONS_ENABLED, !!input.device)
       ? "Use request_user_input when an answer is needed before continuing. Use request_user_input_async for a quiz or a set of independent questions on either client."
         + " Group related questions in one call. Put short choices or scale values in options. Omit options for open answers."
         + " For multiple selections include “Choose multiple”, “Выберите несколько” or “Оберіть кілька” in the title in the user's language. Free text is built in."

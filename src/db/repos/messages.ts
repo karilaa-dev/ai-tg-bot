@@ -22,7 +22,7 @@ export class MessagesRepo {
     codexTurnId?: string | null;
     toolImageIds?: string[];
   }): Promise<MessageRow> {
-    return this.db.transaction(async (tx) => {
+    const message = await this.db.transaction(async (tx) => {
       await lockThreadTransaction(tx, input.threadId);
       const inserted = await insertReturning<MessageRow>(
         tx,
@@ -45,7 +45,7 @@ export class MessagesRepo {
       if (input.role === "assistant" && input.toolImageIds?.length) {
         for (const id of new Set(input.toolImageIds)) {
           const image = this.liveToolImages.get(id);
-          if (image?.threadId !== input.threadId) continue;
+          if (id.startsWith("admin-") || image?.threadId !== input.threadId) continue;
           await tx.execute(sql`insert into tool_images(id, message_id, thumbnail, full_image)
             values (${id}, ${inserted.id}, ${image.thumbnail}, ${image.full})`);
         }
@@ -57,6 +57,15 @@ export class MessagesRepo {
       );
       return inserted;
     });
+    // A failed optional preview write must never roll back an answer.
+    if (input.role === "assistant") for (const id of new Set(input.toolImageIds)) {
+      if (!id.startsWith("admin-")) continue;
+      const image = this.liveToolImages.get(id);
+      if (image?.threadId !== input.threadId) continue;
+      await this.db.execute(sql`insert into tool_images(id, message_id, thumbnail, full_image)
+        values (${id}, ${message.id}, ${image.thumbnail}, ${image.full})`).catch(() => {});
+    }
+    return message;
   }
 
   async setCodexTurnId(messageId: number, turnId: string): Promise<void> {
