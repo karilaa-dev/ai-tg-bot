@@ -347,11 +347,12 @@ function createStreamPresenter(
 ): Emit {
   let liveActivity: ToolActivity | undefined;
   let draftThinking = "", telegramThinking = "";
+  const showProgress = input.user.stream_mode || input.thread.device_workspace || input.user.cloud_activity;
   const updatePresenter = (change: "text" | "reasoning" | "tool" = "reasoning") => {
     if (change !== "text") {
-      if (input.onDraft && (input.user.stream_mode || change === "tool")) {
+      if (input.onDraft && (showProgress || change === "tool")) {
         const summary = shaper.runSummary(true);
-        if (input.user.stream_mode) draftThinking = summary.reasoningSummaries.join("\n\n");
+        if (showProgress) draftThinking = summary.reasoningSummaries.join("\n\n");
         liveActivity = change === "tool" ? toolActivity.snapshot(summary, "running") : toolActivity.updateDraft(liveActivity, summary);
       }
       if (streamer) telegramThinking = shaper.streamingThinkingMd();

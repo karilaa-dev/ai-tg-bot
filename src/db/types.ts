@@ -66,6 +66,7 @@ interface MessagesTable {
 interface TurnRunsTable {
   id: number;
   origin: "telegram" | "web";
+  schedule_id: string | null;
   web_request_id: string | null;
   steering_open: number;
   steer_into_id: number | null;

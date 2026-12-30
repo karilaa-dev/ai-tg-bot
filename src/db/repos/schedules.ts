@@ -123,8 +123,9 @@ export class SchedulesRepo {
           scheduled: { id, origin: device ? "web" : thread.origin },
         });
         const interval = row.interval_minutes === null ? null : row.interval_minutes * 60_000;
-        const next = interval === null ? row.next_run_at : Math.max(now + (device ? 0 : CLOUD_MIN_INTERVAL_MS),
-          row.next_run_at + (Math.floor((now - row.next_run_at) / interval) + 1) * interval);
+        // A late computer check starts a fresh interval. Cloud schedules keep their original cadence.
+        const next = interval === null ? row.next_run_at : device ? now + interval
+          : Math.max(now + CLOUD_MIN_INTERVAL_MS, row.next_run_at + (Math.floor((now - row.next_run_at) / interval) + 1) * interval);
         await tx.execute(sql`update chat_schedules set enabled = ${interval === null ? 0 : 1}, next_run_at = ${next},
           last_run_at = ${now}, last_turn_id = ${accepted.turnRun.id}, updated_at = ${now} where id = ${id}`);
         return { threadId: thread.id, turnId: accepted.turnRun.id };

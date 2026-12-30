@@ -26,7 +26,7 @@ export function scheduledInput(message: MessageRow, computer: boolean) {
     `[Scheduled check: ${JSON.stringify(check.title)}]`,
     "Run this saved task now. Check time-sensitive facts for this run. Complete the parts you can verify and report any gaps.",
     computer && check.once
-      ? "If this follows a still-running job, use schedule_chat to re-arm this completed one-time check, then end the turn. Otherwise only change schedules on explicit request."
+      ? "Only after verifying the original job is still pending, use schedule_chat to re-arm this completed one-time check, then end the turn. Otherwise only change schedules on explicit request."
       : "Only change schedules if the saved task explicitly requests it.",
     "",
     check.prompt,

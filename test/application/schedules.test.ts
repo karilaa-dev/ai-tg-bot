@@ -23,7 +23,9 @@ it("runs a tool-created check through the normal conversation engine and surface
   if (!tool) throw new Error("Scheduling tool is not registered");
   expect(tool.parameters).toMatchObject({ type: "object" });
   const telegram: string[] = [];
+  const prompts: unknown[] = [];
   env.bot.api.config.use(async (prev, method, data, signal) => {
+    if (method === "sendMessage") prompts.push(data);
     if (method === "sendRichMessage") telegram.push(JSON.stringify(data));
     return prev(method, data, signal);
   });
@@ -39,6 +41,13 @@ it("runs a tool-created check through the normal conversation engine and surface
   await scheduler.tick(nextRunAt);
   await env.services.turnCoordinator.waitForIdle(thread.id);
   const history = await chat.history(user.tg_id, thread.id);
+  expect(await env.repos.turnRuns.listForThread(thread.id)).toMatchObject([{ origin: "telegram" }]);
+  expect(prompts).toContainEqual(expect.objectContaining({
+    text: "⏰ <b>Weather</b>\nCheck today's weather", parse_mode: "HTML", disable_notification: true,
+  }));
+  const savedPrompt = await env.repos.messages.get(history.messages.at(-2)!.id);
+  expect(savedPrompt?.tg_message_id).toBeGreaterThan(0);
+  expect(telegram.join("")).not.toContain("reply_parameters");
   expect(history.messages.at(-2)).toMatchObject({ role: "user", text: "Check today's weather", scheduled: { title: "Weather", time: nextRunAt } });
   expect(history.messages.at(-1)).toMatchObject({ role: "assistant", scheduledReply: true, text: expect.stringContaining("Check today's weather") });
   expect(telegram.some(text => text.includes("⏰") && text.includes("Echo:"))).toBe(true);

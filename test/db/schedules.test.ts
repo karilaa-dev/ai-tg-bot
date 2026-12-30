@@ -129,10 +129,13 @@ describe("durable scheduled chats", () => {
     const local = await repos.threads.create({ userId: 42, topicId: null, title: "Local", device, origin: "web" });
     const saved = await repos.schedules.create(42, { ...input(), threadId: local.id, intervalMinutes: 1, nextRunAt: now + 1 });
     const enqueue = () => repos.schedules.enqueue(42, saved.id, now, () => true);
-    advance(1);
+    // A reconnect 45 seconds after the due time must not trigger a second check 15 seconds later.
+    advance(45_001);
     expect(await enqueue()).toBeTruthy();
     expect((await repos.schedules.list(42))[0]?.nextRunAt).toBe(now + 60_000);
-    advance(60_000);
+    advance(30_000);
+    expect(await enqueue()).toBeNull();
+    advance(30_000);
     expect(await repos.schedules.due(now)).toEqual([]);
     expect(await enqueue()).toBeNull();
     await db.db.execute(sql`update turn_runs set status = 'succeeded', started_at = ${now}`);

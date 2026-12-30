@@ -3,7 +3,7 @@ import type { Emit } from "../../src/codex/turn.js";
 import { describe, expect, it, vi } from "vitest";
 import { runTurn } from "../../src/ai/agentTurnEngine.js";
 import { ToolActivityCollector } from "../../src/ai/toolActivity.js";
-import { type TurnInput } from "../../src/ai/types.js";
+import type { TurnDraft, TurnInput } from "../../src/ai/types.js";
 import { loadTestConfig } from "../../src/config.js";
 import { deferred } from "../helpers/async.js";
 import { DraftStreamer } from "../../src/telegram/draftStreamer.js";
@@ -13,6 +13,39 @@ function completed(text = "Completed answer") {
 }
 
 describe("turn streaming", () => {
+  it.each([
+    { chat: "computer", computer: true, cloud: false, progress: true },
+    { chat: "opted-in cloud", computer: false, cloud: true, progress: true },
+    { chat: "default cloud", computer: false, cloud: false, progress: false },
+  ])("handles $chat progress independently of disabled reply streaming", async ({ computer, cloud, progress }) => {
+    const controller = new AbortController();
+    const drafts: TurnDraft[] = [];
+    await runTurn({
+      api: { sendMessage: async () => ({ message_id: 0 }) }, chatId: 1, config: loadTestConfig(),
+      repos: { messages: { insert: async () => ({ id: 1 }) }, files: { listForMessage: async () => [] } },
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      user: { tg_id: 1, stream_mode: 0, cloud_activity: Number(cloud), lang: "en" },
+      thread: { id: fixtureUuid(1), title: "Test", device_workspace: computer ? "{}" : null },
+      origin: "web", text: "work", t: (key: string) => key, signal: controller.signal,
+      onDraft: (draft: TurnDraft) => drafts.push(draft),
+      codex: { runtime: async () => ({
+        bridge: { beginTurn: async () => undefined, endTurn: async () => undefined },
+        run: async (_input: unknown, _message: unknown, emit: Emit) => {
+          emit({ type: "commentary", delta: "Inspecting files." });
+          emit({ type: "tool_execution_start", toolCallId: "read", toolName: "read", args: {} });
+          emit({ type: "tool_execution_end", toolCallId: "read", toolName: "read", result: {}, isError: false });
+          emit({ type: "commentary", delta: "Found the issue." });
+          emit({ type: "answer", delta: "Draft answer" });
+          controller.abort();
+          return completed();
+        },
+      }) },
+    } as unknown as TurnInput);
+    expect(drafts[0]?.thinking).toBe(progress ? "Inspecting files." : "");
+    expect(drafts.at(-1)?.toolActivity?.reasoning.includes("Found the issue.")).toBe(progress);
+    expect(drafts.every(draft => draft.text === "")).toBe(true);
+  });
+
   it("honors Stop for the answer draft while its final summary is being sent", async () => {
     const controller = new AbortController();
     const summaryStarted = deferred<void>();
