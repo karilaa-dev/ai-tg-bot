@@ -47,8 +47,8 @@ Enable web chat and the existing Codex and Modal credentials. Set these values o
 
 | Setting | Purpose |
 | --- | --- |
-| `MINECRAFT_CLIENT_ID` | Your approved Microsoft public client for consumer device-code login with access to Minecraft Java services. |
-| `MINECRAFT_AUTH_FLOW` | Defaults to `microsoft` for a registered consumer application. Use `afkfleet` for the Live device flow with the corresponding public client. The login screen tells users when Microsoft may show Nintendo Switch. |
+| `MINECRAFT_CLIENT_ID` | Optional override for your own public application. Leave unset to use the built-in afkfleet client and Live device flow. Microsoft may show Nintendo Switch during login. |
+| `MINECRAFT_AUTH_FLOW` | Only applies to a custom ID. Defaults to `microsoft` for a registered consumer app. Use `afkfleet` for a Live-compatible client. |
 | `MINECRAFT_TOKEN_KEY` | Stable, private 32-byte key encoded as 64 hexadecimal characters. Back it up securely. Losing it requires relinking accounts. |
 | `MINECRAFT_IMAGE_ID` | Prebuilt runtime image ID from an explicit `bun run minecraft:build --publish` for the configured Modal app. |
 | `MINECRAFT_IMAGE_ID_FILE` | Optional alternative to a fixed image. Each new connection reads the ID from this local file. A fixed ID takes precedence. |

@@ -207,7 +207,7 @@ describe("renderSystemPrompt", () => {
 
   it("routes live Minecraft tasks from regular chats and keeps advice and file analysis here", async () => {
     const config = loadTestConfig({ WEB_ENABLED: true, WEB_PUBLIC_URL: "https://bot.example",
-      MINECRAFT_CLIENT_ID: "private-client", MINECRAFT_TOKEN_KEY: "a".repeat(64), MINECRAFT_IMAGE_ID: "im-private" });
+      MINECRAFT_TOKEN_KEY: "a".repeat(64), MINECRAFT_IMAGE_ID: "im-private" });
     const device = { deviceId: fixtureUuid(5), name: "PC", mode: "full", platform: "linux", folder: "/work" } as const;
     for (const computer of [undefined, device]) {
       const prompt = await renderSystemPrompt(config, computer);
@@ -218,10 +218,10 @@ describe("renderSystemPrompt", () => {
         expect(client).toContain("Do not play Minecraft");
         expect(client).toContain("[Toybox → Minecraft](https://bot.example/?view=minecraft)");
         expect(client).toContain("Nothing transfers automatically");
-        expect(client).not.toMatch(/private-client|im-private|a{64}/);
+        expect(client).not.toMatch(/00000000441cc96b|im-private|a{64}/);
       }
     }
-    for (const missing of ["WEB_ENABLED", "MINECRAFT_CLIENT_ID", "MINECRAFT_TOKEN_KEY", "MINECRAFT_IMAGE_ID"]) {
+    for (const missing of ["WEB_ENABLED", "MINECRAFT_TOKEN_KEY", "MINECRAFT_IMAGE_ID"]) {
       const client = renderDeliveryPrompt({ config: { ...config, [missing]: undefined } });
       expect(client).toContain("Do not play Minecraft");
       expect(client).toContain("unavailable on this installation");

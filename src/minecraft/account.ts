@@ -5,10 +5,10 @@ import type { AppConfig } from "../config.js";
 import type { Profile } from "./types.js";
 import { WebHttpError } from "../web/auth.js";
 
-// Worker-side adaptation of afkfleet's msauth adapter and link flow. Use our
-// own public client by default. The optional afkfleet flow uses the matching
-// Live endpoints, scope and Xbox ticket format together.
+// afkfleet's public application ID is tied to the Live endpoints, scope and Xbox ticket format.
+// User credentials come only from the device-code exchange.
 // https://github.com/noah-gabel/afkfleet/tree/bcf56398750129ecc426eade5547526b367578c2/crates/fleet-server/src/infra/msauth
+const afkfleetClientId = "00000000441cc96b";
 const microsoft = "https://login.microsoftonline.com/consumers/oauth2/v2.0/";
 const minecraft = "https://api.minecraftservices.com/";
 const live = "https://login.live.com/";
@@ -105,7 +105,13 @@ export async function resolvePlayer(name: string) {
 }
 
 export class MinecraftAuth {
-  constructor(private clientId: string, readonly flow: AppConfig["MINECRAFT_AUTH_FLOW"] = "microsoft") {}
+  private readonly clientId: string;
+  readonly flow: AppConfig["MINECRAFT_AUTH_FLOW"];
+
+  constructor(clientId?: string, flow: AppConfig["MINECRAFT_AUTH_FLOW"] = "microsoft") {
+    this.clientId = clientId || afkfleetClientId;
+    this.flow = clientId ? flow : "afkfleet";
+  }
   private get scope() {
     return this.flow === "afkfleet" ? "service::user.auth.xboxlive.com::MBI_SSL" : "XboxLive.signin offline_access";
   }

@@ -116,12 +116,12 @@ export const codexChatDefaults = z.object(ConfigSchema.shape).pick({
   CODEX_TURN_TIMEOUT_MS: true, CODEX_IDLE_COMPACTION_MIN_TOKENS: true, CODEX_PROMPT_CACHE_TTL_MS: true,
 }).parse({});
 
-export type MinecraftConfig = Pick<AppConfig, "WEB_ENABLED" | "MINECRAFT_CLIENT_ID" | "MINECRAFT_TOKEN_KEY" | "MINECRAFT_IMAGE_ID" | "MINECRAFT_IMAGE_ID_FILE">;
+export type MinecraftConfig = Pick<AppConfig, "WEB_ENABLED" | "MINECRAFT_TOKEN_KEY" | "MINECRAFT_IMAGE_ID" | "MINECRAFT_IMAGE_ID_FILE">;
 
 export function isMinecraftConfigured(config: MinecraftConfig): config is MinecraftConfig & {
-  MINECRAFT_CLIENT_ID: string; MINECRAFT_TOKEN_KEY: string;
+  MINECRAFT_TOKEN_KEY: string;
 } {
-  return Boolean(config.WEB_ENABLED && config.MINECRAFT_CLIENT_ID && config.MINECRAFT_TOKEN_KEY && (config.MINECRAFT_IMAGE_ID || config.MINECRAFT_IMAGE_ID_FILE));
+  return Boolean(config.WEB_ENABLED && config.MINECRAFT_TOKEN_KEY && (config.MINECRAFT_IMAGE_ID || config.MINECRAFT_IMAGE_ID_FILE));
 }
 
 export function isBrowserUseConfigured(

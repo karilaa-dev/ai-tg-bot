@@ -25,7 +25,9 @@ const open = { id: "move", title: "Move items", state: "running" as const };
 describe("Minecraft Java sign-in", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
   it.each(["afkfleet", "microsoft"] as const)("uses consistent %s device, refresh and Xbox requests", async flow => {
-    const auth = new MinecraftAuth("test-app", flow);
+    const auth = flow === "afkfleet" ? new MinecraftAuth() : new MinecraftAuth("test-app");
+    expect(auth.flow).toBe(flow);
+    const clientId = flow === "afkfleet" ? "00000000441cc96b" : "test-app";
     const responses = [
       Response.json({ user_code: "user", device_code: "device", verification_uri: "https://www.microsoft.com/link", expires_in: 900 }),
       Response.json({ error: "authorization_pending" }, { status: 400 }),
@@ -49,7 +51,10 @@ describe("Minecraft Java sign-in", () => {
     const scope = legacy ? "service::user.auth.xboxlive.com::MBI_SSL" : "XboxLive.signin offline_access";
     expect(start[0]).toBe(endpoint + (legacy ? "oauth20_connect.srf" : "devicecode"));
     expect((start[1].body as URLSearchParams).get("scope")).toBe(scope);
-    expect(poll[0]).toBe(endpoint + (legacy ? "oauth20_token.srf?client_id=test-app" : "token"));
+    for (const [, options] of [start, poll, refresh]) {
+      expect((options.body as URLSearchParams).get("client_id")).toBe(clientId);
+    }
+    expect(poll[0]).toBe(endpoint + (legacy ? "oauth20_token.srf?client_id=" + clientId : "token"));
     expect((refresh[1].body as URLSearchParams).get("scope")).toBe(scope);
     expect(JSON.parse(String(xbox[1].body)).Properties.RpsTicket).toBe(legacy ? "renewed" : "d=renewed");
     expect(JSON.parse(String(game[1].body)).identityToken).toBe("XBL3.0 x=uhs;xsts");
