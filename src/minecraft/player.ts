@@ -228,7 +228,10 @@ export class Players {
         await log({ kind: "task", text: "Owner stopped all tasks." });
       }
       state.manual = !signal || undefined;
-      if (!signal) state.disconnectedAt = Date.now();
+      if (!signal) {
+        state.disconnectedAt = Date.now();
+        delete state.outbox;
+      }
       state.paused = state.tasks.some(openTask);
       if (state.player === "disconnecting") return state.session;
       state.generation++;

@@ -115,6 +115,35 @@ describe("private Minecraft workspace", () => {
     expect((await service.snapshot(42, "chat", messageId)).messages.map(m => m.text)).toEqual(["Stock confirmed."]);
   });
 
+  it("recovers queued website attachments once and never replays an uncertain submission", async () => {
+    const sent = crypto.randomUUID();
+    const queued = crypto.randomUUID();
+    await store.saveFiles(42, [{ name: "stock.csv", data: Buffer.from("oak,16") }], async (bot, files, log) => {
+      await log({ kind: "owner", text: "Move a stack", request: "message-" + sent });
+      await log({ kind: "owner", text: "Check stock", request: "message-" + queued, files });
+      bot.state.outbox = [{ request: "message-" + sent, sending: true }, { request: "message-" + queued }];
+    });
+    await service.close();
+    store = new MinecraftStore(root, 128_000);
+    let claimed: unknown;
+    const submit = vi.fn(async (_text: string, _files?: unknown, claim?: () => Promise<void>) => {
+      await claim!();
+      claimed = (await store.load(42))?.state.outbox;
+    });
+    service = new MinecraftService(store, testSetup(store, server), provider, () =>
+      ({ send: submit, reply, busy: false, async close() {}, stop }), async user => user === 42);
+    await service.send(42, { text: "Check stock", requestId: queued });
+    await service.send(42, { text: "Move a stack", requestId: sent });
+    await vi.waitFor(async () => expect((await store.load(42))?.state.outbox).toBeUndefined());
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(claimed).toEqual([{ request: "message-" + queued, sending: true }]);
+    expect(submit.mock.calls[0][0]).toContain("Check stock");
+    expect(submit.mock.calls[0][1]).toMatchObject([{ name: "stock.csv" }]);
+    const messages = (await service.snapshot(42)).messages;
+    expect(messages.filter(m => m.kind === "owner")).toHaveLength(2);
+    expect(messages.at(-1)?.text).toContain("Check progress before retrying");
+  });
+
   it("serializes overlapping sends without locking out file-only followups or replaying a request", async () => {
     const a = { requestId: crypto.randomUUID(), text: "Open the chest" };
     const b = { requestId: crypto.randomUUID(), text: "", files: [new File(["oak,16"], "note.csv")] };

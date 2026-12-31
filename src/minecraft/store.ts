@@ -21,6 +21,7 @@ export interface State extends Board {
   session?: string;
   inventorySession?: string;
   ownerSince?: number;
+  outbox?: { request: string; sending?: boolean }[];
   manual?: boolean;
   disconnectedAt?: number;
   idleCompact?: { expiresAt: number; provider: string; model: string };
@@ -43,10 +44,10 @@ export function publicBoard(state: State): Board {
 function readState(raw: string): State {
   // Keep only current fields when reading a profile created by an older worker.
   const state: State = JSON.parse(raw);
-  const { codex, toolVersion, worldSince, session, inventorySession, ownerSince, manual, disconnectedAt, idleCompact, generation, inFlight } = state;
+  const { codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight } = state;
   // A pending release without an owner request should not survive an upgrade.
   if (state.player === "disconnecting" && manual === false) state.player = "recovering";
-  return { ...publicBoard(state), codex, toolVersion, worldSince, session, inventorySession, ownerSince, manual, disconnectedAt, idleCompact, generation, inFlight };
+  return { ...publicBoard(state), codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight };
 }
 export function required(bot?: Bot): asserts bot is ConfiguredBot {
   if (!bot?.thread || !bot.server) throw new WebHttpError(409, "Finish Minecraft setup first.");
@@ -290,6 +291,11 @@ export class MinecraftStore {
       sql`select id, at_ms, kind, payload from minecraft_events where thread_id = ${thread} and id < ${before} and id > ${after}
         ${where} ${task ? sql`and json_extract(payload,'$.task') = ${task}` : sql``} order by id desc limit ${limit}`);
     return rows.reverse().map(row => ({ id: row.id, at: row.at_ms, kind: row.kind, ...JSON.parse(row.payload) }));
+  }
+  async ownerMessage(user: number, thread: string, request: string) {
+    const row = await queryOne<{ payload: string }>(await this.database(user),
+      sql`select payload from minecraft_events where thread_id = ${thread} and request_id = ${request} and kind = 'owner'`);
+    return row && JSON.parse(row.payload) as Pick<Entry, "text" | "files">;
   }
   async messageId(user: number, thread: string, request: string) {
     return (await queryOne<{ id: number }>(await this.database(user),

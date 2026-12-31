@@ -116,7 +116,7 @@ export interface AgentSession {
   readonly terraLive?: ReturnType<BotReply["live"]>;
   readonly compacting?: MessageDetails["action"];
   readonly responding?: boolean;
-  send(text: string, files?: BotFile[]): Promise<void>;
+  send(text: string, files?: BotFile[], beforeSubmit?: () => Promise<void>): Promise<void>;
   reply(prompt: string): Promise<string>;
   compact?(idle?: IdleWindow): Promise<void>;
   stop(): Promise<void>;
@@ -443,7 +443,7 @@ export class MinecraftAgents implements AgentSession {
     }
   }
 
-  send(text: string, files: BotFile[] = []) {
+  send(text: string, files: BotFile[] = [], beforeSubmit?: () => Promise<void>) {
     const signal = this.work.signal;
     return this.queue(async () => {
       if (signal.aborted) return;
@@ -456,6 +456,7 @@ export class MinecraftAgents implements AgentSession {
         const external = this.external;
         const running = external?.id ?? (current?.ended ? undefined : current?.id);
         if (running) {
+          await beforeSubmit?.();
           try {
             await steerTurn(rpc, threadId, running, { input, additionalContext: { gameplayPolicy } }, signal);
             if (external && external === this.external) {
@@ -475,6 +476,7 @@ export class MinecraftAgents implements AgentSession {
         }
         await current?.done;
         const status = await raceWithAbort(this.host.status(), signal);
+        if (!running) await beforeSubmit?.();
         signal.throwIfAborted();
         const active: Turn = { reply: new BotReply(), done: Promise.resolve() };
         const ready = Promise.withResolvers<void>();

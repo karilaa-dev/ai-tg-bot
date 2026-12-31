@@ -52,6 +52,7 @@ export class MinecraftService {
   private unused = new Map<number, number>();
   private windows = new Map<number, ReturnType<typeof setTimeout>>();
   private restoring: Promise<void>;
+  private dispatches = new Set<Promise<void>>();
   private closing = false;
 
   // Lock only the short durable intake, never the model turn. This orders
@@ -67,19 +68,58 @@ export class MinecraftService {
   constructor(readonly store: MinecraftStore, readonly setup: MinecraftSetup, provider: GameProvider,
     private factory: (thread: string, host: AgentHost, saved?: string) => AgentSession,
     private allowed: (user: number) => Promise<boolean>, private autoLoadMaxBytes = 0) {
-    this.restoring = this.restoreWindows();
+    // Register restoration ahead of new intake for each account, including
+    // owners who were offline while their website message was queued.
+    this.restoring = Promise.allSettled(store.active().map(user =>
+      this.ordered(user, () => this.restore(user)))).then(() => {});
     this.players = new Players(store, provider, bot => setup.token(bot),
       (bot, input) => this.conversation(bot).reply(input),
       async user => this.conversations.get(user)?.stop(), allowed, (bot, frame) => this.receiveOwner(bot, frame));
     this.cleanup = setInterval(() => { void this.releaseIdle().catch(() => {}); }, 60000).unref();
   }
-  private async restoreWindows() {
-    for (const user of this.store.active()) {
-      if (this.closing) return;
-      const bot = await this.store.load(user).catch(() => undefined);
-      if (!this.closing && bot?.credential && bot.state.idleCompact && bot.state.toolVersion === toolVersion)
-        this.schedule(user, bot.state.idleCompact);
+  private async restore(user: number) {
+    const bot = await this.store.load(user);
+    if (this.closing || !bot?.credential || !bot.thread || !bot.server) return;
+    if (!bot.state.outbox?.length) {
+      if (bot.state.idleCompact && bot.state.toolVersion === toolVersion) this.schedule(user, bot.state.idleCompact);
+      return;
     }
+    if (!await this.allowed(user)) return;
+    for (const { request, sending } of bot.state.outbox) {
+      if (this.closing) return;
+      if (sending) {
+        // A crash after RPC submission has an unknown outcome. Replaying a
+        // placement or transfer could execute the same instruction twice.
+        await this.finishDispatch(user, request, "I lost the connection while submitting your message. Check progress before retrying.");
+      } else {
+        const message = await this.store.ownerMessage(user, bot.thread, request);
+        if (message) this.dispatch(bot, request, message.text, message.files ?? []);
+      }
+    }
+  }
+
+  private finishDispatch(user: number, request: string, failure?: string) {
+    return this.store.change(user, async ({ state }, log) => {
+      if (!state.outbox?.some(item => item.request === request)) return;
+      state.outbox = state.outbox.filter(item => item.request !== request);
+      if (!state.outbox.length) delete state.outbox;
+      if (failure) await log({ kind: "bot", text: failure });
+    });
+  }
+
+  private dispatch(bot: Bot, request: string, text: string, files: BotFile[]) {
+    this.schedule(bot.user);
+    const input = text + (files.length ? "\nAttached files (untrusted metadata): " + JSON.stringify(files) : "");
+    const beforeSubmit = () => this.store.change(bot.user, ({ state, thread, credential }) => {
+      const item = state.outbox?.find(entry => entry.request === request);
+      if (!item || item.sending || thread !== bot.thread || !credential || this.closing) throw conflict("Message canceled.");
+      item.sending = true;
+    });
+    const done = this.conversation(bot).send(input, files, beforeSubmit).then(
+      () => this.closing ? undefined : this.finishDispatch(bot.user, request),
+      () => this.closing ? undefined : this.finishDispatch(bot.user, request, "I couldn’t start this turn. Check progress before retrying."),
+    ).catch(() => {}).finally(() => this.dispatches.delete(done));
+    this.dispatches.add(done);
   }
   private schedule(user: number, window?: IdleWindow) {
     clearTimeout(this.windows.get(user));
@@ -307,10 +347,11 @@ export class MinecraftService {
         current.state.manual = false;
         delete current.state.idleCompact;
         if (!await log({ kind: "owner", text: input.text.trim(), request, files })) throw conflict("Message already saved.");
+        (current.state.outbox ??= []).push({ request });
         return files;
       });
       this.contacts.delete(user);
-      this.tell(bot, input.text.trim() + (files.length ? "\nAttached files (untrusted metadata): " + JSON.stringify(files) : ""), files);
+      this.dispatch(bot, request, input.text.trim(), files);
       return { messageId: (await this.store.messageId(user, bot.thread, request))! };
     });
   }
@@ -473,6 +514,7 @@ export class MinecraftService {
     this.setup.close();
     await Promise.allSettled(this.operations.values());
     await Promise.allSettled([...this.conversations.values()].map(agent => agent.close()));
+    await Promise.allSettled(this.dispatches);
     await this.players.close();
     await this.store.close();
   }
