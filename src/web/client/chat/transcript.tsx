@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { SkeletonLine } from "@cloudflare/kumo/components/loader";
-import type { ChatHistory } from "../../chat-types.js";
 import type { WebMessage, WebThreadActivity } from "../../types.js";
 import { routeChunk, useRoute } from "../route-chunk.js";
 import type { LiveChainState } from "../tool-details.js";
-import type { TranscriptBody } from "./message-view.js";
+import type { TranscriptBody, TranscriptHistory } from "./message-view.js";
 import { useChatStrings } from "./strings.js";
 
 // Rich message rendering, syntax highlighting and OpenUI are needed only inside a conversation.
@@ -19,7 +18,7 @@ export function TranscriptSkeleton() {
 }
 
 type TranscriptProps = Omit<ComponentProps<typeof TranscriptBody>, "history"> & {
-  history: ChatHistory | null;
+  history: TranscriptHistory | null;
   onRendered?: () => void;
 };
 
@@ -64,7 +63,7 @@ const remaining = (node: HTMLElement) => node.scrollHeight - node.scrollTop - no
 export const nearLatest = (node: HTMLElement) => remaining(node) <= followDistance;
 
 /** Both readers follow new content until the user scrolls away. A prepend preserves the reading position. */
-export function useTranscriptScroll(history: ChatHistory | null, pending?: readonly unknown[]) {
+export function useTranscriptScroll(history: TranscriptHistory | null, pending?: readonly unknown[]) {
   const viewport = useRef<HTMLDivElement>(null);
   const anchor = useRef<number | null>(null);
   const following = useRef(true);

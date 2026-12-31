@@ -11,7 +11,7 @@ const DAY = 86_400_000;
 const baseUsdPerSecond = MODAL_REQUESTS.cpu * 0.00003942 + MODAL_REQUESTS.memoryMiB / 1024 * 0.00000667;
 
 type Cost = NonNullable<WebUsageTotals["modalCost"]>;
-function addCost(bucket: WebUsageTotals | undefined, usd: number, basis: Cost["basis"]) {
+function addCost(bucket: Pick<WebUsageTotals, "modalCost"> | undefined, usd: number, basis: Cost["basis"]) {
   if (!bucket) return;
   const cost = bucket.modalCost ??= { usd: 0, basis };
   cost.usd += usd;
@@ -28,6 +28,7 @@ interface Activity {
 export class ModalUsage {
   private readonly activity = new Map<number, Map<number, Activity>>();
   private readonly owners = new Map<string, number>();
+  private readonly players = new Map<string, { userId: number; days: Map<number, number> }>();
   private firstDay = Infinity;
 
   constructor(private readonly scope: UsageScope, private readonly costs?: SandboxCosts) {}
@@ -64,6 +65,18 @@ export class ModalUsage {
     this.firstDay = Math.min(this.firstDay, day);
   }
 
+  // A player has a dedicated volume and can remain connected between turns.
+  // Split elapsed time over UTC days without changing the shared chat allocation.
+  recordMinecraft(userId: number, threadId: string, start: number, end: number) {
+    const player = this.players.get(threadId) ?? { userId, days: new Map<number, number>() };
+    this.players.set(threadId, player);
+    for (let day = Math.floor(start / DAY) * DAY; day < end; day += DAY) {
+      const ms = Math.min(day + DAY, end) - Math.max(day, start);
+      player.days.set(day, (player.days.get(day) ?? 0) + ms);
+      this.firstDay = Math.min(this.firstDay, day);
+    }
+  }
+
   // A single-chat report needs the other chats' VM time only on the days
   // this chat used the sandbox. Limit SQL parameters even for long histories.
   *siblingFilters() {
@@ -92,14 +105,46 @@ export class ModalUsage {
       // Include charges on quiet days, such as downloads and idle time.
       const start = report.since ?? Math.min(this.firstDay, today);
       for (let day = start; day <= today; day += DAY) days.push(day);
-    } else days.push(...this.activity.keys());
+    } else {
+      const activeDays = new Set(this.activity.keys());
+      for (const player of this.players.values()) {
+        for (const day of player.days.keys()) activeDays.add(day);
+      }
+      days.push(...activeDays);
+    }
     if (!days.length) return;
 
-    const prices = this.owners.size ? await this.costs?.load(days, signal) : undefined;
+    const prices = this.owners.size || this.players.size ? await this.costs?.load(days, signal) : undefined;
     signal?.throwIfAborted();
     if (prices && prices.size < days.length) report.modalCostsIncomplete = true;
     const daily = new Map(report.daily.map(bucket => [Date.parse(bucket.date), bucket]));
     const threads = new Map(report.threads.map(thread => [thread.id, thread]));
+    const people = new Map(report.users?.map(user => [user.id, user]));
+    if (report.modalCostsIncomplete) {
+      for (const owner of this.owners.values()) {
+        const person = people.get(owner);
+        if (person) person.modalCostsIncomplete = true;
+      }
+    }
+    for (const [id, player] of this.players) {
+      const person = people.get(player.userId);
+      for (const [day, ms] of player.days) {
+        const charge = prices?.get(day)?.get("mc-" + id);
+        const usd = charge ?? ms / 1000 * baseUsdPerSecond;
+        const basis = charge === undefined ? "estimated" : "reported";
+        addCost(report.totals, usd, basis);
+        addCost(daily.get(day), usd, basis);
+        addCost(threads.get(id), usd, basis);
+        addCost(person, usd, basis);
+        addCost(person?.minecraft, usd, basis);
+        if (prices && !prices.has(day)) {
+          const game = threads.get(id)?.minecraft;
+          if (game) game.modalCostsIncomplete = true;
+          if (person) person.modalCostsIncomplete = true;
+          if (person?.minecraft) person.minecraft.modalCostsIncomplete = true;
+        }
+      }
+    }
     for (const day of days) {
       const users = this.activity.get(day);
       const charges = new Map<number, number>();
@@ -109,6 +154,7 @@ export class ModalUsage {
         charges.set(owner, usd);
         if (!single) {
           addCost(report.totals, usd, "reported");
+          addCost(people.get(owner), usd, "reported");
           addCost(daily.get(day), usd, "reported");
           if (!users?.has(owner) && usd > 0) report.unassignedModalCostUsd = (report.unassignedModalCostUsd ?? 0) + usd;
         }
@@ -121,6 +167,7 @@ export class ModalUsage {
           addCost(threads.get(id), usd, basis);
           if (single || charge === undefined) {
             addCost(report.totals, usd, basis);
+            addCost(people.get(owner), usd, basis);
             addCost(daily.get(day), usd, basis);
           }
         }

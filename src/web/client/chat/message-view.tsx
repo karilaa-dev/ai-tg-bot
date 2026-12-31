@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
-import { IconCalendarClock, IconChevronDown, IconGitFork, IconPaperclip } from "@tabler/icons-react";
+import { IconBrandMinecraft, IconLock, IconCalendarClock, IconChevronDown, IconGitFork, IconPaperclip } from "@tabler/icons-react";
 import { isQuestionReceipt } from "../../../application/question.js";
 import { resolveOpenUiLanguage } from "../../../openui/language.js";
 import { attachmentKind } from "../../media.js";
@@ -39,8 +39,12 @@ function loadsWhenVisible(message: ChatMessage, file: WebAttachment) {
   return kind === "image" || kind === "video" || kind === "audio";
 }
 
+export type TranscriptHistory = Pick<ChatHistory, "messages" | "chain" | "newerCursor" | "draft" | "maxFileBytes" | "autoLoadMaxBytes"> & {
+  thread: Pick<ChatHistory["thread"], "device" | "archived">;
+};
+
 interface MessagesProps {
-  history: ChatHistory;
+  history: TranscriptHistory;
   threadId: string;
   files: TranscriptFiles;
   groupedActivity: boolean;
@@ -174,6 +178,15 @@ const MessageView = memo(function MessageView({ message, groupedActivity, format
           </summary>
           <div className="chat-plain">{message.text}</div>
         </details>
+      : message.minecraftSender && message.role === "user" ? <div className="chat-bubble">
+          <div className="mc-origin">
+            <IconBrandMinecraft size={15} aria-hidden="true" />
+            <strong>{message.minecraftSender.name}</strong>
+            <span>Minecraft</span>
+            {message.minecraftSender.private && <IconLock size={13} aria-label={t.privateMessage} />}
+          </div>
+          <div className="chat-plain" dir="auto">{message.text}</div>
+        </div>
       : message.text && <div className={assistant ? "chat-prose" : "chat-bubble"}><RichText text={message.text} /></div>}
     {!message.browserSignIn && browser}
     {openui && <div className="chat-openui"><GenerativeResponse source={openui} onAction={onAction} language={answerLanguage} imageSource={messageImageSource} onImagesRendered={imagesRendered} /></div>}

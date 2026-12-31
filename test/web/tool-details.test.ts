@@ -1,3 +1,6 @@
+import { questionHistory } from "../../src/web/client/chat/minecraft-history.js";
+import type { Activity } from "../../src/minecraft/types.js";
+import { minecraftProgress } from "../../src/web/client/chat/minecraft-strings.js";
 import { fixtureUuid } from "./uuid-fixtures.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -7,12 +10,45 @@ import { messageView } from "../../src/web/message-view.js";
 import type { MessageRow } from "../../src/db/types.js";
 import type { ToolCallDetail } from "../../src/ai/toolActivity.js";
 
+it("labels player actions without changing coordinates or unknown console messages", () => {
+  expect(minecraftProgress("move_stack · -340, 70, -24", "en")).toBe("Moving items · -340, 70, -24");
+  expect(minecraftProgress("pickup", "uk")).toBe("Підбираю предмети");
+  expect(minecraftProgress("Approaching storage", "ru")).toBe("Подхожу к хранилищу");
+  expect(minecraftProgress("Server closed", "en")).toBe("Server closed");
+});
+
 function row(content: unknown): MessageRow {
   return { id: 1, thread_id: fixtureUuid(1), role: "assistant", kind: "text", text_plain: "Result", content_json: JSON.stringify(content),
     thinking: "Tool calls: 1\n\nOlder saved tool summary", created_at: 0, tg_message_id: null, codex_turn_id: null, pi_entry_id: null };
 }
 const call = { id: "test", name: "bash", status: "error", args: { format: "json", text: JSON.stringify({ script: 'printf "<test>\\n"\necho second' }), truncated: false },
   result: { format: "json", text: JSON.stringify({ stdout: "A full line\nAnother line", stderr: "Failure", exit_code: 7 }), truncated: false }, durationMs: 1250 };
+
+it("keeps obstacles and legacy attempts out of the failure badge without masking genuine tool errors", () => {
+  const render = (name: string, status: string, details: object) => {
+    const result = { format: "json", text: JSON.stringify({ details }, null, 2), truncated: false };
+    const view = messageView(row({ toolActivity: { version: 1, calls: [{ ...call, name, status, result }], reasoning: [], omittedCalls: 0 } }), []);
+    expect(view.toolActivity?.calls[0].status).toBe(status);
+    return renderToStaticMarkup(createElement(ResponseChain, {
+      activity: view.toolActivity, thinking: null, language: "en", defaultOpen: true, grouped: true,
+    }));
+  };
+  expect(render("mc_play", "blocked", { obstacle: "Inventory changed" })).not.toContain("activity-error");
+  expect(render("mc_play", "error", {})).not.toContain("activity-error");
+  expect(render("mc_play", "error", { error: "Placement unconfirmed" })).toContain("activity-error");
+  expect(render("bash", "error", {})).toContain("activity-error");
+});
+
+it("shows the question once before and after answering and preserves separate messages and attachments", () => {
+  const question: Activity = { kind: "bot", task: "house", text: "Where?", id: 1, at: 10 };
+  const echo: Activity = { kind: "bot", id: 2, at: 11, text: "Where should I build?",
+    toolActivity: { version: 1, calls: [{ ...call, name: "mc_ask", status: "succeeded", args: null, result: null }], omittedCalls: 0, reasoning: [] } };
+  const answer: Activity = { kind: "owner", id: 3, at: 12, text: "At the dock" };
+  expect(questionHistory([question, echo], [{ task: "house", items: [{ title: "Where?" }] }])).toEqual([]);
+  expect(questionHistory([question, echo, answer], [])).toEqual([{ ...question, toolActivity: echo.toolActivity }, answer]);
+  expect(questionHistory([question, answer, echo], [])).toHaveLength(3);
+  expect(questionHistory([question, { ...echo, files: [{ id: "1", name: "plan", size: 4 }] }], [])).toHaveLength(2);
+});
 
 it("validates saved metadata, skips malformed calls and hides prepare_response before creating a view", () => {
   const view = messageView(row({ toolActivity: { version: 1, calls: [call, { ...call, name: "prepare_response" }, { name: "broken" }], reasoning: [], omittedCalls: 0 } }), []);
@@ -74,6 +110,8 @@ it("hides empty arguments for old search placeholders without discarding other i
 it("names tools in plain language and keeps identifiers out of the summary", () => {
   expect(toolLabel("mcp.custom_lookup", "en")).toBe("Mcp custom lookup");
   expect(toolLabel("constructor", "en")).toBe("Constructor");
+  expect(toolLabel("mc_task", "en")).toBe("Update tasks");
+  expect(toolLabel("mc_storage", "uk")).toBe("Перевірка запасів");
   const view = messageView(row({ toolActivity: { version: 1, calls: [{ ...call, name: "web_search", status: "running", durationMs: null }], reasoning: ["**Planning**\n\nShown in the live chain"], omittedCalls: 0 } }), []);
   const live = { state: "generating" as const, startedAt: Date.now() - 3_000, queuedTurns: 0 };
   const collapsed = renderToStaticMarkup(createElement(ResponseChain, { activity: view.toolActivity, language: "en", live }));

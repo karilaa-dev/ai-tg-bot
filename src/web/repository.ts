@@ -17,7 +17,7 @@ import type { ChatThread } from "./chat-types.js";
 import type { DeviceRegistration } from "./admin-types.js";
 
 import { attachmentDeliveryTurnId, messageView, savedMessageToolActivity, type SavedAttachment, type SavedTranscript } from "./message-view.js";
-import { UsageRepository, type UsageScope } from "./usage.js";
+import { UsageRepository, type UsageScope, type MinecraftUsageSource } from "./usage.js";
 import { usagePricing } from "./usage-pricing.js";
 import type { SandboxCosts } from "../modal/costs.js";
 import { refreshPostgresUserSearch } from "../db/userSearch.js";
@@ -60,8 +60,8 @@ export function attachmentRowsQuery(messageIds: number[], scopes: MessageSearchS
 export class ConversationRepository {
   private readonly usage: UsageRepository;
   constructor(private readonly db: SqlExecutor, private readonly repos: Repos, private readonly botUserId?: number,
-    private readonly pricing = usagePricing, sandboxCosts?: SandboxCosts) {
-    this.usage = new UsageRepository(db, botUserId, pricing, sandboxCosts);
+    private readonly pricing = usagePricing, sandboxCosts?: SandboxCosts, minecraft?: MinecraftUsageSource) {
+    this.usage = new UsageRepository(db, botUserId, pricing, sandboxCosts, minecraft);
   }
 
   refreshPrices() { return this.pricing.refresh(); }

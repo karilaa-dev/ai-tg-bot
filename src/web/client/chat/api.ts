@@ -84,7 +84,7 @@ export async function chatFetch(url: string, init: RequestInit = {}): Promise<Re
   return response;
 }
 
-async function chatJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function chatJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await chatFetch(url, init);
   const raw = await response.text();
   let body: unknown = null;

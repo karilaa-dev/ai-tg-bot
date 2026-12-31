@@ -114,6 +114,7 @@ it("preserves only validated conversation selections through the OAuth callback"
     [`/chat/?thread=${threadId}`, `/chat/?thread=${threadId}`],
     [`/chat/?view=kashka&thread=${threadId}&browser=1`, `/chat/?view=kashka&thread=${threadId}`],
     ["/?view=kashka&thread=123", "/?view=kashka"],
+    ["/?view=minecraft", "/?view=minecraft"],
     ["/chat/?thread=123", "/chat/"],
     ["/?thread=123", "/"],
     ["/?thread=https://evil.example", "/"],

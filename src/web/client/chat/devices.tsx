@@ -1,3 +1,5 @@
+import { deviceErrors } from "../../../devices/errors.js";
+import { clientUpdateRequired, minimumClientVersion } from "../../device-versions.js";
 import { ComputerIcon } from "./computer-icon.js";
 import { useEffect, useReducer, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
@@ -89,7 +91,8 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
     accessMenu || reviewing || accessDialog.open ? 2_000 : 6_000);
   const current = choice && devices?.find(item => item.id === choice.device.id);
   const selected = current ?? choice?.device;
-  const online = !!current?.online && !!current.verified && failure == null;
+  const outdated = current?.online && current.verified && clientUpdateRequired(current.clientVersion);
+  const online = !!current?.online && !!current.verified && !outdated && failure == null;
   const canFull = online && !!current?.fullEnabled;
   const canAuto = online && !!current?.autoEnabled;
   const full = choice?.target.mode === "full";
@@ -98,7 +101,8 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
     || choice.device.connectionId !== current?.connectionId);
   const disabled = !!composer.disabled || !!reviewing;
   const error = failure != null ? describeError(failure, t.failed, language)
-    : !devices ? t.loading : !current?.online ? copy.offline : !current.verified ? connectionError : full ? copy.fullDisabled : t.autoDisabled;
+    : !devices ? t.loading : !current?.online ? copy.offline : !current.verified ? connectionError
+      : outdated ? deviceErrors.outdated[language] : full ? copy.fullDisabled : t.autoDisabled;
 
   // Recheck on the click itself. A previous poll can still be in flight while
   // the owner toggles access in the desktop app.
@@ -188,15 +192,17 @@ export function NewChatComposer({ choice, onChange, onOpenComputers, ...composer
           {devices?.map(device => {
             const active = device.id === selected?.id;
             const invalid = failure != null || (device.online && !device.verified);
-            const status = invalid ? connectionError : device.online ? t.online : t.offline;
+            const needsUpdate = device.online && !invalid && clientUpdateRequired(device.clientVersion);
+            const status = invalid ? connectionError : needsUpdate ? deviceErrors.outdated[language] : device.online ? t.online : t.offline;
             const software = device.clientVersion ? `AI KaRiLaA ${device.clientVersion}` : undefined;
             return <DropdownMenu.Item key={device.id} icon={<ComputerIcon device={device} size={17} />}
-              title={software} aria-description={software}
-              disabled={!device.online || invalid} selected={active} aria-current={active || undefined}
+              title={needsUpdate ? status : software} aria-description={needsUpdate ? status : software}
+              disabled={!device.online || invalid || needsUpdate} selected={active} aria-current={active || undefined}
               onClick={() => choose(device)}>
               <span className="chat-workspace-name">
                 <bdi title={device.name}>{device.name}</bdi>
-                <span className="chat-workspace-status" title={status} data-online={device.online && !invalid} data-error={invalid || undefined} />
+                {needsUpdate ? <span className="chat-muted" aria-hidden="true">≥{minimumClientVersion}</span>
+                  : <span className="chat-workspace-status" title={status} data-online={device.online && !invalid} data-error={invalid || undefined} />}
                 <span className="sr-only">{status}</span>
               </span>
             </DropdownMenu.Item>;

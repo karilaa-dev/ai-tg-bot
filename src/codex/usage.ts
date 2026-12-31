@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { asRecord, numberField } from "../util/records.js";
 
 export interface TokenTotals {
   input: number;
@@ -58,6 +59,22 @@ export interface InferenceUsageCall extends InferenceUsageMetadata {
   aggregate?: boolean;
 }
 
+// Codex emits the last model call alongside a cumulative thread counter. The
+// latter identifies repeated notifications, never the amount to charge.
+export function codexUsageUpdate(value: unknown) {
+  const usage = asRecord(value);
+  const last = asRecord(usage?.last);
+  const total = numberField(asRecord(usage?.total), "totalTokens");
+  if (!last || !total || total < 0 || !Number.isSafeInteger(total)) return;
+  const tokens = (name: string) => Math.max(0, numberField(last, name) ?? 0);
+  const cacheReadTokens = tokens("cachedInputTokens"), cacheWriteTokens = tokens("cacheWriteInputTokens");
+  return { total, lastTokens: tokens("totalTokens"), counts: {
+    inputTokens: Math.max(0, tokens("inputTokens") - cacheReadTokens - cacheWriteTokens),
+    outputTokens: tokens("outputTokens"), cacheReadTokens, cacheWriteTokens,
+    cacheReadReported: true, cacheWriteReported: true, reasoningTokens: tokens("reasoningOutputTokens"),
+  } };
+}
+
 const activeUsage = new AsyncLocalStorage<InferenceUsageCollector>();
 
 /** Captures provider calls even if a failed attempt or summary never becomes a session entry. */
@@ -109,7 +126,7 @@ export function recordInferenceUsage(call: InferenceUsageCall) {
   activeUsage.getStore()?.record(call);
 }
 
-function inferenceUsageFromCalls(calls: InferenceUsageCall[]): InferenceUsageDelta {
+export function inferenceUsageFromCalls(calls: InferenceUsageCall[]): InferenceUsageDelta {
   const total = calls.reduce((sum, call) => ({
     input: sum.input + call.inputTokens, output: sum.output + call.outputTokens,
     cacheRead: sum.cacheRead + call.cacheReadTokens, cacheWrite: sum.cacheWrite + call.cacheWriteTokens, total: 0,

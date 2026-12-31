@@ -29,5 +29,5 @@ export function testConnection(id: string, owner: number, logger?: ConstructorPa
   return client;
 }
 
-export const testCapabilities = JSON.stringify({ action: "capabilities", full: false, sandbox: "", clientVersion: "0.0.5",
+export const testCapabilities = JSON.stringify({ action: "capabilities", full: false, sandbox: "", clientVersion: "0.0.12",
   codexVersion: "0.180.0", clientUpdate: false, codexUpdate: false });

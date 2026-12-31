@@ -1,4 +1,4 @@
-import { stableVersion } from "./device-versions.js";
+import { clientUpdateRequired, stableVersion } from "./device-versions.js";
 
 // Only offer installers from the public desktop release. CI artifacts can be unsigned.
 const installerNames = new Set([
@@ -10,6 +10,8 @@ const installerNames = new Set([
 
 export function publishedInstallers(release: unknown): string[] {
   if (!release || typeof release !== "object" || !("assets" in release) || !Array.isArray(release.assets)
+    || !("tag_name" in release) || typeof release.tag_name !== "string" || !release.tag_name.startsWith("v")
+    || clientUpdateRequired(release.tag_name.slice(1))
     || !("draft" in release) || release.draft !== false || !("prerelease" in release) || release.prerelease !== false) return [];
   return release.assets.flatMap(asset => asset?.state === "uploaded" && asset.size > 0 && installerNames.has(asset.name) ? [asset.name] : []);
 }

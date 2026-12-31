@@ -1,9 +1,10 @@
+import { deviceErrors } from "../../../devices/errors.js";
 import { useEffect, useState } from "react";
 import { Button, LinkButton } from "@cloudflare/kumo/components/button";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { IconDownload, IconRefresh } from "@tabler/icons-react";
 import type { ClientDevice } from "../../device-types.js";
-import { newerVersion, stableVersion } from "../../device-versions.js";
+import { clientUpdateRequired, newerVersion, stableVersion } from "../../device-versions.js";
 import { useUiLanguage } from "../i18n.js";
 import type { RequestState } from "../request-state.js";
 import { chatApi, describeError } from "./api.js";
@@ -110,6 +111,8 @@ export function ComputerVersions({ device, versions, stale, refresh }: {
               if (enabled && device.connectionId) setReview({ open: true, connectionId: device.connectionId, installed: version, latest });
             }}>{copy.updateButton}</Button>)}
       </div>}
+      {device.online && device.verified && clientUpdateRequired(version) && !waiting &&
+        <p className="chat-muted" role="status">{deviceErrors.outdated[language]}</p>}
       {requested && <div className="computer-update-status" role="status">
         <p className={waiting ? "chat-muted" : undefined}>
           {copy[requested.state](product, requested.state === "unchanged" ? requested.installed : requested.latest)}

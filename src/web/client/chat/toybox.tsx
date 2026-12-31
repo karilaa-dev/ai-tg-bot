@@ -8,10 +8,11 @@ import kashkaIcon from "../../../../assets/kashka.png";
 import type { ToyHistory, ToyThread } from "../../chat-types.js";
 import { isToyView, toyViews, type ToyView } from "../../toy-views.js";
 import { useUiLanguage } from "../i18n.js";
-import { ChatApiError, kashkaApi, listToyThreads } from "./api.js";
+import { ChatApiError, chatJson, kashkaApi, listToyThreads } from "./api.js";
 import { Composer } from "./composer.js";
 import { emptyDraft, newRequestId, type Draft, type DraftStore } from "./drafts.js";
 import { MobileNavButton } from "./shell-parts.js";
+import { ThreadPreview } from "./thread-list.js";
 import type { useKashkaSpeech } from "./use-kashka-speech.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 
@@ -28,12 +29,42 @@ function CatIcon() {
   return <img className="kashka-icon" src={kashkaIcon} width={44} height={44} alt="" />;
 }
 
-const toyIcons = { kashka: CatIcon };
+export function PlayerIcon({ png, className = "mc-icon" }: { png?: string; className?: string }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    if (!png) { setUrl(undefined); return; }
+    const data = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+    const src = URL.createObjectURL(new Blob([data], { type: "image/png" }));
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [png]);
+  if (url) return <img className={className} src={url} draggable={false} alt="" />;
+  if (png) return null;
+  return <svg aria-hidden="true" className="mc-icon" viewBox="0 0 40 40">
+    <path fill="#68b295" d="M2 11 20 2l18 9-18 9z"/>
+    <path fill="#337866" d="m2 11 18 9v19L2 30z"/>
+    <path fill="#21514b" d="m20 20 18-9v19l-18 9z"/>
+    <path fill="#a6e0ab" d="m2 11 18 9v6l-6-3v-3l-6-3v3l-6-3z"/>
+    <path fill="#65bf99" d="m20 20 18-9v6l-6 3v3l-6 3v-3l-6 3z"/>
+    <path fill="#ceefbb" d="m10 10 10-5 4 2-10 5z"/>
+  </svg>;
+}
+
+const toyIcons = { kashka: CatIcon, minecraft: PlayerIcon };
 
 export function ToyboxDialog({ open, onOpenChange, onSelect }: {
   open: boolean; onOpenChange: (open: boolean) => void; onSelect: (toy: ToyView) => void;
 }) {
   const t = useChatStrings();
+  const [head, setHead] = useState<string>();
+  useEffect(() => {
+    if (!open) { setHead(undefined); return; }
+    const controller = new AbortController();
+    void chatJson<{ head?: string }>("/api/chat/toybox/minecraft/textures?view=head", { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setHead(data.head); })
+      .catch(() => { /* The default icon also works offline. */ });
+    return () => controller.abort();
+  }, [open]);
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog className="chat-dialog toybox-dialog">
       <Dialog.Title><ToyboxIcon />{t.toybox}</Dialog.Title>
@@ -43,7 +74,7 @@ export function ToyboxDialog({ open, onOpenChange, onSelect }: {
         {toyViews.map(toy => {
           const Icon = toyIcons[toy];
           return <li key={toy}><button type="button" className="toybox-item" onClick={() => onSelect(toy)}>
-            <Icon />
+            {toy === "minecraft" ? <PlayerIcon png={head} /> : <Icon />}
             <span><strong>{t[toy]}</strong><span className="chat-muted">{t[`${toy}Description`]}</span></span>
             <IconChevronRight size={18} aria-hidden="true" />
           </button></li>;
@@ -101,14 +132,15 @@ export function ToyboxThreads({ activeId, saved, paused, onSelect }: {
         const Icon = toy ? toyIcons[toy] : ToyboxIcon;
         const active = thread.id === activeId;
         return <li key={thread.id}>
-          <button type="button" className={`chat-thread toybox-thread${active ? " is-active" : ""}`}
+          <button type="button" className={`chat-thread toybox-thread${toy === "minecraft" ? " mc-thread" : ""}${active ? " is-active" : ""}`}
             aria-current={active ? "page" : undefined} disabled={!toy} onClick={() => toy && onSelect(toy, thread.id)}>
-            <span className="toybox-thread-icon" role="img" aria-label={name} title={name}><Icon /></span>
+            <span className="toybox-thread-icon" role="img" aria-label={name} title={name}>{toy === "minecraft" ? <PlayerIcon png={thread.head} /> : <Icon />}</span>
             <span className="chat-thread-line">
               <span className="chat-thread-title">{thread.title}</span>
-              <time className="chat-thread-meta" dateTime={new Date(thread.lastActivity).toISOString()}>{format.listDate(thread.lastActivity)}</time>
+              {toy !== "minecraft" && <time className="chat-thread-meta" dateTime={new Date(thread.lastActivity).toISOString()}>{format.listDate(thread.lastActivity)}</time>}
             </span>
-            <span className="chat-thread-preview" aria-hidden="true">{toy ? thread.preview : name}</span>
+            <span className="chat-thread-preview" aria-hidden="true">{toy === "minecraft"
+              ? <ThreadPreview text={thread.preview} fallback={name} /> : toy ? thread.preview : name}</span>
           </button>
         </li>;
       })}

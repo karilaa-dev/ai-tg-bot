@@ -15,7 +15,7 @@ const payloadSchema = z.object({
 const callSchema = z.object({
   id: z.string().min(1).max(160),
   name: z.string().regex(/^[a-zA-Z0-9_.:-]{1,120}$/),
-  status: z.enum(["running", "succeeded", "error", "cancelled"]),
+  status: z.enum(["running", "succeeded", "error", "cancelled", "blocked"]),
   imageIds: z.array(z.union([z.uuid(), z.templateLiteral(["admin-", z.uuid()])])).max(24).optional().catch(undefined),
   computerSnapshot: z.uuid().optional().catch(undefined),
   computerSnapshotVerified: z.literal(true).optional().catch(undefined),
@@ -42,7 +42,7 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 export type ToolEvent = { toolName: string; toolCallId: string } & (
   | { type: "tool_execution_start"; args: unknown }
   | { type: "tool_execution_update"; args: unknown; partialResult: unknown }
-  | { type: "tool_execution_end"; result: unknown; isError: boolean; args?: unknown; imageIds?: string[]; computerSnapshot?: string; computerSnapshotVerified?: boolean }
+  | { type: "tool_execution_end"; result: unknown; isError: boolean; blocked?: boolean; args?: unknown; imageIds?: string[]; computerSnapshot?: string; computerSnapshotVerified?: boolean }
 );
 
 function normalizedKey(key: string): string { return key.toLowerCase().replace(/[^a-z0-9]/g, ""); }
@@ -465,7 +465,8 @@ export class ToolActivityCollector {
         if (event.computerSnapshotVerified) entry.call.computerSnapshotVerified = true;
       }
       const failed = event.isError || toolResultFailed(output);
-      entry.call.status = (aborted && failed) || cancelledResult(output, failed) ? "cancelled" : failed ? "error" : "succeeded";
+      entry.call.status = (aborted && failed) || cancelledResult(output, failed) ? "cancelled"
+        : event.blocked ? "blocked" : failed ? "error" : "succeeded";
       entry.call.durationMs = Math.max(0, Date.now() - entry.startedAt);
     }
   }

@@ -1,13 +1,17 @@
 import { sql, type SQL } from "drizzle-orm";
 import { valueList, type SqlExecutor } from "../db/sql.js";
+import type { UserRow } from "../db/types.js";
 import { CODEX_CACHE_MS } from "../codex/cache-policy.js";
 import type { InferenceUsageCall } from "../codex/usage.js";
+import type { MinecraftStore } from "../minecraft/store.js";
 import type { SandboxCosts } from "../modal/costs.js";
 import { ModalUsage } from "./usage-modal.js";
 import { estimateCodexCache } from "./usage-cache.js";
 import { estimateCallCost, usagePricing, type PricingCatalog, type UsagePricing } from "./usage-pricing.js";
-import type { WebMessageUsage, WebModelUsage, WebUsageReport, WebUsageTotals } from "./types.js";
+import { usageEstimate, type WebMessageUsage, type WebModelUsage, type WebUsageReport, type WebUsageTotals, type WebUserUsage } from "./types.js";
 
+export type MinecraftUsageSource = Pick<MinecraftStore, "usage" | "usageOwners">;
+type UsagePerson = Pick<UserRow, "tg_id" | "first_name" | "username" | "lang" | "memory_enabled" | "stream_mode">;
 export interface UsageScope { userId?: number; threadId?: string; days?: number }
 interface UsageRow {
   rowId: number; id: string; userId: number; title: string; archived: number;
@@ -215,7 +219,8 @@ async function* usagePages(db: SqlExecutor, now: number, filter: SQL, signal?: A
 
 export class UsageRepository {
   constructor(private readonly db: SqlExecutor, private readonly botUserId?: number,
-    private readonly pricing: UsagePricing = usagePricing, private readonly sandboxCosts?: SandboxCosts) {}
+    private readonly pricing: UsagePricing = usagePricing, private readonly sandboxCosts?: SandboxCosts,
+    private readonly minecraft?: MinecraftUsageSource) {}
 
   async messages(messageIds: number[]): Promise<Map<number, WebMessageUsage>> {
     const result = new Map<number, WebMessageUsage>();
@@ -249,16 +254,15 @@ export class UsageRepository {
     const pricing = await this.pricing.load();
     signal?.throwIfAborted();
     const modal = new ModalUsage(scope, this.sandboxCosts);
-    const report = await this.db.transaction(async tx => {
-      signal?.throwIfAborted();
-      if (tx.dialect === "postgres") await tx.execute(sql`set transaction isolation level repeatable read read only`);
-      return this.reportSnapshot(tx, scope, now, pricing, modal, signal);
-    });
+    const report = await this.reportSnapshot(scope, now, pricing, modal, signal);
     await modal.apply(report, signal);
+    // Only now are charges for idle days and active-time estimates included.
+    const cost = (user: WebUserUsage) => usageEstimate(user).usd ?? -1;
+    report.users?.sort((a, b) => cost(b) - cost(a) || b.totalTokens - a.totalTokens || a.id - b.id);
     return report;
   }
 
-  private async reportSnapshot(db: SqlExecutor, scope: UsageScope, now: number,
+  private async reportSnapshot(scope: UsageScope, now: number,
     pricing: Awaited<ReturnType<UsagePricing["load"]>>, modal: ModalUsage, signal?: AbortSignal): Promise<WebUsageReport> {
     const today = Math.floor(now / 86_400_000) * 86_400_000;
     const since = scope.days ? today - (scope.days - 1) * 86_400_000 : null;
@@ -266,6 +270,8 @@ export class UsageRepository {
     const days = new Map<string, WebUsageReport["daily"][number]>();
     const threads = new Map<string, WebUsageReport["threads"][number]>();
     const models = new Map<string, WebModelUsage>();
+    const byUser = scope.userId === undefined && scope.threadId === undefined
+      ? new Map<number, Map<string, WebModelUsage>>() : undefined;
     let firstDay = today, lastDay = scope.threadId !== undefined && since === null ? -Infinity : today;
     function addDay(day: number, usage: WebUsageTotals) {
       firstDay = Math.min(firstDay, day);
@@ -282,41 +288,90 @@ export class UsageRepository {
       addUsage(bucket, usage);
       days.set(date, bucket);
     }
-    const filter = sql`${this.botUserId === undefined ? sql`true` : sql`"userId" <> ${this.botUserId}`}
-      ${scope.userId === undefined ? sql`` : sql`and "userId" = ${scope.userId}`}
-      ${scope.threadId === undefined ? sql`` : sql`and id = ${scope.threadId}`}
-      ${since === null ? sql`` : sql`and timestamp >= ${since}`}`;
-    for await (const rows of usagePages(db, now, filter, signal)) {
-      for (const row of rows) {
-        const summary = summarizeUsage(row, pricing.catalog);
-        const day = Math.floor(row.timestamp / 86_400_000) * 86_400_000;
-        // Delivery can finish a day later. Use the inference start as the
-        // single timestamp for the turn's aggregate VM counters.
-        const vmDay = Math.floor((row.startedAt ?? row.timestamp) / 86_400_000) * 86_400_000;
-        if (since !== null && vmDay < since) delete summary.vm;
-        if (summary.vm) modal.record(vmDay, row.userId, row.id, summary.vm.activeMs);
-        addUsage(totals, summary);
-        if (summary.vm && vmDay !== day) {
-          addDay(vmDay, { ...emptyUsage(), vm: summary.vm });
-          addDay(day, { ...summary, vm: undefined });
-        } else {
-          addDay(day, summary);
-        }
-        const thread = threads.get(row.id) ?? { ...emptyUsage(), id: row.id, userId: row.userId, title: row.title, archived: Boolean(row.archived) };
-        addUsage(thread, summary);
-        threads.set(row.id, thread);
-        for (const model of summary.models) mergeModel(models, model);
+    function recordModels(userId: number, items: WebModelUsage[]) {
+      let userModels = byUser?.get(userId);
+      if (byUser && !userModels) {
+        userModels = new Map();
+        byUser.set(userId, userModels);
+      }
+      for (const model of items) {
+        mergeModel(models, model);
+        if (userModels) mergeModel(userModels, model);
       }
     }
-    await modal.readVolumes(db, this.botUserId);
-    firstDay = Math.min(firstDay, modal.earliestDay);
-    for (const siblings of modal.siblingFilters()) {
-      for await (const rows of usagePages(db, now, siblings, signal, true)) {
+    const people = await this.db.transaction(async db => {
+      signal?.throwIfAborted();
+      if (db.dialect === "postgres") await db.execute(sql`set transaction isolation level repeatable read read only`);
+      const filter = sql`${this.botUserId === undefined ? sql`true` : sql`"userId" <> ${this.botUserId}`}
+        ${scope.userId === undefined ? sql`` : sql`and "userId" = ${scope.userId}`}
+        ${scope.threadId === undefined ? sql`` : sql`and id = ${scope.threadId}`}
+        ${since === null ? sql`` : sql`and timestamp >= ${since}`}`;
+      for await (const rows of usagePages(db, now, filter, signal)) {
         for (const row of rows) {
-          const vm = readUsage(row.usage)?.vm;
-          if (vm) modal.addSiblingTime(row.startedAt ?? row.timestamp, row.userId, vm.activeMs);
+          const summary = summarizeUsage(row, pricing.catalog);
+          const day = Math.floor(row.timestamp / 86_400_000) * 86_400_000;
+          // Delivery can finish a day later. Use the inference start as the
+          // single timestamp for the turn's aggregate VM counters.
+          const vmDay = Math.floor((row.startedAt ?? row.timestamp) / 86_400_000) * 86_400_000;
+          if (since !== null && vmDay < since) delete summary.vm;
+          if (summary.vm) modal.record(vmDay, row.userId, row.id, summary.vm.activeMs);
+          addUsage(totals, summary);
+          if (summary.vm && vmDay !== day) {
+            addDay(vmDay, { ...emptyUsage(), vm: summary.vm });
+            addDay(day, { ...summary, vm: undefined });
+          } else {
+            addDay(day, summary);
+          }
+          const thread = threads.get(row.id) ?? { ...emptyUsage(), id: row.id, userId: row.userId, title: row.title, archived: Boolean(row.archived) };
+          addUsage(thread, summary);
+          threads.set(row.id, thread);
+          recordModels(row.userId, summary.models);
         }
       }
+      await modal.readVolumes(db, this.botUserId);
+      firstDay = Math.min(firstDay, modal.earliestDay);
+      for (const siblings of modal.siblingFilters()) {
+        for await (const rows of usagePages(db, now, siblings, signal, true)) {
+          for (const row of rows) {
+            const vm = readUsage(row.usage)?.vm;
+            if (vm) modal.addSiblingTime(row.startedAt ?? row.timestamp, row.userId, vm.activeMs);
+          }
+        }
+      }
+      return byUser ? db.query<UsagePerson>(sql`
+        select tg_id, first_name, username, lang, memory_enabled, stream_mode from users
+        where ${this.botUserId === undefined ? sql`true` : sql`tg_id <> ${this.botUserId}`}
+      `) : [];
+    });
+    // Read only existing player databases after releasing the chat snapshot.
+    // A regular single-thread report never includes the owner's other work.
+    if (this.minecraft && scope.threadId === undefined) {
+      const owners = this.minecraft.usageOwners();
+      for (const userId of scope.userId === undefined ? people.map(person => person.tg_id) : [scope.userId]) {
+        if (userId === this.botUserId || !owners.has(userId)) continue;
+        signal?.throwIfAborted();
+        const game = await this.minecraft.usage(userId, since ?? 0, now);
+        if (!game || (!game.sessions.length && !game.turns.length)) continue;
+        const usage = emptyUsage();
+        for (const turn of game.turns) {
+          const summary = summarizeUsage({ usage: turn.usage, provider: null, model: null }, pricing.catalog);
+          addUsage(usage, summary);
+          addDay(Math.floor(turn.at / 86_400_000) * 86_400_000, summary);
+          recordModels(userId, summary.models);
+        }
+        if (!game.turns.length) usage.estimatedCostUsd = 0;
+        addUsage(totals, usage);
+        let activeMs = 0;
+        for (const { started, ended } of game.sessions) {
+          const start = Math.max(since ?? 0, started);
+          if (ended <= start) continue;
+          activeMs += ended - start;
+          modal.recordMinecraft(userId, game.id, start, ended);
+        }
+        threads.set(game.id, { ...usage, id: game.id, userId, title: "Minecraft", archived: false,
+          minecraft: { sessions: game.sessions.length, activeMs } });
+      }
+      firstDay = Math.min(firstDay, modal.earliestDay);
     }
     const end = Number.isFinite(lastDay) ? lastDay : today;
     const start = Math.max(since ?? firstDay, end - 364 * 86_400_000);
@@ -330,9 +385,37 @@ export class UsageRepository {
       if (!bucket.recordedTurns && !bucket.missingUsageTurns) bucket.estimatedCostUsd = 0;
     }
     return { totals, daily: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), dailyTruncated: start > (since ?? firstDay),
+      ...(byUser && { users: this.userUsage(people, threads.values(), byUser) }),
       models: [...models.values()].sort((a, b) => b.totalTokens - a.totalTokens),
       threads: [...threads.values()].sort((a, b) => (b.estimatedCostUsd ?? 0) - (a.estimatedCostUsd ?? 0) || b.totalTokens - a.totalTokens || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)),
       pricing: { source: pricing.source, fetchedAt: pricing.fetchedAt, stale: pricing.stale }, since, until: now };
+  }
+
+  private userUsage(people: UsagePerson[], threads: Iterable<WebUsageReport["threads"][number]>,
+    models: Map<number, Map<string, WebModelUsage>>): WebUserUsage[] {
+    const games = new Map<number, WebUserUsage["minecraft"]>();
+    const totals = new Map<number, WebUsageTotals>();
+    for (const thread of threads) {
+      const bucket = totals.get(thread.userId) ?? emptyUsage();
+      addUsage(bucket, thread);
+      totals.set(thread.userId, bucket);
+      if (thread.minecraft) games.set(thread.userId, { ...thread.minecraft, totalTokens: thread.totalTokens,
+        estimatedCostUsd: thread.estimatedCostUsd, missingUsageTurns: thread.missingUsageTurns, unpricedTurns: thread.unpricedTurns });
+    }
+    return people.map(person => {
+      const id = person.tg_id;
+      const usage = totals.get(id);
+      let topModel: WebUserUsage["topModel"] = null;
+      for (const model of models.get(id)?.values() ?? []) {
+        if (model.totalTokens <= (topModel?.totalTokens ?? 0)) continue;
+        const { provider, model: name, fastMode, unknownFastModeCalls, totalTokens } = model;
+        topModel = { provider, model: name, fastMode, unknownFastModeCalls, totalTokens };
+      }
+      return { id, name: person.first_name, username: person.username, topModel, minecraft: games.get(id),
+        settings: { language: person.lang, memoryEnabled: !!person.memory_enabled, streaming: !!person.stream_mode },
+        totalTokens: usage?.totalTokens ?? 0, estimatedCostUsd: usage ? usage.estimatedCostUsd : 0,
+        missingUsageTurns: usage?.missingUsageTurns ?? 0, unpricedTurns: usage?.unpricedTurns ?? 0 };
+    });
   }
 }
 

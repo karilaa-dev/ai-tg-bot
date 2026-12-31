@@ -1,19 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { PendingMessages, sendDraft, usePendingSends } from "./send.js";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@cloudflare/kumo/components/badge";
 import { Banner } from "@cloudflare/kumo/components/banner";
 import { Button } from "@cloudflare/kumo/components/button";
 import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
 import { DropdownMenu } from "@cloudflare/kumo/components/dropdown";
-import { Loader, SkeletonLine } from "@cloudflare/kumo/components/loader";
+import { SkeletonLine } from "@cloudflare/kumo/components/loader";
 import { Tooltip } from "@cloudflare/kumo/components/tooltip";
-import { IconAlertCircle, IconArchive, IconArrowDown, IconCalendarClock, IconCornerDownRight, IconDots, IconFile, IconFold, IconGitFork, IconMessage, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { IconAlertCircle, IconArchive, IconArrowDown, IconCalendarClock, IconCornerDownRight, IconDots, IconFold, IconGitFork, IconMessage, IconRefresh } from "@tabler/icons-react";
 import { useUiLanguage } from "../i18n.js";
 import { activityLabel } from "../thread-activity.js";
-import { ChatApiError, chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
+import { chatApi, getChatAttachmentSource, describeError, type ChatMessage, type ChatReadResult } from "./api.js";
 import { Composer } from "./composer.js";
 import { usePreferences } from "./preferences.js";
 import { ComputerDetails } from "./devices.js";
-import { emptyDraft, newRequestId, type Draft, type DraftStore, type PendingSend, type Reply } from "./drafts.js";
+import { emptyDraft, type Draft, type DraftStore, type Reply } from "./drafts.js";
 import { MobileNavButton } from "./shell-parts.js";
 import { chatFormat, useChatStrings } from "./strings.js";
 import type { ChatHistory, ChatThread } from "../../chat-types.js";
@@ -65,8 +66,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   const historyRef = useRef<ChatHistory | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [olderBusy, setOlderBusy] = useState(false);
-  const pendingSnapshot = useCallback(() => drafts.pending(threadId), [drafts, threadId]);
-  const pending = useSyncExternalStore(drafts.subscribe, pendingSnapshot, pendingSnapshot);
+  const pending = usePendingSends(drafts, threadId);
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
   const [draft, setDraftState] = useState<Draft>(() => drafts.read(threadId));
@@ -184,40 +184,16 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
     document.addEventListener("visibilitychange", scheduleAck);
     return () => { cancelAnimationFrame(ackFrame.current); window.removeEventListener("focus", scheduleAck); document.removeEventListener("visibilitychange", scheduleAck); };
   }, [scheduleAck]);
-  const send = useCallback(async (input: Draft) => {
-    const { questionId, questionAnswers, browserMessageId } = input;
-    if (!drafts.active) return;
-    const text = input.text.trim();
-    // Retrying from the card is the same operation as using the Retry button.
-    const retry = questionId && drafts.pending(threadId).find(item => item.status === "failed"
-      && item.questionId === questionId && item.text === text
-      && JSON.stringify(item.questionAnswers) === JSON.stringify(questionAnswers));
-    const requestId = input.requestId ?? (retry ? retry.requestId : newRequestId());
-    const item: PendingSend = { requestId, questionId, questionAnswers, browserMessageId, text, files: input.files, status: "sending" };
-    if (!drafts.beginSend(threadId, item)) return;
-    following.current = true;
-    try {
-      const result = await chatApi.send(threadId, { text: item.text, requestId, questionId, questionAnswers, browserMessageId, files: item.files });
-      if (!drafts.active) return;
-      drafts.confirmSend(threadId, requestId, result.messageId);
-      const messages = historyRef.current?.messages;
-      if (messages?.some(message => message.id === result.messageId) ||
-          (messages?.[0] && messages[0].id > result.messageId)) {
-        // An interrupted send may already be in the loaded transcript or an older page.
-        drafts.reconcileSends(threadId, new Set([result.messageId]));
-      }
+  const send = useCallback((input: Draft) => sendDraft(threadId, drafts, input, {
+    deliver: item => chatApi.send(threadId, item),
+    current: () => historyRef.current?.messages,
+    follow: () => { following.current = true; },
+    refreshed: sent => {
       if (!mounted.current) return;
       void load();
-      onThreadChange();
-    } catch (error) {
-      if (!drafts.active) return;
-      drafts.failSend(threadId, requestId, error ?? new Error());
-      if ((questionId || browserMessageId) && error instanceof ChatApiError && error.actionClosed) {
-        drafts.removeFailedSend(threadId, requestId);
-        if (mounted.current) void load();
-      }
-    }
-  }, [threadId, drafts, load, onThreadChange]);
+      if (sent) onThreadChange();
+    },
+  }), [threadId, drafts, load, onThreadChange]);
 
   useEffect(() => {
     const start = drafts.takeStart(threadId);
@@ -225,11 +201,6 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
   }, [threadId, drafts, send]);
 
   const submit = (value: Draft) => { void send(value); setDraft(emptyDraft); };
-  const editFailed = (item: Extract<PendingSend, { status: "failed" }>) => {
-    if (!drafts.removeFailedSend(threadId, item.requestId)) return;
-    setDraft({ text: item.text, files: item.files, requestId: item.requestId, questionId: item.questionId, questionAnswers: item.questionAnswers, browserMessageId: item.browserMessageId });
-  };
-
   const run = async (kind: ActionKind, task: () => Promise<void>) => {
     if (!mounted.current || !drafts.active) return;
     setAction({ kind, phase: "pending" });
@@ -321,20 +292,7 @@ export function Conversation({ threadId, drafts, maxFileBytes, onThreadChange, o
           </div>}
           <TranscriptContent cloudActivity={preferences.kind === "ready" && preferences.settings.cloudActivity} history={history} threadId={threadId} source={chatFiles} onFork={forkFrom} onAction={followUp}
             sending={pending.some(item => item.status !== "failed")} live={live} onRendered={scheduleAck}>
-            {pending.map(item => {
-              const fileNames = item.status === "sent" ? item.fileNames : item.files.map(file => file.name);
-              return <article key={item.requestId} className="chat-message" data-role="user" data-pending={item.status}>
-                <div className="chat-bubble">{item.text && <p className="chat-plain">{item.text}</p>}
-                  {fileNames.length > 0 && <ul className="chat-pending-files">{fileNames.map((name, index) => <li key={index}><IconFile size={14} aria-hidden="true" />{name}</li>)}</ul>}
-                </div>
-                {item.status === "failed" ? <div className="chat-send-failed" role="alert">
-                  <IconAlertCircle size={16} aria-hidden="true" /><span>{item.error === null ? t.interruptedSend : describeError(item.error, t.sendFailed, language)}</span>
-                  <Button size="sm" variant="secondary" onClick={() => void send(item)}>{t.retry}</Button>
-                  <Button size="sm" variant="ghost" icon={<IconPencil size={14} aria-hidden="true" />} onClick={() => editFailed(item)}>{t.edit}</Button>
-                  <Button size="sm" variant="ghost" shape="square" aria-label={t.discardMessage} onClick={() => drafts.removeFailedSend(threadId, item.requestId)}><IconTrash size={14} aria-hidden="true" /></Button>
-                </div> : <p className="chat-message-meta" role="status">{item.status === "sending" ? <><Loader size={12} /> {t.sending}</> : t.sent}</p>}
-              </article>;
-            })}
+            <PendingMessages pending={pending} send={send} threadId={threadId} drafts={drafts} setDraft={setDraft} />
           </TranscriptContent>
         </div>
       </div>

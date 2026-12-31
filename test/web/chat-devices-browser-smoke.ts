@@ -7,10 +7,10 @@ import { fixtureUuid } from "./uuid-fixtures.js";
 import { server } from "./chat-preview.js";
 
 const windows: ClientDevice = { id: fixtureUuid(101), name: "Workstation", platform: "windows", online: true, autoEnabled: true, fullEnabled: false, defaultFolder: "C:\\Chats",
-  connectionId: fixtureUuid(112), verified: true, clientVersion: "0.0.3", codexVersion: "0.179.9", clientUpdate: true, codexUpdate: true };
-const mac: ClientDevice = { id: fixtureUuid(102), name: "Laptop", platform: "macos", online: true, autoEnabled: false, fullEnabled: true, connectionId: fixtureUuid(110), verified: true, defaultFolder: "/Users/test/Chats" };
-const linux: ClientDevice = { id: fixtureUuid(103), name: "Old PC", platform: "linux", online: false, autoEnabled: true, fullEnabled: false, defaultFolder: "/home/test/chats" };
-const linuxReady = { ...linux, id: fixtureUuid(105), name: "Linux desktop", online: true, verified: true, fullEnabled: true, connectionId: fixtureUuid(115) };
+  connectionId: fixtureUuid(112), verified: true, clientVersion: "0.0.12", codexVersion: "0.179.9", clientUpdate: true, codexUpdate: true };
+const mac: ClientDevice = { id: fixtureUuid(102), name: "Laptop", platform: "macos", online: true, autoEnabled: false, fullEnabled: true, connectionId: fixtureUuid(110), verified: true, clientVersion: "0.0.13", defaultFolder: "/Users/test/Chats" };
+const linux: ClientDevice = { id: fixtureUuid(103), name: "Old PC", clientVersion: "0.0.12", platform: "linux", online: false, autoEnabled: true, fullEnabled: false, defaultFolder: "/home/test/chats" };
+const linuxReady = { ...linux, id: fixtureUuid(105), name: "Linux desktop", online: true, verified: true, clientVersion: "0.0.13", fullEnabled: true, connectionId: fixtureUuid(115) };
 const downloads = {
   windows: "ai-karilaa-windows-x64-setup.exe",
   macos: "ai-karilaa-macos-arm64.dmg",
@@ -106,7 +106,7 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   await page.route("**/api/chat/device-versions", route => {
     assert.equal(route.request().headers()["x-chat-user"], "1001");
-    return route.fulfill({ json: { client: "0.0.10", codex: "0.180.0" } });
+    return route.fulfill({ json: { client: "0.0.13", codex: "0.180.0" } });
   });
   await page.route("**/api/chat/client-downloads", route => {
     assert.equal(route.request().headers()["x-chat-user"], "1001");
@@ -235,9 +235,14 @@ try {
   assert(await item(/Workstation.*Online/).isEnabled());
   await item(/Workstation.*Online/).locator(".tabler-icon-brand-windows").waitFor();
   await item(/Old PC.*Offline/).locator(".tabler-icon-brand-linux").waitFor();
-  assert.equal(await item(/Workstation.*Online/).getAttribute("aria-description"), "AI KaRiLaA 0.0.3");
+  assert.equal(await item(/Workstation.*Online/).getAttribute("aria-description"), "AI KaRiLaA 0.0.12");
   assert.equal(await dialog.count(), 0);
   assert.equal(await item("Add new computer").count(), 0);
+  devices = [{ ...windows, clientVersion: "0.0.11" }];
+  await refresh();
+  const outdated = item(/Workstation.*Update AI KaRiLaA to 0.0.12/);
+  await outdated.waitFor();
+  assert(await outdated.isDisabled());
   devices = [linux];
   await refresh();
   await item(/Workstation.*Online/).waitFor({ state: "hidden" });
@@ -262,7 +267,7 @@ try {
   const clientUpdate = button("Update AI KaRiLaA on Workstation");
   const codexUpdate = button("Update Codex CLI on Workstation");
   const confirmUpdate = dialog.getByRole("button", { name: "Update", exact: true });
-  const pinned = "https://github.com/karilaa-dev/ai-karilaa-client/releases/download/v0.0.10/";
+  const pinned = "https://github.com/karilaa-dev/ai-karilaa-client/releases/download/v0.0.13/";
   await clientUpdate.waitFor();
   assert.equal(await codexUpdate.count(), 0);
   assert.equal(await main.getByText("0.179.9", { exact: true }).count(), 0);
@@ -273,7 +278,7 @@ try {
   assert(identityBox && statusBox && statusBox.y >= identityBox.y + identityBox.height);
   assert(!await main.getByText(windows.defaultFolder, { exact: true }).count());
   assert(!await main.getByText("Verified connection").count());
-  const versionLabel = main.locator(".computer-version > span:first-child").filter({ hasText: "AI KaRiLaA 0.0.3" });
+  const versionLabel = main.locator(".computer-version > span:first-child").filter({ hasText: "AI KaRiLaA 0.0.12" });
   const versionRect = await versionLabel.boundingBox();
   const updateRect = await clientUpdate.boundingBox();
   assert(versionRect && updateRect && updateRect.x - versionRect.x - versionRect.width < 25);
@@ -288,9 +293,10 @@ try {
   const oldMac = { ...mac, clientVersion: "0.0.5", clientUpdate: true, codexVersion: "0.179.9", codexUpdate: true };
   devices.push(oldMac);
   await refresh();
+  await main.getByText(/Update AI KaRiLaA to 0.0.12 or later/).waitFor();
   await button("Update AI KaRiLaA on Laptop").click();
   await dialog.getByText(/replace the app in Applications.*pairing is saved/).waitFor();
-  const dmg = dialog.getByRole("link", { name: "Download AI KaRiLaA 0.0.10" });
+  const dmg = dialog.getByRole("link", { name: "Download AI KaRiLaA 0.0.13" });
   assert.equal(await dmg.getAttribute("href"), pinned + downloads.macos);
   assert.equal(await dmg.getAttribute("rel"), "noopener noreferrer");
   assert.equal(await confirmUpdate.count(), 0);
@@ -315,7 +321,7 @@ try {
   await refresh();
   await button("Update AI KaRiLaA on Laptop").waitFor({ state: "hidden" });
   await clientUpdate.click();
-  await dialog.getByText("0.0.3 → 0.0.10").waitFor();
+  await dialog.getByText("0.0.12 → 0.0.13").waitFor();
   await dialog.getByText(/restart and reconnect/).waitFor();
   windows.connectionId = fixtureUuid(113);
   await refresh();
@@ -344,7 +350,7 @@ try {
   await main.getByText(/Update requested for AI KaRiLaA/).waitFor();
   windows.verified = true;
   await refresh();
-  await main.getByText(/reconnected with AI KaRiLaA 0.0.3/).waitFor();
+  await main.getByText(/reconnected with AI KaRiLaA 0.0.12/).waitFor();
   assert.equal(await download.getAttribute("href"), pinned + downloads.windows);
   assert(await clientUpdate.isEnabled());
   await clientUpdate.click();
@@ -355,11 +361,11 @@ try {
   await refresh();
   await clientUpdate.waitFor({ state: "hidden" });
   await page.clock.fastForward(120_001);
-  await main.getByText(/Couldn’t confirm AI KaRiLaA 0.0.10/).waitFor();
+  await main.getByText(/Couldn’t confirm AI KaRiLaA 0.0.13/).waitFor();
   assert.equal(await download.getAttribute("href"), pinned + downloads.windows);
   windows.online = true;
   windows.connectionId = fixtureUuid(117);
-  windows.clientVersion = "0.0.10";
+  windows.clientVersion = "0.0.13";
   await refresh();
   await main.getByText("Up to date").waitFor();
   await download.waitFor({ state: "hidden" });

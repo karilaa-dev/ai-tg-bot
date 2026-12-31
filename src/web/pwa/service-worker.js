@@ -4,7 +4,7 @@ const cacheName = prefix + revision;
 const resources = new Map(precache.map(entry => [entry.url, entry]));
 
 function verifiedRequest({ url, integrity }) {
-  return new Request(url, {
+  return new Request(url === "/chat/" ? "/chat/shell.txt" : url, {
     integrity, credentials: "omit", redirect: "error",
     cache: url === "/chat/" || url === "/chat.webmanifest" ? "no-cache" : "default",
   });
@@ -68,12 +68,19 @@ self.addEventListener("fetch", event => {
   // Query parameters select a chat view; every navigation uses this worker's verified shell.
   const shell = url.pathname === "/chat/";
   if (shell ? request.mode !== "navigate" : url.search) return;
-  event.respondWith(caches.match(entry.url, { cacheName, ignoreVary: true })
+  const resource = verifiedRequest(entry);
+  event.respondWith(caches.match(resource, { cacheName, ignoreVary: true })
     .then(async cached => {
-      if (cached) return cached;
-      const response = await fetch(verifiedRequest(entry));
+      const response = cached ?? await fetch(resource);
       if (!response.ok) throw new Error("Could not load the verified asset");
-      return response;
+      if (!shell) return response;
+      // Only a verified shell navigation may render the text as HTML. Keep
+      // the origin's security headers. Fetch has already decoded the body.
+      const headers = new Headers(response.headers);
+      headers.set("Content-Type", "text/html; charset=utf-8");
+      headers.delete("Content-Encoding");
+      headers.delete("Content-Length");
+      return new Response(response.body, { headers });
     })
     .catch(() => shell ? chatRecoveryPage(url) : Response.error()));
 });

@@ -4,14 +4,13 @@ import { webFileLimits } from "../files/limits.js";
 import path from "node:path";
 import { readdir } from "node:fs/promises";
 import { file as bunFile, serve, type BunRequest, type HTMLBundle, type Server } from "bun";
-import { fileTypeFromBuffer } from "file-type";
 import { z } from "zod";
 import type { AppConfig } from "../config.js";
 import type { AccessControl } from "../access/control.js";
 import { ConversationError } from "../application/errors.js";
 import type { FileResolver } from "../files/resolver.js";
 import { SandboxConsentRequired } from "../files/source.js";
-import { isAudioMime, isVideoMime, imageMimeTypes } from "./media.js";
+import { attachmentHeaders, downloadLimit } from "./file-response.js";
 import { maxChatBodyBytes } from "./chat-upload.js";
 import type { Logger } from "../logger.js";
 import { ConversationRepository, WebNotFound, threadComputer } from "./repository.js";
@@ -35,12 +34,13 @@ import type { TurnDraft } from "../ai/types.js";
 import type { WebUserProfile } from "./types.js";
 
 export interface WebServerOptions {
+  minecraft?: import("../minecraft/service.js").MinecraftService;
   db: SqlExecutor;
   devices?: DeviceHub;
   config: Pick<AppConfig, "WEB_ENABLED" | "WEB_ADMIN_USER_IDS" | "WEB_HOST" | "WEB_PORT" | "WEB_AUTOLOAD_MAX_BYTES" | "WEB_FILE_MAX_BYTES"
     | "KASHKA_BASE_URL" | "KASHKA_API_KEY" | "SPEECH_TIMEOUT_MS"
     | "OPENROUTER_API_KEY" | "OPENROUTER_TRANSCRIPTION_MODEL" | "TRANSCRIPTION_TIMEOUT_MS"
-    | "WEB_TELEGRAM_CLIENT_ID" | "WEB_TELEGRAM_CLIENT_SECRET" | "WEB_PUBLIC_URL" | "WEB_TRUSTED_PROXY_IPS" | "WEB_UPLOAD_MIN_FREE_BYTES" | "FILE_STORAGE_PATH">;
+    | "WEB_TELEGRAM_CLIENT_ID" | "WEB_TELEGRAM_CLIENT_SECRET" | "WEB_PUBLIC_URL" | "WEB_TRUSTED_PROXY_IPS" | "WEB_UPLOAD_MIN_FREE_BYTES" | "FILE_STORAGE_PATH" | "MINECRAFT_CLIENT_JAR">;
   access: AccessControl;
   repository: ConversationRepository;
   fileResolver: FileResolver;
@@ -151,15 +151,9 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
     }
     const file = await options.repository.file(uuid(request.params.threadId), uuid(request.params.fileId));
     const mode = url.searchParams.get("mode") ?? "download";
-    if (mode !== "auto" && mode !== "download") throw new HttpError(400, "Invalid file mode.");
     const sandbox = url.searchParams.get("sandbox");
     if (sandbox !== null && !sandboxConsent) throw new HttpError(400, "Sandbox consent requires a same-origin POST.");
-    const { maxFileBytes, autoLoadMaxBytes } = webFileLimits(options.config);
-    const maxBytes = mode === "auto" ? autoLoadMaxBytes : maxFileBytes;
-    if (file.size > maxFileBytes) throw new HttpError(413, "Attachment exceeds the download limit.");
-    if (mode === "auto" && (maxBytes === 0 || file.size <= 0 || file.size > maxBytes)) {
-      throw new HttpError(413, "Load this attachment manually.");
-    }
+    const maxBytes = downloadLimit(webFileLimits(options.config), file.size, mode);
     const mediaHeaders = (hash: string) => privateMediaHeaders(sha256Hex(JSON.stringify([
       "media-v3", hash, file.name, file.type, file.mime_type, mode,
     ])));
@@ -174,21 +168,11 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
       const resolved = await options.fileResolver.resolveFile(file, signal, maxBytes, { allowSandboxStart: sandboxConsent, stopAfterRead: true });
       signal.throwIfAborted();
       if (resolved.size > maxBytes) throw new HttpError(413, "Attachment exceeds the download limit.");
-      const detected = await fileTypeFromBuffer(resolved.bytes).catch(() => undefined);
-      const mime = detected?.mime === "video/webm" && (file.type === "audio" || file.mime_type?.startsWith("audio/"))
-        ? "audio/webm" : detected?.mime === "audio/x-m4a" ? "audio/mp4" : detected?.mime ?? "application/octet-stream";
-      const safeMedia = imageMimeTypes.includes(mime) || isAudioMime(mime) || isVideoMime(mime);
-      const type = file.mime_type?.split(";")[0]?.trim().toLowerCase() ?? "";
-      const safeText = !detected && (["text/plain", "text/markdown", "text/csv", "text/tab-separated-values", "application/json"].includes(type)
-        || ((!type || type === "application/octet-stream") && /\.(?:txt|csv|md|json|log|tsv)$/i.test(file.name)))
-        && !resolved.bytes.subarray(0, 8192).includes(0);
-      const contentType = safeMedia ? mime : safeText ? "text/plain; charset=utf-8" : "application/octet-stream";
-      const encodedName = encodeURIComponent(file.name.replace(/[\r\n\x00-\x1f]/g, "_")).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16)}`);
       const validators = request.method === "GET" ? known ?? mediaHeaders(resolved.contentSha256) : undefined;
       if (!known && validators && matchesIfNoneMatch(requested, validators.ETag)) return new Response(null, { status: 304, headers: { ...headers, ...validators } });
       return new Response(new Uint8Array(resolved.bytes), { headers: {
-        ...headers, ...validators, "Content-Type": contentType, "Content-Length": String(resolved.size),
-        "Content-Disposition": `${mode === "auto" && safeMedia ? "inline" : "attachment"}; filename*=UTF-8''${encodedName}`,
+        ...headers, ...validators,
+        ...await attachmentHeaders(resolved.bytes, { name: file.name, mimeType: file.mime_type, kind: file.type }, mode),
       } });
     } catch (error) {
       if (error instanceof SandboxConsentRequired) return Response.json({ code: "sandbox_consent_required", error: error.message }, { status: 409, headers });
@@ -361,6 +345,16 @@ async function assetRoutes(directory: string) {
     };
     const url = entryRoutes.get(entry.name) ?? `/${entry.name}`;
     routes[url] = { GET: respond, HEAD: respond };
+    if (entry.name === "index.html") {
+      // HTML optimizers at the edge can alter the bytes the worker verifies.
+      // Serve the same public shell as inert text for the integrity check.
+      const shell: AssetHandler = async request => {
+        const response = await respond(request);
+        response.headers.set("Content-Type", "text/plain; charset=utf-8");
+        return response;
+      };
+      routes["/chat/shell.txt"] = { GET: shell, HEAD: shell };
+    }
   }
   if (routes["/chat.webmanifest"] && !routes["/admin"]) throw new Error("Admin assets are missing. Run bun run build:web.");
   routes["/admin"] ??= routes["/"]!;

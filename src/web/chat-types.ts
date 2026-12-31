@@ -7,6 +7,7 @@ import type { ChatSchedule, ChatScheduleInput, ChatSchedulePatch } from "../sche
 export type { ChatSchedule, ChatScheduleInput, ChatSchedulePatch } from "../scheduling/types.js";
 
 export interface ToyThread {
+  head?: string;
   id: string;
   toy: string;
   title: string;

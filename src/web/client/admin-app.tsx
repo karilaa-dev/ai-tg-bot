@@ -132,6 +132,7 @@ function useDirectorySearch(id: "user-search" | "device-search") {
 
 function App() {
   const [selected, setSelected] = useState(selection);
+  const [usageDays, setUsageDays] = useState(30);
   const { field, query } = useDirectorySearch("user-search");
   const { isMobile, openMobile, setOpenMobile, open } = useSidebar();
   const account = useAdminAccount();
@@ -184,7 +185,9 @@ function App() {
       case "allowed-users": return <AllowedUsers />;
       case "devices": return <AdminDevices key={userId} userId={userId} name={name} back={back} />;
       case "sign-in": return <AdminSignIn passkeys={passkeys} />;
-      case "usage": return <UsageDashboard key={userId} userId={userId} title={userId ? name : "All conversations"} back={back} all={() => visit("/admin?view=usage")} openThread={openThread} />;
+      case "usage": return <UsageDashboard key={userId} userId={userId} title={userId ? name : "All conversations"} back={back}
+        days={usageDays} setDays={setUsageDays} all={() => visit("/admin?view=usage")}
+        openUser={id => visit(`/admin?user=${id}&view=usage`)} openThread={openThread} />;
       case "profile": return <UserProfile key={userId} userId={userId} back={back} openThread={id => openThread(userId, id)}
         openMemories={openMemories} openUsage={openUsage} openDevices={openDevices} />;
       case "memories": return <div className="chat-view chat-memories">

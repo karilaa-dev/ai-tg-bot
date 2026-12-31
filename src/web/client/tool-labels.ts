@@ -9,6 +9,22 @@ import {
 import { plural, type UiLanguage as Language } from "./i18n.js";
 
 const toolNames = {
+  mc_task: { en: "Update tasks", ru: "Обновление задач", uk: "Оновлення завдань" },
+  mc_status: { en: "Check bot status", ru: "Проверка состояния бота", uk: "Перевірка стану бота" },
+  mc_control: { en: "Manage player", ru: "Управление игроком", uk: "Керування гравцем" },
+  mc_play: { en: "Play Minecraft", ru: "Игра в Minecraft", uk: "Гра в Minecraft" },
+  mc_storage: { en: "Check supplies", ru: "Проверка запасов", uk: "Перевірка запасів" },
+  mc_route: { en: "Check route", ru: "Проверка маршрута", uk: "Перевірка маршруту" },
+  mc_locations: { en: "Saved places", ru: "Сохранённые места", uk: "Збережені місця" },
+  mc_journal: { en: "Notebook", ru: "Записная книжка", uk: "Нотатник" },
+  mc_history: { en: "Check history", ru: "Просмотр истории", uk: "Перегляд історії" },
+  mc_ask: { en: "Ask a question", ru: "Вопрос владельцу", uk: "Запитання власнику" },
+  mc_answer: { en: "Record answer", ru: "Сохранение ответа", uk: "Збереження відповіді" },
+  mc_chat: { en: "Send game message", ru: "Сообщение в игре", uk: "Повідомлення у грі" },
+  mc_whisper: { en: "Reply privately", ru: "Личный ответ", uk: "Приватна відповідь" },
+  mc_chat_style: { en: "Set chat style", ru: "Стиль общения в чате", uk: "Стиль спілкування в чаті" },
+  mc_read: { en: "Read file", ru: "Чтение файла", uk: "Читання файлу" },
+  mc_write: { en: "Save file", ru: "Сохранение файла", uk: "Збереження файлу" },
   schedule_chat: { en: "Task scheduler", ru: "Планировщик задач", uk: "Планувальник завдань" },
   web_search: { en: "Search the web", ru: "Поиск в интернете", uk: "Пошук в інтернеті" },
   web_extract: { en: "Read a web page", ru: "Чтение веб-страницы", uk: "Читання вебсторінки" },
@@ -73,6 +89,10 @@ export function toolLabel(name: string, language: Language): string {
 }
 
 const toolIcons: Record<keyof typeof toolNames, Icon> = {
+  mc_task: IconFileCheck, mc_status: IconScan, mc_control: IconPlug, mc_play: IconPlayerPlay, mc_storage: IconLayoutGrid,
+  mc_route: IconRoute, mc_locations: IconRoute, mc_journal: IconFileText, mc_history: IconMessageSearch,
+  mc_ask: IconMessages, mc_answer: IconFileCheck, mc_chat: IconSend, mc_whisper: IconSend, mc_chat_style: IconMessages,
+  mc_read: IconFileText, mc_write: IconFilePlus,
   exec_command: IconTerminal2, bash: IconTerminal2, apply_patch: IconPencil, view_image: IconPhoto, get_metadata: IconVideo,
   mcp: IconPlug, compact: IconArrowsVertical, tool_search: IconZoomCode, schedule_chat: IconCalendarClock,
   web_search: IconWorldSearch, web_extract: IconWorldWww, codemode: IconCode, read: IconFileText, read_file_section: IconFileText,
@@ -94,6 +114,10 @@ export function toolIcon(name: string): Icon {
 }
 
 const liveLabels: Record<keyof typeof toolNames, string> = {
+  mc_task: "Updating tasks", mc_status: "Checking bot status", mc_control: "Managing player", mc_play: "Playing Minecraft",
+  mc_storage: "Checking supplies", mc_route: "Checking route", mc_locations: "Using saved places", mc_journal: "Using notebook",
+  mc_history: "Checking history", mc_ask: "Asking a question", mc_answer: "Recording answer", mc_chat: "Sending a game message", mc_whisper: "Replying privately",
+  mc_chat_style: "Setting chat style", mc_read: "Reading file", mc_write: "Saving file",
   exec_command: "Running command", bash: "Running command", apply_patch: "Editing files", view_image: "Viewing image",
   web_search: "Searching the web", web_extract: "Reading web page", schedule_chat: "Using task scheduler",
   generate_image: "Generating image", generate_speech: "Generating speech", generate_audio: "Generating audio",

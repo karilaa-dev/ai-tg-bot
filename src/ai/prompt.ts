@@ -8,7 +8,7 @@ import type { Repos } from "../db/repos/index.js";
 import { isVideoFile } from "../files/mediaType.js";
 import { threadChainScope } from "../memory/retrieval.js";
 import type { MessageSearchScope } from "../db/search.js";
-import { isBrowserUseConfigured, type AppConfig } from "../config.js";
+import { isBrowserUseConfigured, isMinecraftConfigured, type AppConfig, type MinecraftConfig } from "../config.js";
 import { memoryInstructions } from "../memory/optmem/prompt.js";
 import { MODAL_DEFAULT_LIMITS } from "../modal/resources.js";
 import { MAX_FOLLOW_UP_HOURS } from "../scheduling/types.js";
@@ -138,7 +138,7 @@ export function renderDeliveryPrompt(input: {
   device?: DeviceWorkspace;
   origin?: ThreadRow["origin"];
   thread?: Pick<ThreadRow, "origin"> & Partial<Pick<ThreadRow, "id" | "codex_thread_id">>;
-  config?: SandboxLimits & Pick<AppConfig, "WEB_ENABLED" | "WEB_PUBLIC_URL"> & Partial<Pick<AppConfig, "CODEX_QUESTIONS_ENABLED">>;
+  config?: SandboxLimits & MinecraftConfig & Pick<AppConfig, "WEB_PUBLIC_URL"> & Partial<Pick<AppConfig, "CODEX_QUESTIONS_ENABLED">>;
 }): string {
   const site = input.config?.WEB_ENABLED && input.config.WEB_PUBLIC_URL ? new URL("/", input.config.WEB_PUBLIC_URL).href : undefined;
   return [
@@ -160,6 +160,11 @@ export function renderDeliveryPrompt(input: {
       ? `When asked where to chat online, give a clickable link to ${site} (New chat). Signing in with the same Telegram account shows the shared history. Never substitute a provider's website.`
         + (input.thread?.id ? ` Link to ${site}?thread=${input.thread.id} only when asked to reopen this chat.` : "")
       : "This bot has no configured website. Never invent a chat link or substitute a provider's site.",
+    // This also reaches older threads whose original instructions predate Toybox.
+    "Do not play Minecraft or control a Minecraft bot from this chat, even through scripts, connected computers or other agents. Help with questions, planning, programming, server administration and file analysis here. "
+      + (site && input.config && isMinecraftConfigured(input.config)
+        ? `For live gameplay, direct the user to [Toybox → Minecraft](${site}?view=minecraft). The sidebar calls Toybox Приколюхи in Russian and Ukrainian. In that chat, link one Java account, choose a server and describe the goal in plain language. Upload any schematics there. Nothing transfers automatically.`
+        : "Toybox → Minecraft is the dedicated website mode for live gameplay. It is unavailable on this installation. Do not invent a link or claim a handoff."),
     // The native thread can outlive a change to the worker's question setting.
     questionsEnabled(input.config?.CODEX_QUESTIONS_ENABLED, !!input.device)
       ? "Use request_user_input when an answer is needed before continuing. Use request_user_input_async for a quiz or a set of independent questions on either client."

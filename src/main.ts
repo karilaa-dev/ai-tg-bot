@@ -2,6 +2,7 @@ import { loadDeviceIdentity } from "./devices/channel.js";
 import { DeviceHub } from "./devices/hub.js";
 import { locales } from "./locales.js";
 import { maxStoredFileBytes } from "./files/limits.js";
+import { minecraftService } from "./minecraft/service.js";
 import { startWebServer } from "./web/server.js";
 import { ConversationRepository } from "./web/repository.js";
 import { CodexLoginManager } from "./web/codex-login.js";
@@ -105,10 +106,12 @@ try {
     costClient ??= createModalClient(config);
     return costClient.apps.fromName(config.MODAL_APP_NAME);
   }, logger);
-  const repository = new ConversationRepository(db.db, repos, bot.botInfo.id, undefined, costs);
+  const minecraft = minecraftService(config, codexRuntime.credentials, user => access.isAllowed(user));
+  const repository = new ConversationRepository(db.db, repos, bot.botInfo.id, undefined, costs, minecraft?.store);
   web = await startWebServer({
     db: db.db,
     browserRuntime: codexRuntime.browserRuntime,
+    minecraft,
     development: process.argv.includes("--web-dev"), config, repository,
     fileResolver: services.fileResolver, logger, codexLogin, access, devices,
     turnDraft: threadId => services.turnCoordinator.draft(threadId),

@@ -440,7 +440,11 @@ it.runIf(process.platform === "linux")("answers paired blocking questions and pu
     },
   });
   expect(applied).toHaveBeenCalledOnce();
-  const output = (payloads[1]!.input as { type: string; output?: string }[]).findLast(item => item.type === "function_call_output");
+  // A minute boundary can append refreshed session context after the answer.
+  const items = payloads[1]!.input as { type: string; name?: string; call_id?: string; output?: string }[];
+  const question = items.find(item => item.type === "function_call" && item.name === "request_user_input");
+  expect(question?.call_id).toBeTruthy();
+  const output = items.find(item => item.type === "function_call_output" && item.call_id === question!.call_id);
   expect(JSON.parse(output!.output!)).toMatchObject({ answers: { size: { answers: ["A3"] } } });
   expect(JSON.stringify(payloads[1]!.input)).toContain("paper.txt");
   expect(await run(thread.id)).toBe(id);
