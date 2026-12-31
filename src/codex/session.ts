@@ -25,8 +25,13 @@ export async function loginCodex(rpc: CodexRpc, credentials: CodexCredentials, l
       }
       throw error;
     });
-    current = await refreshing;
-    refreshing = undefined;
+    const pending = refreshing;
+    try {
+      current = await pending;
+      refreshFailed = false;
+    } finally {
+      if (refreshing === pending) refreshing = undefined;
+    }
     if (current.type !== "chatgptAuthTokens") throw new Error("Expected a ChatGPT login.");
     return { accessToken: current.accessToken, chatgptAccountId: current.chatgptAccountId, chatgptPlanType: null };
   };

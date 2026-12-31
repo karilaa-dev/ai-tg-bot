@@ -395,7 +395,10 @@ export class MinecraftAgents implements AgentSession {
     if (social) {
       if (method === "item/completed" && item?.type === "agentMessage" && item.phase !== "commentary" && typeof item.text === "string")
         social.answer = item.text;
-      if (method === "turn/completed") social.done();
+      if (method === "turn/completed") {
+        if (turn?.status !== "completed") social.answer = "";
+        social.done();
+      }
       return;
     }
     const child = this.child?.id === id ? this.child : undefined;
@@ -430,9 +433,11 @@ export class MinecraftAgents implements AgentSession {
       // internal context. Only the explicit controller handoff belongs here.
     }
     if (method === "turn/completed") {
-      const { text, details } = reply.finish(background.answer ?? reply.draft);
-      if (text || details.files || details.toolActivity)
-        this.record(() => this.host.message(text, child ? "agent" : "bot", details));
+      if (turn?.status === "completed") {
+        const { text, details } = reply.finish(background.answer ?? reply.draft);
+        if (text || details.files || details.toolActivity)
+          this.record(() => this.host.message(text, child ? "agent" : "bot", details));
+      }
       if (child) child.turn = child.reply = undefined;
       else this.external = undefined;
     }

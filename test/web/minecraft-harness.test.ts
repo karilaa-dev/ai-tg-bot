@@ -394,6 +394,28 @@ it("only accepts gameplay from the active Terra turn and revokes both turns on S
   } finally { await bot.close(); }
 });
 
+it("drops failed agent drafts and interrupted background reports with staged files", async () => {
+  const { bot, rpc, end, start, handle, message, call } = mockSession();
+  try {
+    await bot.send("Build");
+    rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1", item: {
+      type: "subAgentActivity", kind: "started", agentThreadId: "worker", model: "gpt-6.1-terra",
+    } });
+    end("bot", "turn1");
+    await vi.waitFor(() => expect(bot.busy).toBe(false));
+    message.mockClear();
+    start("worker", "build");
+    rpc.onNotification!("item/agentMessage/delta", { threadId: "worker", turnId: "build", delta: "partial" });
+    end("worker", "build", "failed");
+    start("bot", "report");
+    handle.mockResolvedValueOnce({ id: crypto.randomUUID(), name: "draft.csv", size: 6 });
+    expect(await call("bot", "report", "create_file", { name: "draft.csv", text: "oak,16" })).toMatchObject({ success: true });
+    rpc.onNotification!("item/agentMessage/delta", { threadId: "bot", turnId: "report", delta: "partial" });
+    end("bot", "report", "interrupted");
+  } finally { await bot.close(); }
+  expect(message).not.toHaveBeenCalled();
+});
+
 it("discards the earlier draft and staged attachments after an accepted correction", async () => {
   const { bot, rpc, end, handle, message, call } = mockSession();
   try {

@@ -26,6 +26,16 @@ const observation = z.object({
 type Change = Pick<Entry, "task" | "storageIntent" | "result"> & { at: number; actionId: string; dimension?: string };
 export async function recordStorage(db: SqlExecutor, thread: string, change: Change) {
   const { actionId, at, task, storageIntent } = change;
+  if (storageIntent?.op === "move_stack") {
+    // A click through another ender chest can change the same inventory, even
+    // across dimensions. An unknown target may be one, so invalidate up front.
+    await db.execute(sql`update minecraft_storage set slots = null
+      where thread_id = ${thread} and block in ('ender_chest','minecraft:ender_chest')
+        and not exists (select 1 from minecraft_storage where thread_id = ${thread}
+          and dimension = ${change.dimension ?? null}
+          and (pos = ${storageIntent.pos.join(",")} or other_pos = ${storageIntent.pos.join(",")})
+          and block not in ('ender_chest','minecraft:ender_chest'))`);
+  }
   if (storageIntent && change.dimension) {
     // Invalidate before dispatch. An uncertain click or a failed open must
     // never make the previous contents look freshly verified.

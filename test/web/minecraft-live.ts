@@ -93,8 +93,8 @@ try {
   }
   const snap = await service.snapshot(42);
   assert(snap.files.length, "No report");
-  assert(snap.terra?.some(m => m.role === "user" && m.text.trim()), "Missing readable Terra assignment");
-  assert(!snap.terra?.some(m => m.role === "user" && /[A-Za-z0-9_+/=-]{96}/.test(m.text)), "Opaque agent assignment");
+  assert(snap.terra?.some(m => m.role === "system" && m.text.trim()), "Missing readable Terra assignment");
+  assert(!snap.terra?.some(m => m.role === "system" && /[A-Za-z0-9_+/=-]{96}/.test(m.text)), "Opaque agent assignment");
   assert.equal(snap.board?.player, "online");
   if (ownerTest) {
     assert(privateReplies.some(text => text.includes("16") && text.includes("48")), "Missing owner-only summary");

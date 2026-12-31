@@ -507,6 +507,19 @@ describe("private Minecraft workspace", () => {
       .toMatchObject({ containers: [{ slots: null }] });
   });
 
+  it("invalidates shared ender stock before an uncertain transfer in another dimension", async () => {
+    await store.change(42, async ({ state }, log) => {
+      await log({ kind: "action", text: "read", actionId: "read", result: {
+        dimension: "overworld", container: { pos: [2,64,2], block: "minecraft:ender_chest" },
+        storage: [{ slot: 0, item: "minecraft:diamond", count: 10 }],
+      } });
+      state.last = { at: Date.now(), dimension: "the_end", position: [1,64,1], food: 20, health: 20, used: 0 };
+      await log({ kind: "action", text: "move", actionId: "transfer", storageIntent: { pos: [1,64,1], op: "move_stack" } });
+    });
+    expect(await service.handle(42, { tool: "mc_storage", args: {} }, signal))
+      .toMatchObject({ coverage: { verified: 0 }, totals: [] });
+  });
+
   it("ignores a legacy mute and filters both sides of each whisper across chat pages", async () => {
     await service.players.connect(42, true);
     const thread = (await store.summary(42))!.id;
