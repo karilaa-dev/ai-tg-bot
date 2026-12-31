@@ -35,7 +35,9 @@ export function playerInventory(raw: unknown) {
 
 const container = z.object({ container: position, slots: z.array(slot), carried: z.null() });
 export function storageContents(screen: unknown, block: Row, dimension: string) {
-  const { container: pos, slots } = container.parse(screen);
+  const parsed = container.safeParse(screen);
+  if (!parsed.success) return;
+  const { container: pos, slots } = parsed.data;
   const contents = slots.filter(s => s.slot >= 300 && s.slot < 354);
   if (block.loaded !== true || typeof block.block !== "string" || !contents.length) return;
   let parts: number[][] | undefined;
@@ -179,11 +181,16 @@ export class HorizonControl {
     if (lines.at(-1) !== "screen" || !last.container) return result;
     // Remote double and ender chests use a sentinel instead of a single
     // block position. Bind them to the actual block we just interacted with.
-    const coords = position.parse(last.container);
+    const coords = position.safeParse(last.container).data;
+    if (!coords) return result;
     const virtual = coords[0] === -2147483648;
     const pos = virtual ? this.opened : coords;
     if (!pos) return result;
-    const [block, state] = await this.check(["block " + pos.join(" "), "state"], signal);
+    // A failed follow-up read must not lose the result of an executed
+    // transfer or issue a fresh inspection for unverified storage.
+    const observation = await this.check(["block " + pos.join(" "), "state"], signal).catch(() => undefined);
+    if (!observation?.[0] || typeof observation[1]?.dimension !== "string") return result;
+    const [block, state] = observation;
     const storage = storageContents({ ...last, container: pos }, block, String(state.dimension));
     if (!storage || virtual && !storage.container.parts && block.block !== "minecraft:ender_chest") return result;
     if (virtual) results[results.length - 1].container = pos;

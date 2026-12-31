@@ -250,22 +250,15 @@ it("pauses an uncertain move on link loss, reattaches without another login, and
   expect(terminate).not.toHaveBeenCalled();
 });
 
-it.each(["online", "disconnecting"])("restores a legacy %s session without applying obsolete logout settings", async playerState => {
+it("starts an idle timer on reattachment if the saved session has none", async () => {
   await players.connect(user);
   const original = await state();
-  const old = { ...original, idleSince: undefined, player: playerState, manual: false, owner,
-    policy: { mode: "off" }, autoDisconnect: true, idleHeld: false, deadline: Date.now() - 1 };
-  await (await store.database(user)).execute(sql`update minecraft_bots set state = ${JSON.stringify(old)} where user_id = ${user}`);
+  await (await store.database(user)).execute(sql`update minecraft_bots set state = json_remove(state, '$.idleSince') where user_id = ${user}`);
   await restartWorker();
-  await waitUntil(async () => expect(attach).toHaveBeenCalledTimes(2));
-  await waitUntil(async () => expect((await state()).player).toBe("online"));
-  const restored = await state();
-  expect(restored).toMatchObject({ owner, session: original.session, idleSince: expect.any(Number) });
+  await waitUntil(async () => expect(await state()).toMatchObject({
+    player: "online", session: original.session, idleSince: expect.any(Number),
+  }));
   expect(attach.mock.calls[1][1]).toBeUndefined();
-  for (const key of ["deadline", "idleHeld", "autoDisconnect", "policy"]) {
-    expect(restored).not.toHaveProperty(key);
-    expect(publicBoard(restored)).not.toHaveProperty(key);
-  }
   expect(logout).not.toHaveBeenCalled();
   expect(terminate).not.toHaveBeenCalled();
 });
@@ -353,6 +346,25 @@ function idleClock() {
   vi.spyOn(Date, "now").mockImplementation(() => now);
   return (elapsed: number) => { now += elapsed; };
 }
+
+it("sends committed idle transitions immediately even if the worker detaches before the next sweep", async () => {
+  const advance = idleClock();
+  await players.connect(user, true);
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(Date.now() + idleLimit);
+  await begin();
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(null);
+  await expect(store.change(user, ({ state }) => {
+    state.tasks[0].state = "done";
+    throw new Error("rollback");
+  })).rejects.toThrow("rollback");
+  expect(player.setIdleDeadline).toHaveBeenCalledTimes(2);
+  advance(20_000);
+  await store.change(user, ({ state }) => { state.tasks[0].state = "done"; });
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(Date.now() + idleLimit);
+  await restartWorker();
+  await waitUntil(() => expect(player.setIdleDeadline).toHaveBeenCalledTimes(4));
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(Date.now() + idleLimit);
+});
 
 it("logs out an idle player after exactly 30 minutes, ignoring game telemetry and preserving future reconnects", async () => {
   const advance = idleClock();

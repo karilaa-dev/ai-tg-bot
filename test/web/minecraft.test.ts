@@ -369,7 +369,7 @@ describe("private Minecraft workspace", () => {
     expect((await service.snapshot(42)).board?.player).toBe("online");
   });
 
-  it("keeps the player online after work and rejects stale actions and duplicate answers", async () => {
+  it("keeps the player online during the idle grace period and rejects stale actions and duplicate answers", async () => {
     const player = service.players;
     await player.connect(42, true);
     const original = (await store.load(42))!.state;
@@ -533,7 +533,7 @@ describe("private Minecraft workspace", () => {
       state.last = { at: Date.now(), dimension, position: [0,64,9], food: 20, health: 20, used: 0 };
       for (const [i, pos] of [left, right].entries()) {
         const actionId = "inspect-" + i;
-        await log({ kind: "action", text: "inspect", task: "check", actionId, storageIntent: { pos, op: "inspect" } });
+        await log({ kind: "action", text: "inspect", task: "check", actionId, storageIntent: { pos, transfer: false } });
         await log({ kind: "action", text: "result", actionId, result: {
           dimension, container: { pos, parts: [left, right], block: "chest" }, storageSize: 54,
           storage: [slot], inventory: [{ ...slot, slot: 70 }],
@@ -548,7 +548,7 @@ describe("private Minecraft workspace", () => {
     expect(await service.handle(42, { tool: "mc_storage", args: { schematic, item: "minecraft:gravel" } }, signal))
       .toMatchObject({ totals: [{ item: "minecraft:gravel", stored: 0, blocks: 1, difference: 1 }] });
     await store.change(42, async (_, log) => {
-      await log({ kind: "action", text: "move", actionId: "move", storageIntent: { pos: right, op: "move_stack" } });
+      await log({ kind: "action", text: "move", actionId: "move", storageIntent: { pos: right, transfer: true } });
     });
     expect(await service.handle(42, { tool: "mc_storage", args: {} }, signal))
       .toMatchObject({ coverage: { verified: 0, unverified: 1 }, totals: [] });
@@ -563,7 +563,7 @@ describe("private Minecraft workspace", () => {
         storage: [{ slot: 0, item: "minecraft:diamond", count: 10 }],
       } });
       state.last = { at: Date.now(), dimension: "the_end", position: [1,64,1], food: 20, health: 20, used: 0 };
-      await log({ kind: "action", text: "move", actionId: "transfer", storageIntent: { pos: [1,64,1], op: "move_stack" } });
+      await log({ kind: "action", text: "move", actionId: "transfer", storageIntent: { pos: [1,64,1], transfer: true } });
     });
     expect(await service.handle(42, { tool: "mc_storage", args: {} }, signal))
       .toMatchObject({ coverage: { verified: 0 }, totals: [] });

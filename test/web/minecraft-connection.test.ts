@@ -172,7 +172,7 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   cleanups.push(async () => provider.close());
   const bot: Bot = { user: 42, profile: astraProfile, server: { ...server, protocol }, credential: "encrypted", thread: "thread",
     state: { ...fresh(), session: "session" } };
-  const volume = vi.fn(async () => ({ volumeId: "vo-test", metadata: { version: 2 } }));
+  const volume = vi.fn();
   const create = vi.fn(async (_request: unknown) => ({ sandboxId: "sb-test", tunnels: [] }));
   Object.assign(sdk.cpClient, { volumeGetOrCreate: volume, imageFromId: async (req: object) => req, sandboxCreateV2: create });
   vi.spyOn(sdk.apps, "fromName").mockResolvedValue({ appId: "ap-test" } as never);
@@ -185,19 +185,19 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   const player = await open;
   expect(create.mock.calls[0][0]).toMatchObject({
     secretSources: [],
-    tags: expect.arrayContaining([{ tagName: "bot", tagValue: bot.thread }, { tagName: "session", tagValue: "session" }, { tagName: "volume", tagValue: "mc-" + bot.thread }]),
+    tags: expect.arrayContaining([{ tagName: "runtime", tagValue: "horizon" }, { tagName: "bot", tagValue: bot.thread }, { tagName: "session", tagValue: "session" }, { tagName: "volume", tagValue: "mc-" + bot.thread }]),
     definition: { entrypointArgs: ["node", "/opt/horizon/relay.mjs", String(protocol)], runtime: "vm",
       name: "mc-" + astraProfile.uuid, timeoutSecs: 86400, includeOidcIdentityToken: false,
       resources: { milliCpu: 125, milliCpuMax: 2000, memoryMb: 128, memoryMbMax: 1024 },
-      volumeMounts: [{ mountPath: "/minecraft", volumeId: "vo-test", readOnly: false }] },
+      volumeMounts: [] },
   });
-  expect(volume).toHaveBeenCalledWith(expect.objectContaining({ deploymentName: "mc-thread", version: 2 }));
+  expect(volume).not.toHaveBeenCalled();
   expect(JSON.stringify(create.mock.calls)).not.toContain("game-token");
   expect(first.writes).toEqual([expect.objectContaining({ token: "game-token", socket: server.address, uuid: bot.profile.uuid })]);
   player.detach();
   first.end();
   const vm = exec.mock.contexts[0] as Sandbox;
-  const tags = vi.spyOn(vm, "getTags").mockResolvedValue({ session: "session", bot: bot.thread! });
+  const tags = vi.spyOn(vm, "getTags").mockResolvedValue({ session: "session", bot: bot.thread!, runtime: "horizon" });
   vi.spyOn(sdk.sandboxes, "fromName").mockResolvedValue(vm);
   const recovery = provider.open(bot, undefined, async () => {}, vi.fn());
   second.emit({ event: "attached", login: false });
@@ -212,8 +212,13 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   expect(create).toHaveBeenCalledOnce();
   restored.detach();
   second.end();
+  const stop = vi.spyOn(vm, "terminate").mockResolvedValue(undefined as never);
   tags.mockResolvedValueOnce({ session: "session", bot: "other-thread" });
   await expect(provider.open(bot, undefined, async () => {}, vi.fn())).rejects.toBeInstanceOf(PlayerGone);
+  expect(stop).not.toHaveBeenCalled();
+  tags.mockResolvedValueOnce({ session: "session", bot: bot.thread! });
+  await expect(provider.open(bot, undefined, async () => {}, vi.fn())).rejects.toBeInstanceOf(PlayerGone);
+  expect(stop).toHaveBeenCalledExactlyOnceWith({ wait: true });
   tags.mockRejectedValueOnce(new NotFoundError("gone"));
   await expect(provider.open(bot, undefined, async () => {}, vi.fn())).rejects.toBeInstanceOf(PlayerGone);
   expect(exec.mock.calls.map(([command]) => command)).toEqual(Array(2).fill(["node", "/opt/horizon/relay.mjs", "attach"]));
@@ -226,7 +231,8 @@ it("acknowledges only persisted frames and reports control loss before rejecting
   const vm = { detach: vi.fn(), terminate: vi.fn() };
   const event = vi.fn(async () => persist.promise);
   const connecting = connectPlayer(vm, proc, astraProfile.uuid, undefined, event, () => actions.push("lost"));
-  emit({ event: "attached", uuid: astraProfile.uuid });
+  emit({ event: "attached", login: false });
+  emit({ event: "ready", uuid: astraProfile.uuid });
   const player = await connecting;
   emit({ event: "chat", eventId: "chat", text: "hello", authenticated: true });
   await vi.waitFor(() => expect(event).toHaveBeenCalledWith(expect.objectContaining({ authenticated: true })));

@@ -14,7 +14,7 @@ const labels = {
   en: {
     workingFor: (time: string) => `Working for ${time}`, thought: "Thought",
     region: "Thinking and tool details", images: "Images", args: "Arguments", result: "Result", truncated: "Showing a shortened result",
-    omitted: "Additional calls omitted", succeeded: "Completed", error: "Failed", blocked: "Blocked", attempt: "Unsuccessful", cancelled: "Cancelled", running: "Running", command: "Command",
+    omitted: "Additional calls omitted", succeeded: "Completed", error: "Failed", blocked: "Blocked", cancelled: "Cancelled", running: "Running", command: "Command",
     stdout: "Output", stderr: "Error output", details: "Details", seconds: "s", ms: "ms",
     thoughts: "Thoughts", thinkingNow: "Thinking", queued: "Waiting to start", finishing: "Finishing up", stopping: "Stopping", interrupted: "Interrupted",
     thoughtFor: (time: string) => `Thought for ${time}`, workedFor: (time: string) => `Worked for ${time}`, answeredIn: (time: string) => `Answered in ${time}`,
@@ -23,7 +23,7 @@ const labels = {
   uk: {
     workingFor: (time: string) => `Працюю ${time}`, thought: "Міркування",
     region: "Міркування й інструменти", images: "Зображення", args: "Аргументи", result: "Результат", truncated: "Показано скорочений результат",
-    omitted: "Інші виклики приховано", succeeded: "Виконано", error: "Помилка", blocked: "Перешкода", attempt: "Не вдалося", cancelled: "Скасовано", running: "Виконується", command: "Команда",
+    omitted: "Інші виклики приховано", succeeded: "Виконано", error: "Помилка", blocked: "Перешкода", cancelled: "Скасовано", running: "Виконується", command: "Команда",
     stdout: "Вивід", stderr: "Вивід помилок", details: "Подробиці", seconds: "с", ms: "мс",
     thoughts: "Міркування", thinkingNow: "Думаю", queued: "У черзі", finishing: "Завершую", stopping: "Зупиняю", interrupted: "Перервано",
     thoughtFor: (time: string) => `Час на роздуми — ${time}`, workedFor: (time: string) => `Виконано за ${time}`, answeredIn: (time: string) => `Відповідь за ${time}`,
@@ -32,7 +32,7 @@ const labels = {
   ru: {
     workingFor: (time: string) => `Работаю ${time}`, thought: "Рассуждение",
     region: "Рассуждения и инструменты", images: "Изображения", args: "Аргументы", result: "Результат", truncated: "Показан сокращённый результат",
-    omitted: "Другие вызовы не показаны", succeeded: "Выполнено", error: "Ошибка", blocked: "Помеха", attempt: "Не удалось", cancelled: "Отменено", running: "Выполняется", command: "Команда",
+    omitted: "Другие вызовы не показаны", succeeded: "Выполнено", error: "Ошибка", blocked: "Помеха", cancelled: "Отменено", running: "Выполняется", command: "Команда",
     stdout: "Вывод", stderr: "Вывод ошибок", details: "Подробности", seconds: "с", ms: "мс",
     thoughts: "Рассуждения", thinkingNow: "Думаю", queued: "Ожидает очереди", finishing: "Завершаю", stopping: "Останавливаю", interrupted: "Прервано",
     thoughtFor: (time: string) => `Обдумано за ${time}`, workedFor: (time: string) => `Готово за ${time}`, answeredIn: (time: string) => `Ответ за ${time}`,
@@ -226,14 +226,6 @@ const ActivityList = memo(function ActivityList({ steps, language, live = false,
   </div>;
 });
 
-// Older player calls saved no reason for an unsuccessful attempt. Show
-// that outcome in the details without guessing whether the whole task failed.
-function callStatus(call: ToolCallDetail) {
-  if (call.name === "mc_play" && call.status === "error" && call.result?.format === "json"
-    && /^\{\s*"details":\s*\{\}\s*\}$/.test(call.result.text)) return "attempt";
-  return call.status;
-}
-
 function ActivityGroup({ steps, language, live, thinking }: { steps: ChainStep[]; language: Language; live: boolean; thinking: boolean }) {
   const [open, setOpen] = useState(false);
   const t = labels[language];
@@ -241,7 +233,7 @@ function ActivityGroup({ steps, language, live, thinking }: { steps: ChainStep[]
   const running = live && calls.findLast(call => call.status === "running");
   const summary = steps.findLast(step => step.kind === "reasoning");
   const active = Boolean(running || thinking);
-  const failed = calls.filter(call => callStatus(call) === "error").length;
+  const failed = calls.filter(call => call.status === "error").length;
   const cancelled = calls.some(call => call.status === "cancelled");
   const name = running ? running.name : thinking ? null : calls[0]?.name;
   const Icon = name ? toolIcon(name) : IconBrain;
@@ -271,7 +263,7 @@ function ToolCall({ call, language }: { call: ToolCallDetail; language: Language
   const [open, setOpen] = useState(false);
   const t = labels[language];
   const ToolIcon = toolIcon(call.name);
-  const status = callStatus(call);
+  const status = call.status;
   const duration = call.durationMs === null || call.status === "running" ? null : call.durationMs < 1_000 ? `${Math.round(call.durationMs)} ${t.ms}` : `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(call.durationMs / 1_000)} ${t.seconds}`;
   const label = toolLabel(call.name, language);
   const pictures = call.imageIds?.length ? [...new Set(call.imageIds)] : undefined;

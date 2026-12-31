@@ -26,7 +26,7 @@ export const storageObservation = z.object({
 type Change = Pick<Entry, "task" | "storageIntent" | "result"> & { at: number; actionId: string; dimension?: string };
 export async function recordStorage(db: SqlExecutor, thread: string, change: Change) {
   const { actionId, at, task, storageIntent } = change;
-  if (storageIntent?.op === "move_stack") {
+  if (storageIntent?.transfer) {
     // A click through another ender chest can change the same inventory, even
     // across dimensions. An unknown target may be one, so invalidate up front.
     await db.execute(sql`update minecraft_storage set slots = null
@@ -46,7 +46,7 @@ export async function recordStorage(db: SqlExecutor, thread: string, change: Cha
       returning pos`);
     // A generic interaction may open a crafting table. Only erase an
     // existing observation until the returned screen confirms it is storage.
-    if (!updated && storageIntent.op !== "interact") await db.execute(sql`insert into minecraft_storage(thread_id,dimension,pos,at_ms,action_id,task)
+    if (!updated && storageIntent.transfer) await db.execute(sql`insert into minecraft_storage(thread_id,dimension,pos,at_ms,action_id,task)
       values(${thread},${change.dimension},${pos},${at},${actionId},${task ?? null})`);
     return;
   }

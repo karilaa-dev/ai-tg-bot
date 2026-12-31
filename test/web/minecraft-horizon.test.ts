@@ -129,6 +129,17 @@ it("uses Horizon slot IDs for contiguous shift-clicks and refreshes the inspecti
   ]);
 });
 
+it("keeps completed clicks but withholds the inspection if the final block check failed", async () => {
+  const { first, run } = await inspect();
+  run.mockResolvedValueOnce([menu]).mockResolvedValueOnce([{ ok: true }, menu])
+    .mockRejectedValueOnce(new Error("Block check unavailable"));
+  const result = await control.play("click-slot 300 shift\nscreen", first.inspection, signal);
+  expect(result).toMatchObject({ completed: 2, results: [{ ok: true }, { slots: [planks, bricks] }] });
+  expect(result).not.toHaveProperty("inspection");
+  run.mockResolvedValueOnce([menu]);
+  expect(await control.play("click-slot 300 shift", first.inspection, signal)).toMatchObject({ completed: 0 });
+});
+
 it("can withdraw 36 full stacks from a remote double chest in one native batch and bind the next inspection", async () => {
   const half = { ...block, state: "minecraft:chest[facing=north,type=left]" };
   const slots = Array.from({ length: 54 }, (_, i) => ({ slot: i + 300, item: null }));
@@ -225,5 +236,55 @@ it("does not allow controller chat to become a command or a multiline script", a
     const text = 'The "north" gate #2';
     await client.run({ op: "say", text });
     expect(check).toHaveBeenCalledExactlyOnceWith(["chat " + JSON.stringify(text)]);
+  } finally { await client.close(); }
+});
+
+it("keeps completed and failed script lines across temporary sensor failures and resumes observations", async () => {
+  const emit = vi.fn();
+  const lost = vi.fn();
+  const client = new Client(dir, emit, lost);
+  const me = { name: "astra", uuid: "a".repeat(32) };
+  client["me"] = me;
+  const status = { server: { joined: true, loaded: true, name: me.name }, dimension,
+    player: { position: pos, food: 20, health: 20 } };
+  const items = { selected: 1, hotbar: [], main: [], armor: [], offhand: { slot: 564, item: null } };
+  const events = { last: 7, events: [] };
+  const failure = { line: 2, error: "out of reach" };
+  const partial = [{ ok: true }, failure];
+  const run = vi.spyOn(HorizonControl.prototype, "run").mockResolvedValueOnce(partial).mockResolvedValue([{ ok: true }]);
+  const check = vi.spyOn(HorizonControl.prototype, "check").mockRejectedValueOnce(new Error("Sensor timed out"))
+    .mockResolvedValueOnce([{}, items, events]).mockResolvedValueOnce([status, {}, events])
+    .mockResolvedValueOnce([status, items, {}]).mockResolvedValueOnce([status, items, events]);
+  const stop = vi.spyOn(HorizonControl.prototype, "stop").mockResolvedValue();
+  try {
+    await writeFile(join(client["mod"], "players.json"), JSON.stringify({ uuid: me.uuid, players: [me] }));
+    await expect(client.run({ op: "script", script: "select 1\nplace 7 -60 -3\njump" })).resolves.toEqual({
+      completed: 1, failedLine: 2, error: failure.error, results: partial,
+    });
+    for (let i = 0; i < 4; i++) {
+      await expect(client.run({ op: "script", script: "jump" })).resolves.toEqual({ completed: 1, results: [{ ok: true }] });
+    }
+    expect(check).toHaveBeenLastCalledWith(["status", "inventory", "events --since 0"]);
+    expect(run).toHaveBeenCalledTimes(5);
+    expect(emit.mock.calls.map(([row]) => row.event)).toEqual(["status", "inventory"]);
+    expect(stop).not.toHaveBeenCalled();
+    expect(lost).not.toHaveBeenCalled();
+  } finally { await client.close(); }
+});
+
+it.each(["cancel", "close", "disconnect"])("rejects a script interrupted by %s during its final poll", async reason => {
+  const client = new Client(dir, vi.fn(), vi.fn());
+  vi.spyOn(HorizonControl.prototype, "run").mockResolvedValue([{ ok: true }]);
+  const stop = vi.spyOn(HorizonControl.prototype, "stop").mockResolvedValue();
+  vi.spyOn(HorizonControl.prototype, "check").mockImplementationOnce(async () => {
+    if (reason === "disconnect") return [{ server: { joined: false } }, {}, {}];
+    if (reason === "cancel") await client.run({ op: "cancel" });
+    else await client.close();
+    throw new Error("Observation interrupted");
+  });
+  try {
+    await expect(client.run({ op: "script", script: "jump" })).rejects.toMatchObject(
+      reason === "disconnect" ? { message: "Player disconnected." } : { name: "AbortError" });
+    expect(stop).toHaveBeenCalledTimes(reason === "close" ? 0 : 1);
   } finally { await client.close(); }
 });

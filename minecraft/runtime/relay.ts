@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -28,16 +28,13 @@ async function attach() {
   process.exitCode = 1;
 }
 
-// One live player per sandbox. The volume contains only game events and
-// responses, never credentials or incoming commands. Delivery is ordered.
-// An attach replays the unacknowledged tail before accepting new work.
+// One live player per sandbox. A worker can reattach to this process and
+// replay unacknowledged frames. Acknowledged events already live in SQLite.
 function serve(protocol: string) {
   process.umask(0o077);
-  const volume = testDir ?? "/minecraft";
-  mkdirSync(volume, { recursive: true });
-  const journal = openSync(join(volume, randomUUID() + ".jsonl"), "wx+");
-  const pending: { id: string; offset: number; size: number }[] = [];
-  let end = 0;
+  if (testDir) mkdirSync(testDir, { recursive: true });
+  const pending: { id: string; data: Buffer }[] = [];
+  let bytes = 0;
   let controller: Socket | undefined;
   let idleUntil: number | null | undefined;
   let detachedTimeout: NodeJS.Timeout | undefined;
@@ -56,10 +53,7 @@ function serve(protocol: string) {
   function pump() {
     if (!controller || controller.destroyed || controller.writableNeedDrain) return;
     while (sent < pending.length && sent < 32) {
-      const row = pending[sent++];
-      const data = Buffer.alloc(row.size);
-      if (readSync(journal, data, 0, data.length, row.offset) !== data.length) throw new Error("Short journal read.");
-      if (!controller.write(data)) return;
+      if (!controller.write(pending[sent++].data)) return;
     }
     if (!announced && uuid && !ended && !stopping && sent === pending.length) {
       announced = true;
@@ -71,9 +65,11 @@ function serve(protocol: string) {
     if (ended) return;
     const eventId = randomUUID();
     const data = Buffer.from(JSON.stringify({ ...frame, eventId, at: Date.now() }) + "\n");
-    writeFileSync(journal, data);
-    pending.push({ id: eventId, offset: end, size: data.length });
-    end += data.length;
+    // Bound chat floods and long controller outages. Close the session if
+    // delivery falls too far behind to safely preserve the ordered history.
+    if (bytes + data.length > 8 * 1024 * 1024 || pending.length >= 8192) return finish();
+    pending.push({ id: eventId, data });
+    bytes += data.length;
     pump();
   }
 
@@ -84,7 +80,6 @@ function serve(protocol: string) {
     server.close();
     clearTimeout(timeout);
     clearTimeout(detachedTimeout);
-    closeSync(journal);
     void (closing ??= client.close()).finally(() => process.exit());
   }
 
@@ -117,6 +112,9 @@ function serve(protocol: string) {
   function connection(peer: Socket) {
     if (controller) detach();
     clearTimeout(detachedTimeout);
+    // A replacement worker owns a new task snapshot. Until it synchronizes,
+    // don't apply an expired deadline or a stale active-task exemption.
+    idleUntil = undefined;
     controller = peer;
     announced = false;
     sent = 0;
@@ -132,7 +130,7 @@ function serve(protocol: string) {
         const cmd = JSON.parse(line);
         if (typeof cmd.ack === "string") {
           if (!sent || pending[0]?.id !== cmd.ack) return peer.destroy();
-          pending.shift();
+          bytes -= pending.shift()!.data.length;
           sent--;
           if (ended && !pending.length) return finish();
           return pump();

@@ -22,6 +22,7 @@ const status = z.object({
     position: z.tuple([z.number(), z.number(), z.number()]), food: z.number(), health: z.number(),
   }),
 });
+const disconnected = z.object({ server: z.object({ joined: z.literal(false) }) });
 const chat = z.object({
   text: z.string(), name: name.nullish(), uuid: uuid.optional(), signed: z.boolean().optional(),
   whisper: z.boolean().optional(), timestamp: z.number().optional(), outgoing: z.boolean().optional(),
@@ -57,7 +58,7 @@ export function chatEvent(raw: unknown, players: Players, me: string): Frame | u
 }
 
 // A session owns exactly one headless client. Only the attach transport can be
-// replaced. Keep the token off argv, disk, the event journal and child logs.
+// replaced. Keep the token off argv, disk, replayed events and child logs.
 export class Client {
   private home = mkdtempSync(join(tmpdir(), "horizon-"));
   private mod = join(this.home, "horizon-mod-data", "toybox_identity");
@@ -67,7 +68,7 @@ export class Client {
   private me?: Profile;
   private playing?: AbortController;
   private stopping?: Promise<void>;
-  private polling?: Promise<void>;
+  private polling?: Promise<boolean>;
   private previous = { inventory: "", snapshot: "" };
   private events = 0;
   private closed = false;
@@ -105,7 +106,7 @@ export class Client {
       const [current] = await this.control.check(["status"]);
       if (!status.safeParse(current).success) continue;
       await this.control.stop(); // Confirm the native Baritone hook before announcing ready.
-      await this.poll();
+      if (!await this.poll()) throw new Error("Could not read initial player state.");
       void this.observe();
       return uuid;
     }
@@ -122,8 +123,8 @@ export class Client {
     while (!this.closed) {
       await delay(1000);
       if (this.closed) break;
-      try { await this.poll(); failures = 0; }
-      catch { if (++failures >= 3) return this.lost(); }
+      if (await this.poll().catch(() => false)) failures = 0;
+      else if (++failures >= 3) return this.lost();
     }
   }
 
@@ -132,16 +133,28 @@ export class Client {
   }
 
   private async update() {
-    const [raw, items, log] = await this.control.check(["status", "inventory", "events --since " + this.events]);
-    if (this.closed) return;
-    const { server, player, dimension } = status.parse(raw);
+    const rows = await this.control.check(["status", "inventory", "events --since " + this.events]).catch(() => undefined);
+    if (this.closed || !rows) return false;
+    const [raw, items, log] = rows;
+    const current = status.safeParse(raw);
+    if (!current.success) {
+      if (disconnected.safeParse(raw).success) throw new Error("Player disconnected.");
+      return false;
+    }
+    const { server, player, dimension } = current.data;
     const table = this.roster();
-    if (!table || table.uuid !== this.me?.uuid || server.name !== this.me.name) throw new Error("Player changed.");
-    const inventory = playerInventory(items);
+    if (server.name !== this.me?.name || (table && table.uuid !== this.me.uuid)) throw new Error("Player changed.");
+    if (!table || !Number.isSafeInteger(log?.last) || !Array.isArray(log.events)) return false;
+    let inventory;
+    try { inventory = playerInventory(items); }
+    catch (error) {
+      if (error instanceof z.ZodError) return false;
+      throw error;
+    }
     const snapshot = { position: player.position.map(Math.floor) as [number, number, number], dimension,
       health: player.health, food: player.food, used: inventory.slots.filter(s => s.slot >= 9 && s.slot <= 44).length };
     this.events = Number(log.last);
-    if (Array.isArray(log.events) && log.events.some(e => e.event === "death")) {
+    if (log.events.some(e => e?.event === "death")) {
       this.emit({ event: "death", snapshot });
       this.previous.inventory = "";
       await this.stop();
@@ -161,6 +174,7 @@ export class Client {
       rmSync(path);
       if (row) this.emit(row);
     }
+    return true;
   }
 
   async run(input: unknown) {
@@ -177,8 +191,10 @@ export class Client {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(scriptTimeoutMs)]);
     try {
       const result = await this.control.play(cmd.script, cmd.inspection, signal);
+      // An unavailable snapshot can wait for the observer's next poll. The
+      // script already ran, and losing its result could cause duplicate work.
       await this.poll();
-      signal.throwIfAborted();
+      controller.signal.throwIfAborted();
       return result;
     } catch (error) {
       if (!controller.signal.aborted) await this.stop();

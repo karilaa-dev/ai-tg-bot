@@ -30,7 +30,7 @@ export interface State extends Board {
   inFlight?: string;
 }
 export type Entry = Omit<Activity, "at" | "id"> & {
-  request?: string; at?: number; result?: unknown; storageIntent?: { pos: number[]; op: string };
+  request?: string; at?: number; result?: unknown; storageIntent?: { pos: number[]; transfer: boolean };
 };
 export type Bot = { user: number; profile: Profile; credential: string; server?: ServerInfo; thread?: string; state: State };
 export type ConfiguredBot = Bot & { thread: string; server: ServerInfo };
@@ -46,10 +46,6 @@ function readState(raw: string): State {
   // Keep only current fields when reading a profile created by an older worker.
   const state: State = JSON.parse(raw);
   const { codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight } = state;
-  // Ignore releases from the obsolete optional timeout only. A current
-  // disconnect must finish even if a new message clears the manual flag.
-  if (state.player === "disconnecting" && manual === false && ("autoDisconnect" in state || "deadline" in state))
-    state.player = "recovering";
   return { ...publicBoard(state), idleSince: state.idleSince, codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight };
 }
 export function required(bot?: Bot): asserts bot is ConfiguredBot {
@@ -62,6 +58,7 @@ const whisperPeer = sql`case when kind='chat' then json_extract(payload,'$.sende
 const whispers = sql`and kind in ('chat','reply') and json_extract(payload,'$.channel')='whisper'`;
 
 export class MinecraftStore {
+  onIdleChange?: (user: number, session: string, since?: number) => void;
   private connections = new Map<number, Promise<SqlExecutor>>();
   private candidates = new Set<number>();
   private closed = false;
@@ -248,10 +245,10 @@ export class MinecraftStore {
     return !!inserted;
   }
   async change<T>(user: number, action: (bot: ConfiguredBot, log: (entry: Entry) => Promise<boolean>, tx: SqlExecutor) => T | Promise<T>) {
-    return (await this.database(user)).transaction(async tx => {
+    const change = await (await this.database(user)).transaction(async tx => {
       const bot = await this.load(user, tx);
       required(bot);
-      const session = bot.state.session;
+      const { session, idleSince } = bot.state;
       const log = (entry: Entry) => this.append(tx, bot.thread, { session: bot.state.session ?? session, ...entry }, bot.state.last?.dimension);
       const wasOnline = bot.state.player === "online";
       const result = await action(bot, log, tx);
@@ -271,10 +268,16 @@ export class MinecraftStore {
         await tx.execute(sql`update minecraft_sessions set ended = ${Date.now()} where session = ${session} and ended is null`);
       }
       await tx.execute(sql`update minecraft_bots set state = ${JSON.stringify(bot.state)} where user_id = ${user}`);
-      if (bot.state.session) this.candidates.add(user);
-      else this.candidates.delete(user);
-      return result;
+      return { result, state, idleChanged: idleSince !== state.idleSince };
     });
+    const { state, idleChanged } = change;
+    if (state.session) {
+      this.candidates.add(user);
+      // Push only committed transitions. An older supervisor read must never
+      // overwrite the deadline for a task that was just queued or closed.
+      if (idleChanged && state.player === "online") this.onIdleChange?.(user, state.session, state.idleSince);
+    } else this.candidates.delete(user);
+    return change.result;
   }
   async privatePlayers(user: number, thread: string) {
     return (await this.database(user)).query<{ uuid: string; name: string | null }>(sql`

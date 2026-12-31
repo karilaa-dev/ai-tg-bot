@@ -36,7 +36,7 @@ const opponents = ["zombie", "skeleton"] as const;
 const crops = ["wheat", "carrots", "potatoes", "beetroots"];
 const harvest = ["wheat", "carrot", "potato", "beetroot"].map(id => "minecraft:" + id);
 
-type Slot = InventorySlot & { max_damage?: number; durability_left?: number };
+type Slot = InventorySlot & { durability_left?: number };
 interface Inventory { main: Slot[]; hotbar: Slot[]; armor: Slot[]; offhand: Slot; counts: Record<string, number> }
 interface Screen { slots: Slot[]; carried: unknown; craft_size: number }
 interface Entity { id: number; type: string; pos: number[]; health: number }

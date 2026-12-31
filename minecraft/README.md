@@ -90,24 +90,32 @@ The bot uses `mc_locations` and `mc_journal` to remember places and longer notes
 
 Admin usage estimates include the bot, Terra, in-game replies and connected time. Minecraft uses a dedicated billing tag. The estimate falls back to the base cost for connected time when daily charges are unavailable. Earlier logs can establish time but cannot reconstruct token use.
 
-Each player sandbox can use up to two CPU cores and 1 GiB of memory. Each bot has its own volume for the event journal. The idle timer survives worker restarts. The current hosting provider limits a session to 24 hours. A reconnecting worker can attach to the same player. Review uncertain actions before resuming.
+Each player sandbox can use up to two CPU cores and 1 GiB of memory. The relay buffers unacknowledged events in memory for reattachment. It closes the player if the queue exceeds 8 MiB or 8,192 frames. Acknowledged events are saved in SQLite. The idle timer survives worker restarts. The current hosting provider limits a session to 24 hours. A reconnecting worker can attach to the same player. Review uncertain actions before resuming.
 
 The worker stores profiles, encrypted credentials, confirmed servers, threads, tasks, inventory, logs, per-server notebooks and file contents in `FILE_STORAGE_PATH/.minecraft/<user-id>.sqlite`. Back up the database using SQLite-aware tooling. Codex maintains its native rollout files under `FILE_STORAGE_PATH/.minecraft-codex/<thread-id>/`. Keep both directories private. Authentication and temporary upload reservations use the existing website services.
 
-## Build the player
+## Prepare the player image
 
-Use Linux x86-64 with Bun, GNU tar, coreutils and a C linker. Prepare Minecraft Java 26.4.1 with [Horizon](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186/launcher) using your own installation. Set `MINECRAFT_HORIZON_RESOURCES` to the directory containing `horizon-resources.json` and `registries.json`. The optional inventory texture JAR is separate.
+Bot setup only saves the account and server. Each new VM runs the Node relay from `MINECRAFT_IMAGE_ID`. No user request, application build, image preparation or VM startup compiles Rust.
+
+Use Linux x86-64, Bun, GNU tar and coreutils. Prepare Minecraft Java 26.4.1 with [Horizon](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186/launcher) using your own installation. Set `MINECRAFT_HORIZON_RESOURCES` to the directory containing `horizon-resources.json` and `registries.json`. The optional inventory texture JAR is separate.
 
 ```sh
 export MINECRAFT_HORIZON_RESOURCES=/path/to/prepared/26.4.1
 bun run minecraft:build
 ```
 
-The build uses a separate launcher cache under `$XDG_CACHE_HOME/toybox-horizon` or `~/.cache/toybox-horizon`. [The build script](../scripts/horizon.ts) verifies the launcher and [PR head 51ab69c](https://github.com/luhnox/horizon-baritone/commit/51ab69cc0e29c92fbface69886d141c45dee0cf4), then compiles that source and Toybox's hooks against Nightly `2026-12-30-66610a2`. The launcher obtains its pinned tools on the first build. A single client supports both server protocols. No build runs at login.
+The builder downloads the [compiled Linux runtime](https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.0/toybox-horizon-linux-x86_64.tar.gz) and verifies its [pinned SHA-256](../scripts/horizon.ts) before extraction. For an offline or prerelease build set `MINECRAFT_HORIZON_NATIVE` to the same archive. Missing or mismatched binaries stop the build.
 
-Keep the printed build directory private. It includes prepared game resources. Retain a copy outside `dist` before a full app build or before the nightly expires. To reuse it offline, set `MINECRAFT_PLAYER_DIR` to that directory. The build verifies the archive and rebundles the current relay. The live tests use the same variable to locate `player/relay.mjs`.
+Keep the printed build directory private. It includes game resources. Retain a copy outside `dist` before a full app build. To reuse it offline set `MINECRAFT_PLAYER_DIR` to that directory. The build verifies the private archive and rebundles the current relay. The live tests use the same variable to locate `player/relay.mjs`.
 
-Publishing is a separate, explicit step. `bun run minecraft:build --publish` creates an image in the configured Modal application and prints the new `MINECRAFT_IMAGE_ID`. Use that image with the updated worker. Existing player images lack the Node relay and native mods. Never publish the prepared game resources as public assets.
+`bun run minecraft:build --publish` creates the private image in the configured Modal application and prints the new `MINECRAFT_IMAGE_ID`. Use that image with the updated worker. During an upgrade, the worker stops any incompatible player VM that matches both the saved thread and session. The owner can reconnect with the linked account.
+
+### Updating the native release
+
+Only run `bun run minecraft:native` when updating the native code. The [release builder](../scripts/build-horizon.ts) uses a separate launcher cache under `$XDG_CACHE_HOME/toybox-horizon` or `~/.cache/toybox-horizon`. It verifies the launcher and [Baritone PR #4 at 51ab69c](https://github.com/luhnox/horizon-baritone/commit/51ab69cc0e29c92fbface69886d141c45dee0cf4), then compiles the mods against [Horizon at 66610a2](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186). Use a clean Linux x86-64 build environment with a C linker. This step needs no Minecraft resources or account.
+
+Pin the next release URL and checksum in [horizon.ts](../scripts/horizon.ts), test the archive with `MINECRAFT_HORIZON_NATIVE`, then attach only `dist/minecraft/toybox-horizon-linux-x86_64.tar.gz` and its `.sha256` to the release. The archive includes the compiled client, native libraries, mod sources and licenses. Never upload the private `horizon.tar.gz` or the prepared player directory.
 
 ## Checks
 

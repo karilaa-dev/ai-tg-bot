@@ -1,46 +1,48 @@
-import { useUiLanguage, type UiLanguage } from "../i18n.js";
+import { plural, useUiLanguage, type UiLanguage } from "../i18n.js";
 
-// The console retains original player messages. Translate known task activity
-// separately and keep any coordinates or server error text intact.
-const progressLabels = {
-  observe: { en: "Checking inventory and surroundings", ru: "Проверяю инвентарь и окружение", uk: "Перевіряю інвентар і оточення" },
-  find: { en: "Looking for blocks", ru: "Ищу блоки", uk: "Шукаю блоки" },
-  walk: { en: "Walking", ru: "Иду", uk: "Іду" },
+// The board shows the first command of a Horizon script. Keep the full
+// script in the console and pass through server messages and errors.
+const progressLabels: Record<string, Record<UiLanguage, string>> = {
+  state: { en: "Checking player status", ru: "Проверяю состояние игрока", uk: "Перевіряю стан гравця" },
+  inventory: { en: "Checking inventory", ru: "Проверяю инвентарь", uk: "Перевіряю інвентар" },
+  screen: { en: "Checking open menu", ru: "Проверяю открытое меню", uk: "Перевіряю відкрите меню" },
+  "looking-at": { en: "Checking target", ru: "Проверяю цель", uk: "Перевіряю ціль" },
   block: { en: "Checking block", ru: "Проверяю блок", uk: "Перевіряю блок" },
-  inspect: { en: "Checking storage", ru: "Проверяю хранилище", uk: "Перевіряю сховище" },
-  move_stack: { en: "Moving items", ru: "Переношу предметы", uk: "Переношу предмети" },
-  follow: { en: "Following player", ru: "Иду за игроком", uk: "Іду за гравцем" },
-  hold: { en: "Selecting an item", ru: "Выбираю предмет", uk: "Вибираю предмет" },
-  use: { en: "Using an item", ru: "Использую предмет", uk: "Використовую предмет" },
-  mine: { en: "Breaking block", ru: "Ломаю блок", uk: "Ламаю блок" },
-  interact: { en: "Using block", ru: "Взаимодействую с блоком", uk: "Взаємодію з блоком" },
-  place: { en: "Placing block", ru: "Ставлю блок", uk: "Ставлю блок" },
-  glide: { en: "Gliding", ru: "Планирую на элитрах", uk: "Планерую на елітрах" },
+  blocks: { en: "Surveying area", ru: "Осматриваю участок", uk: "Оглядаю ділянку" },
+  "find-block": { en: "Searching for blocks", ru: "Ищу блоки", uk: "Шукаю блоки" },
   entities: { en: "Looking around", ru: "Осматриваюсь", uk: "Озираюся" },
-  pickup: { en: "Collecting items", ru: "Подбираю предметы", uk: "Підбираю предмети" },
-  attack: { en: "Fighting", ru: "Сражаюсь", uk: "Б’юся" },
-  harvest: { en: "Harvesting", ru: "Собираю урожай", uk: "Збираю врожай" },
-  boat: { en: "Traveling by boat", ru: "Плыву на лодке", uk: "Пливу човном" },
-  craft: { en: "Crafting", ru: "Создаю предметы", uk: "Створюю предмети" },
-  "Approaching storage": { en: "Approaching storage", ru: "Подхожу к хранилищу", uk: "Підходжу до сховища" },
-  "Opened storage": { en: "Opened storage", ru: "Хранилище открыто", uk: "Сховище відкрито" },
-  "Moving stack": { en: "Moving items", ru: "Переношу предметы", uk: "Переношу предмети" },
-  "Read slots and closed storage": { en: "Checked and closed storage", ru: "Хранилище проверено и закрыто", uk: "Сховище перевірено й закрито" },
-  "Launching Elytra": { en: "Taking off", ru: "Взлетаю", uk: "Злітаю" },
-  "Server confirmed Elytra glide": { en: "Glide confirmed", ru: "Полёт подтверждён", uk: "Політ підтверджено" },
-  "Harvesting mature crop": { en: "Harvesting", ru: "Собираю урожай", uk: "Збираю врожай" },
-  "Replanting on farmland": { en: "Replanting", ru: "Сажаю заново", uk: "Саджаю знову" },
-  "Boarding boat": { en: "Boarding boat", ru: "Сажусь в лодку", uk: "Сідаю в човен" },
-  "Boarded. Paddling toward destination": { en: "Paddling to destination", ru: "Плыву к цели", uk: "Пливу до цілі" },
-  "Dismounting boat": { en: "Leaving boat", ru: "Выхожу из лодки", uk: "Виходжу з човна" },
-  "Moving into melee range": { en: "Closing in", ru: "Сближаюсь с целью", uk: "Наближаюся до цілі" },
-} satisfies Record<string, Record<UiLanguage, string>>;
+  goto: { en: "Walking to target", ru: "Иду к цели", uk: "Іду до цілі" },
+  move: { en: "Moving", ru: "Двигаюсь", uk: "Рухаюся" },
+  jump: { en: "Jumping", ru: "Прыгаю", uk: "Стрибаю" },
+  look: { en: "Aiming", ru: "Прицеливаюсь", uk: "Цілюся" },
+  "look-at": { en: "Facing target", ru: "Смотрю на цель", uk: "Дивлюся на ціль" },
+  turn: { en: "Turning", ru: "Поворачиваюсь", uk: "Повертаюся" },
+  hold: { en: "Holding key", ru: "Удерживаю клавишу", uk: "Утримую клавішу" },
+  select: { en: "Selecting item", ru: "Выбираю предмет", uk: "Вибираю предмет" },
+  "use-item": { en: "Using item", ru: "Использую предмет", uk: "Використовую предмет" },
+  break: { en: "Breaking block", ru: "Ломаю блок", uk: "Ламаю блок" },
+  place: { en: "Placing block", ru: "Ставлю блок", uk: "Ставлю блок" },
+  interact: { en: "Using block", ru: "Взаимодействую с блоком", uk: "Взаємодію з блоком" },
+  "interact-entity": { en: "Interacting with entity", ru: "Взаимодействую с сущностью", uk: "Взаємодію із сутністю" },
+  attack: { en: "Attacking", ru: "Атакую", uk: "Атакую" },
+  hunt: { en: "Hunting", ru: "Охочусь", uk: "Полюю" },
+  collect: { en: "Collecting items", ru: "Подбираю предметы", uk: "Підбираю предмети" },
+  "open-inventory": { en: "Opening inventory", ru: "Открываю инвентарь", uk: "Відкриваю інвентар" },
+  "click-slot": { en: "Clicking slot", ru: "Нажимаю на слот", uk: "Натискаю на слот" },
+  close: { en: "Closing menu", ru: "Закрываю меню", uk: "Закриваю меню" },
+  wait: { en: "Waiting (ticks)", ru: "Жду (тики)", uk: "Чекаю (тіки)" },
+  sleep: { en: "Waiting (seconds)", ru: "Жду (секунды)", uk: "Чекаю (секунди)" },
+};
 
 export function minecraftProgress(text: string, language: UiLanguage) {
-  const [key] = text.split(" · ", 1);
-  return Object.hasOwn(progressLabels, key)
-    ? progressLabels[key as keyof typeof progressLabels][language] + text.slice(key.length)
-    : text;
+  const [, count, command, args] = /^(?:(\d+) commands · )?([a-z-]+)(?: ([a-z0-9_:. -]+))?$/.exec(text) ?? [];
+  if (!Object.hasOwn(progressLabels, command)) return text;
+  const label = progressLabels[command][language] + (args ? " · " + args : "");
+  if (!count) return label;
+  const unit = language === "en" ? "commands" : plural(language, Number(count), {
+    one: "команда", few: language === "ru" ? "команды" : "команди", many: "команд",
+  });
+  return count + " " + unit + " · " + label;
 }
 
 const en = {

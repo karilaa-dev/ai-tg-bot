@@ -1,10 +1,12 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prepare } from "../../scripts/build-minecraft.js";
-import { baritone, download, verifyRuntime } from "../../scripts/horizon.js";
+import { packNative } from "../../scripts/build-horizon.js";
+import { baritone, download, nativeAsset, releaseArchive, runtime, verifyRuntime } from "../../scripts/horizon.js";
 
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "player-")); });
@@ -46,7 +48,7 @@ it("does not fall back to a plain Horizon build when the launcher leaves out a m
   await expect(verifyRuntime(root)).rejects.toThrow("Baritone PR #4");
 });
 
-it("refuses missing resources, mismatched Minecraft versions and tampered offline builds before compilation", async () => {
+it("refuses missing resources, mismatched Minecraft versions and tampered offline builds before downloading", async () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
   const out = join(root, "out");
@@ -58,4 +60,33 @@ it("refuses missing resources, mismatched Minecraft versions and tampered offlin
   await expect(prepare(out, root)).rejects.toThrow("Invalid player checksum");
   expect(await readdir(out)).toEqual([]);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("downloads only the pinned release and never tries a compiler when it is missing or damaged", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(new Response("substituted native archive"));
+  vi.stubGlobal("fetch", fetch);
+  await expect(releaseArchive(undefined, root)).rejects.toThrow("HTTP 404");
+  await expect(releaseArchive(undefined, root)).rejects.toThrow("Checksum mismatch");
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([runtime.url, runtime.url]);
+  expect(await readdir(root)).toEqual([]);
+  const local = join(root, nativeAsset);
+  await writeFile(local, "broken local archive");
+  await expect(releaseArchive(local, root)).rejects.toThrow("Invalid Horizon native archive checksum");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("ships only the native runtime, mod sources and licenses in the public release", async () => {
+  const input = join(root, "native");
+  for (const dir of ["resources", ".local", "horizon-native-mods", "LICENSES"])
+    await mkdir(join(input, dir), { recursive: true });
+  const files = ["horizon-client", "horizon-ctl", "libhorizon_baritone.so", "horizon-wasm-std.wasm",
+    "native-mods.json", "horizon-native-mods/mod.rs", "LICENSE", "LICENSES/GPL-3.0.txt"];
+  for (const name of [...files, "resources/private", ".local/registries.json", "relay.mjs", "horizon.tar.gz", "session.json"])
+    await writeFile(join(input, name), name);
+  const archive = join(root, nativeAsset);
+  await packNative(input, archive);
+  const members = execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).trim().split("\n").filter(p => !p.endsWith("/"));
+  expect(members.sort()).toEqual(files.sort());
+  execFileSync("sha256sum", ["-c", nativeAsset + ".sha256"], { cwd: root });
 });

@@ -69,6 +69,10 @@ export class Players {
     private token: (bot: Bot) => Promise<string>, private reply: (bot: Bot, input: string) => Promise<string>,
     private interrupt: (user: number) => Promise<void>, private allowed: (user: number) => Promise<boolean>,
     private ownerMessage?: (bot: Bot, frame: Frame) => Promise<boolean>) {
+    this.store.onIdleChange = (user, session, since) => {
+      const live = this.live.get(user);
+      if (live?.session === session) live.player.setIdleDeadline?.(since === undefined ? null : since + playerIdleMs);
+    };
     this.recoveryTimer = setInterval(() => { void this.check().catch(() => {}); }, 2000).unref();
   }
 
@@ -95,10 +99,7 @@ export class Players {
           }
           void this.logout(user, session).catch(() => {});
         } else {
-          const connection = this.live.get(user);
-          if (connection?.session === state.session)
-            connection.player.setIdleDeadline?.(state.idleSince === undefined ? null : state.idleSince + playerIdleMs);
-          else if (!connection && !this.starting.has(user)) this.track(user, this.attach(user, state.session, true));
+          if (!this.live.has(user) && !this.starting.has(user)) this.track(user, this.attach(user, state.session, true));
         }
       }
     } finally { this.checking = false; }
@@ -153,7 +154,7 @@ export class Players {
         if (!state.tasks.some(openTask)) state.paused = false;
         if (!state.paused) state.issue = undefined;
         await log({ kind: "system", text: recovering ? "Control restored on the same player." : "Joined " + bot.server.address });
-        return true;
+        return state;
       });
       if (this.stopped) return player.detach();
       if (lost) {
@@ -162,6 +163,7 @@ export class Players {
       }
       if (!accepted) return await player.logout();
       this.live.set(user, connection);
+      this.store.onIdleChange?.(user, session, accepted.idleSince);
     } catch (error) {
       if (this.stopped) return;
       connection?.player.detach();
@@ -350,8 +352,8 @@ export class Players {
       connection.action = cancel;
       connection.inspection = undefined;
       await log({ kind: "action", task, actionId: id, text: "Terra · " + command.script,
-        storageIntent: clicks && seen ? { pos: seen.pos, op: "move_stack" }
-          : open ? { pos: open.split(" ").slice(1, 4).map(Number), op: "interact" } : undefined });
+        storageIntent: clicks && seen ? { pos: seen.pos, transfer: true }
+          : open ? { pos: open.split(" ").slice(1, 4).map(Number), transfer: false } : undefined });
     });
     try {
       if (cancel.signal.aborted || signal.aborted || this.live.get(user) !== connection) throw conflict("Action canceled.");
@@ -457,7 +459,7 @@ export class Players {
       const plan = asRecord(frame.result);
       const failure = typeof plan?.error === "string" ? "Line " + plan.failedLine + " · " + plan.error : undefined;
       const text = frame.event === "left" ? "Disconnected by server. " + (frame.reason || "No reason supplied.")
-        : frame.error ?? frame.action ?? failure ?? ("Result · " + JSON.stringify(frame.result));
+        : frame.error ?? failure ?? ("Result · " + JSON.stringify(frame.result));
       await this.store.change(user, async ({ state }, log) => {
         if (session !== state.session) return;
         if (!await log({ ...common, kind: frame.event === "left" ? "system" : "action",
@@ -471,7 +473,7 @@ export class Players {
           }
           offline(state, text);
         }
-        if (frame.action || frame.error || failure || frame.event === "left")
+        if (frame.error || failure || frame.event === "left")
           state.progress = { task, text: text.slice(0, 240), at: frame.at ?? Date.now() };
       });
     }
@@ -544,6 +546,7 @@ export class Players {
   async close() {
     this.stopped = true;
     clearInterval(this.recoveryTimer);
+    this.store.onIdleChange = undefined;
     for (const { player, action } of this.live.values()) {
       action?.abort();
       player.detach();
