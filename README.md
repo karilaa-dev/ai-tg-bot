@@ -263,6 +263,8 @@ This change leaves previous chat histories in place. Existing messages and attac
 
 ## Verification
 
+Pull requests and direct pushes to `main` run type checks, a focused unit suite (`bun run test:ci`), and the production build. CI skips the checks when GitHub confirms the pushed commit is a merged PR. Browser and database tests are available locally.
+
 Run the local checks before deploying:
 
 ```bash
@@ -404,7 +406,7 @@ For a local preview with synthetic conversations and files, run `bun test/web/ht
 
 To preview the user chat with synthetic data, run `bun run build:web`, then `bun test/web/chat-preview.ts`, and open `http://127.0.0.1:3006`. This fixture provides a signed-in demo account, OpenUI replies, uploads, and settings without real Telegram login or model calls.
 
-For browser interaction checks, install Chromium once with `bun node_modules/playwright-core/cli.js install --with-deps chromium`, then run `bun run build:web && bun run test:web:browser`. The admin checks cover rejected-token retry, mobile input sizing, chart label readability, and keyboard day selection. The chat checks use the real application bundle with controlled API responses to cover live drafts, sign-out races, account switching, and delayed send/create/fork callbacks. CI runs both after the production build. Run `bun test/web/chat-browser-smoke.ts` to check Bun's development bundle too.
+For browser interaction checks, install Chromium once with `bun node_modules/playwright-core/cli.js install --with-deps chromium`, then run `bun run build:web && bun run test:web:browser`. The admin checks cover rejected-token retry, mobile input sizing, chart label readability, and keyboard day selection. The chat checks use the real application bundle with controlled API responses to cover live drafts, sign-out races, account switching, and delayed send/create/fork callbacks. Run `bun test/web/chat-browser-smoke.ts` to check Bun's development bundle too.
 
 ### Passkeys
 

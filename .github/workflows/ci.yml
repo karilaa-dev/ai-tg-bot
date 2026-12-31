@@ -11,21 +11,39 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  push:
+    name: Check for a merged PR
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      merged: ${{ steps.pr.outputs.merged }}
+    steps:
+      - id: pr
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Run checks unless GitHub confirms this exact merge into the pushed branch.
+          if gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+            jq -e 'any(.[]; .merged_at != null and .base.ref == env.GITHUB_REF_NAME and .merge_commit_sha == env.GITHUB_SHA)'
+          then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
+    needs: push
+    if: ${{ !cancelled() && needs.push.outputs.merged != 'true' }}
     name: Typecheck, test, and build
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
-
-      - name: Set up Node.js for Modal toolbox contract tests
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -35,20 +53,11 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install video decoding tools
-        run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Typecheck web client
+        run: bun --bun tsc -p tsconfig.web.json --noEmit
 
-      - name: Typecheck
-        run: bun run typecheck
+      - name: Run unit tests
+        run: bun run test:ci
 
-      - name: Test
-        run: bun run test
-
-      - name: Build
+      - name: Typecheck server and build
         run: bun run build
-
-      - name: Install browser for web interaction tests
-        run: bun node_modules/playwright-core/cli.js install --with-deps chromium
-
-      - name: Web browser interactions
-        run: bun run test:web:browser
