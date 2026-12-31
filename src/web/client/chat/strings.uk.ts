@@ -262,6 +262,7 @@ export const uk: ChatStrings = {
   responseActions: "Дії з відповіддю",
   questionMultiple: "Можна обрати кілька",
   questionCustom: "Власна відповідь",
+  questionDecline: "Відхилити",
   questionBack: "Назад",
   questionNext: "Далі",
   questionSend: "Надіслати",

@@ -99,7 +99,8 @@ const web = await startWebServer({ config, db: db.db, access, telegramAuth: logi
   repository: new ConversationRepository(db.db, repos, 999), logger: createLogger(config), fileResolver: new FileResolver(repos.files) });
 assert(web);
 config.WEB_PUBLIC_URL = web.url.origin;
-const page = await browser.newPage({ viewport: { width: 1180, height: 780 } });
+const context = await browser.newContext({ viewport: { width: 1180, height: 780 } });
+const page = await context.newPage();
 const errors: string[] = [];
 page.on("pageerror", error => errors.push(error.message));
 page.on("response", r => { if (r.url().includes("/minecraft") && !r.ok()) console.log(r.status(), new URL(r.url()).pathname); });
@@ -265,6 +266,24 @@ try {
   const card = page.locator(".chat-question-choices");
   await card.waitFor({ timeout: live ? 120000 : 12000 });
   await screenshot("question");
+  if (!live) {
+    // Dismissing in another tab must leave this tab's task answerable.
+    const other = await context.newPage();
+    const writes: string[] = [];
+    other.on("request", request => {
+      if (request.method() === "POST" && request.url().includes("/toybox/minecraft")) writes.push(request.url());
+    });
+    await other.goto(page.url());
+    const question = other.locator(".chat-question-choices");
+    await question.getByRole("button", { name: "Decline", exact: true }).click();
+    await question.waitFor({ state: "detached" });
+    await other.reload();
+    await other.getByRole("button", { name: "Pause", exact: true }).waitFor();
+    assert.equal(await other.locator(".chat-transcript").getByText("Which format?", { exact: true }).count(), 0);
+    assert.deepEqual(writes, []);
+    await other.close();
+    assert(await card.isVisible());
+  }
   const desktop = page.viewportSize()!;
   await page.setViewportSize({ width: 724, height: 349 });
   const chatHeight = await page.locator(".mc-view .chat-viewport").evaluate(node => node.clientHeight);

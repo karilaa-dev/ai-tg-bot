@@ -7,9 +7,20 @@ import { resolveOpenUiLanguage } from "../../../openui/language.js";
 import type { WebMessage } from "../../types.js";
 import { chatStrings } from "./strings.js";
 
-export function QuestionCard({ items, progress, send }: {
-  items: QuestionItem[]; progress?: WebMessage["questionProgress"]; send: (answer: string, values?: string[]) => void;
+export function QuestionCard({ questionKey, items, progress, send }: {
+  questionKey: string; items: QuestionItem[]; progress?: WebMessage["questionProgress"];
+  send: (answer: string, values?: string[]) => void;
 }) {
+  // Keep the question pending for other clients, even when this tab reloads.
+  const storageKey = `chat-question-dismissed:${questionKey}`;
+  const [dismissed, setDismissed] = useState(() => {
+    try { return sessionStorage.getItem(storageKey) === "1"; } catch { return false; }
+  });
+  function dismiss() {
+    setDismissed(true);
+    try { sessionStorage.setItem(storageKey, "1"); } catch { /* Storage can be disabled. */ }
+  }
+
   const t = chatStrings(resolveOpenUiLanguage(items.map(item => item.title).join(" ")));
   const heading = useRef<HTMLHeadingElement>(null);
   // Follow Telegram until the first local edit. A polling refresh must
@@ -18,6 +29,7 @@ export function QuestionCard({ items, progress, send }: {
   const state = local ?? progress ?? { step: 0, selected: items.map(() => [] as number[]), custom: items.map(() => "") };
   const { step, selected, custom } = state;
   const [writing, setWriting] = useState(false);
+  if (dismissed) return null;
   const { title, choices, multiple } = items[step];
   const batch = items.length > 1;
   const last = step === items.length - 1;
@@ -75,6 +87,7 @@ export function QuestionCard({ items, progress, send }: {
       {!showInput && <Button className="chat-question-custom" variant="ghost" onClick={() => { setLocal(state); setWriting(true); }}>
         <IconPencil size={16} aria-hidden="true" />{t.questionCustom}
       </Button>}
+      <Button variant="ghost" onClick={dismiss}>{t.questionDecline}</Button>
       {showNext && (last ? <Button variant="primary" disabled={!answered} onClick={() => send(formatAnswers(items, selected, custom),
         !batch && multiple ? answerValues(items[0], selected[0], custom[0]) : undefined)}>
         {t.questionSend}<IconArrowUp size={16} aria-hidden="true" />

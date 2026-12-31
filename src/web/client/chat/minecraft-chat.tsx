@@ -121,7 +121,7 @@ export function MinecraftChat({ snap, drafts, maxFileBytes, terra, action, refre
             sending={pending.some(item => item.status !== "failed")}
             onAction={terra ? undefined : sendAction}>
             {!terra && <PendingMessages pending={pending} send={send} threadId={draftKey} drafts={drafts} setDraft={setDraft} />}
-            {questions.map(question => <QuestionCard key={question.id} items={question.items}
+            {questions.map(question => <QuestionCard key={question.id} questionKey={question.id} items={question.items}
               send={text => action("answer", { text, id: question.id })} />)}
           </TranscriptContent>
         </div>

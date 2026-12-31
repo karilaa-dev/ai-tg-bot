@@ -163,7 +163,7 @@ const MessageView = memo(function MessageView({ message, groupedActivity, format
       durationMs={message.durationMs ?? null} stopped={stopped} />}
     {message.browserSignIn && browser}
     {questions && onAction ? <div hidden={sending}>
-      <QuestionCard items={questions} progress={message.questionProgress}
+      <QuestionCard questionKey={`${message.threadId}:${message.id}`} items={questions} progress={message.questionProgress}
         send={(text, values) => onAction(text, { questionId: message.questionId, questionAnswers: message.questionId ? values : undefined })} />
     </div>
       : assistant && message.questionItems && message.questionItems.length > 1 && onAction

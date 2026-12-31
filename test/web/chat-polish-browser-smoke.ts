@@ -35,7 +35,8 @@ const browser = await chromium.launch({ headless: true });
 const { server, development } = await import("./chat-preview.js");
 const root = server.url.href;
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US", timezoneId: "UTC" });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", timezoneId: "UTC" });
+  const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   await page.clock.install();
   const errors: string[] = [];
@@ -257,6 +258,22 @@ try {
   // A native question can be answered from either client. Hide old choices as soon as a reply is sent.
   const choices = page.locator(".chat-question-choices");
   const messagesPath = `**/api/chat/threads/${fixtureUuid(2)}/messages`;
+  const dismissed = await context.newPage();
+  let replies = 0;
+  dismissed.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith(`/threads/${fixtureUuid(2)}/messages`)) replies++;
+  });
+  await dismissed.goto(page.url());
+  const prompt = dismissed.locator(".chat-question-choices");
+  await prompt.getByRole("button", { name: "Your own answer" }).click();
+  await prompt.getByRole("textbox").fill("Unsent");
+  await prompt.getByRole("button", { name: "Decline", exact: true }).click();
+  await prompt.waitFor({ state: "detached" });
+  await dismissed.reload();
+  await dismissed.locator(".chat-transcript").getByText("The list is ready.", { exact: true }).waitFor();
+  assert.equal(await dismissed.getByText(/Want me to remind you/).count(), 0);
+  assert.equal(replies, 0);
+  await dismissed.close();
   const heldAnswer = interceptAnswer();
   let answerPosts = 0;
   await page.route(messagesPath, route => {
