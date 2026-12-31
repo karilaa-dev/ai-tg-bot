@@ -24,6 +24,7 @@ export interface State extends Board {
   outbox?: { request: string; sending?: boolean }[];
   manual?: boolean;
   disconnectedAt?: number;
+  idleSince?: number;
   idleCompact?: { expiresAt: number; provider: string; model: string };
   generation: number;
   inFlight?: string;
@@ -45,9 +46,11 @@ function readState(raw: string): State {
   // Keep only current fields when reading a profile created by an older worker.
   const state: State = JSON.parse(raw);
   const { codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight } = state;
-  // A pending release without an owner request should not survive an upgrade.
-  if (state.player === "disconnecting" && manual === false) state.player = "recovering";
-  return { ...publicBoard(state), codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight };
+  // Ignore releases from the obsolete optional timeout only. A current
+  // disconnect must finish even if a new message clears the manual flag.
+  if (state.player === "disconnecting" && manual === false && ("autoDisconnect" in state || "deadline" in state))
+    state.player = "recovering";
+  return { ...publicBoard(state), idleSince: state.idleSince, codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight };
 }
 export function required(bot?: Bot): asserts bot is ConfiguredBot {
   if (!bot?.thread || !bot.server) throw new WebHttpError(409, "Finish Minecraft setup first.");
@@ -252,6 +255,12 @@ export class MinecraftStore {
       const log = (entry: Entry) => this.append(tx, bot.thread, { session: bot.state.session ?? session, ...entry }, bot.state.last?.dimension);
       const wasOnline = bot.state.player === "online";
       const result = await action(bot, log, tx);
+      // Track the empty board at the same transaction boundary as task
+      // changes. Telemetry and worker reattachment leave the clock alone.
+      const { state } = bot;
+      if ((state.player === "online" || state.player === "recovering") && !state.inFlight && !state.tasks.some(openTask))
+        state.idleSince ??= Date.now();
+      else delete state.idleSince;
       // Charge one interval per connected player, including pauses and
       // transport recovery. Failed joins have no connected-time estimate.
       if (!wasOnline && bot.state.player === "online" && bot.state.session) {

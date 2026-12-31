@@ -10,6 +10,7 @@ import { resolveServer } from "./server.js";
 
 export interface Player {
   run(command: Record<string, unknown>, id?: string): Promise<unknown>;
+  setIdleDeadline?(until: number | null): void;
   detach(): void;
   logout(): Promise<void>;
 }
@@ -32,7 +33,7 @@ export interface GameProvider {
   terminate(bot: Bot): Promise<void>;
   close(): void;
 }
-const relay = ["python3", "-I", "/usr/local/bin/relay.py"];
+const relay = ["node", "/opt/horizon/relay.mjs"];
 export class PlayerGone extends Error {}
 export class PlayerNotReady extends Error {}
 export class PlayerActionError extends Error {}
@@ -81,7 +82,7 @@ export class ModalPlayers implements GameProvider {
         this.client.volumes.fromName("mc-" + bot.thread, { version: 2, createIfMissing: true }),
       ]);
       vm = await this.client.sandboxes.create(app, image, {
-        name: this.name(bot), runtime: "vm", ...MODAL_REQUESTS, memoryLimitMiB: 1024, cpuLimit: 1,
+        name: this.name(bot), runtime: "vm", ...MODAL_REQUESTS, memoryLimitMiB: 1024, cpuLimit: 2,
         timeoutMs: MAX_LIFETIME_MS, includeOidcIdentityToken: false, volumes: { "/minecraft": volume },
         tags: { bot: bot.thread, session: bot.state.session, volume: "mc-" + bot.thread }, command: [...relay, String(bot.server.protocol)],
       });
@@ -105,6 +106,7 @@ export async function connectPlayer(vm: { detach(): void; terminate(options: { w
   const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
   const closed = new AbortController();
   let joined = false;
+  let idleUntil: number | null | undefined;
   let loggingOut = false;
   let detached = false;
   const ready = Promise.withResolvers<void>();
@@ -137,6 +139,11 @@ export async function connectPlayer(vm: { detach(): void; terminate(options: { w
         if (timeout.aborted) finish(error);
         throw error;
       } finally { pending.delete(id); }
+    },
+    setIdleDeadline(until) {
+      if (closed.signal.aborted || idleUntil === until) return;
+      idleUntil = until;
+      void send({ idleUntil }).catch(error => finish(error));
     },
     detach() { finish(new Error("Player detached"), false); },
     async logout() {

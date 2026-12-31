@@ -20,7 +20,7 @@ import { openTask, type BotFile, type Snapshot } from "./types.js";
 
 // App Server binds dynamic tools on thread/start. Preserve the visible history
 // of older tool sets but roll the native context forward once on upgrade.
-const toolVersion = 6;
+const toolVersion = 7;
 const ownerName = z.string().trim().regex(/^[a-zA-Z0-9_]{0,16}$/);
 type Contact = { uuid: string; session: string; replyId: string; text: string; at: number; answered?: boolean };
 export const actionSchema = z.discriminatedUnion("action", [

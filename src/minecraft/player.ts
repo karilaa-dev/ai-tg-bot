@@ -1,3 +1,6 @@
+import { asRecord } from "../util/records.js";
+import { playerIdleMs, scriptLines, storageClick } from "./horizon.js";
+import { storageObservation } from "./storage.js";
 import { raceWithAbort } from "../files/cancel.js";
 import { WebHttpError } from "../web/auth.js";
 import { PlayerActionError, PlayerGone, PlayerNotReady, type Frame, type GameProvider, type Player } from "./modal.js";
@@ -49,9 +52,11 @@ type Session = {
   replying?: boolean;
   pendingReplies?: { text: string; request: string; at: number; whisper: boolean }[];
   action?: AbortController;
+  inspection?: { id: string; task: string; generation: number; pos: number[]; dimension: string };
   cancelling?: Promise<void>;
 };
 const conflict = (text: string) => new WebHttpError(409, text);
+const expired = (state: State) => state.idleSince !== undefined && Date.now() - state.idleSince >= playerIdleMs;
 
 export class Players {
   private live = new Map<number, Session>();
@@ -74,10 +79,26 @@ export class Players {
       for (const user of this.store.active()) {
         const state = await this.store.session(user).catch(() => undefined);
         if (!state?.session || this.stopped) continue;
-        if (state.player === "disconnecting") {
-          void this.logout(user, state.session).catch(() => {});
-        } else if (!this.live.has(user) && !this.starting.has(user)) {
-          this.track(user, this.attach(user, state.session, true));
+        if (state.player === "disconnecting" || expired(state)) {
+          const session = state.session;
+          if (state.player !== "disconnecting") {
+            // Claim this specific idle session before releasing its VM. A new
+            // task or login may have arrived since the initial read.
+            const claimed = await this.store.change(user, async ({ state }, log) => {
+              if (state.session !== session || !expired(state) || state.inFlight || state.tasks.some(openTask)) return false;
+              state.player = "disconnecting";
+              state.generation++;
+              await log({ kind: "system", text: "Disconnecting after 30 minutes with no open tasks." });
+              return true;
+            });
+            if (!claimed) continue;
+          }
+          void this.logout(user, session).catch(() => {});
+        } else {
+          const connection = this.live.get(user);
+          if (connection?.session === state.session)
+            connection.player.setIdleDeadline?.(state.idleSince === undefined ? null : state.idleSince + playerIdleMs);
+          else if (!connection && !this.starting.has(user)) this.track(user, this.attach(user, state.session, true));
         }
       }
     } finally { this.checking = false; }
@@ -245,6 +266,7 @@ export class Players {
   private cancel(connection: Session) {
     if (connection.cancelling) return connection.cancelling;
     connection.action?.abort();
+    connection.inspection = undefined;
     connection.cancelling = connection.player.run({ op: "cancel" }).then(() => {}).finally(() => {
       connection.cancelling = undefined;
     });
@@ -302,9 +324,15 @@ export class Players {
 
   async play(user: number, args: Play, signal: AbortSignal) {
     const id = crypto.randomUUID();
-    const { generation, task, ...command } = args;
-    if (command.op === "move_stack" && !command.inspection)
-      throw conflict("Provide the latest inspection ID from inspect or move_stack before moving items.");
+    const { generation, task, inspection } = args;
+    let lines: string[];
+    try { lines = scriptLines(args.script); }
+    catch (error) { throw conflict((error as Error).message); }
+    const clicks = lines.some(line => line.startsWith("click-slot "));
+    const open = lines.at(-1) === "screen" && lines.findLast(line => line.startsWith("interact "));
+    if (!inspection && lines.some(storageClick))
+      throw conflict("Use screen to read the latest storage inspection before moving items.");
+    const command = { op: "script", script: lines.join("\n"), ...(inspection && { inspection }) };
     const connection = this.live.get(user);
     const valid = (s: State) => this.live.get(user) === connection && !signal.aborted &&
       !s.paused && s.player === "online" && s.generation === generation &&
@@ -313,18 +341,28 @@ export class Players {
     const cancel = new AbortController();
     await this.store.change(user, async ({ state }, log) => {
       if (!valid(state) || state.inFlight || connection.cancelling) throw conflict("Task is stale, paused or busy. Read mc_status.");
+      const seen = connection.inspection;
+      if ((inspection || (clicks && seen)) && (!clicks || !seen || seen.id !== inspection
+        || seen.generation !== generation || seen.task !== task || state.last?.dimension !== seen.dimension))
+        throw conflict("Use screen to read the latest storage inspection before moving items.");
       state.inFlight = task;
-      state.progress = { task, text: command.op + (command.pos ? " · " + command.pos.join(", ") : ""), at: Date.now() };
+      state.progress = { task, text: lines.length === 1 ? lines[0] : lines.length + " commands · " + lines[0], at: Date.now() };
       connection.action = cancel;
-      await log({ kind: "action", task, actionId: id, text: "Terra · " + JSON.stringify(command),
-        storageIntent: (command.op === "inspect" || command.op === "move_stack") && command.pos
-          ? { pos: command.pos, op: command.op } : undefined });
+      connection.inspection = undefined;
+      await log({ kind: "action", task, actionId: id, text: "Terra · " + command.script,
+        storageIntent: clicks && seen ? { pos: seen.pos, op: "move_stack" }
+          : open ? { pos: open.split(" ").slice(1, 4).map(Number), op: "interact" } : undefined });
     });
     try {
       if (cancel.signal.aborted || signal.aborted || this.live.get(user) !== connection) throw conflict("Action canceled.");
       const result = await raceWithAbort(connection.player.run(command, id), AbortSignal.any([signal, cancel.signal]));
       const bot = await this.store.load(user);
       if (!bot || !valid(bot.state)) throw conflict("Action interrupted. Recheck the world.");
+      const next = asRecord(result)?.inspection;
+      if (typeof next === "string") {
+        const storage = storageObservation.parse(result);
+        connection.inspection = { id: next, pos: storage.container.pos, dimension: storage.dimension, task, generation };
+      }
       return result;
     } catch (e) {
       if (signal.aborted && !cancel.signal.aborted && this.live.get(user) === connection)
@@ -416,8 +454,10 @@ export class Players {
         }).catch(() => {}).finally(() => { player.replying = false; });
       }
     } else {
+      const plan = asRecord(frame.result);
+      const failure = typeof plan?.error === "string" ? "Line " + plan.failedLine + " · " + plan.error : undefined;
       const text = frame.event === "left" ? "Disconnected by server. " + (frame.reason || "No reason supplied.")
-        : frame.error ?? frame.action ?? ("Result · " + JSON.stringify(frame.result));
+        : frame.error ?? frame.action ?? failure ?? ("Result · " + JSON.stringify(frame.result));
       await this.store.change(user, async ({ state }, log) => {
         if (session !== state.session) return;
         if (!await log({ ...common, kind: frame.event === "left" ? "system" : "action",
@@ -431,7 +471,7 @@ export class Players {
           }
           offline(state, text);
         }
-        if (frame.action || frame.error || frame.event === "left")
+        if (frame.action || frame.error || failure || frame.event === "left")
           state.progress = { task, text: text.slice(0, 240), at: frame.at ?? Date.now() };
       });
     }

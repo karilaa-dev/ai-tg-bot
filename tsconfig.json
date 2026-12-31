@@ -15,6 +15,6 @@
     "types": ["bun", "node", "vitest"],
     "jsx": "react-jsx"
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "modal-template/**/*.ts"],
+  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "modal-template/**/*.ts", "minecraft/runtime/**/*.ts"],
   "exclude": ["src/web/client"]
 }

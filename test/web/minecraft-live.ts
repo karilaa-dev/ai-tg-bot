@@ -27,6 +27,7 @@ const local = calciteProvider(root);
 const ownerTest = process.argv.includes("--owner");
 const owner = { name: "Builder", uuid: "a".repeat(32) };
 const privateReplies: string[] = [];
+let batched = false;
 let receive!: (frame: Frame) => Promise<void>;
 function create() {
   return new MinecraftService(store, setup, {
@@ -34,14 +35,15 @@ function create() {
     async open(bot, token, event, lost) {
       receive = event;
       const player = await local.open(bot, token, event, lost);
-      if (!ownerTest) return player;
       return { ...player, async run(command, id) {
-        if (command.op === "whisper") {
+        if (ownerTest && command.op === "whisper") {
           assert.equal(command.player, owner.uuid);
           privateReplies.push(String(command.text));
           return true;
         }
-        return player.run(command, id);
+        const result = await player.run(command, id);
+        if (command.op === "script" && (result as { completed: number }).completed > 1) batched = true;
+        return result;
       } };
     },
   }, (id, host, saved) => agents(config, credentials, id, host, saved), async user => user === 42);
@@ -62,9 +64,9 @@ try {
   await setup.confirm(42, preview.key);
   const bot = (await store.load(42))!;
   await service.action(42, { action: "connect" });
-  console.log("Joined with Azalea");
+  console.log("Joined with headless Horizon");
   // The world has only one whitelisted player. Inject the sender event at the
-  // provider boundary and exercise real Codex generation and Azalea delivery.
+  // provider boundary and exercise real Codex generation and Horizon delivery.
   await receive({ event: "chat", name: "Visitor", uuid: "b".repeat(32), eventId: crypto.randomUUID(),
     at: Date.now(), text: "Hello astra! How are you?" });
   for (let n = 0; n < 30; n++) {
@@ -75,7 +77,7 @@ try {
   assert(replies.some(e => e.kind === "reply"), "Expected a public reply");
   assert.equal((await service.snapshot(42)).messages.length, 0);
   console.log("Isolated public reply generated");
-  const text = "Check the chest at -346,70,-30 using Terra. Read only, leave everything in place. Save the confirmed counts to a CSV and tell me what you found. Mark the task done.";
+  const text = "Check the chest at -346,70,-30 using Terra in one script. Read only, leave everything in place. Save the confirmed counts to a CSV and tell me what you found. Mark the task done.";
   if (ownerTest) await receive({ event: "chat", ...owner, eventId: crypto.randomUUID(), at: Date.now(),
     authenticated: true, whisper: true, text });
   else await service.send(42, { text, requestId: crypto.randomUUID() });
@@ -92,6 +94,7 @@ try {
     if (snap.messages.some(m => m.kind === "bot" && /couldn’t start|couldn’t finish|disconnected/i.test(m.text))) break;
   }
   const snap = await service.snapshot(42);
+  assert(batched, "Expected Terra to run related steps in one Horizon script");
   assert(snap.files.length, "No report");
   assert(snap.terra?.some(m => m.role === "system" && m.text.trim()), "Missing readable Terra assignment");
   assert(!snap.terra?.some(m => m.role === "system" && /[A-Za-z0-9_+/=-]{96}/.test(m.text)), "Opaque agent assignment");

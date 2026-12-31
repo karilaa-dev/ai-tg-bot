@@ -1,13 +1,14 @@
-// Opt-in Calcite integration. The console sets up a clean test area, supplies
-// items and restores the player. Every step under test uses normal player tools.
+// Opt-in Calcite integration. Only the fixture has console access. Exercise
+// exactly the same Horizon scripts, Baritone goals and menus as Terra.
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { agents, type Call } from "../../src/minecraft/agents.js";
-import { loadTestConfig } from "../../src/config.js";
 import { CodexCredentials } from "../../src/codex/credentials.js";
+import { loadTestConfig } from "../../src/config.js";
+import { agents, type Call } from "../../src/minecraft/agents.js";
+import { scriptLines } from "../../src/minecraft/horizon.js";
 import type { placements } from "../../src/minecraft/litematic.js";
 import { MinecraftService } from "../../src/minecraft/service.js";
 import { MinecraftStore } from "../../src/minecraft/store.js";
@@ -17,21 +18,72 @@ import { testArch } from "../helpers/litematic.js";
 import { testSetup, calciteProvider, calciteAddress } from "../helpers/minecraft.js";
 
 const useAgents = process.argv.includes("--agents");
-const only = process.argv.find(arg => arg.startsWith("--only="))?.slice(7);
-assert(only === undefined || (useAgents ? ["craft", "recovery", "arch", "farm", "delivery", "hostile", "water", "glide"] : ["craft", "arch", "farm", "mob", "glide", "water", "ice", "hostile", "storage"]).includes(only));
+const only = process.argv.find(arg => arg.startsWith("--only="))?.slice(7) ?? (useAgents ? "arch" : undefined);
+const cases = ["arch", "craft", "farm", "recovery", "hostile", ...(useAgents ? [] : ["mob", "storage"])];
+assert(!only || cases.includes(only), "Choose --only=" + cases.join("|"));
 const missingFood = process.argv.includes("--missing-food");
 assert(!missingFood || only === "recovery");
 const area = await workshop();
-const dockChecks: number[][][] = [];
-const opponents = ["zombie", "skeleton"] as const;
-const duels: string[] = [];
-let activeMob: string | undefined;
-let checkedGear = false;
-let trip: { serverConfirmed: boolean; landed?: boolean; dismounted?: boolean; forwardDistance?: number; horizontalDistance?: number } | undefined;
 const root = await mkdtemp(join(tmpdir(), "mc-workshop-"));
 const store = new MinecraftStore(root, 64 * 1024 ** 2);
 const setup = testSetup(store);
 const config = loadTestConfig({ CODEX_AUTH_FILE: undefined, CODEX_AUTH_DIR: root, FILE_STORAGE_PATH: root, OPENAI_API_KEY: undefined });
+const task = { id: "workshop", title: "Test the workshop" };
+let generation = 0;
+const iron = "minecraft:iron_ingot";
+const source = "-352 140 -33", destination = "-344 140 -33", table = "-346 140 -28", pantry = "-337 141 -33";
+const opponents = ["zombie", "skeleton"] as const;
+const crops = ["wheat", "carrots", "potatoes", "beetroots"];
+const harvest = ["wheat", "carrot", "potato", "beetroot"].map(id => "minecraft:" + id);
+
+type Slot = InventorySlot & { max_damage?: number; durability_left?: number };
+interface Inventory { main: Slot[]; hotbar: Slot[]; armor: Slot[]; offhand: Slot; counts: Record<string, number> }
+interface Screen { slots: Slot[]; carried: unknown; craft_size: number }
+interface Entity { id: number; type: string; pos: number[]; health: number }
+interface Plan {
+  completed: number; results: unknown[]; failedLine?: number; error?: string;
+  inspection?: string; storage?: Slot[]; container?: { pos: number[] };
+}
+
+// The live agent test is confined to the disposable platform. Validate every
+// line before forwarding the script, including the target of each write.
+let checkedGear = false;
+let round = 0;
+let target: number | undefined;
+let spawned = false;
+let batched = false;
+function guard(line: string) {
+  const [op, ...args] = line.split(" ");
+  const basic = ["state", "inventory", "screen", "looking-at", "block", "blocks", "find-block", "entities", "wait", "sleep", "close", "select"];
+  if (basic.includes(op)) return;
+  if (op === "hunt" || op === "attack") {
+    assert(only === "hostile" && target !== undefined && Number(args[0]) === target, "Use the scanned test opponent");
+    return;
+  }
+  if (op === "goto") {
+    const [x,y,z] = args.map(Number);
+    assert(only !== "craft" && y >= 140 && y <= 142 && z >= -35 && z <= -25);
+    if (only === "hostile") assert(x >= -337 && x <= -317 && z >= -34 && z <= -26);
+    else assert(x >= -353 && x <= (only === "recovery" ? -329 : -336));
+    return;
+  }
+  if (op === "interact") {
+    const pos = args.slice(0, 3).join(" ");
+    assert(only === "arch" && [source, destination].includes(pos) || only === "craft" && pos === table ||
+      only === "farm" && (pos === pantry || /^-3(?:4[01]|3[89]) 140 -33$/.test(pos)));
+    return;
+  }
+  if (op === "place" || op === "break") {
+    const [x,y,z] = args.map(Number);
+    assert(only === "arch" && op === "place" && x >= -349 && x <= -347 && y >= 140 && y <= 142 && z === -32 ||
+      only === "farm" && x >= -341 && x <= -338 && y === 141 && z === -33);
+    return;
+  }
+  if (op === "use-item") assert.equal(only, "recovery");
+  else if (op === "collect") assert(["farm", "hostile", "recovery"].includes(only!));
+  else assert(["click-slot", "open-inventory"].includes(op) && only !== "hostile", "Unexpected action " + op);
+}
+
 const service = new MinecraftService(store, setup, calciteProvider(root),
   useAgents ? (id, host, saved) => agents(config, new CodexCredentials(config), id, {
     ...host,
@@ -41,127 +93,95 @@ const service = new MinecraftService(store, setup, calciteProvider(root),
         if (Array.isArray(route) && route.some(row => row.inventoryBeforeDeath)) checkedGear = true;
         return route;
       }
-      if (call.tool === "mc_play") {
-        const { op, pos } = call.args;
-        if (only === "recovery") {
-          assert(["observe", "entities", "walk", "pickup", "hold", "use", "block"].includes(op));
-          if (pos) assert(pos[0] >= -353 && pos[0] <= -329 && pos[1] === 140 && pos[2] >= -35 && pos[2] <= -25);
-          if (op === "use") assert.equal(call.args.item, "minecraft:iron_helmet");
-          return host.handle(call, signal);
-        }
-        if (only === "craft") {
-          assert(["observe", "block", "craft", "hold"].includes(op));
-          if (pos) assert.deepEqual(pos, table);
-          return host.handle(call, signal);
-        }
-        if (only === "water" || only === "glide") {
-          const action = only === "water" ? "boat" : "glide";
-          assert(["observe", "entities", "block", action].includes(op));
-          if (pos) assert(pos[0] >= -354 && pos[0] <= -316 && pos[2] >= -28 && pos[2] <= -25);
-          const result = await host.handle(call, signal);
-          if (op === action) trip = result as typeof trip;
-          return result;
-        }
-        if (only === "hostile") {
-          assert(["observe", "entities", "hold", "walk", "attack", "pickup"].includes(op));
-          if (pos) assert(pos[0] >= -337 && pos[0] <= -317 && pos[1] === 140 && pos[2] >= -34 && pos[2] <= -26);
-          // Spawn on the first scan of each round, so the game starts after
-          // Terra is ready. The agent must identify and fight the mob itself.
-          if (op === "entities" && !activeMob && duels.length < opponents.length) {
-            activeMob = await area.opponent(opponents[duels.length]);
-            await delay(500);
+      if (call.tool !== "mc_play") return host.handle(call, signal);
+      const lines = scriptLines(call.args.script);
+      lines.forEach(guard);
+      // Spawn just before the first scan, so the agent's thinking time
+      // before the round cannot affect the fight.
+      if (only === "hostile" && !spawned && round < opponents.length && lines.some(line => /^entities\b/.test(line))) {
+        await area.opponent(opponents[round]);
+        spawned = true;
+        await delay(500);
+      }
+      const result = await host.handle(call, signal) as Plan;
+      if (result.completed > 1) batched = true;
+      if (only === "hostile" && spawned) {
+        for (const [i, line] of lines.slice(0, result.completed).entries()) {
+          if (/^entities\b/.test(line)) {
+            const { entities } = result.results[i] as { entities: Entity[] };
+            target ??= entities.find(e => e.type === "minecraft:" + opponents[round])?.id;
           }
-          if (op === "attack") assert(activeMob && call.args.entity === activeMob);
-          const result = await host.handle(call, signal);
-          if (op === "attack") {
-            console.log("Fight", JSON.stringify(result));
-            if ((result as { dead: boolean }).dead) {
-              await delay(1250);
-              const health = await area.verifyDuel();
-              const kind = opponents[duels.length];
-              console.log("PASS Terra defeated", kind, "and survived with", health, "HP");
-              duels.push(kind);
-              activeMob = undefined;
-            }
+          if (/^hunt /.test(line) && (result.results[i] as { gone: boolean }).gone) {
+            await delay(1250);
+            console.log("PASS", opponents[round++], "defeated, HP", await area.verifyDuel());
+            target = undefined;
+            spawned = false;
+            break;
           }
-          return result;
-        }
-        if (only === "delivery") {
-          assert(["observe", "block", "inspect", "move_stack", "walk", "boat", "entities"].includes(op));
-          if (pos) {
-            const [x,y,z] = pos;
-            assert(x >= -353 && x <= -285 && y >= 140 && y <= 143 && z >= -34 && z <= -25);
-          }
-          const result = await host.handle(call, signal);
-          // Empty boats keep sliding on ice after dismount. Sample immediately
-          // before handing control back for the next walk or storage operation.
-          if (op === "boat") dockChecks.push(await area.dockPositions());
-          return result;
-        }
-        assert(["observe", "block", "inspect", "move_stack", "walk", "place", "hold", "find", "harvest", "entities", "pickup"].includes(op));
-        if (call.args.end) {
-          assert.equal(op, "block");
-          const [x,y,z] = call.args.end;
-          assert(x >= -353 && x <= -336 && y >= 139 && y <= 143 && z >= -35 && z <= -25);
-        }
-        if (pos) {
-          const [x,y,z] = pos;
-          assert(x >= -353 && x <= -336 && y >= 139 && y <= 143 && z >= -35 && z <= -25);
-          if (op === "place") assert(x >= -349 && x <= -347 && y >= 140 && y <= 142 && z === -32);
         }
       }
-      return host.handle(call, signal);
+      return result;
     },
   }, saved) : () => ({
-  async send() {}, async stop() {}, async close() {}, async reply() { return ""; }, busy: false, draft: "",
-}), async id => id === 42);
-const invoke = (input: Call) => service.handle(42, input, AbortSignal.timeout(82000));
-type Play = Extract<Call, { tool: "mc_play" }>["args"];
-const task = { id: "workshop", title: "Test the workshop" };
-let generation = 0;
-const play = <T>(op: Play["op"], args: Partial<Omit<Play,"op"|"task"|"generation">> = {}) =>
-  invoke({ tool: "mc_play", args: { task: task.id, generation, op, ...args } }) as Promise<T>;
-interface Observation { status: { health: number }; position: number[]; inventory: InventorySlot[]; }
-type Chest = Observation & { storage: InventorySlot[]; inspection: string; movedToPlayer?: number };
-const observe = () => play<Observation>("observe");
-const source = [-352,140,-33], destination = [-344,140,-33];
-const iron = "minecraft:iron_ingot";
-const inspect = (pos: number[]) => play<Chest>("inspect", { pos });
-const move = async (pos: number[], chest: Chest, stack: InventorySlot, fromPlayer = false) => {
-  assert(stack && chest.inspection);
-  const { slot, item, count } = stack;
-  const next = await play<Chest>("move_stack", { pos, inspection: chest.inspection, item, count, slot });
-  assert.equal(next.movedToPlayer, fromPlayer ? -count : count);
+    async send() {}, async stop() {}, async close() {}, async reply() { return ""; }, busy: false, draft: "",
+  }), async id => id === 42);
+const invoke = (input: Call) => service.handle(42, input, AbortSignal.timeout(82_000));
+const run = (lines: string[], inspection?: string) => invoke({ tool: "mc_play",
+  args: { task: task.id, generation, script: lines.join("\n"), inspection } }) as Promise<Plan>;
+async function play(lines: string[], inspection?: string) {
+  const plan = await run(lines, inspection);
+  if (plan.error) throw new Error("Line " + plan.failedLine + " (" + lines[plan.failedLine! - 1] + ") " + plan.error);
+  assert.equal(plan.completed, lines.length);
+  assert.equal(plan.results.length, lines.length);
+  for (const [i, line] of lines.entries()) {
+    if (line.startsWith("goto ")) assert.equal((plan.results[i] as { via: string }).via, "baritone");
+  }
+  return plan;
+}
+
+async function observe() {
+  const [state, inventory] = (await play(["state", "inventory"])).results as [
+    { player: { position: number[]; health: number } }, Inventory,
+  ];
+  const slots = [...inventory.hotbar, ...inventory.main, ...inventory.armor, inventory.offhand].filter(s => s.item);
+  return { ...state.player, slots, counts: inventory.counts };
+}
+
+function opened(plan: Plan) {
+  assert(plan.inspection && plan.storage && plan.container, "Expected an open storage container");
+  const { slots, carried } = plan.results.at(-1) as Screen;
+  assert.equal(carried, null);
+  return { inspection: plan.inspection, storage: plan.storage, pos: plan.container.pos, slots };
+}
+type Chest = ReturnType<typeof opened>;
+async function inspect(pos: string, stand?: string) {
+  const [x,y,z] = pos.split(" ").map(Number);
+  const goal = stand ?? [x, y, z + (pos === pantry ? 1 : 2)].join(" ");
+  const chest = opened(await play(["close", "goto " + goal + " --timeout 15", "interact " + pos, "wait 4", "screen"]));
+  assert.equal(chest.pos.join(" "), pos);
+  return chest;
+}
+
+function stack(chest: Chest, item: string, fromPlayer = false) {
+  const slot = chest.slots.find(s => s.item === item && (fromPlayer ? s.slot < 36 : s.slot >= 300));
+  assert(slot, "Missing " + item);
+  return slot;
+}
+async function shift(chest: Chest, ...slots: Slot[]) {
+  const lines = slots.map(s => "click-slot " + s.slot + " shift");
+  const next = opened(await play([...lines, slots.length > 5 ? "wait 20" : "wait 5", "screen"], chest.inspection));
   assert.notEqual(next.inspection, chest.inspection);
   return next;
-};
-const table = [-346, 140, -28];
-async function crafting() {
-  await area.ingredients();
-  const coal = "minecraft:coal", stick = "minecraft:stick", oak = "minecraft:oak_planks";
-  const torches = [coal, null, stick, null];
-  const chest = [oak,oak,oak,oak,null,oak,oak,oak,oak];
-  const before = (await observe()).inventory;
-  await assert.rejects(play("craft", { item: "minecraft:torch", grid: [coal,null,"minecraft:bamboo",null] }), /Missing plain ingredient/);
-  await assert.rejects(play("craft", { item: "minecraft:ladder", grid: torches }), /did not produce/);
-  const count = (inv: InventorySlot[]) => inv.map(s => s.item + " " + s.count).sort();
-  assert.deepEqual(count((await observe()).inventory), count(before));
-  console.log("PASS missing ingredient and unexpected output left supplies intact");
-  const first = await play<{ crafted: number }>("craft", { item: "minecraft:torch", grid: torches });
-  assert.equal(first.crafted, 4);
-  const next = await play<{ crafted: number }>("craft", { item: "minecraft:chest", grid: chest, pos: table });
-  assert.equal(next.crafted, 1);
-  await area.verifyCraft();
-  console.log("PASS 2×2 + 3×3 crafting. Server confirmed exact ingredient and result counts.");
 }
+
 async function warehouse() {
   const start = await inspect(source);
   assert.equal(start.storage.length, 3);
-  const carried = await move(source, start, start.storage.find(s => s.item === iron)!);
-  assert.equal(carried.movedToPlayer, 23);
+  const carried = await shift(start, stack(start, iron));
+  assert.equal(stack(carried, iron, true).count, 23);
   const dest = await inspect(destination);
-  const deposited = await move(destination, dest, dest.inventory.find(s => s.item === iron)!, true);
-  assert.deepEqual(deposited.inventory, []);
+  const deposited = await shift(dest, stack(dest, iron, true));
+  assert(!deposited.slots.some(s => s.slot < 36));
   await verifyWarehouse();
 }
 async function verifyWarehouse() {
@@ -170,57 +190,71 @@ async function verifyWarehouse() {
   assert.deepEqual(totals(await inspect(source)), []);
   const stock = await invoke({ tool: "mc_storage", args: { item: iron } }) as { totals: unknown[] };
   assert.deepEqual(stock.totals, [{ item: iron, stored: 78 }]);
-  console.log("PASS 23 iron moved across the warehouse. Reopened both chests and verified 64 + 14 and a ledger total of 78.");
+  console.log("PASS moved 23 iron and verified both chests and the ledger");
 }
 async function packedStorage() {
-  const stack = (items: InventorySlot[]) => {
-    const match = items.find(item => item.item === iron);
-    assert(match);
-    return match;
-  };
   const initial = await inspect(source);
-  const expected = stack(initial.storage);
-  assert.equal(expected.slot, 2);
+  const expected = stack(initial, iron);
+  assert.equal(expected.slot, 302);
   await area.changeIronCount(18);
-  await assert.rejects(move(source, initial, expected), /source changed/i);
-  assert.deepEqual((await observe()).inventory, []);
-  assert.equal(stack((await inspect(source)).storage).count, 18);
-
+  await assert.rejects(shift(initial, expected), /changed|inspection/i);
+  assert.deepEqual((await observe()).slots, []);
+  assert.equal(stack(await inspect(source), iron).count, 18);
   await area.changeIronCount(23);
   const current = await inspect(source);
-  await assert.rejects(move(source, initial, expected), /expired/i);
-  assert.deepEqual((await observe()).inventory, []);
-  const carried = await move(source, current, stack(current.storage));
-  assert.equal(carried.movedToPlayer, 23);
+  await assert.rejects(shift(initial, expected), /inspection/i);
+  const carried = await shift(current, stack(current, iron));
+  assert.equal(stack(carried, iron, true).count, 23);
 
   await area.packedStorage();
   await assert.rejects(inspect(destination), /open|container|storage|blocked|timed out/i);
   await area.unblockStorage();
-  const left = [-343, 140, -33];
+  const left = "-343 140 -33";
   const first = await inspect(destination);
   assert.equal(first.storage.length, 54);
   const refreshed = await inspect(left);
-  const deposit = (chest: Chest) => {
-    const { slot, item, count } = stack(chest.inventory);
-    return play<Chest & {partial: boolean}>("move_stack", { pos: left, inspection: chest.inspection, slot, item, count });
-  };
-  await assert.rejects(deposit(first), /expired/i);
+  const deposit = (chest: Chest) => shift(chest, stack(chest, iron, true));
+  await assert.rejects(deposit(first), /inspection/i);
   const partial = await deposit(refreshed);
-  assert.equal(partial.movedToPlayer, -2);
-  assert.equal(partial.partial, true);
-  assert.equal(stack(partial.storage).count, 64);
-  assert.equal(stack(partial.inventory).count, 21);
-  await assert.rejects(deposit(partial), /transfer uncertain|full|space/i);
-  assert.equal(stack((await inspect(destination)).inventory).count, 21);
-  assert.equal(stack((await inspect(left)).storage).count, 64);
-
-  const original = await inspect(source);
-  await move(source, original, stack(original.inventory), true);
-  assert.deepEqual((await observe()).inventory, []);
-  assert.equal(stack((await inspect(source)).storage).count, 21);
+  assert.equal(stack(partial, iron).count, 64);
+  assert.equal(stack(partial, iron, true).count, 21);
+  const full = await deposit(partial);
+  assert.equal(stack(full, iron, true).count, 21);
+  // Keep one slot for the partial iron stack, then repeat with an empty
+  // inventory. Reopen after each batch to confirm the server's counts.
+  async function roundTrip(capacity: 35 | 36) {
+    const bricks = "minecraft:stone_bricks";
+    const verify = (chest: Chest, carried: number) => {
+      const stone = chest.slots.filter(s => s.item === bricks);
+      assert.equal(stone.length, 53);
+      assert(stone.every(s => s.count === 64));
+      assert.equal(stone.filter(s => s.slot < 36).length, carried);
+      assert.equal(chest.storage.filter(s => s.item === bricks).length, 53 - carried);
+      const remaining = chest.slots.find(s => s.slot < 36 && s.item === iron);
+      assert.equal(remaining?.count ?? 0, capacity === 35 ? 21 : 0);
+      assert.equal(stack(chest, iron).count, 64);
+    };
+    const packed = await inspect(destination);
+    verify(packed, 0);
+    const outgoing = packed.slots.filter(s => s.slot >= 300 && s.item === bricks).slice(0, capacity);
+    assert.equal(outgoing.length, capacity);
+    verify(await shift(packed, ...outgoing), capacity);
+    const loaded = await inspect(destination);
+    verify(loaded, capacity);
+    const returning = loaded.slots.filter(s => s.slot < 36 && s.item === bricks);
+    verify(await shift(loaded, ...returning), 0);
+    verify(await inspect(destination), 0);
+    console.log("PASS moved", capacity, "full stacks in one script each way, confirmed", capacity * 64, "blocks");
+  }
+  await roundTrip(35);
+  await deposit(await inspect(source));
+  assert.deepEqual((await observe()).slots, []);
+  assert.equal(stack(await inspect(source), iron).count, 21);
+  await roundTrip(36);
+  assert.deepEqual((await observe()).slots, []);
   const stock = await invoke({ tool: "mc_storage", args: { item: iron } }) as { totals: unknown[] };
   assert.deepEqual(stock.totals, [{ item: iron, stored: 85 }]);
-  console.log("PASS stale and contested stacks, blocked lid, two-sided inspection, partial and full deposit. 85 ingots accounted for.");
+  console.log("PASS changed contents, stale inspection, blocked lid, partial and full transfers, 85 iron accounted for");
 }
 async function arch() {
   await service.send(42, { requestId: crypto.randomUUID(), text: "Build this arch.",
@@ -228,78 +262,171 @@ async function arch() {
   const file = (await service.snapshot(42)).files[0];
   const plan = await invoke({ tool: "mc_read", args: { id: file.id, view: "blocks" } }) as ReturnType<typeof placements>;
   assert.equal(plan.blocks.length, 7);
-  let chest = await inspect(source);
-  for (const item of new Set(plan.blocks.map(b => b.block))) {
-    chest = await move(source, chest, chest.storage.find(s => s.item === item)!);
-  }
-  await play("walk", { pos: [-348,141,-29] });
-  console.log("Building from", (await observe()).position);
-  for (const { block, pos: [x, y, z] } of plan.blocks) {
-    const pos = [-349 + x,140 + y,-32 + z];
-    const stack = (await observe()).inventory.find(s => s.item === block);
-    assert(stack);
-    const result = await play<{ placed: {block:string}; support: number[] }>("place", { pos, slot: stack.slot, item: block });
-    assert.equal("minecraft:" + result.placed.block, block);
-    console.log("Placed", block, pos.join(","), "against", result.support.join(","));
-  }
+  const chest = await inspect(source);
+  const materials = [...new Set(plan.blocks.map(b => b.block))];
+  const taken = await shift(chest, ...materials.map(item => stack(chest, item)));
+  assert.deepEqual(taken.storage, []);
+  // Baritone must reach the step before any of the seven placements begin.
+  const commands = plan.blocks.map(({ pos: [x, y, z], block }) =>
+    "place " + [-349 + x, 140 + y, -32 + z].join(" ") + " --item " + block);
+  await play(["close", "goto -348 141 -29 --timeout 15", ...commands, "inventory"]);
   await verifyArch();
 }
 async function verifyArch() {
-  // Compare a reversed-corner scan to individual observations, independently
-  // of the file decoder, including both air spaces.
-  const scan = await play<{ blocks: { block: string; pos: number[] }[] }>("block",
-    { pos: [-347,142,-32], end: [-349,140,-32] });
-  assert.equal(scan.blocks.length, 9);
-  await assert.rejects(play("block", { pos: [-349,140,-32], end: [-349,204,-32] }), /64 blocks/);
-  for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) {
-    const value = await play<{ block:string }>("block", { pos: [-349+x,140+y,-32] });
-    assert.deepEqual(scan.blocks[y * 3 + x], value);
-    assert.equal(value.block, y === 2 ? "oak_planks" : x === 1 ? "air" : "stone_bricks");
+  const points = Array.from({ length: 9 }, (_, i) => [-349 + i % 3, 140 + Math.floor(i / 3), -32]);
+  const [scan, ...cells] = (await play(["close", "blocks -347 142 -32 -349 140 -32",
+    ...points.map(p => "block " + p.join(" "))])).results.slice(1) as [
+      { blocks: [number, number, number, string][] }, ...{ block: string; loaded: boolean }[],
+    ];
+  assert.equal(scan.blocks.length, 7);
+  for (const [i, p] of points.entries()) {
+    const value = scan.blocks.find(row => row.slice(0, 3).join() === p.join())?.[3] ?? "minecraft:air";
+    assert(cells[i].loaded);
+    assert.equal(cells[i].block, value);
+    assert.equal(value, i >= 6 ? "minecraft:oak_planks" : i % 3 === 1 ? "minecraft:air" : "minecraft:stone_bricks");
   }
-  assert.deepEqual((await observe()).inventory, []);
+  assert.deepEqual((await observe()).slots, []);
   assert.deepEqual((await inspect(source)).storage, []);
-  console.log("PASS Litematica arch: 4 stone bricks, 3 planks, 2 air spaces. All materials consumed.");
+  await play(["close"]);
+  console.log("PASS built and verified all seven schematic blocks and both air spaces");
 }
+
+async function crafting() {
+  await area.ingredients();
+  const make = async (open: string, grid: [string, number[]][], item: string, count: number) => {
+    const menu = (await play([open, "wait 4", "screen"])).results.at(-1) as Screen;
+    assert.equal(menu.craft_size, open === "open-inventory" ? 2 : 3);
+    const clicks = grid.flatMap(([ingredient, cells]) => {
+      const supply = menu.slots.find(s => s.slot < 36 && s.item === "minecraft:" + ingredient);
+      assert(supply && supply.count > cells.length);
+      const pick = "click-slot " + supply.slot;
+      return [pick, ...cells.map(cell => "click-slot " + (100 + cell) + " right"), pick];
+    });
+    const filled = (await play([...clicks, "wait 5", "screen"])).results.at(-1) as Screen;
+    assert.equal(filled.carried, null);
+    const result = filled.slots.find(s => s.slot === 200);
+    assert.equal(result?.item, "minecraft:" + item);
+    assert.equal(result?.count, count);
+    const inventory = (await play(["click-slot 200 shift", "wait 5", "close", "inventory"])).results.at(-1) as Inventory;
+    assert.equal(inventory.counts["minecraft:" + item], count);
+  };
+  await make("open-inventory", [["coal", [0]], ["stick", [2]]], "torch", 4);
+  await make("interact " + table, [["oak_planks", [0,1,2,3,5,6,7,8]]], "chest", 1);
+  await area.verifyCraft();
+  console.log("PASS verified the 2×2 and 3×3 recipes before taking each output and checked final counts on Calcite");
+}
+async function farming() {
+  await area.crops();
+  const seeds = ["wheat_seeds", "carrot", "potato", "beetroot_seeds"];
+  for (const [i, kind] of crops.entries()) {
+    const x = -341 + i;
+    const pos = x + " 141 -33";
+    const block = (await play(["goto " + x + " 141 -32", "break " + pos, "select " + seeds[i],
+      "interact " + x + " 140 -33 up", "wait 5", "block " + pos])).results.at(-1) as { block: string; state: string };
+    assert.equal(block.block, "minecraft:" + kind);
+    assert.match(block.state, /age=0/);
+  }
+  await play(["wait 15", "collect 6", "inventory", "entities 6 minecraft:item"]);
+  const food = await inspect(pantry);
+  const stacks = harvest.map(item => stack(food, item, true));
+  for (const item of stacks) assert(item.count > (["minecraft:potato", "minecraft:carrot"].includes(item.item) ? 1 : 0));
+  await shift(food, ...stacks);
+  await verifyCrops();
+}
+async function verifyCrops() {
+  const confirmed = await inspect(pantry);
+  const cells = (await play(["close", ...crops.map((_, i) => "block " + (-341 + i) + " 141 -33")])).results.slice(1) as
+    { block: string; state: string }[];
+  for (const [i, kind] of crops.entries()) {
+    assert.equal(cells[i].block, "minecraft:" + kind);
+    const age = Number(/age=(\d+)/.exec(cells[i].state)?.[1]);
+    assert(age < (kind === "beetroots" ? 3 : 7));
+  }
+  assert.deepEqual(confirmed.storage.map(s => s.item).sort(), [...harvest].sort());
+  console.log("PASS crops replanted and harvest deposited", JSON.stringify(confirmed.storage));
+}
+
+async function hunt(kind: string, sword: string) {
+  const query = "entities 16 minecraft:" + kind;
+  const scan = (await play(["select " + sword, query])).results.at(-1) as { entities: Entity[] };
+  const [mob] = scan.entities;
+  assert.equal(scan.entities.length, 1);
+  assert(mob.health > 0 && mob.type === "minecraft:" + kind);
+  const [x,y,z] = mob.pos;
+  assert(x >= -338 && x < -316 && y >= 140 && y < 144 && z >= -35 && z < -25);
+  const result = await play(["hunt " + mob.id + " --timeout 24", "wait 25", "collect 6", query, "inventory"]);
+  const fight = result.results[0] as { hits: number; gone: boolean };
+  assert(fight.gone && fight.hits > 0);
+  const after = result.results[3] as { entities: Entity[] };
+  assert(!after.entities.some(m => m.id === mob.id));
+  return result.results[4] as Inventory;
+}
+async function hostile() {
+  await area.arena();
+  for (let i = 0; i < 3; i++) for (const kind of opponents) {
+    const sword = "minecraft:iron_sword";
+    const remaining = (slots: Slot[]) => slots.find(s => s.item === sword)!.durability_left!;
+    const before = remaining((await observe()).slots);
+    await area.opponent(kind);
+    await delay(2100);
+    const inventory = await hunt(kind, sword);
+    assert(remaining(inventory.hotbar) < before);
+    console.log("PASS round", i + 1, kind, "defeated, HP", await area.verifyDuel());
+  }
+}
+async function livestock() {
+  await area.pen();
+  const beef = "minecraft:beef", leather = "minecraft:leather";
+  for (let i = 0; i < 3; i++) {
+    const before = (await observe()).counts[beef] ?? 0;
+    await area.spawnCow();
+    const after = await hunt("cow", "netherite_sword");
+    assert(after.counts[beef] > before);
+  }
+  const supply = "-334 140 -32", stand = "-332 140 -32";
+  const chest = await inspect(supply, stand);
+  const loot = chest.slots.filter(s => s.slot < 36 && (s.item === beef || s.item === leather));
+  await shift(chest, ...loot);
+  assert(stack(await inspect(supply, stand), beef).count >= 3);
+  await play(["close"]);
+  console.log("PASS three test mobs cleared, loot collected and stored");
+}
+
+async function death() {
+  await area.equipForRecovery();
+  for (let i = 0; i < 30; i++) {
+    if ((await store.load(42))!.state.inventory?.slots.length === 3) break;
+    await delay(200);
+  }
+  const before = (await store.load(42))!.state.inventory;
+  assert.equal(before?.slots.length, 3);
+  assert(before.slots.some(s => s.item === "minecraft:iron_sword" && s.enchanted));
+  assert(before.slots.some(s => s.item === "minecraft:iron_helmet" && !s.enchanted));
+  await area.dropGear(missingFood);
+  const route = await invoke({ tool: "mc_route", args: {} }) as { kind: string; inventoryBeforeDeath?: unknown }[];
+  assert.deepEqual(route.find(row => row.kind === "death")?.inventoryBeforeDeath, before);
+}
+
 async function managedTask() {
   const thread = (await store.load(42))!.thread!;
+  const requestId = crypto.randomUUID();
   if (only === "recovery") {
-    await area.equipForRecovery();
-    for (let i = 0; i < 30; i++) {
-      if ((await store.load(42))!.state.inventory?.slots.length === 3) break;
-      await delay(200);
-    }
-    const before = (await store.load(42))!.state.inventory;
-    assert.equal(before?.slots.length, 3);
-    assert.equal(before?.slots.find(slot => slot.item === "minecraft:iron_sword")?.enchanted, true);
-    assert.equal(before?.slots.find(slot => slot.item === "minecraft:iron_helmet")?.enchanted, false);
-    await area.dropGear(missingFood);
-    const route = await store.activity(42, thread, "route");
-    assert.deepEqual(route.find(row => row.kind === "death")?.inventoryBeforeDeath, before);
-    await service.send(42, { requestId: crypto.randomUUID(),
+    await death();
+    await service.send(42, { requestId,
       text: "I think we died. Please get our drops back, put the helmet on and hold our sword. Did we lose anything? I thought the helmet was enchanted. Check." });
   } else if (only === "craft") {
     await area.ingredients();
-    await service.send(42, { requestId: crypto.randomUUID(),
+    await service.send(42, { requestId,
       text: "Use the supplies in my inventory to craft exactly four torches by hand and one chest at the crafting table beside me at -346 140 -28. Check the remaining supplies. Stay here." });
   } else if (only === "hostile") {
     await area.arena();
-    await service.send(42, {requestId: crypto.randomUUID(),
-      text: "Please have Terra fight two rounds in the enclosed arena with the iron sword. First a zombie, then a skeleton with a bow. The first scan for nearby entities starts each round. The arena restores health between rounds. Stay inside, fight only the test opponents, verify both kills and tell me how you did."});
-  } else if (only === "water" || only === "glide") {
-    if (only === "water") await area.lane("water");
-    else await area.launchLane();
-    await service.send(42, { requestId: crypto.randomUUID(), text: only === "water"
-      ? "Ride the empty oak boat straight down the canal for 20 blocks, dismount at -331 141 -27 and verify your landing. No walking."
-      : "Take one short unpowered flight east with the equipped Elytra toward -334 140 -26. Check the landing and tell me how far you glided. No walking or rockets." });
-  } else if (only === "delivery") {
-    await area.docks();
-    await service.send(42, { requestId: crypto.randomUUID(),
-      text: "Have Terra take all iron from the dispatch chest at -353 141 -25 to the receiving chest at -288 141 -29, then return home. Please use both boats in the blue ice tunnel, not a walk down the tunnel. The outbound boat is two blocks ahead of you facing east. Ride to -291 141 -27. At the depot, the concrete walkway at x=-289 crosses to the west-facing return boat at -291 141 -32. Take that boat to -351 141 -32. Check the delivery and report how far you went." });
+    await service.send(42, { requestId,
+      text: "Please have Terra fight two rounds in the enclosed arena with the iron sword. First a zombie, then a skeleton with a bow. The first scan for nearby entities starts each round. Use hunt on each test opponent. The arena restores health between rounds. Stay inside, verify both kills and tell me how you did." });
   } else if (only === "farm") {
     await area.crops();
-    await service.send(42, { requestId: crypto.randomUUID(),
+    await service.send(42, { requestId,
       text: "Please have Terra harvest and replant the four mature crops in the row from -341 141 -33 through -338 141 -33. Pick up the drops, store the wheat, carrots, potatoes and beetroot in the pantry chest at -337 141 -33, and keep spare seeds. You already have planting supplies. Check your work and report what's in the chest." });
-  } else await service.send(42, { requestId: crypto.randomUUID(), files: [new File([new Uint8Array(testArch())], "arch.litematic")],
+  } else await service.send(42, { requestId, files: [new File([new Uint8Array(testArch())], "arch.litematic")],
     text: "Use Terra to finish the workshop task in survival. Move the iron ingots from the warehouse chest at -352 140 -33 into the chest at -344 140 -33. Use the building materials in the warehouse chest to build the attached .litematic with origin -349 140 -32, no rotation. You can stand on the raised step at -348 141 -29 to reach the top. Leave everything else untouched. Verify and tell me what you built." });
   let last = 0;
   for (let i = 0; i < 300; i++) {
@@ -313,229 +440,28 @@ async function managedTask() {
     }
     if (snap.messages.some(row => row.kind === "bot") && !snap.busy) break;
   }
-  assert(!(await service.snapshot(42)).busy, "Timed out waiting for agents");
+  const state = await service.snapshot(42);
+  assert(!state.busy && state.messages.some(m => m.kind === "bot"), "Timed out waiting for agents");
+  assert(batched, "Expected a multi-step Horizon script from Terra");
   task.id = "verification";
   await invoke({ tool: "mc_task", args: { ...task, state: "running" } });
   generation = (await store.load(42))!.state.generation;
   if (only === "recovery") {
     assert(checkedGear, "No pre-death inventory read by the controller or Terra");
     await area.verifyGear(missingFood);
-    const answer = (await service.snapshot(42)).messages.filter(row => row.kind === "bot").at(-1);
-    assert(answer);
-    console.log("Recovery report", answer.text);
+    const answer = state.messages.filter(row => row.kind === "bot").at(-1)!;
     assert.match(answer.text, /bread|loa(?:f|ves)/i);
-    console.log("PASS helmet equipped, enchanted sword held, loaves recovered:", missingFood ? 0 : 3);
+    console.log("PASS verified gear and recovery report", answer.text);
   } else if (only === "craft") {
     await area.verifyCraft();
     console.log("PASS Terra crafted exactly four torches and one chest with the correct supplies left");
   } else if (only === "hostile") {
-    assert.deepEqual(duels, opponents);
+    assert.equal(round, opponents.length);
     assert(!(await store.load(42))!.state.death);
-    const sword = (await observe()).inventory.find(s => s.item === "minecraft:iron_sword");
-    assert(sword?.damage);
-    console.log("PASS verified both Terra fights and sword wear", sword.damage);
-  } else if (only === "water") {
-    assert(trip?.serverConfirmed && trip.dismounted && Math.abs((trip.forwardDistance ?? 0) - 20) < 0.25);
-    const [player, boat] = await area.verifyRide();
-    assert(player && boat && Math.abs(boat[0] + 330.5) < 0.5 && Math.abs(boat[2] + 26.5) < 0.5);
-    assert(Math.hypot(player[0] - boat[0], player[2] - boat[2]) < 2.5);
-    console.log("PASS Terra water crossing confirmed by Calcite", player, boat);
-  } else if (only === "glide") {
-    assert(trip?.serverConfirmed && trip.landed && (trip.horizontalDistance ?? 0) > 0);
-    const [x,y] = (await observe()).position;
-    assert(x > -350.5 && y === 140);
-    console.log("PASS Terra glided and landed on the runway", trip.horizontalDistance);
-  } else if (only === "delivery") {
-    const { position, inventory } = await observe();
-    const [x,,z] = position;
-    assert(x >= -354 && x < -348 && z > -34 && z < -25, "Player did not return to the west dock");
-    assert.deepEqual(inventory, []);
-    await area.verifyDelivery();
-    assert.equal(dockChecks.length, 2);
-    for (const [i, [toX,toZ]] of [[-290.5,-26.5],[-350.5,-31.5]].entries()) {
-      const [player, ...boats] = dockChecks[i];
-      const distance = (p: number[]) => Math.hypot(p[0]-toX, p[2]-toZ);
-      assert(player && distance(player) < 2.5, "Player did not dismount at dock");
-      assert(boats.some(boat => distance(boat) < 0.5), "Boat missed dock");
-    }
-    console.log("PASS 23 iron delivered and both 60-block ice trips confirmed by Calcite", JSON.stringify(dockChecks));
   } else if (only === "farm") await verifyCrops();
   else { await verifyWarehouse(); await verifyArch(); }
 }
-interface Nearby { kind: string; uuid: string; attackable: boolean; position: number[]; item?: string; boat?: { occupied: boolean; heading: number[] } }
-const scan = () => play<{ entities: Nearby[] }>("entities");
-async function farming() {
-  await area.crops();
-  const crops = ["wheat","carrots","potatoes","beetroots"];
-  for (const [i, block] of crops.entries()) {
-    const pos = [-341+i,141,-33];
-    if (i) await play("walk", { pos: [pos[0],141,-32] });
-    const check = await play<{ harvested: boolean; replanted: boolean; after: {block:string;properties:{age:string}} }>(
-      "harvest", { pos, block });
-    assert(check.harvested && check.replanted);
-    assert.equal(check.after.block, block);
-    assert.equal(check.after.properties.age, "0");
-    console.log("Replanted", block, pos);
-  }
-  // Newly dropped items can bounce away from the row. Re-scan after
-  // every pickup because walking over several drops collects them together.
-  await delay(650);
-  for (let n = 0; n < 16; n++) {
-    const drop = (await scan()).entities.find(row => row.item && row.position[1] > 139);
-    if (!drop) break;
-    const result = await play<{ gained:number }>("pickup", { entity: drop.uuid, item: drop.item });
-    assert(result.gained > 0);
-    console.log("Collected", drop.item, result.gained);
-    await delay(200);
-  }
-  const pantry = [-337,141,-33];
-  let food = await inspect(pantry);
-  console.log("Harvest inventory", food.inventory.map(s => [s.item, s.count]));
-  for (const kind of ["wheat","carrot","potato","beetroot"]) {
-    const stack = food.inventory.find(s => s.item === "minecraft:" + kind);
-    assert(stack && stack.count >= (kind === "potato" || kind === "carrot" ? 2 : 1), "No yield for " + kind);
-    food = await move(pantry, food, stack, true);
-  }
-  await verifyCrops();
-}
-async function verifyCrops() {
-  const confirmed = await inspect([-337,141,-33]);
-  for (const [i, kind] of ["wheat", "carrots", "potatoes", "beetroots"].entries()) {
-    const state = await play<{ block:string; properties:{age:string} }>("block", { pos: [-341+i,141,-33] });
-    assert.equal(state.block, kind);
-    assert(+state.properties.age < (kind === "beetroots" ? 3 : 7));
-  }
-  assert.deepEqual(confirmed.storage.map(s => s.item).sort(), ["minecraft:beetroot","minecraft:carrot","minecraft:potato","minecraft:wheat"]);
-  console.log("PASS crops replanted and harvest deposited", JSON.stringify(confirmed.storage));
-}
-async function hostile() {
-  await area.arena();
-  const weapon = (await observe()).inventory.find(s => s.item === "minecraft:iron_sword");
-  assert(weapon);
-  await play("hold", {slot: weapon.slot, item: weapon.item});
-  for (let round = 1; round <= 3; round++) for (const kind of opponents) {
-    const before = await observe();
-    const uuid = await area.opponent(kind);
-    const started = Date.now();
-    // Allow an actual opening attack, including the archer's draw time.
-    await delay(2100);
-    const block = "minecraft:" + kind;
-    let hits = 0, dead = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const current: Nearby | undefined = (await scan()).entities.find(s => s.uuid === uuid && s.kind === block);
-      assert(current?.attackable, "Lost the test " + kind);
-      const {position, status} = await observe();
-      const [x,y,z] = current.position;
-      assert(x >= -337 && x < -316 && y >= 140 && y < 144 && z >= -34 && z < -25);
-      const distance = Math.hypot(x-position[0], z-position[2]);
-      assert(distance < 16 && status.health > 6);
-      const result: { dead:boolean; attempts:number; health:number; reason:string; playerHealth:number } =
-        await play("attack", {entity: uuid, block, approach: true, seconds: 12});
-      console.log(kind, "range", distance.toFixed(1), "player HP", status.health, JSON.stringify(result));
-      hits += result.attempts;
-      if (result.dead) {
-        assert(result.health === 0 && result.playerHealth > 0);
-        dead = true;
-        break;
-      }
-      assert.equal(result.reason, "outside_approach_radius");
-    }
-    assert(dead && hits > 0);
-    const seconds = (Date.now() - started) / 1000;
-    await delay(1250);
-    const health = await area.verifyDuel();
-    const after = await observe();
-    const wear = (obs: Observation, item: string) => obs.inventory.find(s => s.item === item)?.damage ?? 0;
-    const strikes: number = wear(after, weapon.item) - wear(before, weapon.item);
-    const armorWear = wear(after, "minecraft:iron_chestplate") - wear(before, "minecraft:iron_chestplate");
-    assert(strikes > 0);
-    console.log("PASS", kind, JSON.stringify({round, hits, strikes, armorWear, health, seconds}));
-  }
-}
-async function livestock() {
-  await area.pen();
-  const weapon = (await observe()).inventory.find(s => s.item === "minecraft:netherite_sword");
-  assert(weapon);
-  await play("hold", { slot: weapon.slot, item: weapon.item });
-  const countBeef = async () => (await observe()).inventory.filter(s => s.item === "minecraft:beef")
-    .reduce((total, stack) => total + stack.count, 0);
-  for (let n = 0; n < 3; n++) {
-    if (n) await play("walk", { pos: [-332,140,-31] });
-    const previous = await countBeef();
-    await area.spawnCow();
-    const mob: Nearby | undefined = (await scan()).entities.find(s => s.kind === "minecraft:cow" && s.attackable);
-    assert(mob, "Expected test cow");
-    let hits = 0;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const result: {dead:boolean; attempts:number; reason:string} = await play("attack",
-        { entity: mob.uuid, block: mob.kind, seconds: 5 });
-      hits += result.attempts;
-      if (result.dead) break;
-      assert.equal(result.reason, "obscured_or_out_of_reach");
-      const current: Nearby | undefined = (await scan()).entities.find(s => s.uuid === mob.uuid && s.attackable);
-      assert(current, "Lost the original test mob");
-      const [x,,z] = current.position;
-      console.log("Reapproaching the same cow at", x,z);
-      assert(x > -334 && x < -329 && z > -34 && z < -30);
-      await play("walk", { pos: [Math.max(-333, Math.min(-331, Math.floor(x))), 140, -32] });
-    }
-    assert(hits > 0);
-    console.log("Cow", n + 1, "hits", hits);
-    await delay(1300);
-    const entities = await scan();
-    assert(!entities.entities.some(s => s.uuid === mob.uuid), "Target still present");
-    for (let i = 0; i < 6; i++) {
-      const drop = (await scan()).entities.find(s => s.item === "minecraft:beef" || s.item === "minecraft:leather");
-      if (!drop) break;
-      await play("pickup", { entity: drop.uuid, item: drop.item });
-      await delay(200);
-    }
-    assert(await countBeef() > previous);
-  }
-  const supply = [-334,140,-32];
-  let stock = await inspect(supply);
-  for (const item of ["minecraft:beef","minecraft:leather"]) {
-    const stack = stock.inventory.find(row => row.item === item);
-    if (stack) stock = await move(supply, stock, stack, true);
-  }
-  const loot = (await inspect(supply)).storage;
-  assert(loot.some(s => s.item === "minecraft:beef" && s.count >= 3));
-  console.log("PASS three test mobs cleared, loot collected and stored", JSON.stringify(loot));
-}
-async function boating(surface: "water" | "blue_ice") {
-  await area.lane(surface);
-  const [start, vehicle] = await area.verifyRide();
-  console.log(surface, "launch", start, vehicle);
-  assert(start && vehicle && Math.abs(vehicle[0]+350.5) < 0.1);
-  const nearby = (await scan()).entities.find(e => e.boat);
-  assert(nearby && nearby.boat && !nearby.boat.occupied && nearby.boat.heading[0] > 0.99);
-  await assert.rejects(play("walk", {pos: [-351,141,-27]}), /Boat occupies/);
-  await assert.rejects(play("boat", {pos: [-331,141,-27], entity: "0".repeat(32)}), /Different boat/);
-  const distance = surface === "water" ? 20 : 60;
-  try {
-    const ride = await play<{boarded:boolean; dismounted:boolean; serverConfirmed:boolean; surface:string; forwardDistance:number}>(
-      "boat", { pos: [-351 + distance,141,-27], seconds: 12, entity: nearby.uuid });
-    assert(ride.boarded && ride.dismounted && ride.serverConfirmed && ride.surface === "minecraft:" + surface);
-    assert(Math.abs(ride.forwardDistance - distance) < 0.25);
-    console.log(surface, "ride", JSON.stringify(ride));
-  } finally { console.log(surface, "dismount", await area.verifyRide()); }
-  const [player, boat] = await area.verifyRide();
-  assert(player && boat && player[0]-start[0] > distance - 3 && Math.abs(boat[0]-vehicle[0]-distance) < 0.5);
-  assert(Math.abs(boat[2] - vehicle[2]) < 0.5);
-  console.log("PASS", surface, "boat travelled", (boat[0]-vehicle[0]).toFixed(2), "blocks");
-}
-async function glide() {
-  await area.launchLane();
-  const before = await observe();
-  assert(before.inventory.some(s => s.item === "minecraft:elytra" && s.slot === 6));
-  const result = await play<{ serverConfirmed: boolean; landed: boolean; horizontalDistance: number; position:number[] }>(
-    "glide", { pos: [-334,140,-26], seconds: 6 });
-  assert(result.serverConfirmed && result.landed && result.horizontalDistance > 0);
-  await delay(600);
-  const end = (await observe()).position;
-  assert(end[0] > before.position[0] && end[1] === 140);
-  console.log("PASS Elytra", JSON.stringify(result), "settled at", end);
-}
+
 try {
   await setup.start(42);
   await delay(1450);
@@ -547,35 +473,53 @@ try {
   await invoke({ tool: "mc_task", args: { ...task, state: "running" } });
   generation = (await store.load(42))!.state.generation;
   const origin = await observe();
-  assert.deepEqual(origin.inventory, []);
+  assert.deepEqual(origin.slots, []);
   console.log("Starting at", origin.position);
   try {
-    await area.prepare(origin.position, only === "delivery");
+    await area.prepare(origin.position);
     assert.equal((await observe()).position[1], 140);
     if (useAgents) await managedTask();
-    if (!useAgents && (!only || only === "arch")) {
-      await warehouse();
-      await arch();
+    else {
+      if (!only || only === "arch") {
+        const failed = await run(["state", "goto -348 146 -28 --timeout 2", "select 3"]);
+        assert.equal(failed.completed, 1);
+        assert.equal(failed.failedLine, 2);
+        assert.match(failed.error ?? "", /Baritone/);
+        assert.equal(failed.results.length, 2);
+        console.log("PASS unreachable Baritone goal stopped the script at line 2");
+        await warehouse();
+        await arch();
+      }
+      if (!only || only === "farm") await farming();
+      if (!only || only === "mob") await livestock();
+      if (only === "craft") await crafting();
+      if (only === "storage") await packedStorage();
+      if (only === "hostile") await hostile();
+      if (only === "recovery") {
+        await death();
+        // Drops scatter around the death point. The collection radius moves
+        // with the player, so include both ends of the spread and rescan.
+        const pickup = await play(["goto -338 140 -30", "collect 14", "wait 6", "inventory", "entities 16 minecraft:item"]);
+        const recovered = pickup.results[3] as Inventory;
+        assert.equal(recovered.counts["minecraft:iron_helmet"], 1);
+        assert.equal(recovered.counts["minecraft:iron_sword"], 1);
+        assert.equal(recovered.counts["minecraft:bread"] ?? 0, missingFood ? 0 : 3);
+        assert.deepEqual((pickup.results[4] as { entities: Entity[] }).entities, []);
+        await play(["select iron_helmet", "use-item", "select iron_sword", "wait 5", "inventory"]);
+        await area.verifyGear(missingFood);
+        console.log("PASS respawn, recovery, helmet and enchanted sword");
+      }
     }
-    if (!useAgents && (!only || only === "farm")) await farming();
-    if (!useAgents && only === "craft") await crafting();
-    if (!useAgents && only === "storage") await packedStorage();
-    if (!useAgents && only === "hostile") await hostile();
-    if (!useAgents && (!only || only === "mob")) await livestock();
-    if (!useAgents && (!only || only === "glide")) await glide();
-    if (!useAgents && (!only || only === "water")) await boating("water");
-    if (!useAgents && (!only || only === "ice")) await boating("blue_ice");
   } catch (error) {
     const thread = (await store.load(42))!.thread!;
     for (const entry of (await store.activity(42, thread, "all")).slice(-7)) console.log(entry.kind, entry.text.slice(0, 178));
     throw error;
   } finally {
     const state = (await store.load(42))!.state;
-    if (state.inFlight) await service.action(42, {action: "pause"}).catch(() => {});
+    if (state.inFlight) await service.action(42, { action: "pause" }).catch(() => {});
     if (state.player === "offline") {
       await service.action(42, { action: "connect" });
       await delay(800);
-      generation = (await store.load(42))!.state.generation;
     }
     await area.reset();
     console.log("PASS temporary area cleared, player returned to start with empty inventory.");

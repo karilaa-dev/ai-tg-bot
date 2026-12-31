@@ -162,7 +162,7 @@ export function Setup({ snap, preview, pending, change, action }: {
       {preview ? <>
         <ServerCard server={preview.server} />
         {preview.owner && <div className="mc-owner-review"><IconCheck size={15} /> {t.owner} · <strong>{preview.owner.name}</strong></div>}
-        <p>{compatible(preview.server) ? t.private : t.version}</p>
+        <p>{compatible(preview.server) ? t.private + " " + t.idlePolicy : t.version}</p>
         <button type="button" className="mc-primary" disabled={!compatible(preview.server) || pending} onClick={() => action("confirm", { key: preview.key })}>{t.create}</button>
         <Button variant="ghost" onClick={change} disabled={pending}>{t.change}</Button>
       </> : <form onSubmit={e => { e.preventDefault(); if (check.ok) action("preview", { address: address.trim(), ...prefs }); }}>

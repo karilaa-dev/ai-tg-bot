@@ -188,6 +188,26 @@ describe("private Minecraft workspace", () => {
     });
   });
 
+  it("refreshes an old single-action tool context while keeping the conversation and task board", async () => {
+    await store.change(42, async ({ state }, log) => {
+      state.codex = "previous-context";
+      state.toolVersion = 6;
+      state.tasks.push(open);
+      await log({ kind: "owner", text: "Move supplies to the workshop." });
+      await log({ kind: "bot", text: "I found the chest." });
+    });
+    await service.send(42, { text: "Carry on.", requestId: crypto.randomUUID() });
+    expect(await host.status()).toMatchObject({
+      status: { tasks: [open] },
+      previousMessages: [{ kind: "owner", text: "Move supplies to the workshop." }, { kind: "bot", text: "I found the chest." }],
+    });
+    expect(await host.status()).not.toHaveProperty("previousMessages");
+    await host.saved("script-context");
+    const state = (await store.load(42))!.state;
+    expect(state.codex).toBe("script-context");
+    expect(state.toolVersion).toBeGreaterThan(6);
+  });
+
   it("releases the idle AI process without disconnecting the player, then resumes its saved context", async () => {
     await service.close();
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
@@ -340,10 +360,10 @@ describe("private Minecraft workspace", () => {
     await service.action(42, { action: "connect" });
     await service.handle(42, { tool: "mc_task", args: open }, signal);
     const generation = (await store.load(42))!.state.generation;
-    run.mockRejectedValueOnce(new PlayerActionError("No visible support in reach"));
+    run.mockRejectedValueOnce(new PlayerActionError("Action interrupted or unavailable"));
     await expect(service.handle(42, { tool: "mc_play",
-      args: { task: open.id, generation, op: "place", pos: [1,2,3], item: "minecraft:oak_planks", slot: 36 } }, signal))
-      .rejects.toMatchObject({ status: 409, message: "No visible support in reach" });
+      args: { task: open.id, generation, script: "select 1\nplace 1 2 3 --item minecraft:oak_planks" } }, signal))
+      .rejects.toMatchObject({ status: 409, message: "Action interrupted or unavailable" });
     expect(run).toHaveBeenCalledTimes(1);
     expect((await store.load(42))!.state.inFlight).toBeUndefined();
     expect((await service.snapshot(42)).board?.player).toBe("online");
@@ -354,7 +374,7 @@ describe("private Minecraft workspace", () => {
     await player.connect(42, true);
     const original = (await store.load(42))!.state;
     await service.handle(42, { tool: "mc_task", args: open }, signal);
-    const playing = { op: "observe" as const, task: open.id, generation: original.generation };
+    const playing = { script: "state\ninventory", task: open.id, generation: original.generation };
     await player.play(42, playing, signal);
     await player.control(42, "pause");
     await expect(player.play(42, playing, signal)).rejects.toThrow();
@@ -375,14 +395,14 @@ describe("private Minecraft workspace", () => {
     await service.action(42, { action: "connect" });
     const { generation } = (await store.load(42))!.state;
     await service.handle(42, { tool: "mc_task", args: open }, signal);
-    await service.players.play(42, { task: open.id, generation, op: "observe" }, signal);
-    expect((await service.snapshot(42)).board?.progress).toMatchObject({ task: open.id, text: "observe" });
+    await service.players.play(42, { task: open.id, generation, script: "state\ninventory" }, signal);
+    expect((await service.snapshot(42)).board?.progress).toMatchObject({ task: open.id, text: "2 commands · state" });
     await service.handle(42, { tool: "mc_task", args: { ...open, id: "unrelated" } }, signal);
     await service.handle(42, { tool: "mc_task", args: { ...open, state: "done" } }, signal);
     expect((await service.snapshot(42)).board?.progress).toBeUndefined();
     const thread = (await store.load(42))!.thread!;
     const history = await store.activity(42, thread, "all");
-    expect(history.some(event => event.task === open.id && event.text.includes("observe"))).toBe(true);
+    expect(history.some(event => event.task === open.id && event.text.includes("state\ninventory"))).toBe(true);
   });
 
   it("disconnect preserves tasks and confirmed stop cancels tasks and disconnects", async () => {
@@ -442,7 +462,7 @@ describe("private Minecraft workspace", () => {
     const walk = Promise.withResolvers<boolean>();
     run.mockReturnValueOnce(walk.promise);
     const pending = service.handle(42, { tool: "mc_play", args: {
-      op: "walk", task: open.id, generation, pos: [2, 63, 1] } }, signal);
+      script: "goto 2 63 1\nstate", task: open.id, generation } }, signal);
     await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
     const chat = (args: { channel: "public" | "whisper"; player?: string; text: string }) => service.handle(42, { tool: "mc_chat", args }, signal);
     const player = "b".repeat(32);
@@ -683,6 +703,8 @@ it.each([undefined, "main"])("limits targeted ore mining while preserving diggin
     expect(settings.developerInstructions).toContain(rule);
     expect(settings.developerInstructions).toContain("breaking ore in the way of a build");
     expect(settings.developerInstructions).toContain("Only Terra can call mc_play");
+    expect(settings.developerInstructions).toContain("batch related actions into Horizon scripts");
+    expect(settings.developerInstructions).toContain("Use all available capacity each trip");
     expect(settings.developerInstructions).not.toContain("Toybox → Minecraft");
     const turn = request.mock.calls.find(([name]) => name === "turn/start")![1];
     const gameplayPolicy = { kind: "application", value: expect.stringContaining(rule) };
@@ -694,9 +716,13 @@ it.each([undefined, "main"])("limits targeted ore mining while preserving diggin
     }), expect.any(AbortSignal));
     if (!saved) {
       expect(settings.dynamicTools).toContainEqual(expect.objectContaining({
+        name: "mc_play", description: expect.stringContaining("Move all requested stacks that fit in one trip"),
+      }));
+      expect(settings.dynamicTools).toContainEqual(expect.objectContaining({
         name: "mc_play", description: expect.stringContaining(rule),
         inputSchema: expect.objectContaining({ properties: expect.objectContaining({
-          op: expect.objectContaining({ enum: expect.arrayContaining(["mine", "place"]) }),
+          script: expect.objectContaining({ type: "string", maxLength: 4096 }),
+          inspection: expect.objectContaining({ type: "string", format: "uuid" }),
         }) }),
       }));
     }

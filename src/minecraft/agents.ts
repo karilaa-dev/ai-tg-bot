@@ -138,15 +138,8 @@ function readableHandoff(value: unknown) {
   if (!text || /[A-Za-z0-9_+/=-]{96}/.test(text)) return;
   return text.slice(0, 32_000);
 }
-// These are known player preconditions. An uncertain write, a time-out,
-// cancellation or an unexpected transport failure must stay visible.
-const obstacles = new Set([
-  "No visible support in reach. Adjust position or place a support first",
-  "Move clear of the placement first", "Destination occupied. Inspect it first",
-  "Target is obscured. Change position and inspect again", "Target changed or out of reach",
-  "Target changed while aiming", "Crafting table obscured or changed", "Could not reach target",
-  "Inventory changed", "Could not select item", "World or inventory changed before placement",
-]);
+// Keep ordinary Horizon movement obstacles distinct from uncertain writes.
+const obstacleReason = /^(?:no visible face to place |that entity is out of reach or hidden|block \[[-0-9, ]+\] is [0-9.]+ blocks away, out of reach|there is no block at |no path |Baritone (?:unreachable|timed out)\.)/;
 const disabled = () => toolResult({ error: "This tool is unavailable in the current turn." }, false);
 
 // No local environment, shell, app connectors or live web tools are available
@@ -161,7 +154,6 @@ export class MinecraftAgents implements AgentSession {
   private stopped = false;
   private closed = false;
   private pending = 0;
-  private dropBatch?: string;
   private active?: Turn;
   private child?: { id: string; turn?: string; reply?: BotReply; answer?: string };
   private restoring?: { id: string; ready: Promise<void>; turn?: string };
@@ -250,47 +242,38 @@ export class MinecraftAgents implements AgentSession {
     return { ...connection, threadId: id };
   }
 
-  // A successful block break doesn't mean the item reached inventory. Give
-  // Terra a cue per batch, using only observations from the current action.
-  private withDropCheck({ task, generation, op }: Extract<Call, { tool: "mc_play" }>["args"], output: unknown) {
-    const result = asRecord(output);
-    if (!result) return output;
-    const batch = generation + ":" + task;
-    if (op === "mine" || op === "harvest" || (op === "attack" && result.dead === true)) {
-      if (this.dropBatch === batch) return output;
-      this.dropBatch = batch;
-      return { ...result, dropCheck: "After this batch, scan with entities and collect your drops before leaving." };
-    }
-    if (op === "entities" && Array.isArray(result.entities)) {
-      this.dropBatch = undefined;
-      const stacks = result.entities.filter(e => asRecord(e)?.item).length;
-      if (stacks) return { ...result, dropCheck: stacks + " visible item stacks. Collect task drops with pickup and verify inventory gain. Leave unrelated drops alone." };
-      if (result.truncated) return { ...result, dropCheck: "Scan truncated. Check near the work site before assuming it is clear." };
-    }
-    if (op === "pickup") {
-      this.dropBatch = undefined;
-      return { ...result, dropCheck: "Confirm gained, then rescan with entities for remaining drops before leaving. Nearby stacks can merge." };
-    }
-    return output;
-  }
-
   private async tool(params: Params, reply: BotReply, child: boolean, signal: AbortSignal) {
     const tool = params.tool as Tool;
     if (signal.aborted || this.stopped || params.namespace || !Object.hasOwn(schema, tool)
       || (child ? !sharedTools.has(tool) : tool === "mc_play")) return disabled();
     const input = schema[tool].safeParse(params.arguments);
-    if (!input.success) return toolResult({ error: "Check arguments.", issues: input.error.issues.map(i => i.path.join(".")) }, false);
+    if (!input.success) return toolResult({
+      error: tool === "mc_play" ? input.error.issues[0].message : "Check arguments.",
+      issues: input.error.issues.map(i => i.path.join(".")),
+    }, false);
     const call = { tool, args: input.data } as Call;
     const common = { toolName: tool, toolCallId: String(params.callId) };
     // The activity stream should not duplicate notebooks, private chat or file contents.
-    const args = call.tool === "mc_play" ? { op: call.args.op } : "name" in call.args ? { name: call.args.name } : {};
+    const args = call.tool === "mc_play" ? { commands: call.args.script.trim().split("\n").length }
+      : "name" in call.args ? { name: call.args.name } : {};
     reply.emit({ ...common, type: "tool_execution_start", args });
     let failed = true;
     let obstacle: string | undefined;
     try {
       let output = await this.host.handle(call, signal);
       signal.throwIfAborted();
-      if (call.tool === "mc_play") output = this.withDropCheck(call.args, output);
+      if (call.tool === "mc_play") {
+        const plan = asRecord(output);
+        if (typeof plan?.error === "string") {
+          // Preserve successful lines and the failing line for replanning.
+          if (obstacleReason.test(plan.error)) obstacle = plan.error;
+          return toolResult(plan, false);
+        }
+        const lastDropAction = call.args.script.trim().split("\n").map(line => line.trim().split(" ")[0])
+          .findLast(op => ["break", "hunt", "attack", "collect", "entities"].includes(op));
+        if (plan && lastDropAction && lastDropAction !== "entities")
+          output = { ...plan, dropCheck: "Check entities for task drops, collect only your own and verify inventory." };
+      }
       if (tool === "mc_ask") reply.postedQuestion();
       if (tool === "mc_task" || tool === "mc_answer") reply.continueWork();
       if (tool === "prepare_response") output = reply.stage(output as Prepared);
@@ -300,7 +283,7 @@ export class MinecraftAgents implements AgentSession {
       return toolResult(output);
     } catch (error) {
       const reason = error instanceof WebHttpError ? error.message : "Tool failed or was interrupted. Recheck status.";
-      if (tool === "mc_play" && !signal.aborted && error instanceof WebHttpError && error.status === 409 && obstacles.has(reason))
+      if (tool === "mc_play" && !signal.aborted && error instanceof WebHttpError && error.status === 409 && obstacleReason.test(reason))
         obstacle = reason;
       // Keep the operation unsuccessful for Terra even when the activity
       // list displays an ordinary obstacle instead of a failed run.
@@ -603,5 +586,7 @@ export class MinecraftAgents implements AgentSession {
 }
 
 export function agents(config: AppConfig, credentials: CodexCredentials, thread: string, host: AgentHost, saved?: string) {
-  return new MinecraftAgents(() => launch(config, credentials, thread), host, saved, config);
+  // The general chat model may be overridden independently of the Minecraft team.
+  return new MinecraftAgents(() => launch(config, credentials, thread), host, saved,
+    { ...config, CODEX_MODEL: codexChatDefaults.CODEX_MODEL });
 }

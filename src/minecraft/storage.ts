@@ -14,7 +14,7 @@ export const storageSchema = sql`create table if not exists minecraft_storage (
 )`;
 
 const position = z.tuple([z.int(), z.int(), z.int()]);
-const observation = z.object({
+export const storageObservation = z.object({
   dimension: z.string().min(1).max(256),
   container: z.object({ pos: position, block: z.string().min(1).max(160), parts: z.array(position).min(1).max(2).optional() }),
   storageSize: z.int().min(1).max(54).optional(),
@@ -44,11 +44,13 @@ export async function recordStorage(db: SqlExecutor, thread: string, change: Cha
       at_ms = ${at}, action_id = ${actionId}, task = ${task ?? null}
       where thread_id = ${thread} and dimension = ${change.dimension} and (pos = ${pos} or other_pos = ${pos})
       returning pos`);
-    if (!updated) await db.execute(sql`insert into minecraft_storage(thread_id,dimension,pos,at_ms,action_id,task)
+    // A generic interaction may open a crafting table. Only erase an
+    // existing observation until the returned screen confirms it is storage.
+    if (!updated && storageIntent.op !== "interact") await db.execute(sql`insert into minecraft_storage(thread_id,dimension,pos,at_ms,action_id,task)
       values(${thread},${change.dimension},${pos},${at},${actionId},${task ?? null})`);
     return;
   }
-  const parsed = observation.safeParse(change.result);
+  const parsed = storageObservation.safeParse(change.result);
   if (!parsed.success) return;
   const { container, storage, storageSize, dimension } = parsed.data;
   if (new Set(storage.map(s => s.slot)).size !== storage.length || storage.some(s => s.slot >= (storageSize ?? 54))) return;

@@ -165,12 +165,12 @@ function transport() {
   return { proc, writes, emit, end: () => output.close() };
 }
 
-it("serializes a dedicated Modal VM without login arguments, validates tags, and resumes via attach without a second login", async () => {
+it.each([778, 779])("launches Horizon for protocol %i without login arguments and validates tags on reattach", async protocol => {
   const config = loadTestConfig({ MINECRAFT_IMAGE_ID: "im-test" });
   const sdk = new ModalClient({ tokenId: "ak-synthetic", tokenSecret: "as-synthetic", environment: "test" });
   const provider = new ModalPlayers(config, sdk);
   cleanups.push(async () => provider.close());
-  const bot: Bot = { user: 42, profile: astraProfile, server, credential: "encrypted", thread: "thread",
+  const bot: Bot = { user: 42, profile: astraProfile, server: { ...server, protocol }, credential: "encrypted", thread: "thread",
     state: { ...fresh(), session: "session" } };
   const volume = vi.fn(async () => ({ volumeId: "vo-test", metadata: { version: 2 } }));
   const create = vi.fn(async (_request: unknown) => ({ sandboxId: "sb-test", tunnels: [] }));
@@ -186,8 +186,9 @@ it("serializes a dedicated Modal VM without login arguments, validates tags, and
   expect(create.mock.calls[0][0]).toMatchObject({
     secretSources: [],
     tags: expect.arrayContaining([{ tagName: "bot", tagValue: bot.thread }, { tagName: "session", tagValue: "session" }, { tagName: "volume", tagValue: "mc-" + bot.thread }]),
-    definition: { runtime: "vm", name: "mc-" + astraProfile.uuid, timeoutSecs: 86400, includeOidcIdentityToken: false,
-      resources: { milliCpu: 125, milliCpuMax: 1000, memoryMb: 128, memoryMbMax: 1024 },
+    definition: { entrypointArgs: ["node", "/opt/horizon/relay.mjs", String(protocol)], runtime: "vm",
+      name: "mc-" + astraProfile.uuid, timeoutSecs: 86400, includeOidcIdentityToken: false,
+      resources: { milliCpu: 125, milliCpuMax: 2000, memoryMb: 128, memoryMbMax: 1024 },
       volumeMounts: [{ mountPath: "/minecraft", volumeId: "vo-test", readOnly: false }] },
   });
   expect(volume).toHaveBeenCalledWith(expect.objectContaining({ deploymentName: "mc-thread", version: 2 }));
@@ -203,6 +204,11 @@ it("serializes a dedicated Modal VM without login arguments, validates tags, and
   second.emit({ event: "ready", uuid: astraProfile.uuid });
   const restored = await recovery;
   expect(second.writes).toEqual([]);
+  const until = Date.now() + 30 * 60_000;
+  restored.setIdleDeadline!(until);
+  restored.setIdleDeadline!(until);
+  restored.setIdleDeadline!(null);
+  await vi.waitFor(() => expect(second.writes).toEqual([{ idleUntil: until }, { idleUntil: null }]));
   expect(create).toHaveBeenCalledOnce();
   restored.detach();
   second.end();
@@ -210,7 +216,7 @@ it("serializes a dedicated Modal VM without login arguments, validates tags, and
   await expect(provider.open(bot, undefined, async () => {}, vi.fn())).rejects.toBeInstanceOf(PlayerGone);
   tags.mockRejectedValueOnce(new NotFoundError("gone"));
   await expect(provider.open(bot, undefined, async () => {}, vi.fn())).rejects.toBeInstanceOf(PlayerGone);
-  expect(exec).toHaveBeenCalledTimes(2);
+  expect(exec.mock.calls.map(([command]) => command)).toEqual(Array(2).fill(["node", "/opt/horizon/relay.mjs", "attach"]));
 });
 
 it("acknowledges only persisted frames and reports control loss before rejecting active commands", async () => {
@@ -227,12 +233,76 @@ it("acknowledges only persisted frames and reports control loss before rejecting
   expect(writes).toEqual([]);
   persist.resolve();
   await vi.waitFor(() => expect(writes).toEqual([{ ack: "chat" }]));
-  const action = player.run({ op: "inspect" }).catch(() => actions.push("failed"));
+  const script = "goto 8 64 12\ninteract 9 64 12\nscreen";
+  const action = player.run({ op: "script", script }).catch(() => actions.push("failed"));
+  await vi.waitFor(() => expect(writes).toEqual([{ ack: "chat" }, { id: expect.any(String), op: "script", script }]));
   end();
   await action;
   player.detach();
   expect(vm.detach).toHaveBeenCalledOnce();
   expect(actions).toEqual(["lost", "failed"]);
+});
+
+it.each(["acknowledged", "late", "missing", "closed stream"])("waits for Modal termination on logout (%s)", async reply => {
+  const { proc, emit, writes, end } = transport();
+  const stopped = Promise.withResolvers<void>();
+  const vm = { detach: vi.fn(), terminate: vi.fn(() => stopped.promise) };
+  const lost = vi.fn();
+  const connecting = connectPlayer(vm, proc, astraProfile.uuid, undefined, async () => {}, lost);
+  emit({ event: "ready", uuid: astraProfile.uuid });
+  const player = await connecting;
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const logout = player.logout();
+  await vi.waitFor(() => expect(writes).toEqual([{ op: "logout", id: expect.any(String) }]), { interval: 5 });
+  expect(timeout).toHaveBeenCalledWith(5000);
+  expect(vm.terminate).not.toHaveBeenCalled();
+  const confirm = () => emit({ id: String(writes[0].id), result: { loggedOut: true }, eventId: "bye" });
+  if (reply === "acknowledged") confirm();
+  else if (reply === "closed stream") end();
+  else deadline.abort(new DOMException("Logout timed out", "TimeoutError"));
+  await vi.waitFor(() => expect(vm.terminate).toHaveBeenCalledExactlyOnceWith({ wait: true }), { interval: 5 });
+  if (reply === "late") confirm();
+  expect(vm.detach).not.toHaveBeenCalled();
+  stopped.resolve();
+  await logout;
+  expect(vm.detach).toHaveBeenCalledOnce();
+  expect(lost).not.toHaveBeenCalled();
+  if (reply === "acknowledged") expect(writes.at(-1)).toEqual({ ack: "bye" });
+  else expect(writes).toHaveLength(1);
+  if (reply !== "closed stream" && reply !== "late") end();
+});
+
+it("terminates a detached VM only when its player session and thread still match", async () => {
+  const config = loadTestConfig({});
+  const sdk = new ModalClient({ tokenId: "ak-synthetic", tokenSecret: "as-synthetic", environment: "test" });
+  const provider = new ModalPlayers(config, sdk);
+  cleanups.push(async () => provider.close());
+  const bot: Bot = { user: 42, profile: astraProfile, server, credential: "encrypted", thread: "thread",
+    state: { ...fresh(), player: "disconnecting", session: "expired" } };
+  const lookup = vi.spyOn(sdk.sandboxes, "fromName").mockRejectedValue(new Error("Unexpected VM lookup"));
+  function sandbox(thread: string, session: string) {
+    const vm = { getTags: async () => ({ bot: thread, session }), terminate: vi.fn(async () => {}), detach: vi.fn() };
+    lookup.mockResolvedValueOnce(vm as never);
+    return vm;
+  }
+  for (const other of [sandbox("other", "expired"), sandbox("thread", "new")]) {
+    await provider.terminate(bot);
+    expect(other.terminate).not.toHaveBeenCalled();
+    expect(other.detach).toHaveBeenCalledOnce();
+  }
+  const failed = sandbox("thread", "expired");
+  failed.terminate.mockRejectedValueOnce(new Error("Temporary failure"));
+  await expect(provider.terminate(bot)).rejects.toThrow("Temporary failure");
+  expect(failed.detach).toHaveBeenCalledOnce();
+
+  const retry = sandbox("thread", "expired");
+  await provider.terminate(bot);
+  expect(lookup).toHaveBeenLastCalledWith(config.MODAL_APP_NAME, "mc-" + astraProfile.uuid);
+  expect(retry.terminate).toHaveBeenCalledExactlyOnceWith({ wait: true });
+  expect(retry.detach).toHaveBeenCalledOnce();
+  lookup.mockRejectedValueOnce(new NotFoundError("already stopped"));
+  await expect(provider.terminate(bot)).resolves.toBeUndefined();
 });
 
 it("reports a missing runtime before provisioning a player or trying to build one during login", async () => {
