@@ -3,7 +3,7 @@ import { clientDownloadCatalog, publishedInstallers } from "../../src/web/client
 import { clientReleaseUrl, needsManualUpdate } from "../../src/web/client/chat/computer-installer.js";
 
 const installer = { name: "ai-karilaa-windows-x64-setup.exe", size: 21, state: "uploaded" };
-const release = { draft: false, prerelease: false, assets: [installer] };
+const release = { tag_name: "v0.0.12", draft: false, prerelease: false, assets: [installer] };
 
 it("offers a manual DMG for Mac versions with the broken update verifier only", () => {
   for (const version of ["0.0.2", "0.0.5", "0.0.6"]) {
@@ -27,6 +27,10 @@ it("pins manual updates to the reviewed stable release and fixed platform assets
 });
 
 it("lists only finished installers from stable public desktop releases", () => {
+  for (const tag_name of ["v0.0.11", "v0.0.012", "v0.0.12-beta", "0.0.12", ""]) {
+    expect(publishedInstallers({ ...release, tag_name })).toEqual([]);
+  }
+  expect(publishedInstallers({ ...release, tag_name: "v0.1.0" })).toEqual([installer.name]);
   expect(publishedInstallers({ ...release, draft: true })).toEqual([]);
   expect(publishedInstallers({ ...release, prerelease: true })).toEqual([]);
   expect(publishedInstallers({ ...release, assets: [
