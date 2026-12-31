@@ -522,6 +522,7 @@ try {
       await delay(800);
     }
     await area.reset();
+    assert.deepEqual((await observe()).slots, []);
     console.log("PASS temporary area cleared, player returned to start with empty inventory.");
   }
   await invoke({ tool: "mc_task", args: { ...task, state: "done" } });

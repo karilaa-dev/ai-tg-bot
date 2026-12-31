@@ -8,7 +8,6 @@ const files = ["horizon.tar.gz", "relay.mjs", "SHA256SUMS"];
 const base = "node:24-trixie-slim";
 const destination = "/opt/horizon";
 const install = [
-  "cd " + destination,
   "sha256sum -c SHA256SUMS",
   "apt-get update",
   "apt-get install -y --no-install-recommends libasound2t64 libudev1 ca-certificates",
@@ -17,8 +16,8 @@ const install = [
   "rm horizon.tar.gz",
   "node --check relay.mjs",
   "./horizon-client --launch-api >/dev/null",
-].join(" && ");
-const dockerfile = ["FROM " + base, "WORKDIR " + destination, "COPY " + files.join(" ") + " ./", "RUN " + install, ""].join("\n");
+];
+const dockerfile = ["FROM " + base, "WORKDIR " + destination, "COPY " + files.join(" ") + " ./", "RUN " + install.join(" && "), ""].join("\n");
 
 async function addResources(resources: string, player: string) {
   const manifest = JSON.parse(await readFile(resolve(resources, "horizon-resources.json"), "utf8"));
@@ -88,15 +87,19 @@ async function publish(output: string) {
   try {
     const app = await modal.apps.fromName(process.env.MODAL_APP_NAME ?? "ai-tg-bot");
     const box = await modal.sandboxes.create(app, modal.images.fromRegistry(base), {
-      command: ["sleep", "600"], timeoutMs: 600_000, includeOidcIdentityToken: false,
+      runtime: "vm", command: ["sleep", "600"], timeoutMs: 600_000, includeOidcIdentityToken: false,
     });
     try {
       const make = await box.exec(["mkdir", "-p", destination]);
       if (await make.wait() !== 0) throw new Error("Cannot prepare Horizon directory");
       for (const name of files) await box.filesystem.copyFromLocal(join(output, name), destination + "/" + name);
-      const check = await box.exec(["sh", "-ec", install]);
-      if (await check.wait() !== 0) throw new Error("Runtime verification failed");
-      const image = await box.snapshotFilesystem();
+      for (const step of install) {
+        const check = await box.exec(["sh", "-ec", "cd " + destination + " && " + step]);
+        const [code] = await Promise.all([check.wait(), check.stdout.readText(), check.stderr.readText()]);
+        if (code !== 0) throw new Error("Horizon image step failed (" + code + "): " + step);
+      }
+      // This is a release image. It must stay usable between app releases.
+      const image = await box.snapshotFilesystem({ ttlMs: null, timeoutMs: 180_000 });
       console.log("MINECRAFT_IMAGE_ID=" + image.imageId);
     } finally { await box.terminate({ wait: true }); }
   } finally { modal.close(); }

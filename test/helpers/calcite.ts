@@ -209,7 +209,12 @@ export async function workshop() {
       assert.match(await run(), /There are 1 of a max of 2 players online: astra/, "Reconnect the test player before removing the floor");
       // Only remove the materials supplied by this fixture, inside the area
       // checked empty before the run. Do not clear the rest of the world.
+      // Calcite keeps equipped armor outside Inventory. Clear only fixture
+      // gear in the slots that this scenario populated.
+      const gear = arena ? armor : recovery ? { head: armor.head } : {};
       await run("gamemode creative astra", "tp astra " + home.join(" "),
+        ...Object.entries(gear).map(([slot, item]) => "execute if items entity astra armor." + slot +
+          " minecraft:" + item + " run item replace entity astra armor." + slot + " with minecraft:air"),
         ...["coal", "stick", "torch", "chest", "iron_ingot", "stone_bricks", "oak_planks", "wheat_seeds", "wheat", "carrot", "potato",
           "beetroot_seeds", "beetroot", "poisonous_potato", "netherite_sword", "beef", "leather",
           ...(recovery ? ["iron_helmet", "iron_sword", "bread"] : []),
