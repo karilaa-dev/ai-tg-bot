@@ -20,7 +20,7 @@ import { ConversationRepository } from "../../src/web/repository.js";
 import { createWebRoutes, startWebServer } from "../../src/web/server.js";
 import { audioFixture } from "../helpers/audio.js";
 import { fakeTelegramLogin, signInOnlyChat, telegramLoginConfig } from "../helpers/telegram-login.js";
-import { userLabel } from "../../src/web/types.js";
+import { usageEstimate, userLabel } from "../../src/web/types.js";
 import type { WebUsageReport, WebHistory } from "../../src/web/types.js";
 import type { SqlExecutor } from "../../src/db/sql.js";
 import { UsageRepository } from "../../src/web/usage.js";
@@ -354,14 +354,21 @@ describe("conversation browser", () => {
     expect(all.daily[1]?.modalCost?.usd).toBeCloseTo(0.14, 9);
     expect(all.models[0]?.modalCost).toBeUndefined();
     expect(all.totals.estimatedCostUsd).toBeCloseTo(4 * 0.00007, 9);
+    expect(all.users?.map(person => person.id)).toEqual([2, 1]);
+    expect(all.users?.[0]?.modalCost?.usd).toBeCloseTo(0.12, 9);
+    expect(all.users?.[1]?.modalCost?.usd).toBeCloseTo(0.05, 9);
+    expect(usageEstimate(all.users![0]!).usd).toBeCloseTo(0.12 + 0.00007, 9);
+    expect(load).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(all)).not.toContain("vo-hidden");
     const user = await costs.report({ userId: 1, days: 0 }, now);
+    expect(user.users).toBeUndefined();
     expect(user.totals.modalCost).toEqual({ usd: 0.05, basis: "reported" });
     expect(user.unassignedModalCostUsd).toBeUndefined();
     const share = user.threads.find(t => t.id === first.id)!.modalCost;
     expect(share).toEqual({ usd: 0.04, basis: "allocated" });
     expect(user.threads.find(t => t.id === second.id)?.modalCost?.usd).toBe(0.01);
     const chat = await costs.report({ threadId: first.id }, now);
+    expect(chat.users).toBeUndefined();
     expect(chat.totals.modalCost).toEqual(share);
     expect(chat.threads).toHaveLength(1);
     expect(chat.totals.recordedTurns).toBe(2);
@@ -429,14 +436,53 @@ describe("conversation browser", () => {
     const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, calls: [], vm: activity };
     await usageTurn(first.id, { usage: JSON.stringify(usage) });
     await usageTurn(old.id);
-    const report = await new ConversationRepository(database.db, repos, 99, new UsagePricing(fetchPrices),
-      { appName, deploymentId, load: async () => new Map() }).usageReport({ userId: 1, days: 7 });
+    await thread(2);
+    const costs = new ConversationRepository(database.db, repos, 99, new UsagePricing(fetchPrices),
+      { appName, deploymentId, load: async () => new Map() });
+    const report = await costs.usageReport({ userId: 1, days: 7 });
     expect(report.modalCostsIncomplete).toBe(true);
     expect(report.totals.modalCost?.basis).toBe("estimated");
     expect(report.totals.modalCost?.usd).toBeCloseTo(0.0207405, 10);
     expect(report.threads.find(t => t.id === first.id)?.modalCost).toEqual(report.totals.modalCost);
     expect(report.threads.find(t => t.id === old.id)?.modalCost).toBeUndefined();
     expect(report.threads.find(t => t.id === first.id)?.estimatedCostUsd).toBe(0);
+    const all = await costs.usageReport({ days: 7 });
+    expect(all.users?.[0]).toMatchObject({ id: 1, modalCostsIncomplete: true, modalCost: report.totals.modalCost });
+    expect(all.users?.[1]?.modalCostsIncomplete).toBeUndefined();
+    const estimate = usageEstimate(all.users![0]!);
+    expect(estimate.partial).toBe(true);
+    expect(estimate.usd).toBeCloseTo(0.0207405 + 0.00365, 9);
+  });
+
+  it("ranks each admin user's model settings within the period and keeps unpriced and idle accounts distinct", async () => {
+    const first = await thread(), second = await thread(1, "Another thread"), unknown = await thread(2);
+    await repos.users.ensure({ tgId: 3, firstName: "Quiet" });
+    await usageTurn((await thread(99)).id);
+    const priced = (inputTokens: number, fastMode: boolean) => {
+      const call = { provider: "openai-codex", model: "gpt-test", fastMode,
+        inputTokens, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 };
+      return JSON.stringify({ ...call, calls: [call] });
+    };
+    await usageTurn(first.id, { usage: priced(800, true) });
+    await usageTurn(second.id, { usage: priced(700, true) });
+    await usageTurn(first.id, { usage: priced(1000, false) });
+    await usageTurn(first.id, { timestamp: Date.now() - 10 * 86_400_000, usage: priced(3000, false) });
+    await usageTurn(unknown.id, { model: "unpriced" });
+    await repos.users.setLang(1, "uk");
+    await repos.users.toggleStream(1);
+    await repos.users.setMemoryEnabled(1, false);
+    const overview = await (await request("/api/usage?days=7")).json() as WebUsageReport;
+    expect(overview.users).toMatchObject([
+      { id: 1, username: "alice", settings: { language: "uk", memoryEnabled: false, streaming: false }, totalTokens: 2530,
+        topModel: { model: "gpt-test", fastMode: true, totalTokens: 1520 } },
+      { id: 3, name: "Quiet", totalTokens: 0, estimatedCostUsd: 0, topModel: null },
+      { id: 2, estimatedCostUsd: null, unpricedTurns: 1, topModel: { model: "unpriced", unknownFastModeCalls: 1 } },
+    ]);
+    expect(overview.users?.[0]?.estimatedCostUsd).toBeCloseTo(0.0053, 9);
+    expect(usageEstimate(overview.users![1]!)).toEqual({ usd: 0, partial: false });
+    expect(usageEstimate(overview.users![2]!)).toEqual({ usd: null, partial: true });
+    const all = await repository.usageReport({ days: 0 });
+    expect(all.users?.[0]?.topModel).toMatchObject({ model: "gpt-test", fastMode: false, totalTokens: 4020 });
   });
 
   it("aggregates usage by UTC day, model and thread, including archived and failed work", async () => {
@@ -583,6 +629,7 @@ describe("conversation browser", () => {
     const report = await repository.usageReport({ days: 0 });
     expect(report.totals).toMatchObject({ recordedTurns: 2, missingUsageTurns: 2, unpricedTurns: 1, totalTokens: 6_400 });
     expect(report.totals.estimatedCostUsd).toBeCloseTo(0.00365);
+    expect(usageEstimate(report.users![0]!)).toEqual({ usd: report.totals.estimatedCostUsd, partial: true });
     expect(report.models.find(m => m.model === "unknown")?.estimatedCostUsd).toBeNull();
     expect((await repository.history(first.id)).messages.find(m => m.text === "Old reply")?.usage).toBeNull();
   });
@@ -613,6 +660,7 @@ describe("conversation browser", () => {
 
   it("pages both usage sources without losing totals or retaining years of daily buckets", async () => {
     const first = await thread();
+    for (let id = 2; id <= 20; id++) await repos.users.ensure({ tgId: id });
     const now = Date.now();
     const users = await database.db.query<{ id: number }>(sql`
       insert into messages(thread_id, role, kind, content_json, text_plain, created_at) values
@@ -646,8 +694,10 @@ describe("conversation browser", () => {
     })));
     const report = await repository.usageReport({ days: 0 });
     transaction.mockRestore();
-    expect(pageSizes.length).toBeGreaterThanOrEqual(4);
-    expect(pageSizes.every(size => size <= 500)).toBe(true);
+    // Two pages per source and a single account lookup, regardless of the number of people.
+    expect(pageSizes).toEqual([500, 1, 500, 1, 20]);
+    expect(report.users).toHaveLength(20);
+    expect(report.users?.[0]).toMatchObject({ id: 1, missingUsageTurns: 501, totalTokens: 501 * 3_200 });
     expect(report.totals).toMatchObject({ recordedTurns: 501, missingUsageTurns: 501, totalTokens: 501 * 3_200 });
     expect(report.totals.estimatedCostUsd).toBeCloseTo(501 * 0.00365);
     expect(report.models).toHaveLength(1);

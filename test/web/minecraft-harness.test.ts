@@ -1,0 +1,460 @@
+import { WebHttpError } from "../../src/web/auth.js";
+import { expect, it, vi } from "vitest";
+import { RpcError, type CodexRpc, type Params } from "../../src/codex/rpc.js";
+import { loadTestConfig } from "../../src/config.js";
+import { agentConfig, agentEnvironments, MinecraftAgents, type AgentHost, type IdleWindow } from "../../src/minecraft/agents.js";
+import { MinecraftStore } from "../../src/minecraft/store.js";
+import { MinecraftService } from "../../src/minecraft/service.js";
+import { TEST_PNG } from "../helpers/codexMedia.js";
+import { localCodex } from "../helpers/localCodex.js";
+import { astraProfile, testSetup } from "../helpers/minecraft.js";
+
+const profile = { config: agentConfig, environments: agentEnvironments };
+const server = { address: "test.local", version: "26.4.1", protocol: 779, motd: "Test" };
+const signal = new AbortController().signal;
+
+it("uses the pinned CLI for cached search, the private tool set, native media, attachments, compaction and cold resume", async () => {
+  let phase = 0;
+  const upstream = await localCodex((_, n, url) => {
+    if (url.endsWith("/compact")) return "OK";
+    if (phase === 1) return "I remember the warehouse.";
+    if (phase === 2) return { item: { type: "compaction", id: "cmp_game", encrypted_content: "compacted" } };
+    if (n === 1) return { name: "mc_locations", arguments: { action: "save", name: "Warehouse", dimension: "minecraft:overworld", position: [1, 2, 3] } };
+    if (n === 2) return { name: "mc_journal", arguments: { action: "append", text: "Use the west door." } };
+    if (n === 3) return { name: "create_file", arguments: { name: "supplies.csv", text: "oak,16" } };
+    return "Here is your **report**.";
+  }, undefined, profile);
+  const config = loadTestConfig({ CODEX_IDLE_COMPACTION_MIN_TOKENS: 100, CODEX_REASONING_EFFORT: "medium" });
+  let store = new MinecraftStore(upstream.root + "/players", 100000);
+  await store.link(42, astraProfile, "fixture");
+  await store.confirm(42, astraProfile.uuid, server);
+  async function conversation(run: (service: MinecraftService) => Promise<void>) {
+    await upstream.runtime.withCodex!({ userId: 42, threadId: "mc" }, async rpc => {
+      expect((await rpc.request("environment/status", { environmentId: "local" })).status).toBe("unknown");
+      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test" });
+      expect((await rpc.request("config/read")).config).toMatchObject({ web_search: "cached" });
+      const setup = testSetup(store, server);
+      const service = new MinecraftService(store, setup, {
+        async open() { throw new Error("This task must stay offline"); }, async terminate() {}, close() {},
+      }, (_, host, saved) => new MinecraftAgents(async () => ({ rpc, provider: "openai" }), host, saved, config), async () => true);
+      try { await run(service); }
+      finally { await service.close(); }
+    });
+  }
+  try {
+    await conversation(async service => {
+      const input = { requestId: crypto.randomUUID(), text: "Remember this warehouse and make a report.",
+        files: [new File([new Uint8Array(TEST_PNG)], "storage.png")] };
+      const [one, two] = await Promise.all([service.send(42, input), service.send(42, input)]);
+      expect(one).toEqual(two);
+      await vi.waitFor(async () => expect((await service.snapshot(42)).busy).toBe(false), { timeout: 12000 });
+      const snap = await service.snapshot(42);
+      expect(snap.messages.map(m => m.text)).toEqual([input.text, "Here is your **report**."]);
+      expect(snap.messages[1].files).toMatchObject([{ name: "supplies.csv", size: 6, mimeType: "text/csv" }]);
+      expect(JSON.stringify(snap.messages[1].toolActivity)).not.toContain("oak,16");
+      const request = upstream.requests[0].payload;
+      expect(request).toMatchObject({ model: config.CODEX_MODEL, reasoning: { effort: "medium" } });
+      const direct = (request.input as Array<{ tools?: unknown[] }>)[0].tools;
+      const directText = JSON.stringify(direct);
+      expect(directText).toContain("web__run");
+      expect(directText).not.toMatch(/declare const tools: [^}]*\b(?:web_extract|exec_command|shell_command|local_shell|image_generation)\(/);
+
+      expect(JSON.stringify(request.input)).toContain("mc_locations");
+      expect(JSON.stringify(request.input)).toContain("mc_chat");
+      expect(JSON.stringify(request.input)).toContain("data:image/png;base64,");
+      expect((await store.load(42))?.state.idleCompact).toMatchObject({ model: config.CODEX_MODEL, provider: "openai" });
+      phase = 2;
+      await service.action(42, { action: "compact" });
+      await vi.waitFor(async () => expect((await service.snapshot(42)).busy).toBe(false), { timeout: 12000 });
+      expect((await service.snapshot(42)).messages.at(-1)?.action).toMatchObject({ status: "succeeded" });
+      expect((await store.load(42))?.state.idleCompact).toBeUndefined();
+    });
+    phase = 1;
+    store = new MinecraftStore(upstream.root + "/players", 100000);
+    await conversation(async service => {
+      await service.send(42, { text: "Which entrance?", requestId: crypto.randomUUID() });
+      await vi.waitFor(async () => expect((await service.snapshot(42)).busy).toBe(false), { timeout: 12000 });
+      expect((await service.snapshot(42)).messages.at(-1)?.text).toBe("I remember the warehouse.");
+      expect(upstream.methods).toContain("thread/resume");
+      const payload = upstream.requests.at(-1)!.payload;
+      expect(JSON.stringify(payload.input)).toContain("Use the west door.");
+      expect(JSON.stringify(payload.input)).toContain("mc_journal");
+      expect(JSON.stringify(payload.input)).toMatch(/compacted|test_compaction/);
+      expect(await service.handle(42, { tool: "mc_locations", args: { action: "list" } }, signal)).toBeTruthy();
+      // Simulate a worker restart just inside the two-minute cache lead.
+      await store.change(42, ({ state }) => {
+        expect(state.idleCompact).toBeDefined();
+        state.idleCompact!.expiresAt = Date.now() + 60_000;
+      });
+    });
+    phase = 2;
+    store = new MinecraftStore(upstream.root + "/players", 100000);
+    await conversation(async service => {
+      await vi.waitFor(async () => expect((await service.snapshot(42)).messages.at(-1)?.action)
+        .toMatchObject({ status: "succeeded", automatic: true }), { timeout: 12_000 });
+      expect((await store.load(42))?.state.idleCompact).toBeUndefined();
+      expect((await service.snapshot(42)).board?.player).toBe("offline");
+    });
+  } finally { await store.close(); await upstream.close(); }
+}, 40000);
+
+it("executes a controller chat tool in the native harness without echoing the message in the tool trace", async () => {
+  const upstream = await localCodex((_, n) => n === 1
+    ? { name: "mc_chat", arguments: { channel: "public", text: "Meet at the workshop" } }
+    : "Sent.", undefined, profile);
+  try {
+    await upstream.runtime.withCodex!({ userId: 1, threadId: "bot" }, async rpc => {
+      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test" });
+      const handle = vi.fn<AgentHost["handle"]>(async () => ({ sent: true }));
+      const message = vi.fn<AgentHost["message"]>(async () => {});
+      const bot = new MinecraftAgents(async () => ({ rpc, provider: "openai" }), {
+        handle, message, async usage() {}, async saved() {}, async status() { return {}; },
+      });
+      try {
+        await bot.send("Announce the meeting.");
+        await vi.waitFor(() => expect(message).toHaveBeenCalledOnce(), { timeout: 5000 });
+        expect(handle.mock.calls.map(([call]) => call)).toEqual([
+          { tool: "mc_chat", args: { channel: "public", text: "Meet at the workshop" } },
+        ]);
+        expect(message.mock.calls[0][0]).toBe("Sent.");
+        expect(JSON.stringify(message.mock.calls)).not.toContain("Meet at the workshop");
+      } finally { await bot.close(); }
+    });
+  } finally { await upstream.close(); }
+}, 12000);
+
+it("accepts exactly one native Terra thread and projects its assignment and response", async () => {
+  const upstream = await localCodex((p, n) => {
+    if (n === 1) return { item: { type: "function_call", namespace: "collaboration", name: "spawn_agent",
+      call_id: "agent1", id: "agent1", arguments: JSON.stringify({
+        task_name: "terra", message: "Count the oak planks.", fork_turns: "none", model: "gpt-6.1-terra" }) } };
+    if (p.model === "gpt-6.1-terra") return "There are 16.";
+    return "Assigned.";
+  }, undefined, profile);
+  const messages: { text: string; kind: string; role?: string }[] = [];
+  try {
+    await upstream.runtime.withCodex!({ userId: 1, threadId: "bot" }, async rpc => {
+      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test" });
+      const host: AgentHost = {
+        async usage() {}, async handle() {}, async saved() {}, async status() { return {}; },
+        async message(text, kind, details) { messages.push({ text, kind, role: details?.role }); },
+      };
+      const bot = new MinecraftAgents(async () => ({ rpc, provider: "openai" }), host);
+      try {
+        await bot.send("Count the oak planks.");
+        await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({ text: "There are 16.", kind: "agent" })), { timeout: 4000 });
+        expect(messages).toContainEqual(expect.objectContaining({ text: "Count the oak planks.", kind: "agent", role: "system" }));
+      } finally { await bot.close(); }
+    });
+  } finally { await upstream.close(); }
+}, 12000);
+
+function mockSession(readThread?: (id: string) => Promise<Params>, config = loadTestConfig()) {
+  let turn = 0;
+  const start = (threadId: string, id: string) => rpc.onNotification?.("turn/started", { threadId, turn: { id } });
+  const end = (threadId: string, id: string, status = "completed") => rpc.onNotification?.("turn/completed", { threadId, turn: { id, status } });
+  const request = vi.fn(async (method: string, p: Params): Promise<Params> => {
+    if (method === "thread/read" && readThread) return readThread(String(p.threadId));
+    if (method === "thread/start") return { thread: { id: "bot" }, model: config.CODEX_MODEL };
+    if (method === "turn/start") {
+      const id = "turn" + ++turn;
+      start("bot", id);
+      return { turn: { id } };
+    }
+    if (method === "turn/steer") return { turnId: p.expectedTurnId };
+    if (method === "turn/interrupt") end(String(p.threadId), String(p.turnId), "interrupted");
+    return {};
+  });
+  const rpc = { signal, request, close: async () => {} } as unknown as CodexRpc;
+  const handle = vi.fn<AgentHost["handle"]>(async () => ({ done: true }));
+  const idle = vi.fn(async (_window?: IdleWindow) => {});
+  const message = vi.fn<AgentHost["message"]>(async () => {});
+  const host: AgentHost = {
+    handle, idle, message, async usage() {}, async status() { return {}; }, async saved() {},
+    async media() { return [{ type: "image", url: "data:image/png;base64," + TEST_PNG.toString("base64") }]; },
+  };
+  const bot = new MinecraftAgents(async () => ({ rpc, provider: "openai-codex" }), host, undefined, config);
+  const call = (threadId: string, turnId: string, tool: string, args: object) =>
+    rpc.onRequest!("item/tool/call", { threadId, turnId, tool, arguments: args, callId: crypto.randomUUID() }, signal);
+  return { bot, request, rpc, idle, message, handle, start, end, call };
+}
+
+it("reminds Terra to sweep a batch of drops, verify pickup and rescan without issuing extra game actions", async () => {
+  const { bot, rpc, call, handle, start, end, request } = mockSession();
+  try {
+    await bot.send("Collect cobblestone and build");
+    const turn = request.mock.calls.find(([name]) => name === "turn/start")?.[1];
+    expect(turn?.additionalContext).toMatchObject({ gameplayPolicy: { value: expect.stringContaining("collect task drops") } });
+    rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1", item: {
+      type: "subAgentActivity", kind: "started", agentThreadId: "worker", model: "gpt-6.1-terra",
+    } });
+    start("worker", "build");
+    const play = async (op: string, observed: object, generation = 1) => {
+      handle.mockResolvedValueOnce(observed);
+      const result = await call("worker", "build", "mc_play", { task: "house", generation, op }) as
+        { success: boolean; contentItems: { text: string }[] };
+      expect(result.success).toBe(true);
+      return JSON.parse(result.contentItems[0].text);
+    };
+    expect(await play("mine", { changed: true })).toMatchObject({ changed: true, dropCheck: expect.stringContaining("entities") });
+    expect(await play("mine", { changed: true })).toEqual({ changed: true });
+    const entities = [{ kind: "cow" }, { item: "minecraft:cobblestone", count: 6 }];
+    expect(await play("entities", { entities })).toMatchObject({ entities, dropCheck: expect.stringContaining("pickup") });
+    expect(await play("pickup", { gained: 6 })).toMatchObject({ gained: 6, dropCheck: expect.stringContaining("rescan") });
+    expect(await play("entities", { entities: [], truncated: true })).toHaveProperty("dropCheck");
+    expect(await play("entities", { entities: [] })).toEqual({ entities: [] });
+    expect(await play("attack", { dead: false })).toEqual({ dead: false });
+    expect(await play("attack", { dead: true })).toHaveProperty("dropCheck");
+    expect(await play("harvest", { harvested: true }, 2)).toHaveProperty("dropCheck");
+    expect(handle).toHaveBeenCalledTimes(9);
+    end("worker", "build");
+    end("bot", "turn1");
+  } finally { await bot.close(); }
+});
+
+it("posts an owner question only once and accepts a correction before the turn ends", async () => {
+  const { bot, rpc, call, end, message } = mockSession();
+  try {
+    await bot.send("Build a house");
+    const ask = (turn: string) => call("bot", turn, "mc_ask", { task: "house", title: "Which material?", choices: [] });
+    const emit = (turnId: string, text: string) => rpc.onNotification!("item/completed", { threadId: "bot", turnId,
+      item: { type: "agentMessage", id: crypto.randomUUID(), text, phase: "final_answer" } });
+    expect(await ask("turn1")).toMatchObject({ success: true });
+    emit("turn1", "Do you want me to use stone or oak?");
+    expect(bot.live?.draft.text).toBe("");
+    end("bot", "turn1");
+    await vi.waitFor(() => expect(bot.busy).toBe(false));
+    expect(message).not.toHaveBeenCalled();
+
+    await bot.send("Also build a shed");
+    await ask("turn2");
+    await bot.send("Use oak");
+    emit("turn2", "I'll use oak.");
+    end("bot", "turn2");
+    await vi.waitFor(() => expect(bot.busy).toBe(false));
+    expect(message).toHaveBeenCalledExactlyOnceWith("I'll use oak.", "bot", expect.anything());
+  } finally { await bot.close(); }
+});
+
+it("shows ordinary game obstacles neutrally but returns failures to Terra and flags uncertain writes", async () => {
+  const { bot, rpc, call, handle, start, end, message } = mockSession();
+  try {
+    await bot.send("Build a door");
+    rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1", item: {
+      type: "subAgentActivity", kind: "started", agentThreadId: "worker", model: "gpt-6.1-terra",
+    } });
+    start("worker", "build");
+    const play = () => call("worker", "build", "mc_play", { task: "house", generation: 1, op: "place" });
+    const reason = "No visible support in reach. Adjust position or place a support first";
+    handle.mockRejectedValueOnce(new WebHttpError(409, reason));
+    const outcome = await play();
+    expect(outcome).toMatchObject({ success: false });
+    expect(JSON.stringify(outcome)).toContain(reason);
+    expect(bot.terraLive?.draft.toolActivity?.calls[0]).toMatchObject({
+      status: "blocked", result: { text: expect.stringContaining(reason) },
+    });
+    handle.mockRejectedValueOnce(new WebHttpError(409, "Placement unconfirmed. Inspect before retrying."));
+    expect(await play()).toMatchObject({ success: false });
+    handle.mockRejectedValueOnce(new Error("private transport details"));
+    expect(await play()).toMatchObject({ success: false });
+    expect(await play()).toMatchObject({ success: true });
+    end("worker", "build");
+    end("bot", "turn1");
+    await vi.waitFor(() => expect(message).toHaveBeenCalled());
+    const activity = message.mock.calls.find(([, kind]) => kind === "agent")?.[2]?.toolActivity;
+    expect(activity?.calls.map(c => c.status)).toEqual(["blocked", "error", "error", "succeeded"]);
+    expect(JSON.stringify(activity)).not.toContain("private transport details");
+  } finally { await bot.close(); }
+});
+
+it("omits opaque assignments and never copies internal child inputs or task titles", async () => {
+  const { bot, rpc, start, end, message } = mockSession();
+  try {
+    await bot.send("Count the building supplies.");
+    const opaque = "gAAAA" + "x".repeat(311);
+    rpc.onNotification!("rawResponseItem/completed", { threadId: "bot", turnId: "turn1", item: {
+      type: "function_call", namespace: "collaboration", name: "spawn_agent", call_id: "call",
+      arguments: JSON.stringify({ message: opaque }),
+    } });
+    rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1", item: {
+      type: "subAgentActivity", kind: "started", id: "call", agentThreadId: "worker", model: "gpt-6.1-terra",
+    } });
+    start("worker", "count");
+    rpc.onNotification!("item/completed", { threadId: "worker", turnId: "count", item: {
+      type: "userMessage", content: [{ type: "text", text: "Internal agent prompt " + opaque }],
+    } });
+    end("worker", "count");
+    end("bot", "turn1");
+    await vi.waitFor(() => expect(bot.busy).toBe(false));
+    expect(message.mock.calls.some(([, , details]) => details?.role === "user")).toBe(false);
+    expect(message.mock.calls.filter(([, kind]) => kind === "agent")).toEqual([]);
+  } finally { await bot.close(); }
+});
+
+it("does not turn an agent notification that wakes the controller into an owner message", async () => {
+  const { bot, rpc, start, end, message } = mockSession();
+  try {
+    await bot.send("Check storage");
+    end("bot", "turn1");
+    await vi.waitFor(() => expect(bot.busy).toBe(false));
+    message.mockClear();
+    start("bot", "wake");
+    const emit = (item: Params) => rpc.onNotification!("item/completed", { threadId: "bot", turnId: "wake", item });
+    emit({ type: "userMessage", content: [{ type: "text", text: "Internal stock count" }] });
+    emit({ type: "agentMessage", phase: "final_answer", text: "Stock confirmed." });
+    end("bot", "wake");
+    await vi.waitFor(() => expect(message).toHaveBeenCalledOnce());
+    expect(message).toHaveBeenCalledWith("Stock confirmed.", "bot", expect.anything());
+  } finally { await bot.close(); }
+});
+
+it("checks a cold Terra follow-up once before replaying its first turn and tool call in order", async () => {
+  const metadata = Promise.withResolvers<Params>();
+  const { bot, rpc, request, start, end, message, handle, call } = mockSession(() => metadata.promise);
+  try {
+    await bot.send("Recover my gear");
+    const follow = (turn: string) => {
+      rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1", item: {
+        type: "subAgentActivity", kind: "interacted", agentThreadId: "worker", model: null,
+      } });
+      start("worker", turn);
+      return call("worker", turn, "mc_play", { task: "recover", generation: 4, op: "observe" });
+    };
+    const first = follow("one");
+    expect(handle).not.toHaveBeenCalled();
+    metadata.resolve({ thread: { id: "worker", model: "gpt-6.1-terra", parentThreadId: "bot" } });
+    expect(await first).toMatchObject({ success: true });
+    end("worker", "one");
+    expect(await follow("two")).toMatchObject({ success: true });
+    end("worker", "two");
+    end("bot", "turn1");
+    await vi.waitFor(() => expect(bot.busy).toBe(false));
+    expect(message.mock.calls.some(([, , details]) => details?.role === "user")).toBe(false);
+    expect(handle).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.filter(([name]) => name === "thread/read").map(([, p]) => p))
+      .toEqual([{ threadId: "worker", includeTurns: false }]);
+    expect(request.mock.calls.some(([name]) => name === "turn/interrupt")).toBe(false);
+  } finally { await bot.close(); }
+});
+
+it.each(["wrong parent", "wrong id", "wrong model", "missing", "stopped"])(
+  "withholds tools from a restored child with %s", async reason => {
+    const metadata = Promise.withResolvers<Params>();
+    const { bot, rpc, handle, start, call, request } = mockSession(() => metadata.promise);
+    try {
+      await bot.send("Recover my gear");
+      rpc.onNotification!("item/completed", { threadId: "bot", item: {
+        type: "subAgentActivity", kind: "interacted", agentThreadId: "worker",
+      } });
+      start("worker", "resume");
+      const attempt = call("worker", "resume", "mc_play", { task: "recover", generation: 4, op: "observe" });
+      if (reason === "stopped") {
+        await bot.stop();
+        expect(request.mock.calls.filter(([method]) => method === "turn/interrupt").map(([, p]) => p))
+          .toContainEqual({ threadId: "worker", turnId: "resume" });
+      }
+      if (reason === "missing") metadata.reject(new Error("No such thread"));
+      else metadata.resolve({ thread: {
+        id: reason === "wrong id" ? "different" : "worker",
+        parentThreadId: reason === "wrong parent" ? "other" : "bot",
+        model: reason === "wrong model" ? "other" : "gpt-6.1-terra",
+      } });
+      expect(await attempt).toMatchObject({ success: false });
+      expect(handle).not.toHaveBeenCalled();
+    } finally { await bot.close(); }
+  },
+);
+
+it("only accepts gameplay from the active Terra turn and revokes both turns on Stop", async () => {
+  const { rpc, start, bot, call, request, handle } = mockSession();
+  await bot.send("Find my chest");
+  const play = { task: "find", generation: 1, op: "observe" };
+  const spawn = (id: string, model: string) => {
+    rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1", item: {
+      type: "subAgentActivity", kind: "started", agentThreadId: id, model,
+    } });
+    start(id, "worker-turn");
+  };
+  try {
+    spawn("wrong", "other");
+    spawn("first", "gpt-6.1-terra");
+    spawn("second", "gpt-6.1-terra");
+    for (const [id, turn] of [["bot", "turn1"], ["wrong", "worker-turn"], ["first", "old"], ["second", "worker-turn"]]) {
+      expect(await call(id, turn, "mc_play", play)).toMatchObject({ success: false });
+    }
+    expect(await call("first", "worker-turn", "mc_chat", { channel: "public", text: "Hi" })).toMatchObject({ success: false });
+    expect(await call("first", "worker-turn", "mc_control", { action: "connect" })).toMatchObject({ success: false });
+    expect(await call("first", "worker-turn", "prepare_response", { text: "reply" })).toMatchObject({ success: false });
+    expect(await call("first", "worker-turn", "mc_play", play)).toMatchObject({ success: true });
+    await bot.stop();
+    expect(request.mock.calls.filter(([name]) => name === "turn/interrupt").map(([, params]) => params.threadId).sort())
+      .toEqual(["bot", "first", "second", "wrong"]);
+    expect(await call("first", "worker-turn", "mc_play", play)).toMatchObject({ success: false });
+    expect(handle).toHaveBeenCalledOnce();
+  } finally { await bot.close(); }
+});
+
+it("discards the earlier draft and staged attachments after an accepted correction", async () => {
+  const { bot, rpc, end, handle, message, call } = mockSession();
+  try {
+    await bot.send("Write a report");
+    handle.mockResolvedValueOnce({ id: crypto.randomUUID(), name: "draft.csv", size: 6 });
+    expect(await call("bot", "turn1", "create_file", { name: "draft.csv", text: "oak,16" })).toMatchObject({ success: true });
+    const emit = (text: string) => rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1",
+      item: { type: "agentMessage", id: crypto.randomUUID(), text, phase: "final_answer" } });
+    emit("See my attached CSV.");
+    expect(bot.draft).toContain("CSV");
+    await bot.send("Actually just tell me the count");
+    expect(bot.draft).toBe("");
+    emit("There are 16.");
+    end("bot", "turn1");
+    await vi.waitFor(() => expect(bot.busy).toBe(false));
+    expect(message.mock.calls[0]?.[0]).toBe("There are 16.");
+    expect(message.mock.calls[0]?.[2]?.files).toBeUndefined();
+  } finally { await bot.close(); }
+});
+
+it("steers a native image into a running reply and transfers an explicitly rejected correction to the next turn", async () => {
+  const { request, bot, end } = mockSession();
+  try {
+    await bot.send("build a warehouse");
+    await bot.send("use this design", [{ id: crypto.randomUUID(), size: TEST_PNG.length, name: "place.png" }]);
+    expect(request.mock.calls.at(-1)?.slice(0, 2)).toMatchObject(["turn/steer", { expectedTurnId: "turn1",
+      input: [{ type: "text", text: "use this design" }, { type: "image", url: expect.stringContaining("data:image/png") }] }]);
+    request.mockImplementationOnce(async () => {
+      end("bot", "turn1");
+      throw new RpcError("turn/steer", -32600);
+    });
+    await bot.send("one last thing");
+    expect(request.mock.calls.filter(([name]) => name === "turn/start")).toHaveLength(2);
+    expect(request.mock.calls.at(-1)?.slice(0, 2)).toMatchObject(["turn/start", { input: [{ text: "one last thing" }] }]);
+    request.mockRejectedValueOnce(new Error("Unknown delivery"));
+    await expect(bot.send("ambiguous correction")).rejects.toThrow("Unknown delivery");
+    expect(request.mock.calls.filter(([name]) => name === "turn/start")).toHaveLength(2);
+  } finally { await bot.close(); }
+});
+
+const defaults = loadTestConfig();
+const minTokens = defaults.CODEX_IDLE_COMPACTION_MIN_TOKENS;
+it.each([
+  [minTokens - 1, 50, false, defaults],
+  [minTokens, 0, false, defaults],
+  [minTokens, 50, true, defaults],
+  [78, 50, true, loadTestConfig({ CODEX_IDLE_COMPACTION_MIN_TOKENS: 78, CODEX_PROMPT_CACHE_TTL_MS: 600_000 })],
+] as const)(
+  "uses the regular idle-compaction gate (%i tokens, %i cached)", async (totalTokens, cachedInputTokens, expected, config) => {
+    const { rpc, bot, end, idle } = mockSession(undefined, config);
+    try {
+      const started = Date.now();
+      await bot.send("status");
+      rpc.onNotification!("thread/tokenUsage/updated", {
+        threadId: "bot", turnId: "turn1", tokenUsage: {
+          total: { totalTokens: totalTokens + 5000 }, last: { totalTokens, cachedInputTokens, inputTokens: totalTokens - 8, outputTokens: 8 },
+        },
+      });
+      end("bot", "turn1");
+      await vi.waitFor(() => expect(bot.busy).toBe(false));
+      expect(idle).toHaveBeenCalledTimes(expected ? 1 : 0);
+      if (expected) expect(idle.mock.calls[0]![0]!.expiresAt).toBeGreaterThanOrEqual(started + config.CODEX_PROMPT_CACHE_TTL_MS);
+    } finally { await bot.close(); }
+  });

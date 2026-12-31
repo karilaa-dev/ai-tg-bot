@@ -138,6 +138,11 @@ const deploymentId = config.SANDBOX_DEPLOYMENT_ID, appName = config.MODAL_APP_NA
 await repos.modalWorkspaces.bindVolume(await repos.modalWorkspaces.reserveVolume(deploymentId, user.tg_id, appName), "vo-test");
 const repository = new ConversationRepository(db.db, repos, 999, pricing, {
   deploymentId, appName, load: async days => new Map(days.map(day => [day, new Map(billingDays.has(day) ? [["vo-test", 0.002]] : [])])),
+}, {
+  usageOwners: () => new Set([1002]),
+  async usage() {
+    return { id: "minecraft-fixture", sessions: [{ started: now - 90_000_000, ended: now - 86_400_000 }], turns: [] };
+  },
 });
 chat.service.avatar = async () => null;
 chat.service.settings = async () => ({ language: "en", timeZone: "UTC", timezoneOffsetMinutes: 0, streaming: true, cloudActivity: false, memoryEnabled: true });

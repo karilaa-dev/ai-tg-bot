@@ -23,8 +23,12 @@ export async function checkPwaUpdate(browser: Browser) {
         });
       }
       if (path === "/chat.webmanifest") return new Response(manifest, { headers: { ...headers, "Content-Type": "application/manifest+json" } });
-      if (path === "/chat/" && unavailable) return new Response("Temporarily unavailable", { status: 503, headers });
-      return new Response(mismatchedShell ? "The previous server is still serving chat." : shell, { headers: { ...headers, "Content-Type": "text/html" } });
+      if ((path === "/chat/" || path === "/chat/shell.txt") && unavailable)
+        return new Response("Temporarily unavailable", { status: 503, headers });
+      if (path === "/chat/shell.txt") return new Response(mismatchedShell ? "The previous server is still serving chat." : shell,
+        { headers: { ...headers, "Content-Type": "text/plain", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "script-src 'self'" } });
+      // Simulate an edge script changing HTML on the way to the browser.
+      return new Response(shell + '<meta name="edge-rewrite">', { headers: { ...headers, "Content-Type": "text/html" } });
     },
   });
   const context = await browser.newContext();
@@ -34,6 +38,11 @@ export async function checkPwaUpdate(browser: Browser) {
     await page.goto(url);
     await page.evaluate(() => navigator.serviceWorker.register("/chat/service-worker.js"));
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+    const verified = await page.reload();
+    assert(verified && verified.fromServiceWorker());
+    assert.equal(verified.headers()["content-security-policy"], "script-src 'self'");
+    assert.equal(await page.locator('meta[name="edge-rewrite"]').count(), 0);
+    assert.equal(await page.title(), "first");
 
     const installNext = () => page.evaluate(async () => {
       const registration = await navigator.serviceWorker.ready;
@@ -83,7 +92,7 @@ export async function checkPwaUpdate(browser: Browser) {
     assert(response?.fromServiceWorker());
     assert.equal(await page.title(), "second", "The new build opens while the origin returns 503");
 
-    await page.evaluate(async () => (await caches.open("ai-tg-bot-web-second")).delete("/chat/"));
+    await page.evaluate(async () => (await caches.open("ai-tg-bot-web-second")).delete("/chat/shell.txt"));
     release = "third";
     unavailable = false;
     const recovery = await page.reload();

@@ -7,13 +7,13 @@ import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import { raceWithAbort } from "../files/cancel.js";
 import { detectImageMediaType } from "../files/mediaType.js";
 import { MAX_FILE_BYTES } from "../files/limits.js";
-import { asRecord, numberField, stringArrayField, stringField } from "../util/records.js";
+import { asRecord, stringArrayField, stringField } from "../util/records.js";
 import { DeviceCodexRpc } from "./device.js";
 import { Interactions } from "./interactions.js";
 import { RpcError, type CodexRpc, type Params } from "./rpc.js";
 import type { ThreadBridge } from "./threadBridge.js";
 import { callTool } from "./tools.js";
-import { recordInferenceUsage } from "./usage.js";
+import { codexUsageUpdate, recordInferenceUsage } from "./usage.js";
 import { codexCacheModel } from "./cache-policy.js";
 import type { AppAccess } from "./apps.js";
 import { soundAccess, soundActivity, saveSoundFiles } from "./sound.js";
@@ -101,7 +101,14 @@ async function attachImage(rpc: CodexRpc, bridge: ThreadBridge, item: Params, si
 
 type TurnOptions = {
   rpc: CodexRpc; threadId: string; signal: AbortSignal; model: string; provider: CodexProvider; fastMode: boolean;
-  prompt?: Prompt; start?: Params; allowRetry: boolean; onStarted?: () => Promise<void>;
+  prompt?: Prompt; start?: Params; allowRetry: boolean; onStarted?: (turnId: string, corrected: () => void) => Promise<void>;
+  // A tool-only workspace supplies its own restricted dispatcher and storage.
+  // Its RPC observer also receives events for its nested and social threads.
+  workspace?: {
+    emit: Emit;
+    config: Pick<TurnInput["config"], "CODEX_IDLE_COMPACTION_MIN_TOKENS" | "CODEX_PROMPT_CACHE_TTL_MS">;
+    tool(params: Params, signal: AbortSignal): Promise<unknown>;
+  };
   onCompacted?: () => Promise<void>;
   imageGeneration: ImageGeneration; apps?: AppAccess;
   recordAuth?: (accepted: boolean) => void;
@@ -150,7 +157,8 @@ export async function executeTurn(options: TurnOptions) {
 
 async function runNativeTurn(options: TurnOptions) {
   const { rpc, threadId, signal, prompt, model, provider, fastMode, imageGeneration } = options;
-  const { emit, bridge } = prompt ?? {};
+  const bridge = prompt?.bridge;
+  const emit = prompt?.emit ?? options.workspace?.emit;
   const controller = new AbortController();
   const active = AbortSignal.any([signal, rpc.signal, controller.signal]);
   const effects = new Set<Promise<unknown>>();
@@ -168,14 +176,15 @@ async function runNativeTurn(options: TurnOptions) {
   let handOver!: () => void;
   const handoff = new Promise<void>(resolve => { handOver = resolve; });
 
-  const interactions = prompt && new Interactions(rpc, threadId, prompt.input, prompt.bridge, {
-    model, imageGeneration, nativeVideo: !!options.apps?.video, nativeSound: !!options.apps?.sound,
-  }, () => {
+  const corrected = () => {
     seenWork = true;
     answer = "";
     images.clear();
     emit?.({ type: "reset" });
-  }, active);
+  };
+  const interactions = prompt && new Interactions(rpc, threadId, prompt.input, prompt.bridge, {
+    model, imageGeneration, nativeVideo: !!options.apps?.video, nativeSound: !!options.apps?.sound,
+  }, corrected, active);
   const waiting = interactions ? AbortSignal.any([active, interactions.failed.signal]) : active;
 
   function track<T>(task: Promise<T>) {
@@ -188,6 +197,7 @@ async function runNativeTurn(options: TurnOptions) {
   }
 
   const previous = rpc.onRequest;
+  const observer = rpc.onNotification;
   rpc.onRequest = async (method, params, cancelled) => {
     if (method === "account/chatgptAuthTokens/refresh") return previous?.(method, params, cancelled);
     const current = params.threadId === threadId && !!activeTurnId && params.turnId === activeTurnId;
@@ -196,6 +206,12 @@ async function runNativeTurn(options: TurnOptions) {
         && !active.aborted && !cancelled.aborted && (options.apps?.video?.allow(params) || options.apps?.sound?.allow(params));
       if (allowed) seenWork = true;
       return { action: allowed ? "accept" : "decline", content: allowed ? {} : null, _meta: null };
+    }
+    if (options.workspace && method === "item/tool/call") {
+      if (params.threadId !== threadId) return previous?.(method, params, cancelled);
+      if (!current || active.aborted || !options.start) return;
+      seenWork = true;
+      return track(options.workspace.tool(params, AbortSignal.any([active, cancelled])));
     }
     if (!prompt || !current) return;
     seenWork = true;
@@ -227,6 +243,7 @@ async function runNativeTurn(options: TurnOptions) {
   };
 
   rpc.onNotification = (method, params) => {
+    if (options.workspace) observer?.(method, params);
     if (params.threadId !== threadId) return;
     const turn = asRecord(params.turn);
     if (method === "turn/started") activeTurnId ??= stringField(turn, "id");
@@ -236,27 +253,21 @@ async function runNativeTurn(options: TurnOptions) {
       return;
     }
     if (method === "thread/tokenUsage/updated" && activeTurnId) {
-      const usage = asRecord(params.tokenUsage);
-      const last = asRecord(usage?.last);
-      const total = numberField(asRecord(usage?.total), "totalTokens");
-      if (!last || !total || total === totalUsage) return;
-      totalUsage = total;
-      const tokens = (name: string) => Math.max(0, numberField(last, name) ?? 0);
-      const cacheReadTokens = tokens("cachedInputTokens"), cacheWriteTokens = tokens("cacheWriteInputTokens");
+      const usage = codexUsageUpdate(params.tokenUsage);
+      if (!usage || usage.total === totalUsage) return;
+      totalUsage = usage.total;
       // Codex reports usage per model call, without a cache deadline. Use the
       // first output event so streaming a long reply doesn't extend the estimate.
-      const config = prompt?.input.config;
+      const config = prompt?.input.config ?? options.workspace?.config;
       idleCompactionExpiresAt = config && config.CODEX_IDLE_COMPACTION_MIN_TOKENS > 0 && codexCacheModel(model)
-        && tokens("totalTokens") >= config.CODEX_IDLE_COMPACTION_MIN_TOKENS && (cacheReadTokens || cacheWriteTokens)
+        && usage.lastTokens >= config.CODEX_IDLE_COMPACTION_MIN_TOKENS && (usage.counts.cacheReadTokens || usage.counts.cacheWriteTokens)
         ? (responseStartedAt ?? Date.now()) + config.CODEX_PROMPT_CACHE_TTL_MS : undefined;
       responseStartedAt = undefined;
       if (bridge) bridge.modelCycle++;
-      recordInferenceUsage({
+      if (!options.workspace) recordInferenceUsage({
         provider, model, fastMode, ...(fastMode ? { requestedServiceTier: "priority" } : {}),
         ...(!prompt && { source: "compaction" }),
-        inputTokens: Math.max(0, tokens("inputTokens") - cacheReadTokens - cacheWriteTokens),
-        outputTokens: tokens("outputTokens"), cacheReadTokens, cacheWriteTokens,
-        cacheReadReported: true, cacheWriteReported: true, reasoningTokens: tokens("reasoningOutputTokens"),
+        ...usage.counts,
       });
       return;
     }
@@ -364,7 +375,7 @@ async function runNativeTurn(options: TurnOptions) {
       const started = await rpc.request("turn/start", { threadId, ...options.start }, waiting);
       activeTurnId ??= stringField(asRecord(started.turn), "id");
       if (!activeTurnId) throw new Error("Codex returned no turn id.");
-      await options.onStarted?.();
+      await options.onStarted?.(activeTurnId, corrected);
       interactions?.start(activeTurnId);
     } else {
       await rpc.request("thread/compact/start", { threadId }, waiting);
@@ -418,7 +429,7 @@ async function runNativeTurn(options: TurnOptions) {
       await raceWithAbort(completed, AbortSignal.any([rpc.signal, AbortSignal.timeout(5_000)])).catch(() => undefined);
     }
     controller.abort();
-    rpc.onNotification = undefined;
+    rpc.onNotification = observer;
     rpc.onRequest = previous;
     await interactions?.stop(!retry);
     await Promise.allSettled(effects);

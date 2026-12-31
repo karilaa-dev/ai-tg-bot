@@ -1,0 +1,29 @@
+.mc-notebook.chat-transcript { gap: 14px; container-type: inline-size; }
+.mc-note-controls, .mc-note-controls > div, .mc-note-controls button, .mc-note-search, .mc-locations li > div, .mc-journal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mc-note-controls, .mc-journal-actions, .mc-locations li > div { justify-content: space-between; flex-wrap: wrap; }
+.mc-note-controls { position: sticky; top: 0; z-index: 1; padding-block: 6px; background: var(--color-kumo-base); }
+.mc-note-controls > div { padding: 3px; border-radius: 12px; background: var(--chat-panel); }
+.mc-note-controls [aria-pressed] { padding: 7px 11px; border-radius: 9px; font-weight: 550; font-size: 13px; color: var(--chat-subtle); }
+.mc-note-controls [aria-pressed]:hover { color: inherit; }
+.mc-note-controls [aria-pressed=true] { background: var(--color-kumo-base); color: var(--mc-green); box-shadow: 0 1px 3px #0002; }
+.mc-note-controls small { font-weight: 450; color: var(--chat-subtle); font-size: 12px; }
+.mc-notebook :is(button:focus-visible, .mc-note-search:focus-within) { outline: 2px solid var(--mc-green); outline-offset: 2px; }
+.mc-note-search { border: 1px solid var(--color-kumo-line); border-radius: 11px; color: var(--chat-subtle); padding-inline: 12px; gap: 9px; }
+.mc-note-search input { width: 100%; min-width: 0; padding-block: 9px; font-size: 16px; color: var(--text-color-kumo-default); outline: none; }
+.mc-locations { margin: 0; padding: 0; list-style: none; }
+.mc-locations li { padding: 12px 2px; overflow-wrap: anywhere; }
+.mc-locations li + li { border-top: 1px solid var(--color-kumo-line); }
+.mc-locations .mc-coordinate:hover { background: var(--mc-fade); }
+.mc-locations .mc-coordinate .mc-copy { display: block; opacity: .65; }
+.mc-locations strong, .mc-notebook .mc-empty strong { font-weight: 600; font-size: 15px; }
+.mc-locations p, .mc-notebook .mc-empty p { white-space: pre-wrap; color: var(--chat-subtle); font-size: 14px; line-height: 1.5; margin-top: 4px; }
+.mc-notebook .mc-empty svg { color: var(--mc-green); }
+.mc-journal-actions { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--chat-subtle); }
+@container (width < 340px) {
+  .mc-note-controls [aria-pressed] { padding: 7px; }
+  .mc-note-controls [aria-pressed] svg { display: none; }
+}

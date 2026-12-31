@@ -1,0 +1,49 @@
+/* The dialog renders in a portal outside the Minecraft view. */
+.chat-dialog.mc-settings-dialog {
+  --mc-green: light-dark(#196553, #80d7af);
+  --mc-fade: color-mix(in oklab, var(--mc-green) 10%, transparent);
+  gap: 14px;
+}
+.mc-settings-dialog .mc-targets {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--chat-panel);
+  border: 1px solid var(--color-kumo-line);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.mc-targets button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  text-align: left;
+  color: inherit;
+}
+.mc-targets button:enabled:hover { background: var(--chat-hover); }
+.mc-targets button:focus-visible { outline: 2px solid var(--color-kumo-brand); outline-offset: -3px; }
+.mc-targets button:disabled > svg:last-child { visibility: hidden; }
+.mc-targets button + button { border-top: 1px solid var(--color-kumo-line); }
+.mc-targets .mc-icon { width: 36px; }
+.mc-targets span { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.mc-targets small, .mc-targets button > svg:last-child { color: var(--chat-subtle); }
+.mc-targets small { font-size: 12px; }
+.mc-targets strong { font-size: 14px; font-weight: 550; overflow-wrap: anywhere; }
+.mc-settings-dialog code {
+  background: var(--mc-fade);
+  text-align: center;
+  padding: 12px;
+  letter-spacing: .12em;
+  font-size: 23px;
+  border-radius: 12px;
+  user-select: all;
+}
+.chat-dialog.mc-settings-dialog form { grid-template-columns: minmax(0, 1fr); margin-top: 0; }
+.mc-settings-dialog .chat-dialog-actions { margin-top: 0; }
+.mc-settings-dialog .chat-dialog-actions > :first-child:nth-last-child(3) { margin-right: auto; }
+.mc-settings-dialog .mc-server p { font-size: 13px; line-height: 1.5; color: var(--chat-subtle); }
+@media (max-width: 440px) {
+  .mc-settings-dialog .mc-server .mc-icon { width: 40px; }
+  .mc-settings-dialog .mc-server { gap: 10px; padding: 10px; }
+  .mc-settings-dialog .chat-dialog-actions > :first-child:nth-last-child(3) { flex-basis: 100%; }
+}

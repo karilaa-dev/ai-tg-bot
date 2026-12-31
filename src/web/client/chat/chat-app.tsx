@@ -28,6 +28,7 @@ import { useChatStrings } from "./strings.js";
 import { ThreadList, ThreadPreview } from "./thread-list.js";
 import { TimeZonePrompt } from "./time-zone-prompt.js";
 import { PasskeyPrompt, usePasskeyOffer } from "./passkey-prompt.js";
+import { MinecraftConversation } from "./minecraft.js";
 import { KashkaConversation, newToyDraft, ToyboxDialog, ToyboxIcon, ToyboxThreads } from "./toybox.js";
 import { useKashkaSpeech } from "./use-kashka-speech.js";
 import { useThreads } from "./use-threads.js";
@@ -168,16 +169,17 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     <Sidebar className="chat-sidebar">
       <WorkspaceSidebarHeader href={location.pathname} onHome={() => navigate({ view: "home" })} />
       <div className="chat-sidebar-actions" data-toy={inToy || undefined}>
-        <button type="button" className="chat-side-action chat-new" aria-current={route.view === "home" || (inToy && !route.threadId) ? "page" : undefined} onClick={newChat}>
+        {route.view !== "minecraft" && <button type="button" className="chat-side-action chat-new" aria-current={route.view === "home" || (inToy && !route.threadId) ? "page" : undefined} onClick={newChat}>
           <IconEdit size={18} aria-hidden="true" /><span>{t.newChat}</span>
-        </button>
+        </button>}
         {!inToy && <button type="button" className="chat-side-action" aria-label={t.searchChats} title={`${t.searchChats} (${searchShortcut.current})`} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={openSearch}>
           <IconSearch size={18} aria-hidden="true" />
         </button>}
-        {inToy ? <button type="button" className="chat-side-action chat-return" onClick={leaveToy}>
-          <IconArrowLeft size={19} aria-hidden="true" /><span>{t.regularChats}</span>
-        </button> : <button type="button" className="chat-side-action chat-toybox" aria-haspopup="dialog" onClick={() => setToyboxOpen(true)}>
+        <button type="button" className="chat-side-action chat-toybox" aria-haspopup="dialog" onClick={() => setToyboxOpen(true)}>
           <ToyboxIcon /><span>{t.toybox}</span>
+        </button>
+        {inToy && <button type="button" className="chat-side-action chat-return" onClick={leaveToy}>
+          <IconArrowLeft size={19} aria-hidden="true" /><span>{t.regularChats}</span>
         </button>}
       </div>
       <Sidebar.Content className="chat-sidebar-content" key={inToy ? "toybox" : "regular"}>
@@ -205,6 +207,12 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
     <main id="chat-main" className="chat-main" tabIndex={-1}>
       <p className="chat-update-status" role="status">{updateReady ? t.appUpdateReady : null}</p>
       {passkeyOffer.phase.kind !== "hidden" && <div className="chat-workspace-notice"><PasskeyPrompt offer={passkeyOffer} /></div>}
+      {route.view === "minecraft" && <MinecraftConversation drafts={session.drafts} maxFileBytes={maxFileBytes}
+        onThread={thread => {
+          const saved = { ...thread, messages: [], revision: 0 };
+          if (route.threadId !== thread.id) navigate({ view: "minecraft", threadId: thread.id, saved }, true);
+          else if (route.saved?.lastActivity !== thread.lastActivity) setRoute({ ...route, saved });
+        }} />}
       {route.view === "kashka" && <KashkaConversation key={kashkaKey} threadId={route.threadId} drafts={session.drafts}
         speech={speech} maxFileBytes={maxFileBytes} saved={route.saved} onLeave={leaveToy} onSaved={saved => navigate({ view: "kashka", threadId: saved.id, instance: kashkaKey, saved })} />}
       {route.view === "thread" && <Conversation key={route.threadId} threadId={route.threadId} drafts={session.drafts} maxFileBytes={maxFileBytes} onThreadChange={threads.refresh} onOpenThread={openThread} onRead={threads.markRead} notice={zonePrompt} schedules={schedules} />}
@@ -218,7 +226,7 @@ function Workspace({ session, signOut, updateReady }: ChatAppProps) {
         describeError={(error, fallback) => describeError(error, fallback, language)} leading={<MobileNavButton />} /></div>}
     </main>
     <ToyboxDialog open={toyboxOpen} onOpenChange={setToyboxOpen} onSelect={toy => {
-      regularRoute.current = route.view === "thread" ? route : { view: "home" };
+      if (!inToy) regularRoute.current = route.view === "thread" ? route : { view: "home" };
       setToyboxOpen(false);
       navigate(newToyRoute(toy));
     }} />

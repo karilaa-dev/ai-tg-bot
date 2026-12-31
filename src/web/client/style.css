@@ -3,6 +3,7 @@
 @import "./settings.css";
 @import "./usage.css";
 @import "./chat/chat.css";
+@import "./chat/minecraft.css";
 @import "./chat/transcript.css";
 @import "./chat/browser-preview.css";
 @import "./chat/composer.css";

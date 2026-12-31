@@ -45,6 +45,12 @@
 .usage-table small button { display: inline-flex; align-items: center; gap: 4px; }
 .usage-table small button:hover, .usage-thread-link:hover { text-decoration: underline; }
 .usage-thread-link { color: var(--primary); font-weight: 500; text-align: left; }
+.usage-people { max-height: min(60dvh, 34rem); }
+.usage-people th { position: sticky; top: 0; }
+.usage-people .usage-table :is(td, th).usage-preferences { text-align: left; white-space: normal; overflow-wrap: anywhere; width: 26%; }
+.usage-people .usage-table td:last-child { white-space: normal; overflow-wrap: anywhere; }
+.usage-people .usage-table .usage-compact { display: none; }
+.usage-people strong { font-weight: 600; }
 .model-table td { padding-block: 10px; }
 
 .thread-usage { flex-shrink: 0; padding-inline: var(--chat-gutter); border-bottom: 1px solid var(--border); background: var(--chat-panel); }
@@ -61,13 +67,18 @@ button.thread-usage-summary:hover .thread-usage-toggle { text-decoration: underl
 @container usage (max-width: 920px) {
   .usage-graphs { grid-template-columns: minmax(0, 1fr); }
   .usage-dashboard { padding-inline: 24px; }
+  .usage-people .usage-preferences { display: none; }
+  .usage-people .usage-table .usage-compact { display: block; }
+  .usage-people td:last-child { width: 42%; }
+  .usage-stats > div { padding-inline: 12px; }
+  .usage-stats strong { font-size: 18px; }
 }
 
 @container usage (max-width: 700px) {
   .usage-dashboard { gap: 20px; padding: 20px 16px 30px; }
   .usage-stats { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .usage-stats > div { padding: 14px 16px; }
-  .usage-stats > div:nth-child(3):last-child { grid-column: 1 / -1; }
+  .usage-stats > div:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
   .usage-chart, .usage-day-detail { padding: 16px; }
   .usage-section h3 { padding: 16px; }
   .usage-day-detail { grid-template-columns: 1fr; gap: 12px; }

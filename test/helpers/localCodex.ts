@@ -20,7 +20,8 @@ export const credential = { auth_mode: "chatgpt", tokens: {
 
 // Real pinned CLI and protocol. Only the upstream HTTP Responses endpoint is
 // simulated. The process gets an empty temporary home and no host credentials.
-export async function localCodex(respond: (request: Params, index: number, url: string, key: string | null) => Reply | Promise<Reply>, image?: Uint8Array) {
+export async function localCodex(respond: (request: Params, index: number, url: string, key: string | null) => Reply | Promise<Reply>, image?: Uint8Array,
+  workspace?: { config: string; environments: string }) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "app-server-test-"));
   const cwd = path.join(root, "workspace");
   await fs.mkdir(cwd);
@@ -70,10 +71,11 @@ export async function localCodex(respond: (request: Params, index: number, url: 
       const home = path.join(root, "home-" + ++launches);
       await fs.mkdir(home);
       // Mirror the Modal allowlist without loading any of the operator's skills.
-      await Promise.all(CODEX_SKILLS.map(name =>
+      if (workspace) await fs.writeFile(path.join(home, "environments.toml"), workspace.environments);
+      else await Promise.all(CODEX_SKILLS.map(name =>
         fs.cp(path.join("skills", name, "SKILL.md"), path.join(home, "skills", name, "SKILL.md"))));
       await fs.rename(path.join(root, "sessions"), path.join(home, "sessions"));
-      const config = (await fs.readFile("modal-template/codex.toml", "utf8"))
+      const config = workspace?.config ?? (await fs.readFile("modal-template/codex.toml", "utf8"))
         .replaceAll(SANDBOX_WORKSPACE, cwd).replaceAll("/home/user/.codex", home);
       const base = `http://127.0.0.1:${server.port}`;
       await fs.writeFile(path.join(home, "config.toml"), `openai_base_url="${base}/v1"\nchatgpt_base_url="${base}/backend-api"\n` + config);

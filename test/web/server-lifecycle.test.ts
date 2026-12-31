@@ -138,6 +138,24 @@ it("serves split route chunks as immutable JavaScript and revalidates the page i
   expect((await request(new URL("/chat-app-unknown1.js", web!.url))).status).toBe(404);
 });
 
+it("serves the exact chat shell as inert text for the worker, including its security policy", async () => {
+  const plain = new URL("/chat/shell.txt", web!.url);
+  const shell = await fetch(plain);
+  const page = await fetch(new URL("/chat/", web!.url));
+  expect(shell.status).toBe(200);
+  expect(shell.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+  expect(shell.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(shell.headers.get("content-security-policy")).toBe(page.headers.get("content-security-policy"));
+  expect(shell.headers.get("cache-control")).toBe("no-cache");
+  expect(shell.headers.has("set-cookie")).toBe(false);
+  expect(await shell.bytes()).toEqual(await page.bytes());
+  const head = await fetch(plain, { method: "HEAD" });
+  expect(head.headers.get("content-type")).toBe(shell.headers.get("content-type"));
+  expect(head.headers.get("content-length")).toBe(shell.headers.get("content-length"));
+  expect(await head.text()).toBe("");
+  expect((await fetch(plain, { headers: { "If-None-Match": shell.headers.get("etag")! } })).status).toBe(304);
+});
+
 it("canonicalizes the admin URL so relative assets resolve at the website root", async () => {
   for (const method of ["GET", "HEAD"]) {
     const response = await fetch(new URL(`/admin/?user=1&thread=${fixtureUuid(2)}`, web!.url), { method, redirect: "manual" });

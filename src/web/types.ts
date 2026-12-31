@@ -81,6 +81,7 @@ export interface WebAttachment {
 }
 
 export interface WebMessage {
+  minecraftSender?: { name: string; private: boolean };
   scheduled?: { title: string; time: number };
   scheduledReply?: boolean;
   browserOrigin?: string;
@@ -139,6 +140,25 @@ export interface WebUsageTotals {
 }
 
 export interface WebModelUsage extends WebUsageTotals { provider: string; model: string; fastMode: boolean }
+
+type UsageCosts = Pick<WebUsageTotals, "estimatedCostUsd" | "modalCost" | "missingUsageTurns" | "unpricedTurns"> & {
+  modalCostsIncomplete?: boolean;
+};
+export interface WebUserUsage extends UsageCosts, Pick<WebUser, "id" | "name" | "username"> {
+  settings: Pick<WebUserProfile["settings"], "language" | "memoryEnabled" | "streaming">;
+  totalTokens: number;
+  /** Subtotal already included in the model and sandbox amounts. */
+  minecraft?: UsageCosts & { sessions: number; activeMs: number; totalTokens: number };
+  topModel: Pick<WebModelUsage, "provider" | "model" | "fastMode" | "unknownFastModeCalls" | "totalTokens"> | null;
+}
+
+/** Model costs exclude sandbox charges. Keep an unknown amount distinct from a quiet period. */
+export function usageEstimate(usage: UsageCosts, modalCostsIncomplete = usage.modalCostsIncomplete) {
+  const partial = !!(usage.missingUsageTurns || usage.unpricedTurns || modalCostsIncomplete || usage.estimatedCostUsd === null);
+  const usd = (usage.estimatedCostUsd ?? 0) + (usage.modalCost?.usd ?? 0);
+  return { usd: partial && !usd ? null : usd, partial };
+}
+
 /** Per-call counters stay as recorded. The estimate splits part of inputTokens. */
 export interface WebUsageCall extends InferenceUsageCall {
   estimatedCacheReadTokens?: number;
@@ -152,13 +172,16 @@ export interface WebMessageUsage extends WebUsageTotals {
 }
 export interface WebUsageReport {
   user?: Pick<WebUser, "id" | "name" | "username"> | null;
+  /** Only included for the admin overview across all users. */
+  users?: WebUserUsage[];
   totals: WebUsageTotals;
   unassignedModalCostUsd?: number;
   modalCostsIncomplete?: boolean;
   dailyTruncated: boolean;
   daily: (WebUsageTotals & { date: string })[];
   models: WebModelUsage[];
-  threads: (WebUsageTotals & { id: string; userId: number; title: string; archived: boolean })[];
+  threads: (WebUsageTotals & { id: string; userId: number; title: string; archived: boolean;
+    minecraft?: { sessions: number; activeMs: number; modalCostsIncomplete?: boolean } })[];
   pricing: { source: "LiteLLM"; fetchedAt: number | null; stale: boolean };
   since: number | null;
   until: number;

@@ -33,6 +33,11 @@ function answersFor(text: string, { choices, multiple }: QuestionItem) {
   return [choices[index]?.label ?? text];
 }
 
+export async function steerTurn(rpc: CodexRpc, threadId: string, turnId: string, update: Params, signal: AbortSignal) {
+  const result = await rpc.request("turn/steer", { threadId, expectedTurnId: turnId, ...update }, signal);
+  if (result.turnId !== turnId) throw new Error("Codex steered a different turn.");
+}
+
 /** The normal durable intake queue owns both corrections and question replies.
  * Do not consume messages from a different run, user, thread or fork barrier. */
 export class Interactions {
@@ -274,11 +279,10 @@ export class Interactions {
     const { message, run } = child;
     if (!this.active || this.signal.aborted || prompt !== this.pending || bridge.responseDraft.browserHandoff) return false;
     try {
-      const result = await this.rpc.request("turn/steer", {
-        threadId: this.threadId, expectedTurnId: this.turnId, ...update,
+      await steerTurn(this.rpc, this.threadId, this.turnId, {
+        ...update,
         additionalContext: await additionalContext(bridge, this.capabilities, { messageId: message.id, origin: run.origin }),
       }, this.signal);
-      if (result.turnId !== this.turnId) throw new Error("Codex steered a different turn.");
     } catch (error) {
       // Completion can race the RPC. Unaccepted messages remain queued.
       if (error instanceof RpcError) { prompt?.resolve(); return false; }

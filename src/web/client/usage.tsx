@@ -4,8 +4,9 @@ import { Collapsible } from "@base-ui/react/collapsible";
 import { Select } from "@cloudflare/kumo/components/select";
 import { AdminHeader } from "./admin-page.js";
 import { IconArrowUpRight, IconChartBar, IconChevronDown, IconCpu, IconRefresh } from "@tabler/icons-react";
-import type { ThreadComputer, WebMessageUsage, WebModelUsage, WebUsageReport, WebUsageTotals } from "../types.js";
-import { userLabel } from "../types.js";
+import type { ThreadComputer, WebMessageUsage, WebModelUsage, WebUsageReport, WebUsageTotals, WebUserUsage } from "../types.js";
+import { usageEstimate, userLabel } from "../types.js";
+import { englishLanguageNames } from "../../locales.js";
 import { Button } from "@cloudflare/kumo/components/button";
 import { apiJson } from "./api.js";
 
@@ -66,13 +67,57 @@ function ModalNote({ report }: { report: WebUsageReport }) {
   return <p className="usage-modal-note">
     {report.modalCostsIncomplete && "Some days of Modal billing data are unavailable. "}
     {cost && modalBasis.reported} {cost?.basis === "estimated" && modalBasis.estimated}{" "}
-    {report.threads.some(thread => thread.modalCost) && modalBasis.allocated}{" "}
+    {report.threads.some(thread => thread.modalCost && !thread.minecraft) && modalBasis.allocated}{" "}
+    {report.threads.some(thread => thread.minecraft?.sessions) && "Minecraft uses its own charges or an estimate for the time the player was connected."}{" "}
     {!!report.unassignedModalCostUsd && `The total includes ${money(report.unassignedModalCostUsd)} from days without recorded thread activity.`}
   </p>;
 }
 
-function Tokens({ usage }: { usage: WebUsageTotals }) {
+function Tokens({ usage }: { usage: Pick<WebUsageTotals, "totalTokens"> }) {
   return <span title={number(usage.totalTokens)}>{compact(usage.totalTokens)}</span>;
+}
+
+function estimatedTotal(usage: Parameters<typeof usageEstimate>[0], incomplete?: boolean) {
+  const { usd, partial } = usageEstimate(usage, incomplete);
+  return usd === null ? "Unavailable" : money(usd) + (partial ? " · Partial" : "");
+}
+
+function playerTime({ sessions, activeMs }: { sessions: number; activeMs: number }) {
+  return sessions ? `${number(sessions)} ${sessions === 1 ? "session" : "sessions"} · ${duration(activeMs)} connected` : "Offline chat";
+}
+
+function topModelName(model: WebUserUsage["topModel"]) {
+  if (!model) return "—";
+  return model.model + (model.fastMode ? " · Fast" : model.unknownFastModeCalls ? "" : " · Standard");
+}
+
+function UserTable({ users, openUser }: { users: WebUserUsage[]; openUser: (id: number) => void }) {
+  return <section className="usage-section">
+    <h3>By user</h3>
+    <div className="usage-table-scroll usage-people"><table className="usage-table" aria-label="Usage by user">
+      <thead><tr><th>User</th><th className="usage-preferences">Top model by tokens</th>
+        <th className="usage-preferences">Current settings</th><th>Est. total</th></tr></thead>
+      <tbody>{users.map(user => {
+        const { language, memoryEnabled, streaming } = user.settings;
+        const settings = `${englishLanguageNames[language]} · Memory ${memoryEnabled ? "on" : "off"} · Streaming ${streaming ? "on" : "off"}`;
+        const top = topModelName(user.topModel);
+        return <tr key={user.id}>
+          <td><button className="usage-thread-link" onClick={() => openUser(user.id)}><bdi>{userLabel(user)}</bdi></button>
+            <small><Tokens usage={user} /> tokens</small>
+            {user.topModel && <small className="usage-compact">Top model · {top}</small>}
+            <small className="usage-compact">Current · {settings}</small></td>
+          <td className="usage-preferences" title={user.topModel?.provider}>{top}
+            {user.topModel && <small><Tokens usage={user.topModel} /> tokens</small>}</td>
+          <td className="usage-preferences">{settings}</td>
+          <td><strong>{estimatedTotal(user)}</strong>
+            <small>Models {money(user.estimatedCostUsd)}</small>
+            {(user.modalCost || user.modalCostsIncomplete) && <small>Modal {user.modalCost ? modalMoney(user.modalCost) : "—"}</small>}
+            {user.minecraft && <small>Includes Minecraft · {estimatedTotal(user.minecraft)}</small>}
+          </td>
+        </tr>;
+      })}</tbody>
+    </table></div>
+  </section>;
 }
 
 function ModelTable({ models }: { models: WebModelUsage[] }) {
@@ -134,9 +179,14 @@ export function ThreadUsage({ threadId, computer, initiallyOpen = false }: { thr
 
 export function ProfileUsage({ userId }: { userId: number }) {
   const { report } = useUsageReport(userId, null, 0);
-  if (!report || !hasUsage(report.totals)) return null;
+  if (!report) return null;
   const { totals } = report;
+  const game = report.threads.find(t => t.minecraft);
   return <>
+    <div><dt>Est. total</dt><dd>{estimatedTotal(totals, report.modalCostsIncomplete)}</dd></div>
+    {game?.minecraft && <div><dt>Includes Minecraft</dt><dd>{estimatedTotal(game, game.minecraft.modalCostsIncomplete)}</dd>
+      <p>{playerTime(game.minecraft)}</p></div>}
+    {report.models[0]?.totalTokens ? <div><dt>Top model by tokens</dt><dd>{topModelName(report.models[0])}</dd></div> : null}
     <div><dt>Tokens</dt><dd><Tokens usage={totals} /></dd></div>
     {totals.estimatedCostUsd !== null && <div><dt>Model cost</dt><dd>{money(totals.estimatedCostUsd)}</dd></div>}
     {totals.modalCost && <div title={modalBasis[totals.modalCost.basis]}><dt>Modal sandboxes</dt><dd>{money(totals.modalCost.usd)}</dd>
@@ -200,13 +250,14 @@ function PricingControls({ pricing, reload }: { pricing: WebUsageReport["pricing
   </div>;
 }
 
-export function UsageDashboard({ userId, title, back, all, openThread }: {
+export function UsageDashboard({ userId, title, back, days, setDays, all, openUser, openThread }: {
   userId: number | null; title: string; back: () => void; all: () => void;
+  days: number; setDays: (days: number) => void; openUser: (id: number) => void;
   openThread: (userId: number, threadId: string, showUsage: boolean) => void;
 }) {
-  const [days, setDays] = useState(30);
   const { report, error, busy, retry } = useUsageReport(userId, null, days);
-  const threads = report?.threads.filter(hasUsage) ?? [];
+  const threads = report?.threads.filter(thread => thread.minecraft || hasUsage(thread)) ?? [];
+  const names = new Map(report?.users?.map(user => [user.id, userLabel(user)]));
   const displayTitle = userId && report?.user?.id === userId ? userLabel(report.user) : title;
   return <>
     <AdminHeader title="Usage" icon={IconChartBar} description={displayTitle} back={back} refreshLabel="Refresh usage" refresh={retry} busy={busy}
@@ -218,8 +269,10 @@ export function UsageDashboard({ userId, title, back, all, openThread }: {
       {error && <div role="alert" className="failure">{error}<Button onClick={retry}>Retry</Button></div>}
       {!report && busy && <p className="loading" role="status">Loading usage…</p>}
       {report && <>
-        {!hasUsage(report.totals) ? <div className="notice">{report.modalCostsIncomplete ? "Modal costs unavailable. No other usage recorded." : "No usage in this period"}</div> : <>
+        {!hasUsage(report.totals) && !report.totals.missingUsageTurns && !report.totals.unpricedTurns
+          ? <div className="notice">{report.modalCostsIncomplete ? "Modal costs unavailable. No other usage recorded." : "No usage in this period"}</div> : <>
           <div className="usage-stats">
+            <div><span>Est. total</span><strong>{estimatedTotal(report.totals, report.modalCostsIncomplete)}</strong></div>
             <div><span>Tokens</span><strong><Tokens usage={report.totals} /></strong></div>
             <div><span>Model cost</span><strong>{money(report.totals.estimatedCostUsd)}</strong></div>
             {(report.totals.modalCost || report.totals.vm) && <div>
@@ -229,16 +282,27 @@ export function UsageDashboard({ userId, title, back, all, openThread }: {
             </div>}
             <div><span>Threads</span><strong>{number(threads.length)}</strong></div>
           </div>
+          {!!(report.totals.unpricedTurns || report.totals.missingUsageTurns) &&
+            <p className="usage-modal-note">Partial estimates exclude turns with missing usage and calls without a price. A dash means the amount is unavailable.</p>}
           <ModalNote report={report} />
+        </>}
+        {!!report.users?.length && <UserTable users={report.users} openUser={openUser} />}
+        {(threads.length > 0 || hasUsage(report.totals)) && <>
           {report.models.some(hasUsage) && <section className="usage-section"><h3>By model</h3><ModelTable models={report.models} /></section>}
           <UsageGraphs daily={report.daily} />
           {threads.length > 0 && <section className="usage-section"><h3>By thread</h3>
             <div className="usage-table-scroll"><table className="usage-table">
               <thead><tr><th>Thread</th><th>Tokens</th><th>Models</th>{report.totals.modalCost && <th className="usage-modal-column">Modal</th>}</tr></thead>
               <tbody>{threads.map(thread => <tr key={thread.id}>
-                <td><button className="usage-thread-link" onClick={() => openThread(thread.userId, thread.id, true)}>{thread.title}</button>
+                <td>{thread.minecraft ? <>
+                  <strong>Minecraft</strong>{names.has(thread.userId) && <> · <bdi>{names.get(thread.userId)}</bdi></>}
+                  <small>{playerTime(thread.minecraft)}</small>
+                  <small>Est. total · {estimatedTotal(thread, thread.minecraft.modalCostsIncomplete)}</small>
+                </> : <>
+                  <button className="usage-thread-link" onClick={() => openThread(thread.userId, thread.id, true)}>{thread.title}</button>
                   <small>{thread.archived ? "Archived · " : ""}<button onClick={() => openThread(thread.userId, thread.id, false)}>Messages <IconArrowUpRight aria-hidden="true" size={11} /></button>
                     {!!thread.vm?.operations && ` · ${vmSummary(thread.vm)}`}</small>
+                </>}
                   {thread.modalCost && <small className="usage-modal-mobile">Modal {modalMoney(thread.modalCost)}</small>}</td>
                 <td><Tokens usage={thread} /></td><td>{money(thread.estimatedCostUsd)}</td>
                 {report.totals.modalCost && <td className="usage-modal-column">{thread.modalCost ? modalMoney(thread.modalCost) : "—"}</td>}

@@ -91,7 +91,8 @@ try {
     await avatar.waitFor();
     await avatar.evaluate(image => (image as HTMLImageElement).decode());
     assert.equal(await input.inputValue(), "");
-    assert.equal(await page.locator('input[type="file"], .chat-toybox').count(), 0);
+    assert.equal(await page.locator('input[type="file"]').count(), 0);
+    assert.equal(await page.locator(".chat-toybox").count(), 1);
     const toggle = page.getByRole("button", { name: mobile ? "Озвучивание ответов" : "Spoken replies" });
     const slider = page.getByRole("slider", { name: mobile ? "Громкость" : "Volume" });
     const toggleMute = async () => {

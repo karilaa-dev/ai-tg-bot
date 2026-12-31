@@ -10,6 +10,7 @@
 | Codex App Server | Runs inside Modal and owns the turn loop, commands, edits, native tools, questions, compaction and forks. |
 | Database | Uses SQLite by default. Set `DB_URL` for PostgreSQL. |
 | Modal | Starts the server for a turn and stores workspaces, attachments and Codex rollouts on a per-user Volume. |
+| [Minecraft in Toybox](minecraft/README.md) | Optional pinned management chat, separate per-user SQLite storage, and an on-demand Azalea player. |
 | Browser Use Cloud | Adds optional interactive browsing, screenshots, and downloads. |
 | Web search | Native Codex search. Tavily provides optional URL extraction. |
 

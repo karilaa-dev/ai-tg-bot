@@ -205,6 +205,30 @@ describe("renderSystemPrompt", () => {
     expect(offline).toContain("Never invent a chat link");
   });
 
+  it("routes live Minecraft tasks from regular chats and keeps advice and file analysis here", async () => {
+    const config = loadTestConfig({ WEB_ENABLED: true, WEB_PUBLIC_URL: "https://bot.example",
+      MINECRAFT_CLIENT_ID: "private-client", MINECRAFT_TOKEN_KEY: "a".repeat(64), MINECRAFT_IMAGE_ID: "im-private" });
+    const device = { deviceId: fixtureUuid(5), name: "PC", mode: "full", platform: "linux", folder: "/work" } as const;
+    for (const computer of [undefined, device]) {
+      const prompt = await renderSystemPrompt(config, computer);
+      expect(prompt).toContain("Toybox → Minecraft");
+      expect(prompt).toContain("server administration and file analysis");
+      for (const origin of ["telegram", "web"] as const) {
+        const client = renderDeliveryPrompt({ config, origin, thread: { ...thread, codex_thread_id: "resumed" }, device: computer });
+        expect(client).toContain("Do not play Minecraft");
+        expect(client).toContain("[Toybox → Minecraft](https://bot.example/?view=minecraft)");
+        expect(client).toContain("Nothing transfers automatically");
+        expect(client).not.toMatch(/private-client|im-private|a{64}/);
+      }
+    }
+    for (const missing of ["WEB_ENABLED", "MINECRAFT_CLIENT_ID", "MINECRAFT_TOKEN_KEY", "MINECRAFT_IMAGE_ID"]) {
+      const client = renderDeliveryPrompt({ config: { ...config, [missing]: undefined } });
+      expect(client).toContain("Do not play Minecraft");
+      expect(client).toContain("unavailable on this installation");
+      expect(client).not.toContain("?view=minecraft");
+    }
+  });
+
   it("changes only the interactive guidance for the client that sent the latest message", async () => {
     const config = loadTestConfig({ WEB_ENABLED: true, WEB_PUBLIC_URL: "https://bot.example",
       WEB_TELEGRAM_CLIENT_ID: "123", WEB_TELEGRAM_CLIENT_SECRET: "private-login-secret" });

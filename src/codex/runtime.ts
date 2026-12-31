@@ -14,6 +14,7 @@ import { SANDBOX_WORKSPACE } from "../sandbox/paths.js";
 import type { CommandRuntime } from "../sandbox/types.js";
 import { asRecord, stringField } from "../util/records.js";
 import { CodexCredentials, NoChatGPTLogin, type Login } from "./credentials.js";
+import { loginCodex, openThread, threadDefaults, turnSignal } from "./session.js";
 import { IDLE_COMPACTION_LEAD_MS } from "./cache-policy.js";
 import { additionalContext, startupMemory, userInput } from "./inputs.js";
 import { RpcError, type CodexRpc, type Params } from "./rpc.js";
@@ -55,10 +56,6 @@ function threadId(response: Params) {
   return id;
 }
 
-function timeout(signal: AbortSignal | undefined, ms: number) {
-  return AbortSignal.any([...(signal ? [signal] : []), ...(ms ? [AbortSignal.timeout(ms)] : [])]);
-}
-
 export class CodexRuntimeManager implements CodexRuntimeService {
   readonly credentials: CodexCredentials;
   readonly browserRuntime?: BrowserUseRuntimeManager;
@@ -88,14 +85,13 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     return {
       // Codex rebuilds the developer message from this configuration when compacting.
       developerInstructions: await renderSystemPrompt(config, device),
-      model: config.CODEX_MODEL,
+      ...threadDefaults(config),
       ...(device ? {} : { cwd: SANDBOX_WORKSPACE, permissions: "chat" }),
       approvalPolicy: apps ? { granular: {
         sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true,
       } } : "never",
       // ChatGPT apps and plugin bundles are independent. Apply the full policy
       // on every start, resume and fork, including on a previous Modal image.
-      useSearchMcp: false,
       config: {
         // agents.enabled covers the original backend. V2 takes precedence
         // when enabled, so explicitly turn both off for every thread operation.
@@ -126,7 +122,6 @@ export class CodexRuntimeManager implements CodexRuntimeService {
           ...(imageGeneration === "native" ? [] : [{ name: "imagegen", enabled: false }]),
         ] },
       },
-      serviceTier: config.CODEX_FAST_MODE ? "priority" : "default",
     };
   }
 
@@ -151,43 +146,22 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     const scope = { userId: thread.user_id, threadId: thread.id, signal, retryStartup: options.retryStartup };
     const run = (login: Login) => commandRuntime.withCodex!(scope, async rpc => {
       if (!!thread.device_workspace !== (rpc instanceof DeviceCodexRpc)) throw new Error("Unexpected Codex workspace.");
-      let current = login;
-      let refreshing: Promise<typeof current> | undefined;
-      let refreshFailed = false;
-      const recordAuth = (accepted: boolean) => {
-        if (current.type === "chatgptAuthTokens") this.credentials.recordAuth(current.accessToken, accepted);
-      };
-      rpc.onRequest = async (method, params, cancelled) => {
-        if (method !== "account/chatgptAuthTokens/refresh" || current.type !== "chatgptAuthTokens") return;
-        if (params.previousAccountId && params.previousAccountId !== current.chatgptAccountId) {
-          throw new Error("Unexpected Codex account.");
-        }
-        const active = AbortSignal.any([signal, cancelled]);
-        refreshing ??= this.credentials.oauth(active, current).catch(error => {
-          if (!active.aborted) {
-            refreshFailed = true;
-            recordAuth(false);
-          }
-          throw error;
-        });
-        current = await refreshing;
-        refreshing = undefined;
-        if (current.type !== "chatgptAuthTokens") throw new Error("Expected a ChatGPT login.");
-        return { accessToken: current.accessToken, chatgptAccountId: current.chatgptAccountId, chatgptPlanType: null };
-      };
       const chatgpt = login.type === "chatgptAuthTokens";
+      let auth: Awaited<ReturnType<typeof loginCodex>> | undefined;
       try {
-        const result = await rpc.request("account/login/start", login, signal);
-        if (result.type !== login.type) throw new RetryableCodexFailure();
+        auth = await loginCodex(rpc, this.credentials, login, signal);
         return await operation({
-          rpc, signal, recordAuth, refreshFailed: () => refreshFailed,
+          rpc, signal, ...auth,
           provider: chatgpt ? "openai-codex" : "openai", allowRetry: chatgpt && !!apiKey,
           imageGeneration: chatgpt ? "native" : apiOnly ? "api" : "off",
         });
       } catch (error) {
         if (chatgpt && error instanceof RpcError) {
-          if (unauthorized(error.data?.codexErrorInfo)) recordAuth(false);
-          if (error.method === "account/login/start" || (error.method === "thread/sample" && refreshFailed)) {
+          if (unauthorized(error.data?.codexErrorInfo) && login.type === "chatgptAuthTokens") {
+            if (auth) auth.recordAuth(false);
+            else this.credentials.recordAuth(login.accessToken, false);
+          }
+          if (error.method === "account/login/start" || (error.method === "thread/sample" && auth?.refreshFailed())) {
             throw new RetryableCodexFailure();
           }
         }
@@ -227,7 +201,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
       const controller = new AbortController();
       this.active.set(thread.id, controller);
       const { config, repos } = this.deps;
-      const signal = timeout(AbortSignal.any([controller.signal, ...(input.signal ? [input.signal] : [])]), config.CODEX_TURN_TIMEOUT_MS);
+      const signal = turnSignal(AbortSignal.any([controller.signal, ...(input.signal ? [input.signal] : [])]), config.CODEX_TURN_TIMEOUT_MS);
       try {
         const start = await userInput(bridge, message, signal);
         let saved = current.codex_thread_id;
@@ -236,11 +210,9 @@ export class CodexRuntimeManager implements CodexRuntimeService {
           const { rpc, signal, provider, imageGeneration } = connection;
           const apps = !device && provider === "openai-codex" ? await appAccess(rpc, signal, path => bridge.canUseReadOnlyPath(path)) : undefined;
           const settings = await this.settings(imageGeneration, rpc, apps);
-          const response = saved
-            ? await rpc.request("thread/resume", { ...settings, threadId: saved, excludeTurns: true }, signal)
-            : await rpc.request("thread/start", {
-              ...settings, historyMode: "paginated", dynamicTools: dynamicTools(bridge.buildInput(imageGeneration)),
-            }, signal);
+          const response = await openThread(rpc, settings, saved, () => ({
+            dynamicTools: dynamicTools(bridge.buildInput(imageGeneration)),
+          }), signal);
           const id = threadId(response);
           if (saved && id !== saved) throw new Error("Codex resumed a different thread.");
           const model = stringField(response, "model") ?? config.CODEX_MODEL;
@@ -281,7 +253,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     const { config } = this.deps;
     // An unattended request must not hold the chat indefinitely if the provider stalls.
     const timeoutMs = config.CODEX_TURN_TIMEOUT_MS || (idle ? IDLE_COMPACTION_LEAD_MS : 0);
-    return this.connect(current, timeout(signal, timeoutMs), async connection => {
+    return this.connect(current, turnSignal(signal, timeoutMs), async connection => {
       if (idle && connection.provider !== idle.provider) throw new Error("The cached provider changed.");
       const resumed = await connection.rpc.request("thread/resume", { ...await this.settings(connection.imageGeneration, connection.rpc), threadId: id, excludeTurns: true }, connection.signal);
       // Provisioning a fresh VM can outlast the remaining cache window.
@@ -306,7 +278,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
       if (lastTurnId) throw new Error("Missing Codex source checkpoint.");
       return;
     }
-    await this.connect(destination, timeout(signal, 0), async ({ rpc, signal, imageGeneration }) => {
+    await this.connect(destination, turnSignal(signal, 0), async ({ rpc, signal, imageGeneration }) => {
       const response = await rpc.request("thread/fork", {
         ...await this.settings(imageGeneration, rpc), threadId: current.codex_thread_id, lastTurnId, excludeTurns: true,
       }, signal);
@@ -319,7 +291,7 @@ export class CodexRuntimeManager implements CodexRuntimeService {
     const thread = await repos.threads.get(input.threadId);
     const id = thread?.codex_thread_id;
     if (!thread || !id) throw new Error("No completed Codex conversation for a title.");
-    return this.connect(thread, timeout(undefined, config.THREAD_TITLE_TIMEOUT_MS), async ({ rpc, signal, imageGeneration, recordAuth }) => {
+    return this.connect(thread, turnSignal(undefined, config.THREAD_TITLE_TIMEOUT_MS), async ({ rpc, signal, imageGeneration, recordAuth }) => {
       await rpc.request("thread/resume", { ...await this.settings(imageGeneration, rpc), threadId: id, excludeTurns: true }, signal);
       const page = await rpc.request("thread/turns/list", { threadId: id, limit: 1 }, signal);
       const last = Array.isArray(page.data) ? asRecord(page.data[0]) : undefined;
