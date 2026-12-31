@@ -153,6 +153,8 @@ try {
   await page.locator(".mc-server").getByText(/Calcite/).waitFor();
   if (!live) await page.locator(".mc-server img").waitFor();
   await page.locator(".mc-owner-review").getByText("Builder").waitFor();
+  const idlePolicy = page.getByText("The bot disconnects after 30 minutes with no open tasks.");
+  await idlePolicy.waitFor();
   await screenshot("confirm");
   await button("Add to Toybox").click();
   await page.locator(".toybox-thread img").waitFor();
@@ -177,6 +179,7 @@ try {
   assert.equal((await db.db.query(sql`select id from toybox_threads where toy='minecraft'`)).length, 0);
   await button("Connect").click();
   await button("Disconnect").waitFor({ timeout: 25000 });
+  await idlePolicy.waitFor();
   if (!live) await store.change(42, async ({ state }, log) => {
     state.last = { dimension: "minecraft:overworld", position: [-348,70,-30], health: 19, food: 17, used: 4, at: Date.now() };
     await log({ kind: "status", text: "minecraft:overworld · -348, 70, -30", snapshot: state.last });
@@ -239,18 +242,33 @@ try {
     const check = { id: "inventory-check", title: "Confirm in-game inventory" };
     const signal = new AbortController().signal;
     await minecraft.handle(42, { tool: "mc_task", args: { ...check, state: "running" } }, signal);
-    const inspect = await minecraft.players.play(42, { task: check.id, generation: 0, op: "inspect",
-      pos: [-346, 70, -30] }, signal) as { inspection: string; storage: { slot: number; item: string }[] };
-    assert(inspect.inspection);
-    const move = (slot: number, inspection: string) => minecraft.players.play(42, { task: check.id, generation: 0, op: "move_stack",
-      pos: [-346, 70, -30], inspection, slot, item: "minecraft:oak_planks", count: 16 }, signal);
-    const moved = await move(inspect.storage.find(s => s.item === "minecraft:oak_planks")!.slot, inspect.inspection) as { inspection: string; inventory: { slot: number; item: string }[] };
+    const generation = (await store.load(42))!.state.generation;
+    const play = (script: string, inspection?: string) => minecraft.players.play(42,
+      { task: check.id, generation, script, inspection }, signal);
+    const planks = "minecraft:oak_planks";
+    const readChest = async (script: string, inspection?: string) => {
+      const plan = await play(script, inspection) as {
+        inspection: string; error?: string; results: { slots: { slot: number; item: string; count: number }[] }[];
+      };
+      assert(!plan.error && plan.inspection, plan.error ?? "Expected an open chest");
+      const stack = plan.results.at(-1)!.slots.find(s => s.item === planks);
+      assert(stack && stack.count === 16);
+      return { slot: stack.slot, inspection: plan.inspection };
+    };
+    const shift = (stack: { slot: number; inspection: string }) =>
+      readChest("click-slot " + stack.slot + " shift\nwait 4\nscreen", stack.inspection);
+    const original = await readChest("interact -346 70 -30\nwait 4\nscreen");
+    assert(original.slot >= 300);
+    const moved = await shift(original);
+    assert(moved.slot < 36);
     try {
       await page.locator(".mc-stack").getByText(/minecraft:oak_planks/).waitFor();
       await page.waitForFunction(() => document.querySelector<HTMLImageElement>(".mc-hotbar img")?.naturalWidth === 32);
       await screenshot("inventory-live");
     } finally {
-      await move(moved.inventory.find(s => s.item === "minecraft:oak_planks")!.slot, moved.inspection);
+      const restored = await shift(moved);
+      assert(restored.slot >= 300);
+      await play("close");
     }
     await minecraft.handle(42, { tool: "mc_task", args: { ...check, state: "done" } }, signal);
     await page.locator(".mc-stack").waitFor({ state: "detached" });
@@ -265,6 +283,7 @@ try {
   await input.press("Enter");
   const card = page.locator(".chat-question-choices");
   await card.waitFor({ timeout: live ? 120000 : 12000 });
+  await idlePolicy.waitFor({ state: "hidden" });
   await screenshot("question");
   if (!live) {
     // Dismissing in another tab must leave this tab's task answerable.
@@ -313,6 +332,7 @@ try {
     assert(snap.terra?.every(msg => msg.role !== "user"));
     assert(snap.terra?.some(msg => msg.role !== "system" && msg.text), "Expected an agent reply");
   }
+  await idlePolicy.waitFor();
   await screenshot("done");
   let fromChat: string | undefined;
   if (!live) {
@@ -387,6 +407,7 @@ try {
   if (!live) await page.getByText("The note is here.").first().waitFor();
   await button("Disconnect").click();
   await button("Connect").waitFor();
+  await idlePolicy.waitFor({ state: "hidden" });
   if (!live) {
     await button("Connect").click();
     await button("Disconnect").waitFor();

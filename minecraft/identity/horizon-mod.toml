@@ -1,0 +1,26 @@
+id = "toybox_identity"
+name = "Toybox player identity"
+version = "0.1.0"
+description = "Keep the session on one server and report player identities to the local controller."
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+game = "26.4.1"
+horizon = "66610a21ef0f07dd79a9c333f58d96a10c3b4186"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"
+
+[[native.mixin]]
+id = "navigation"
+target = "horizon_client::game::client_tick::Game::tick_client_lead"
+kind = "HEAD"
+helper = "src/navigation.rs"
+bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }]
+
+[[native.mixin]]
+id = "handshake"
+target = "horizon_client_lib::net::open_server_socket"
+kind = "RETURN"
+helper = "src/handshake.rs"
+bindings = [{ name = "result", ty = "horizon_protocol::Result<(Connection, String, u16)>", value = "$value" }]

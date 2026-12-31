@@ -44,15 +44,11 @@ export function testSetup(store: MinecraftStore, status?: ServerInfo) {
 // Only the live test uses this transport. It cannot select an arbitrary
 // offline identity or destination. The same relay handles both environments.
 export function calciteProvider(root: string): GameProvider {
-  const child = (mode: "serve" | "attach") => spawn("python3", ["-I", "-c", `
-import sys, asyncio
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv[3]).parent))
-import relay
-relay.ROOT = Path(sys.argv[1])
-relay.SOCKET = str(relay.ROOT / "player.sock")
-asyncio.run(relay.bridge() if sys.argv[2] == "attach" else relay.serve("779", [sys.argv[3], "--offline-test"]))
-`, root, mode, resolve(process.env.MINECRAFT_PLAYER_DIR ?? "../toybox-azalea/dist", "player-779")], { env: { PATH: process.env.PATH } });
+  const dir = process.env.MINECRAFT_PLAYER_DIR;
+  if (!dir) throw new Error("Set MINECRAFT_PLAYER_DIR to the output of bun run minecraft:build.");
+  const child = (mode: "serve" | "attach") => spawn("node", [
+    resolve(dir, "player/relay.mjs"), mode === "serve" ? "779" : "attach", root,
+  ], { env: { PATH: process.env.PATH } });
   let proc: ReturnType<typeof child> | undefined;
   return {
     async open(bot, token, event, lost) {
@@ -67,7 +63,7 @@ asyncio.run(relay.bridge() if sys.argv[2] == "attach" else relay.serve("779", [s
       const player = proc;
       const ended = new Promise<void>(resolve => player.once("exit", () => resolve()));
       return connectPlayer({ detach() { bridge.kill(); },
-        async terminate() { if (player.exitCode === null) await ended; } }, {
+        async terminate() { if (player.exitCode === null && !player.signalCode) await ended; } }, {
         stdin: Writable.toWeb(bridge.stdin) as WritableStream<Uint8Array>,
         stdout: Readable.toWeb(bridge.stdout) as unknown as ReadableStream<Uint8Array>,
         stderr: Readable.toWeb(bridge.stderr) as unknown as ReadableStream<Uint8Array>,

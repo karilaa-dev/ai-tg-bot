@@ -30,12 +30,11 @@ export async function workshop() {
   }
   const positions = (reply: string) => [...reply.matchAll(/entity data: \[([-\d.]+)d, ([-\d.]+)d, ([-\d.]+)d\]/g)]
     .map(match => match.slice(1).map(Number));
-  const cube = "-354 139 -36 -278 146 -24";
-  const floor = "-354 139 -36 -278 139 -24";
-  const canal = "-352 140 -28 -279 140 -26";
+  const cube = "-354 139 -36 -315 146 -24";
+  const floor = "-354 139 -36 -315 139 -24";
   const fixtureTag = "toybox_test_" + crypto.randomUUID().replaceAll("-", "");
   const entities = "@e[tag=" + fixtureTag + "]";
-  const loose = "x=-354,y=139,z=-36,dx=76,dy=7,dz=12";
+  const loose = "x=-354,y=139,z=-36,dx=39,dy=7,dz=12";
   const compareAir = "execute if blocks " + cube + " -354 310 -36 all run difficulty";
   assert.match(await run(), /There are 0 of a max/);
   let home: number[] | undefined;
@@ -45,7 +44,7 @@ export async function workshop() {
   const opponent = "@e[tag=" + fixtureTag + ",limit=1]";
   const armor = { head: "iron_helmet", chest: "iron_chestplate", legs: "iron_leggings", feet: "iron_boots" };
   return {
-    async prepare(position: number[], delivery = false) {
+    async prepare(position: number[]) {
       assert(position.length === 3 && position.every(Number.isFinite));
       assert(Math.abs(position[0] + 348) < 5 && position[1] === 70 && Math.abs(position[2] + 30) < 5);
       const check = await run("execute if entity @a[name=astra,gamemode=creative] run difficulty", compareAir);
@@ -53,9 +52,9 @@ export async function workshop() {
       assert.equal(check.match(/The difficulty is/g)?.length, 2, "Need creative astra and a clear test area");
       home = position;
       await run("fill " + floor + " minecraft:light_blue_concrete keep",
-        ...(delivery ? [] : ["setblock -348 140 -29 minecraft:smooth_stone keep",
+        "setblock -348 140 -29 minecraft:smooth_stone keep",
         'setblock -352 140 -33 minecraft:chest[facing=south]{Items:[{Slot:0b,id:"minecraft:stone_bricks",count:4},{Slot:1b,id:"minecraft:oak_planks",count:3},{Slot:2b,id:"minecraft:iron_ingot",count:23}]} keep',
-        'setblock -344 140 -33 minecraft:chest[facing=south]{Items:[{Slot:0b,id:"minecraft:iron_ingot",count:55}]} keep']),
+        'setblock -344 140 -33 minecraft:chest[facing=south]{Items:[{Slot:0b,id:"minecraft:iron_ingot",count:55}]} keep',
         "tp astra -347.5 140 -27.5", "gamemode survival astra");
       await delay(550);
     },
@@ -138,11 +137,6 @@ export async function workshop() {
       await run("setblock -344 141 -33 air");
       await delay(200);
     },
-    async launchLane() {
-      assert(home);
-      await run("tp astra -350.5 140 -25.5", "item replace entity astra armor.chest with minecraft:elytra");
-      await delay(450);
-    },
     async crops() {
       assert(home);
       await run("fill -342 140 -35 -337 140 -32 glowstone keep",
@@ -177,13 +171,9 @@ export async function workshop() {
       await delay(1150);
       const gear = kind === "skeleton" ? 'equipment:{mainhand:{id:"minecraft:bow",count:1}}' : 'IsBaby:0b';
       const reply = await run('summon ' + kind + ' -324.5 140 -29.5 {' + gear + ',Tags:["' + fixtureTag + '"]}',
-        "data get entity " + opponent + " Health", "data get entity " + opponent + " equipment",
-        "data get entity " + opponent + " UUID");
+        "data get entity " + opponent + " Health", "data get entity " + opponent + " equipment");
       assert.match(reply, /entity data: 20.0f/);
       if (kind === "skeleton") assert.match(reply, /minecraft:bow/);
-      const id = reply.match(/entity data: \[I; ([-\d, ]+)\]/);
-      assert(id, "Expected the server UUID");
-      return id[1].split(",").map(part => (Number(part) >>> 0).toString(16).padStart(8, "0")).join("");
     },
     async verifyDuel() {
       assert(arena);
@@ -207,49 +197,6 @@ export async function workshop() {
       await run('summon cow -331.5 140 -32.5 {PersistenceRequired:1b,Tags:["' + fixtureTag + '"]}');
       await delay(720);
     },
-    async lane(surface: "water" | "blue_ice") {
-      assert(home);
-      await run("ride astra dismount", "kill " + entities,
-        "fill -353 140 -29 -278 140 -25 light_blue_concrete keep",
-        // Keep the open channel liquid in cold biomes, without changing any gamerules.
-        "fill -352 139 -28 -279 139 -26 sea_lantern",
-        ...(surface === "blue_ice" ? ["fill -353 141 -29 -278 143 -29 glass keep",
-          "fill -353 141 -25 -278 143 -25 glass keep","fill -353 144 -29 -278 144 -25 sea_lantern keep"] : []),
-        "fill " + canal + " " + surface,
-        "tp astra -352.5 141 -26.5 -90 0",
-        'summon oak_boat -350.5 141 -26.5 {Rotation:[-90.0f,0.0f],Tags:["' + fixtureTag + '"]}');
-      await delay(1150);
-    },
-    async docks() {
-      assert(home);
-      await this.lane("blue_ice");
-      await run("fill -353 140 -34 -278 140 -30 light_blue_concrete keep",
-        "fill -352 140 -33 -279 140 -31 blue_ice", "fill -353 141 -34 -278 143 -34 glass",
-        "fill -353 144 -34 -278 144 -30 sea_lantern", "fill -292 141 -29 -286 143 -29 air",
-        "fill -289 140 -33 -286 140 -26 light_blue_concrete",
-        "setblock -288 141 -29 chest[facing=south]",
-        'setblock -353 141 -25 chest[facing=north]{Items:[{Slot:0b,id:"minecraft:iron_ingot",count:23}]}',
-        'summon oak_boat -290.5 141 -31.5 {Rotation:[90.0f,0.0f],Tags:["' + fixtureTag + '"]}');
-      await delay(800);
-    },
-    async dockPositions() {
-      assert(home);
-      return positions(await run("data get entity astra Pos",
-        "execute as @e[type=oak_boat,tag=" + fixtureTag + "] run data get entity @s Pos"));
-    },
-    async verifyDelivery() {
-      assert(home);
-      const reply = await run("data get block -353 141 -25 Items", "data get block -288 141 -29 Items");
-      assert.match(reply, /-353, 141, -25[^\n]*\[\]/);
-      assert.match(reply, /-288, 141, -29[^\n]*minecraft:iron_ingot/);
-      assert.match(reply, /-288, 141, -29[^\n]*count: 23/);
-    },
-    async verifyRide() {
-      assert(home);
-      const reply = await run("data get entity astra Pos",
-        "data get entity @e[type=oak_boat,tag=" + fixtureTag + ",limit=1] Pos");
-      return positions(reply);
-    },
     async reset() {
       if (!home) return;
       if (arena) {
@@ -262,14 +209,17 @@ export async function workshop() {
       assert.match(await run(), /There are 1 of a max of 2 players online: astra/, "Reconnect the test player before removing the floor");
       // Only remove the materials supplied by this fixture, inside the area
       // checked empty before the run. Do not clear the rest of the world.
-      await run("ride astra dismount", "gamemode creative astra", "tp astra " + home.join(" "),
-        ...["coal", "stick", "torch", "chest", "elytra", "iron_ingot", "stone_bricks", "oak_planks", "wheat_seeds", "wheat", "carrot", "potato",
+      // Calcite keeps equipped armor outside Inventory. Clear only fixture
+      // gear in the slots that this scenario populated.
+      const gear = arena ? armor : recovery ? { head: armor.head } : {};
+      await run("gamemode creative astra", "tp astra " + home.join(" "),
+        ...Object.entries(gear).map(([slot, item]) => "execute if items entity astra armor." + slot +
+          " minecraft:" + item + " run item replace entity astra armor." + slot + " with minecraft:air"),
+        ...["coal", "stick", "torch", "chest", "iron_ingot", "stone_bricks", "oak_planks", "wheat_seeds", "wheat", "carrot", "potato",
           "beetroot_seeds", "beetroot", "poisonous_potato", "netherite_sword", "beef", "leather",
           ...(recovery ? ["iron_helmet", "iron_sword", "bread"] : []),
           ...(arena ? [...Object.values(armor), "iron_sword", "rotten_flesh", "bone", "bow", "arrow", "iron_shovel"] : [])].map(item => "clear astra minecraft:" + item),
-        "kill " + entities,
-        "fill " + canal + " air replace water", "setblock -340 140 -34 air",
-        "fill " + cube + " air",
+        "kill " + entities, "setblock -340 140 -34 air", "fill " + cube + " air",
         "kill @e[type=item," + loose + "]", "kill @e[type=experience_orb," + loose + "]");
       await delay(500);
       const restored = await run(compareAir, "data get entity astra Pos", "data get entity astra Inventory");

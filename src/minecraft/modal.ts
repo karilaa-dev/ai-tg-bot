@@ -10,12 +10,13 @@ import { resolveServer } from "./server.js";
 
 export interface Player {
   run(command: Record<string, unknown>, id?: string): Promise<unknown>;
+  setIdleDeadline?(until: number | null): void;
   detach(): void;
   logout(): Promise<void>;
 }
 const frameSchema = z.object({
   id: z.string().optional(), result: z.unknown().optional(), error: z.string().optional(),
-  event: z.enum(["attached", "ready", "chat", "progress", "left", "status", "death", "inventory"]).optional(),
+  event: z.enum(["attached", "ready", "chat", "left", "status", "death", "inventory"]).optional(),
   login: z.boolean().optional(), uuid: z.string().nullish(), name: z.string().nullish(), text: z.string().optional(),
   whisper: z.boolean().optional(), authenticated: z.boolean().optional(), reason: z.string().nullish(), eventId: z.string().optional(),
   inventory: z.object({ selected: z.number().int().min(0).max(8), slots: z.array(z.object({
@@ -24,7 +25,7 @@ const frameSchema = z.object({
   })).max(41) }).optional(),
   snapshot: z.object({ position: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
     dimension: z.string().max(256), food: z.number(), health: z.number(), used: z.number() }).nullish(),
-  action: z.string().optional(), at: z.number().int().optional(),
+  at: z.number().int().optional(),
 });
 export type Frame = z.infer<typeof frameSchema>;
 export interface GameProvider {
@@ -32,21 +33,27 @@ export interface GameProvider {
   terminate(bot: Bot): Promise<void>;
   close(): void;
 }
-const relay = ["python3", "-I", "/usr/local/bin/relay.py"];
+const relay = ["node", "/opt/horizon/relay.mjs"];
 export class PlayerGone extends Error {}
 export class PlayerNotReady extends Error {}
 export class PlayerActionError extends Error {}
 export class ModalPlayers implements GameProvider {
   constructor(private config: AppConfig, private readonly client = createModalClient(config)) {}
   // Modal reserves names atomically. One Java account gets one live player,
-  // even if linked twice. Its volume and authorization still belong to a thread.
+  // even if linked twice. Recovery also requires the matching thread and session.
   private name(bot: Bot) { return "mc-" + bot.profile.uuid; }
-  private async existing(bot: Bot) {
+  private async existing(bot: Bot, attach = false) {
     let vm: Sandbox | undefined;
     try {
       vm = await this.client.sandboxes.fromName(this.config.MODAL_APP_NAME, this.name(bot));
       const tags = await vm.getTags();
       if (!bot.state.session || !bot.thread || tags.session !== bot.state.session || tags.bot !== bot.thread) throw new PlayerGone();
+      // An incompatible relay cannot be reattached. Stop only the matching
+      // session so that its name is free for the next login.
+      if (attach && tags.runtime !== "horizon") {
+        await vm.terminate({ wait: true });
+        throw new PlayerGone();
+      }
       return vm;
     } catch (error) {
       vm?.detach();
@@ -76,16 +83,18 @@ export class ModalPlayers implements GameProvider {
       if (!/^im-[a-zA-Z0-9_-]+$/.test(imageId)) throw new PlayerNotReady("Missing Minecraft player image");
       const { host, port, socket } = await resolveServer(bot.server.address);
       login = { token, name: bot.profile.name, uuid: bot.profile.uuid, host, port, socket };
-      const [app, image, volume] = await Promise.all([
+      const [app, image] = await Promise.all([
         this.client.apps.fromName(this.config.MODAL_APP_NAME), this.client.images.fromId(imageId),
-        this.client.volumes.fromName("mc-" + bot.thread, { version: 2, createIfMissing: true }),
       ]);
       vm = await this.client.sandboxes.create(app, image, {
-        name: this.name(bot), runtime: "vm", ...MODAL_REQUESTS, memoryLimitMiB: 1024, cpuLimit: 1,
-        timeoutMs: MAX_LIFETIME_MS, includeOidcIdentityToken: false, volumes: { "/minecraft": volume },
-        tags: { bot: bot.thread, session: bot.state.session, volume: "mc-" + bot.thread }, command: [...relay, String(bot.server.protocol)],
+        name: this.name(bot), runtime: "vm", ...MODAL_REQUESTS, memoryLimitMiB: 1024, cpuLimit: 2,
+        timeoutMs: MAX_LIFETIME_MS, includeOidcIdentityToken: false,
+        // Billing groups sandbox costs by the volume tag, even for players
+        // without a mounted volume.
+        tags: { bot: bot.thread, session: bot.state.session, runtime: "horizon", volume: "mc-" + bot.thread },
+        command: [...relay, String(bot.server.protocol)],
       });
-    } else vm = await this.existing(bot);
+    } else vm = await this.existing(bot, true);
     const process = await vm.exec([...relay, "attach"], { mode: "binary", timeoutMs: MAX_LIFETIME_MS })
       .catch(error => {
         vm.detach();
@@ -105,6 +114,7 @@ export async function connectPlayer(vm: { detach(): void; terminate(options: { w
   const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
   const closed = new AbortController();
   let joined = false;
+  let idleUntil: number | null | undefined;
   let loggingOut = false;
   let detached = false;
   const ready = Promise.withResolvers<void>();
@@ -138,6 +148,11 @@ export async function connectPlayer(vm: { detach(): void; terminate(options: { w
         throw error;
       } finally { pending.delete(id); }
     },
+    setIdleDeadline(until) {
+      if (closed.signal.aborted || idleUntil === until) return;
+      idleUntil = until;
+      void send({ idleUntil }).catch(error => finish(error));
+    },
     detach() { finish(new Error("Player detached"), false); },
     async logout() {
       loggingOut = true;
@@ -169,7 +184,7 @@ export async function connectPlayer(vm: { detach(): void; terminate(options: { w
           const payload = login;
           login = undefined;
           await send(payload);
-        } else if (frame.event === "ready" || frame.event === "attached" && frame.uuid) {
+        } else if (frame.event === "ready") {
           if (login || frame.uuid !== uuid) throw new PlayerGone("Unexpected player");
           joined = true;
           ready.resolve();

@@ -1,63 +1,82 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { pipeline } from "node:stream/promises";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { digest, game, releaseArchive, root, verifyRuntime } from "./horizon.js";
 
-// Compile once in the player repository. Packaging and connections have no
-// Cargo dependency. Publishing is an explicit, separate operation.
-const root = fileURLToPath(new URL("../", import.meta.url));
-const release = "https://github.com/karilaa-dev/toybox-azalea/releases/download/v0.1.0";
-// Pin the reviewed release manifest here. A replaced GitHub asset must fail verification.
-const pinned = `aa45022904f7588a8e332a13ba331720d1f43e0a5bc28458acd5f1ac6670c105  player-778
-89855454134dc33720a6f65df005c080c3e5c7ea108c69c14b5156d1fcdcf662  player-779
-f1ea597ba13d29a090945429bf2f383f6bce21c86ab25489e3022af39b5c2f57  relay.py
-`;
-const names = ["player-778", "player-779", "relay.py"];
-const base = "python:3.13-slim-trixie";
-const install = "cd /usr/local/bin && sha256sum -c SHA256SUMS && chmod 755 player-77? && chmod 644 relay.py && test -s /etc/ssl/certs/ca-certificates.crt && mkdir -p /minecraft";
-const dockerfile = ["FROM " + base, "COPY " + names.join(" ") + " SHA256SUMS /usr/local/bin/", "RUN " + install, ""].join("\n");
+const files = ["horizon.tar.gz", "relay.mjs", "SHA256SUMS"];
+const base = "node:24-trixie-slim";
+const destination = "/opt/horizon";
+const install = [
+  "sha256sum -c SHA256SUMS",
+  "apt-get update",
+  "apt-get install -y --no-install-recommends libasound2t64 libudev1 ca-certificates",
+  "rm -rf /var/lib/apt/lists/*",
+  "tar -xzf horizon.tar.gz",
+  "rm horizon.tar.gz",
+  "node --check relay.mjs",
+  "./horizon-client --launch-api >/dev/null",
+];
+const dockerfile = ["FROM " + base, "WORKDIR " + destination, "COPY " + files.join(" ") + " ./", "RUN " + install.join(" && "), ""].join("\n");
 
-async function digest(file: string) {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
-  return hash.digest("hex");
+async function addResources(resources: string, player: string) {
+  const manifest = JSON.parse(await readFile(resolve(resources, "horizon-resources.json"), "utf8"));
+  if (manifest.minecraft !== game || manifest.client_sha256 !== "32a48281531d930e37901a7dda4bfa945f4ad92cbd3bd00308bfcc63a52809a1")
+    throw new Error("Prepare your Minecraft Java 26.4.1 resources with Horizon first.");
+
+  // Only Horizon's generated resources. Exclude logs, audio and user data.
+  const names = `assets data worldgen biome-parameters pack.png asset-index.json attributes.json
+    block-behaviours.json block-tags.json cached-collision.nbt command-registries.json commands.json
+    creative-inventory.json damage-catalog.json damage-tags.json damage-types.json datafix-tables.json
+    entity-models.json entity-types.json facts.json gameplay-facts.json horizon-prepare.json horizon-resources.json
+    items.json landing-definitions.json mob-data.json model-states.json movement-properties.nbt occlusion.nbt
+    player-float-ids.json registries.json render-definitions.json`.split(/\s+/);
+  const staged = join(player, "resources");
+  await mkdir(staged);
+  execFileSync("cp", ["-a", "--reflink=auto", ...names.map(n => resolve(resources, n)), staged]);
+  execFileSync("find", [staged, "(", "-type", "l", "-o", "-iname", "*.ogg", "-o", "-iname", "*.wav", "-o", "-iname", "*.mp3", ")", "-delete"]);
 }
 
-async function download(name: string, file: string) {
-  const response = await fetch(release + "/" + name, { signal: AbortSignal.timeout(120_000) });
-  if (!response.ok || !response.body) throw new Error(`Cannot download ${name} (HTTP ${response.status})`);
-  await pipeline(response.body, createWriteStream(file, { flags: "wx" }));
-}
-
-export async function prepare(directory: string, input?: string) {
-  const checksums = input ? await readFile(resolve(input, "SHA256SUMS"), "utf8") : pinned;
-  const rows = checksums.split("\n");
-  const assets = names.map(name => {
-    const line = rows.find(row => row.slice(64) === "  " + name);
-    if (!line || !/^[0-9a-f]{64}$/.test(line.slice(0, 64))) throw new Error("Missing checksum for " + name);
-    return { name, expected: line.slice(0, 64), line };
-  });
-  const manifest = assets.map(asset => asset.line).join("\n") + "\n";
-  const version = createHash("sha256").update(manifest).update(dockerfile).digest("hex").slice(0, 16);
-  const output = resolve(directory, version);
-  await mkdir(output, { recursive: true });
-  const stage = await mkdtemp(resolve(output, ".stage-"));
+// The result can be reused offline, including after a nightly leaves GitHub.
+// Always rebundle the relay with the worker's exact gameplay grammar.
+export async function prepare(directory: string, input?: string, resources = process.env.MINECRAFT_HORIZON_RESOURCES,
+  native = process.env.MINECRAFT_HORIZON_NATIVE) {
+  if (!input && !resources) throw new Error("Set MINECRAFT_HORIZON_RESOURCES to prepared Java 26.4.1 resources, or MINECRAFT_PLAYER_DIR to a previous build.");
+  await mkdir(directory, { recursive: true });
+  const stage = await mkdtemp(resolve(directory, ".stage-"));
   try {
-    for (const { name, expected } of assets) {
-      const dest = resolve(output, name);
-      if (input || await digest(dest).catch(() => "") !== expected) {
-        const file = resolve(stage, name);
-        if (input) await copyFile(resolve(input, name), file);
-        else await download(name, file);
-        if (await digest(file) !== expected) throw new Error("Invalid player checksum for " + name);
-        await rename(file, dest);
-      }
-      await chmod(dest, name === "relay.py" ? 0o644 : 0o755);
+    const archive = join(stage, files[0]);
+    const build = join(stage, "build");
+    const player = join(build, "player");
+    await mkdir(player, { recursive: true });
+    if (input) {
+      const manifest = await readFile(resolve(input, "SHA256SUMS"), "utf8");
+      const expected = manifest.match(/^([0-9a-f]{64})  horizon\.tar\.gz$/m)?.[1];
+      if (!expected) throw new Error("Missing checksum for horizon.tar.gz");
+      await copyFile(resolve(input, files[0]), archive);
+      if (await digest(archive) !== expected) throw new Error("Invalid player checksum for horizon.tar.gz");
+      execFileSync("tar", ["-xzf", archive, "-C", player]);
+    } else {
+      await addResources(resources!, player);
+      execFileSync("tar", ["-xzf", await releaseArchive(native), "-C", player]);
+      execFileSync("tar", ["-czf", archive, "-C", player, "."]);
     }
-    await writeFile(resolve(output, "SHA256SUMS"), manifest);
-    await writeFile(resolve(output, "Dockerfile"), dockerfile);
+    await verifyRuntime(player);
+    const bundle = await Bun.build({ entrypoints: [join(root, "minecraft/runtime/relay.ts")], target: "node", format: "esm" });
+    if (!bundle.success) throw new AggregateError(bundle.logs, "Cannot bundle Horizon relay.");
+    await writeFile(join(stage, "relay.mjs"), new Uint8Array(await bundle.outputs[0].arrayBuffer()));
+    const manifest = (await Promise.all(files.slice(0, 2).map(async name => (await digest(join(stage, name))) + "  " + name + "\n"))).join("");
+    const output = resolve(directory, createHash("sha256").update(manifest).update(dockerfile).digest("hex").slice(0, 16));
+    await copyFile(join(stage, "relay.mjs"), join(player, "relay.mjs"));
+    for (const name of files.slice(0, 2)) await rename(join(stage, name), join(build, name));
+    await writeFile(join(build, "SHA256SUMS"), manifest);
+    await writeFile(join(build, "Dockerfile"), dockerfile);
+    await writeFile(join(build, ".dockerignore"), "player/\n");
+    try { await rename(build, output); }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw e;
+      execFileSync("sha256sum", ["-c", "--status"], { cwd: output, input: manifest });
+    }
     return output;
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
@@ -68,14 +87,19 @@ async function publish(output: string) {
   try {
     const app = await modal.apps.fromName(process.env.MODAL_APP_NAME ?? "ai-tg-bot");
     const box = await modal.sandboxes.create(app, modal.images.fromRegistry(base), {
-      command: ["sleep", "600"], timeoutMs: 600_000, includeOidcIdentityToken: false,
+      runtime: "vm", command: ["sleep", "600"], timeoutMs: 600_000, includeOidcIdentityToken: false,
     });
     try {
-      for (const name of [...names, "SHA256SUMS"])
-        await box.filesystem.copyFromLocal(resolve(output, name), "/usr/local/bin/" + name);
-      const check = await box.exec(["sh", "-ec", install]);
-      if (await check.wait() !== 0) throw new Error("Runtime verification failed");
-      const image = await box.snapshotFilesystem();
+      const make = await box.exec(["mkdir", "-p", destination]);
+      if (await make.wait() !== 0) throw new Error("Cannot prepare Horizon directory");
+      for (const name of files) await box.filesystem.copyFromLocal(join(output, name), destination + "/" + name);
+      for (const step of install) {
+        const check = await box.exec(["sh", "-ec", "cd " + destination + " && " + step]);
+        const [code] = await Promise.all([check.wait(), check.stdout.readText(), check.stderr.readText()]);
+        if (code !== 0) throw new Error("Horizon image step failed (" + code + "): " + step);
+      }
+      // This is a release image. It must stay usable between app releases.
+      const image = await box.snapshotFilesystem({ ttlMs: null, timeoutMs: 180_000 });
       console.log("MINECRAFT_IMAGE_ID=" + image.imageId);
     } finally { await box.terminate({ wait: true }); }
   } finally { modal.close(); }

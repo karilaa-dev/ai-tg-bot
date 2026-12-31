@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Players } from "../../src/minecraft/player.js";
 import type { GameProvider, Player } from "../../src/minecraft/modal.js";
 import { MinecraftStore, publicBoard } from "../../src/minecraft/store.js";
+import { storageReport } from "../../src/minecraft/storage.js";
 
 const user = 42;
 const profile = { uuid: "a".repeat(32), name: "astra" };
@@ -18,18 +19,26 @@ const terminate = vi.fn<GameProvider["terminate"]>();
 const interrupt = vi.fn(async (_user: number) => {});
 const owner = { uuid: "c".repeat(32), name: "Alice" };
 const ownerMessage = vi.fn(async () => true);
-const player = { run, logout, detach: vi.fn() };
+const player = { run, logout, detach: vi.fn(), setIdleDeadline: vi.fn() };
 let store: MinecraftStore;
 let players: Players;
 let thread: string;
 const state = async () => (await store.load(user))!.state;
 const begin = () => store.change(user, ({ state }) => { state.tasks.push({ ...work }); });
-const observe = (generation = 0, abort = signal) => players.play(user, { task: work.id, generation, op: "observe" }, abort);
+const observe = (generation = 0, abort = signal) => players.play(user, { task: work.id, generation, script: "state" }, abort);
 const waitUntil = (predicate: () => Promise<void> | void) => vi.waitFor(predicate, { interval: 5, timeout: 2000 });
 
 function startPlayers() {
   return new Players(store, { open: attach, terminate, close() {} },
     async () => "session", async () => "Hello!", interrupt, async () => true, ownerMessage);
+}
+
+async function restartWorker() {
+  await players.close();
+  await store.close();
+  store = new MinecraftStore(store.root, 1000);
+  players = startPlayers();
+  await players.check();
 }
 
 beforeEach(async () => {
@@ -46,6 +55,7 @@ beforeEach(async () => {
   players = startPlayers();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await players.close();
   await store.close();
   await rm(store.root, { recursive: true, force: true });
@@ -65,7 +75,7 @@ it("rejects delayed AI resume and connect after Disconnect, then waits for expli
   await expect(observe(generation)).rejects.toThrow();
   await players.control(user, "resume");
   await observe(generation);
-  expect(run).toHaveBeenCalledExactlyOnceWith({ op: "observe" }, expect.any(String));
+  expect(run).toHaveBeenCalledExactlyOnceWith({ op: "script", script: "state" }, expect.any(String));
 });
 
 it("rejects a late join after Stop and disconnect and ignores that connection's events", async () => {
@@ -116,22 +126,111 @@ it("keeps pre-death equipment in the route across respawn, ignoring duplicate ev
   ]);
 });
 
-it("requires a storage inspection even when the source item and count are provided", async () => {
+it("validates the whole script before dispatch, then sends one batch and persists partial results", async () => {
   await players.connect(user, true);
   await begin();
-  await expect(players.play(user, { task: work.id, generation: 0, op: "move_stack",
-    pos: [1, 2, 3], slot: 0, item: "minecraft:oak_planks", count: 16 }, signal)).rejects.toThrow(/inspection ID/);
+  const plan = { task: work.id, generation: 0, script: "goto 4 63 -2\nplace 5 63 -2 --item minecraft:stone\ninventory" };
+  await expect(players.play(user, { ...plan, script: plan.script + "\nchat hello" }, signal)).rejects.toThrow(/Line 4/);
   expect(run).not.toHaveBeenCalled();
+  const error = "no visible face to place minecraft:stone";
+  const result = { completed: 1, failedLine: 2, error, results: [
+    { ok: true, via: "baritone", position: [4, 63, -2] }, { line: 2, error },
+  ] };
+  run.mockImplementationOnce(async (_, id) => {
+    await attach.mock.calls[0][2]({ eventId: "partial", id, result });
+    return result;
+  });
+  await expect(players.play(user, plan, signal)).resolves.toEqual(result);
+  expect(run).toHaveBeenCalledExactlyOnceWith({ op: "script", script: plan.script }, expect.any(String));
+  expect((await state()).inFlight).toBeUndefined();
+  expect((await state()).progress).toMatchObject({ task: work.id, text: "Line 2 · " + error });
+  const actions = (await store.activity(user, thread, "all")).filter(row => row.kind === "action");
+  expect(actions.map(row => row.text)).toEqual(["Terra · " + plan.script, "Line 2 · " + error]);
 });
 
-it("pauses an uncertain move on link loss, reattaches without another login, and ignores the old transport", async () => {
+it("pauses a running script, blocks concurrent commands and refuses its stale generation after resume", async () => {
   await players.connect(user, true);
   await begin();
   const result = Promise.withResolvers<unknown>();
   run.mockReturnValueOnce(result.promise);
-  const pending = expect(players.play(user, { task: work.id, generation: 0, op: "move_stack", inspection: crypto.randomUUID(),
-    pos: [1, 2, 3], slot: 0, item: "minecraft:oak_planks", count: 16 }, signal)).rejects.toThrow(/interrupted/);
+  const plan = { task: work.id, generation: 0, script: "goto 7 64 12\ninteract 7 64 13\nscreen" };
+  const interrupted = expect(players.play(user, plan, signal)).rejects.toThrow(/interrupted/);
   await waitUntil(() => expect(run).toHaveBeenCalledOnce());
+  await expect(observe()).rejects.toThrow(/busy/);
+  await players.control(user, "pause");
+  await interrupted;
+  expect(run).toHaveBeenLastCalledWith({ op: "cancel" });
+  result.resolve({ completed: 1 });
+  await players.control(user, "resume");
+  await expect(players.play(user, plan, signal)).rejects.toThrow(/stale/);
+  expect(run).toHaveBeenCalledTimes(2);
+  expect((await state()).inFlight).toBeUndefined();
+});
+
+it("requires an inspection before sending a storage click, including a later line in a script", async () => {
+  await players.connect(user, true);
+  await begin();
+  for (const script of ["click-slot 300 shift", "inventory\nclick-slot 353 shift\nscreen"]) {
+    await expect(players.play(user, { task: work.id, generation: 0, script }, signal)).rejects.toThrow(/inspection/i);
+  }
+  expect(run).not.toHaveBeenCalled();
+  const craft = "open-inventory\nclick-slot 9\nclick-slot 100\nscreen";
+  await players.play(user, { task: work.id, generation: 0, script: craft }, signal);
+  expect(run).toHaveBeenCalledExactlyOnceWith({ op: "script", script: craft }, expect.any(String));
+});
+
+async function inspectStorage() {
+  await players.connect(user, true);
+  await begin();
+  const event = attach.mock.calls[0][2];
+  const dimension = "minecraft:overworld";
+  await event({ event: "status", eventId: "spawn", snapshot: { dimension, position: [1, 2, 2], used: 0, food: 20, health: 20 } });
+  const inspection = crypto.randomUUID();
+  const result = { inspection, dimension, container: { pos: [1, 2, 3], block: "minecraft:chest" }, storageSize: 27,
+    storage: [{ slot: 0, item: "minecraft:oak_planks", count: 16 }] };
+  run.mockImplementationOnce(async (_, id) => {
+    await event({ eventId: "read", id, result });
+    return result;
+  });
+  await players.play(user, { task: work.id, generation: 0, script: "interact 1 2 3\nscreen" }, signal);
+  run.mockClear();
+  return { task: work.id, generation: 0, inspection, script: "click-slot 300 shift\nscreen" };
+}
+
+it("marks a failed reinspection as unknown without recording crafting tables as storage", async () => {
+  await inspectStorage();
+  const plan = { task: work.id, generation: 0 };
+  run.mockResolvedValueOnce({ completed: 0, failedLine: 1, error: "blocked" });
+  await players.play(user, { ...plan, script: "interact 1 2 3\nwait 4\nscreen" }, signal);
+  await players.play(user, { ...plan, script: "interact 1 2 4\nscreen" }, signal);
+  expect(await storageReport(await store.database(user), thread, {}))
+    .toMatchObject({ coverage: { verified: 0, unverified: 1 }, totals: [] });
+});
+
+it("binds a storage script to the latest inspection, task and generation", async () => {
+  const plan = await inspectStorage();
+  await store.change(user, ({ state }) => { state.tasks.push({ ...work, id: "other" }); });
+  for (const changes of [{ inspection: undefined }, { inspection: crypto.randomUUID() }, { task: "other" }]) {
+    await expect(players.play(user, { ...plan, ...changes }, signal)).rejects.toThrow(/inspection/);
+  }
+  expect(run).not.toHaveBeenCalled();
+  await players.control(user, "pause");
+  await players.control(user, "resume");
+  await expect(players.play(user, { ...plan, generation: (await state()).generation }, signal)).rejects.toThrow(/inspection/);
+  expect(run).toHaveBeenCalledExactlyOnceWith({ op: "cancel" });
+});
+
+it("pauses an uncertain move on link loss, reattaches without another login, and ignores the old transport", async () => {
+  const plan = await inspectStorage();
+  const stock = async () => storageReport(await store.database(user), thread, {});
+  expect(await stock()).toMatchObject({ coverage: { verified: 1, unverified: 0 }, totals: [{ item: "minecraft:oak_planks", stored: 16 }] });
+  const result = Promise.withResolvers<unknown>();
+  run.mockReturnValueOnce(result.promise);
+  const pending = expect(players.play(user, plan, signal)).rejects.toThrow(/interrupted/);
+  await waitUntil(() => expect(run).toHaveBeenCalledExactlyOnceWith({
+    op: "script", script: plan.script, inspection: plan.inspection,
+  }, expect.any(String)));
+  expect(await stock()).toMatchObject({ coverage: { verified: 0, unverified: 1 }, totals: [] });
   const lost = attach.mock.calls[0][3];
   lost();
   await pending;
@@ -144,30 +243,22 @@ it("pauses an uncertain move on link loss, reattaches without another login, and
   result.resolve(true);
   await players.control(user, "resume");
   await expect(observe()).rejects.toThrow();
+  await expect(players.play(user, { ...plan, generation: 1 }, signal)).rejects.toThrow(/inspection/);
   await expect(observe(1)).resolves.toBe(true);
+  expect(await stock()).toMatchObject({ coverage: { verified: 0, unverified: 1 }, totals: [] });
   expect(logout).not.toHaveBeenCalled();
   expect(terminate).not.toHaveBeenCalled();
 });
 
-it.each(["online", "disconnecting"])("restores a legacy %s session without applying obsolete logout settings", async playerState => {
+it("starts an idle timer on reattachment if the saved session has none", async () => {
   await players.connect(user);
   const original = await state();
-  const old = { ...original, player: playerState, manual: false, owner, policy: { mode: "off" }, autoDisconnect: true, idleHeld: false, deadline: Date.now() - 1 };
-  await (await store.database(user)).execute(sql`update minecraft_bots set state = ${JSON.stringify(old)} where user_id = ${user}`);
-  await players.close();
-  await store.close();
-  store = new MinecraftStore(store.root, 1000);
-  players = startPlayers();
-  await players.check();
-  await waitUntil(async () => expect(attach).toHaveBeenCalledTimes(2));
-  await waitUntil(async () => expect((await state()).player).toBe("online"));
-  const restored = await state();
-  expect(restored).toMatchObject({ owner, session: original.session });
+  await (await store.database(user)).execute(sql`update minecraft_bots set state = json_remove(state, '$.idleSince') where user_id = ${user}`);
+  await restartWorker();
+  await waitUntil(async () => expect(await state()).toMatchObject({
+    player: "online", session: original.session, idleSince: expect.any(Number),
+  }));
   expect(attach.mock.calls[1][1]).toBeUndefined();
-  for (const key of ["deadline", "idleHeld", "autoDisconnect", "policy"]) {
-    expect(restored).not.toHaveProperty(key);
-    expect(publicBoard(restored)).not.toHaveProperty(key);
-  }
   expect(logout).not.toHaveBeenCalled();
   expect(terminate).not.toHaveBeenCalled();
 });
@@ -249,22 +340,203 @@ it("uses one join across two tabs and never turns repeated clicks into a delayed
   expect((await state()).player).toBe("offline");
 });
 
-it("keeps a manually reconnected player online indefinitely when its last task ends", async () => {
-  await players.connect(user);
-  await players.control(user, "disconnect");
-  await players.control(user, "connect");
+const idleLimit = 30 * 60_000;
+function idleClock() {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  return (elapsed: number) => { now += elapsed; };
+}
+
+it("sends committed idle transitions immediately even if the worker detaches before the next sweep", async () => {
+  const advance = idleClock();
+  await players.connect(user, true);
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(Date.now() + idleLimit);
   await begin();
-  await observe((await state()).generation);
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(null);
+  await expect(store.change(user, ({ state }) => {
+    state.tasks[0].state = "done";
+    throw new Error("rollback");
+  })).rejects.toThrow("rollback");
+  expect(player.setIdleDeadline).toHaveBeenCalledTimes(2);
+  advance(20_000);
   await store.change(user, ({ state }) => { state.tasks[0].state = "done"; });
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 12 * 60 * 60 * 1000);
-  try {
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(Date.now() + idleLimit);
+  await restartWorker();
+  await waitUntil(() => expect(player.setIdleDeadline).toHaveBeenCalledTimes(4));
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(Date.now() + idleLimit);
+});
+
+it("logs out an idle player after exactly 30 minutes, ignoring game telemetry and preserving future reconnects", async () => {
+  const advance = idleClock();
+  await players.connect(user, true);
+  const joined = await state();
+  expect(joined.idleSince).toBe(Date.now());
+  await players.check();
+  expect(player.setIdleDeadline).toHaveBeenCalledWith(Date.now() + idleLimit);
+  advance(idleLimit - 1);
+  await attach.mock.calls[0][2]({ event: "inventory", eventId: "gear", inventory: { selected: 0, slots: [] } });
+  await players.check();
+  expect(await state()).toMatchObject({ player: "online", idleSince: joined.idleSince });
+  expect(logout).not.toHaveBeenCalled();
+
+  advance(1);
+  await players.check();
+  await waitUntil(async () => expect((await state()).player).toBe("offline"));
+  const offline = await state();
+  expect(offline.session).toBeUndefined();
+  expect(offline.idleSince).toBeUndefined();
+  expect(offline.manual).toBeFalsy();
+  expect(offline.generation).toBeGreaterThan(joined.generation);
+  await players.check();
+  expect(attach).toHaveBeenCalledOnce();
+  expect(logout).toHaveBeenCalledOnce();
+  expect(terminate).not.toHaveBeenCalled();
+  await players.connect(user, false, signal);
+  expect((await state()).session).not.toBe(joined.session);
+  expect((await state()).idleSince).toBe(Date.now());
+});
+
+it.each(["queued", "running", "waiting", "paused"] as const)(
+  "keeps a %s task online and starts a fresh 30 minutes when the last task ends", async taskState => {
+    const advance = idleClock();
+    await players.connect(user, true);
+    advance(idleLimit - 1);
+    await store.change(user, ({ state }) => {
+      state.tasks.push({ ...work, state: taskState }, { ...work, id: "closed", state: "stopped" });
+      state.paused = taskState === "paused";
+    });
+    advance(2 * idleLimit);
+    await players.check();
+    expect((await state()).idleSince).toBeUndefined();
+    expect(player.setIdleDeadline).toHaveBeenCalledWith(null);
+    expect(logout).not.toHaveBeenCalled();
+    await store.change(user, ({ state }) => { state.tasks[0].state = "done"; });
+    expect((await state()).idleSince).toBe(Date.now());
+    advance(idleLimit - 1);
     await players.check();
     expect((await state()).player).toBe("online");
+    advance(1);
+    await players.check();
+    await waitUntil(async () => expect((await state()).player).toBe("offline"));
     expect(logout).toHaveBeenCalledOnce();
-    expect(terminate).not.toHaveBeenCalled();
-  } finally {
-    clock.mockRestore();
+    expect((await state()).tasks.map(t => t.state)).toEqual(["done", "stopped"]);
+  },
+);
+
+it("does not count time spent finishing an in-flight command towards the idle period", async () => {
+  const advance = idleClock();
+  await players.connect(user, true);
+  await begin();
+  const result = Promise.withResolvers<unknown>();
+  run.mockReturnValueOnce(result.promise);
+  const interrupted = expect(observe()).rejects.toThrow(/interrupted/);
+  await waitUntil(() => expect(run).toHaveBeenCalledOnce());
+  await store.change(user, ({ state }) => { state.tasks[0].state = "stopped"; });
+  advance(idleLimit);
+  await players.check();
+  expect(logout).not.toHaveBeenCalled();
+  expect((await state()).idleSince).toBeUndefined();
+  result.resolve(true);
+  await interrupted;
+  expect((await state()).idleSince).toBe(Date.now());
+});
+
+it("keeps the original idle deadline across worker restart and reattachment", async () => {
+  const advance = idleClock();
+  await players.connect(user, true);
+  const original = await state();
+  advance(idleLimit - 1);
+  await restartWorker();
+  await waitUntil(() => expect(attach).toHaveBeenCalledTimes(2));
+  await waitUntil(async () => expect(await state()).toMatchObject({
+    player: "online", session: original.session, idleSince: original.idleSince,
+  }));
+  expect(attach.mock.calls[1][1]).toBeUndefined();
+  expect(logout).not.toHaveBeenCalled();
+  advance(1);
+  await players.check();
+  await waitUntil(async () => expect((await state()).player).toBe("offline"));
+  expect(logout).toHaveBeenCalledOnce();
+});
+
+it.each(["online", "recovering"])("terminates an expired %s sandbox on startup without reattaching", async phase => {
+  const advance = idleClock();
+  await players.connect(user, true);
+  const { session } = await state();
+  if (phase === "recovering") {
+    advance(5 * 60_000);
+    attach.mock.calls[0][3]();
+    await waitUntil(async () => expect((await state()).player).toBe("recovering"));
   }
+  advance(phase === "recovering" ? 25 * 60_000 : idleLimit);
+  await restartWorker();
+  await waitUntil(async () => expect((await state()).player).toBe("offline"));
+  expect(terminate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    thread, state: expect.objectContaining({ session }),
+  }));
+  expect(attach).toHaveBeenCalledOnce();
+  expect(logout).not.toHaveBeenCalled();
+});
+
+it("rechecks for new work and a replacement session before committing a stale idle check", async () => {
+  const advance = idleClock();
+  await players.connect(user, true);
+  advance(idleLimit);
+  const expired = await state();
+  const snapshot = vi.spyOn(store, "session");
+  await begin();
+  snapshot.mockResolvedValueOnce(expired);
+  await players.check();
+  expect(await state()).toMatchObject({ player: "online", tasks: [work] });
+  expect(logout).not.toHaveBeenCalled();
+
+  await players.control(user, "disconnect");
+  await players.control(user, "connect");
+  await players.control(user, "resume");
+  await observe((await state()).generation);
+  await store.change(user, ({ state }) => { state.tasks[0].state = "done"; });
+  snapshot.mockResolvedValueOnce(expired);
+  await players.check();
+  expect((await state()).session).not.toBe(expired.session);
+  expect(await state()).toMatchObject({ player: "online", idleSince: Date.now() });
+  expect(logout).toHaveBeenCalledOnce();
+  expect(terminate).not.toHaveBeenCalled();
+});
+
+it("shares a pending idle logout with repeated checks and keeps a concurrent owner disconnect in force", async () => {
+  const advance = idleClock();
+  await players.connect(user, true);
+  const stopped = Promise.withResolvers<void>();
+  logout.mockReturnValueOnce(stopped.promise);
+  advance(idleLimit);
+  await players.check();
+  await waitUntil(() => expect(logout).toHaveBeenCalledOnce());
+  await players.check();
+  const disconnect = players.control(user, "disconnect");
+  await waitUntil(async () => expect(await state()).toMatchObject({ player: "disconnecting", manual: true }));
+  stopped.resolve();
+  await disconnect;
+  expect(await state()).toMatchObject({ player: "offline", manual: true });
+  await expect(players.connect(user, false, signal)).rejects.toThrow(/owner/i);
+  expect(logout).toHaveBeenCalledOnce();
+  expect(terminate).not.toHaveBeenCalled();
+});
+
+it("retries a failed idle logout by terminating only that session's sandbox after restart", async () => {
+  const advance = idleClock();
+  await players.connect(user, true);
+  const { session } = await state();
+  logout.mockRejectedValueOnce(new Error("sandbox temporarily unavailable"));
+  advance(idleLimit);
+  await players.check();
+  await waitUntil(() => expect(logout).toHaveBeenCalledOnce());
+  expect((await state()).player).toBe("disconnecting");
+  await restartWorker();
+  await waitUntil(async () => expect((await state()).player).toBe("offline"));
+  expect(terminate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    thread, profile, state: expect.objectContaining({ session }),
+  }));
+  expect(attach).toHaveBeenCalledOnce();
 });
 
 it("routes only fresh authenticated private and public messages from the linked UUID to the owner callback, once", async () => {

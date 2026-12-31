@@ -10,11 +10,19 @@ import { messageView } from "../../src/web/message-view.js";
 import type { MessageRow } from "../../src/db/types.js";
 import type { ToolCallDetail } from "../../src/ai/toolActivity.js";
 
-it("labels player actions without changing coordinates or unknown console messages", () => {
-  expect(minecraftProgress("move_stack · -340, 70, -24", "en")).toBe("Moving items · -340, 70, -24");
-  expect(minecraftProgress("pickup", "uk")).toBe("Підбираю предмети");
-  expect(minecraftProgress("Approaching storage", "ru")).toBe("Подхожу к хранилищу");
-  expect(minecraftProgress("Server closed", "en")).toBe("Server closed");
+it("localizes the first Horizon command and count on the task board without losing arguments", () => {
+  expect(minecraftProgress("2 commands · state", "en")).toBe("2 commands · Checking player status");
+  expect(minecraftProgress("goto -340 70 -24 --near 1", "ru")).toBe("Иду к цели · -340 70 -24 --near 1");
+  expect(minecraftProgress("3 commands · click-slot 300 shift", "uk")).toBe("3 команди · Натискаю на слот · 300 shift");
+  expect(minecraftProgress("21 commands · inventory", "ru")).toBe("21 команда · Проверяю инвентарь");
+  expect(minecraftProgress("55 commands · click-slot 353 shift", "ru")).toBe("55 команд · Нажимаю на слот · 353 shift");
+  expect(minecraftProgress("collect", "uk")).toBe("Підбираю предмети");
+  expect(minecraftProgress("hold w 2", "en")).toBe("Holding key · w 2");
+});
+
+it("leaves server messages, script failures and unknown progress intact", () => {
+  for (const text of ["Server closed", "Line 2 · Baritone timed out", "Unknown action · 1 2 3", "constructor"])
+    expect(minecraftProgress(text, "ru")).toBe(text);
 });
 
 function row(content: unknown): MessageRow {
@@ -24,7 +32,7 @@ function row(content: unknown): MessageRow {
 const call = { id: "test", name: "bash", status: "error", args: { format: "json", text: JSON.stringify({ script: 'printf "<test>\\n"\necho second' }), truncated: false },
   result: { format: "json", text: JSON.stringify({ stdout: "A full line\nAnother line", stderr: "Failure", exit_code: 7 }), truncated: false }, durationMs: 1250 };
 
-it("keeps obstacles and legacy attempts out of the failure badge without masking genuine tool errors", () => {
+it("keeps blocked movement distinct from tool errors", () => {
   const render = (name: string, status: string, details: object) => {
     const result = { format: "json", text: JSON.stringify({ details }, null, 2), truncated: false };
     const view = messageView(row({ toolActivity: { version: 1, calls: [{ ...call, name, status, result }], reasoning: [], omittedCalls: 0 } }), []);
@@ -34,7 +42,7 @@ it("keeps obstacles and legacy attempts out of the failure badge without masking
     }));
   };
   expect(render("mc_play", "blocked", { obstacle: "Inventory changed" })).not.toContain("activity-error");
-  expect(render("mc_play", "error", {})).not.toContain("activity-error");
+  expect(render("mc_play", "error", {})).toContain("activity-error");
   expect(render("mc_play", "error", { error: "Placement unconfirmed" })).toContain("activity-error");
   expect(render("bash", "error", {})).toContain("activity-error");
 });
