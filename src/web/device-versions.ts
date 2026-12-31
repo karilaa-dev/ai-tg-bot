@@ -9,3 +9,9 @@ export function newerVersion(latest?: string, installed?: string): boolean {
   }
   return false;
 }
+
+export const minimumClientVersion = "0.0.12";
+
+export function clientUpdateRequired(installed?: string): boolean {
+  return !installed || !stableVersion.test(installed) || newerVersion(minimumClientVersion, installed);
+}

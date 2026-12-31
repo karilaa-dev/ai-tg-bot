@@ -1,3 +1,4 @@
+import { clientUpdateRequired } from "../web/device-versions.js";
 import { ComputerImageReads } from "./imageReads.js";
 import { Capabilities, type liveChannel } from "./channel.js";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -84,6 +85,7 @@ export class DeviceConnection {
   private capabilities?: ReturnType<typeof Capabilities.parse>;
   get verifiedToolImageSnapshots() { return this.capabilities?.verifiedToolImageSnapshots === true; }
   get uploadRevisions() { return this.capabilities?.uploadRevisions === true; }
+  get updateRequired() { return !!this.capabilities && clientUpdateRequired(this.capabilities.clientVersion); }
   get verified() { return !!this.capabilities; }
   get busy() { return !!(this.streams.size || this.pending.size); }
 
@@ -167,9 +169,10 @@ export class DeviceConnection {
       const windows = this.auth.platform === "windows";
       if (this.id && windows !== !!caps.sandbox) throw new DeviceError("invalid");
       this.capabilities = caps;
-      this.autoEnabled = true;
+      // Keep the authenticated control channel available for updates and unpairing.
+      this.autoEnabled = !this.updateRequired;
       this.windowsSandbox = caps.sandbox || undefined;
-      this.fullEnabled = caps.full;
+      this.fullEnabled = !this.updateRequired && caps.full;
       this.pong();
       clearTimeout(this.handshakeTimeout);
       const ready = this.onReady;
@@ -209,6 +212,7 @@ export class DeviceConnection {
   }
 
   async request(op: Operation | Control, signal?: AbortSignal) {
+    if (this.updateRequired && op.action !== "update-client") throw new DeviceError("outdated");
     const id = randomUUID();
     const timeout = AbortSignal.timeout(30_000);
     const active = AbortSignal.any([this.signal, timeout, ...(signal ? [signal] : [])]);

@@ -205,6 +205,7 @@ export class DeviceHub {
 
   connection(userId: number, device: Pick<DeviceWorkspace, "deviceId" | "mode">) {
     const client = this.connected(userId, device.deviceId);
+    if (client.updateRequired) throw new DeviceError("outdated");
     if (device.mode === "auto" && !client.autoEnabled) throw new DeviceError("auto");
     if (device.mode === "full" && !client.fullEnabled) {
       throw new DeviceError("full");

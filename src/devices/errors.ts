@@ -1,3 +1,4 @@
+import { minimumClientVersion } from "../web/device-versions.js";
 import { ConversationError } from "../application/errors.js";
 import type { Locale } from "../locales.js";
 
@@ -6,6 +7,11 @@ import type { Locale } from "../locales.js";
 export const deviceErrors = {
   fileOffline: { en: "Start the AI KaRiLaA client on your computer to view this file.", ru: "Чтобы открыть файл, запустите клиент AI KaRiLaA на компьютере.", uk: "Щоб відкрити файл, запустіть клієнт AI KaRiLaA на комп’ютері." },
   fileMissing: { en: "The file is no longer available at its original location on the computer.", ru: "Файл больше недоступен по исходному пути на компьютере.", uk: "Файл більше недоступний за початковим шляхом на комп’ютері." },
+  outdated: {
+    en: `Update AI KaRiLaA to ${minimumClientVersion} or later in Settings → Computers.`,
+    ru: `Обновите AI KaRiLaA до версии ${minimumClientVersion} или новее в разделе «Настройки → Компьютеры».`,
+    uk: `Оновіть AI KaRiLaA до версії ${minimumClientVersion} або новішої в розділі «Налаштування → Комп’ютери».`,
+  },
   busy: {
     en: "Update unavailable. Wait until your computer is idle and check the client version.",
     ru: "Обновление недоступно. Дождитесь завершения работы и проверьте версию клиента.",

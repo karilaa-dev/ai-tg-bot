@@ -65,7 +65,7 @@ it.each(["linux", "macos", "windows"])("keeps the %s owner online during a forge
   const nonce = randomBytes(32).toString("base64");
   const request = new Request("https://example.com/api/device/live", { headers: { "x-client-protocol": "2",
     "x-device-nonce": nonce, "x-device-key": peer, "x-device-full": "1" } });
-  const caps = { action: "capabilities", full: false, sandbox: platform === "windows" ? "mxc" : "", clientVersion: "0.0.3", codexVersion: "0.180.0",
+  const caps = { action: "capabilities", full: false, sandbox: platform === "windows" ? "mxc" : "", clientVersion: "0.0.12", codexVersion: "0.180.0",
     clientUpdate: true, codexUpdate: true };
   const sock = await hub.authenticate(request);
   const messages: string[] = [];
@@ -76,7 +76,7 @@ it.each(["linux", "macos", "windows"])("keeps the %s owner online during a forge
   const send = (body: object) => sock!.receive(channel.encode(JSON.stringify(body)));
   const hello = channel.encode(JSON.stringify(caps));
   sock!.receive(hello);
-  expect(hub.status(id)).toMatchObject({ online: true, fullEnabled: false, verified: true, clientVersion: "0.0.3" });
+  expect(hub.status(id)).toMatchObject({ online: true, fullEnabled: false, verified: true, clientVersion: "0.0.12" });
   const fake = (await hub.authenticate(request))!;
   hub.attach(fake, { ...socket, sendText: () => 1 });
   expect(() => fake.receive(hello)).toThrow();
@@ -106,12 +106,12 @@ it.each(["linux", "macos", "windows"])("keeps the %s owner online during a forge
   await expect(hub.prepare(owner, target)).rejects.toMatchObject({ status: 403 });
   send(caps);
   await expect(hub.prepare(owner, target)).rejects.toMatchObject({ reason: "full" });
-  const versions = async () => ({ client: "0.0.4", codex: "0.181.0" });
+  const versions = async () => ({ client: "0.0.13", codex: "0.181.0" });
   const update = { component: "client", connectionId: sock!.connectionId };
   await expect(hub.update(owner + 1, id, update, versions)).rejects.toMatchObject({ status: 404 });
   await expect(hub.update(owner, id, { ...update, connectionId: randomUUID() }, versions)).rejects.toMatchObject({ status: 409 });
   await expect(hub.update(owner, id, { ...update, url: "https://example.com" }, versions)).rejects.toThrow();
-  await expect(hub.update(owner, id, update, async () => ({ client: "0.0.3" }))).rejects.toMatchObject({ status: 409 });
+  await expect(hub.update(owner, id, update, async () => ({ client: "0.0.12" }))).rejects.toMatchObject({ status: 409 });
   for (const component of ["client", "codex"]) {
     const requested = hub.update(owner, id, { ...update, component }, versions);
     const msg = await command("update-" + component);
@@ -120,6 +120,17 @@ it.each(["linux", "macos", "windows"])("keeps the %s owner online during a forge
     send({ id: msg.id, ok: true });
     await expect(requested).resolves.toEqual({ requested: true });
   }
+  send({ ...caps, clientVersion: "0.0.11", full: true });
+  expect(hub.status(id)).toMatchObject({ online: true, verified: true, autoEnabled: false, fullEnabled: false });
+  for (const mode of ["full", "auto"] as const) {
+    await expect(hub.prepare(owner, { ...target, mode })).rejects.toMatchObject({ reason: "outdated" });
+  }
+  await expect(hub.warn(owner, id)).rejects.toMatchObject({ reason: "outdated" });
+  await expect(sock!.request({ action: "stat", mode: "auto", folder: target.folder, path: "file" }))
+    .rejects.toMatchObject({ reason: "outdated" });
+  const upgrade = hub.update(owner, id, update, async () => ({ client: "0.0.12" }));
+  send({ id: (await command("update-client")).id, ok: true });
+  await expect(upgrade).resolves.toEqual({ requested: true });
   expect(messages).toEqual([]);
   const unlink = (await hub.authenticate(request))!;
   const unlinkMessages: string[] = [];
