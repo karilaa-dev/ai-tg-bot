@@ -52,7 +52,7 @@ it("meters native parent, player and short social replies once, including final 
         start("reply");
         emit("item/completed", { threadId: "reply", item: { type: "agentMessage", text: "hello" } });
         update("reply", 110);
-        emit("turn/completed", { threadId: "reply", turn: { id: "turn" } });
+        emit("turn/completed", { threadId: "reply", turn: { id: "turn", status: "completed" } });
       }
       if (method === "turn/start") return { turn: { id: "turn" } };
       if (method === "turn/interrupt") emit("turn/completed", { threadId: p.threadId, turn: { id: p.turnId, status: "interrupted" } });
