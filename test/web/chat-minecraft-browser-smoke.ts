@@ -126,6 +126,7 @@ try {
   await page.getByRole("dialog").getByText("Minecraft", { exact: true }).click();
   await button("Sign in with Microsoft").waitFor();
   await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByText(/Microsoft may show Nintendo Switch/).waitFor();
   await screenshot("login");
   await button("Sign in with Microsoft").click();
   await page.getByText("TEST-ONLY").waitFor();

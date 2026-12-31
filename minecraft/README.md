@@ -47,8 +47,6 @@ Enable web chat and the existing Codex and Modal credentials. Set these values o
 
 | Setting | Purpose |
 | --- | --- |
-| `MINECRAFT_CLIENT_ID` | Optional override for your own public application. Leave unset to use the built-in afkfleet client and Live device flow. Microsoft may show Nintendo Switch during login. |
-| `MINECRAFT_AUTH_FLOW` | Only applies to a custom ID. Defaults to `microsoft` for a registered consumer app. Use `afkfleet` for a Live-compatible client. |
 | `MINECRAFT_TOKEN_KEY` | Stable, private 32-byte key encoded as 64 hexadecimal characters. Back it up securely. Losing it requires relinking accounts. |
 | `MINECRAFT_IMAGE_ID` | Prebuilt runtime image ID from an explicit `bun run minecraft:build --publish` for the configured Modal app. |
 | `MINECRAFT_IMAGE_ID_FILE` | Optional alternative to a fixed image. Each new connection reads the ID from this local file. A fixed ID takes precedence. |
@@ -56,7 +54,7 @@ Enable web chat and the existing Codex and Modal credentials. Set these values o
 
 The inventory reader verifies the client digest and reads only vanilla texture and model resources in memory. It never runs the client. The authenticated API returns the vanilla heart and hunger icons, current inventory and equipment hints. Block icons use a compact isometric projection. Some special models, tints and animated states are approximate. Unavailable icons fall back to initials and the full item ID in the detail panel. No resource pack is required.
 
-Use a public server where automation is permitted. The worker checks the destination during setup and again on connect. The Microsoft device flow follows [afkfleet's authentication adapter](https://github.com/noah-gabel/afkfleet/tree/bcf56398750129ecc426eade5547526b367578c2/crates/fleet-server/src/infra/msauth) with the configured public client. The worker encrypts refresh tokens and sends a short-lived game session to the player over the control stream.
+Use a public server where automation is permitted. The worker checks the destination during setup and again on connect. The Microsoft device flow follows [afkfleet's authentication adapter](https://github.com/noah-gabel/afkfleet/tree/bcf56398750129ecc426eade5547526b367578c2/crates/fleet-server/src/infra/msauth) with its built-in public client ID. Microsoft may show Nintendo Switch during login. The worker encrypts refresh tokens and sends a short-lived game session to the player over the control stream.
 
 ## Runtime and storage
 
@@ -81,7 +79,7 @@ bun run minecraft:build
 bun run minecraft:build --publish
 ```
 
-Only the second command creates an image in the configured Modal application. Set the worker's `MINECRAFT_IMAGE_ID` to the printed value and configure the sign-in and token settings above before enabling Minecraft. Reuse that image until the player or runtime changes. A website build, worker start or player connection never needs Cargo or a GitHub download.
+Only the second command creates an image in the configured Modal application. Set the worker's `MINECRAFT_IMAGE_ID` to the printed value and set the token encryption key above before enabling Minecraft. Reuse that image until the player or runtime changes. A website build, worker start or player connection never needs Cargo or a GitHub download.
 
 For custom builds, run `./scripts/build.sh` in the [player repository](https://github.com/karilaa-dev/toybox-azalea). Set `MINECRAFT_PLAYER_DIR` to its absolute `dist` path to use that trusted build and its own `SHA256SUMS` instead of the public release. For local live tests you can also export `MINECRAFT_PLAYER_DIR` with the directory printed by `bun run minecraft:build`.
 

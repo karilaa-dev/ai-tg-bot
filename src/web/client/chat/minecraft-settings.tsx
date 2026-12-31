@@ -122,10 +122,10 @@ function ServerAddress({ value, change }: { value: string; change: (next: string
 function SignIn({ snap, pending, start }: { snap: Snapshot; pending: boolean; start: () => void }) {
   const t = useMinecraftStrings();
   return snap.link ? <>
-    <p>{snap.authFlow === "afkfleet" ? t.afkfleet : t.code}</p><code>{snap.link.code}</code>
+    <p>{t.code}</p><code>{snap.link.code}</code>
     <a className="mc-primary" href={snap.link.url} target="_blank" rel="noreferrer">{t.open} ↗</a>
   </> : <>
-    {snap.authFlow === "afkfleet" && <p>{t.afkfleet}</p>}
+    <p>{t.afkfleet}</p>
     <button className="mc-primary" type="button" disabled={pending} onClick={start}>
       {pending ? <Loader size={16} /> : <span className="mc-microsoft" aria-hidden="true" />}{t.signin}
     </button>

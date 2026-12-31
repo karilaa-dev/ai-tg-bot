@@ -1,7 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { PNG } from "pngjs";
 import { z } from "zod";
-import type { AppConfig } from "../config.js";
 import type { Profile } from "./types.js";
 import { WebHttpError } from "../web/auth.js";
 
@@ -9,7 +8,7 @@ import { WebHttpError } from "../web/auth.js";
 // User credentials come only from the device-code exchange.
 // https://github.com/noah-gabel/afkfleet/tree/bcf56398750129ecc426eade5547526b367578c2/crates/fleet-server/src/infra/msauth
 const afkfleetClientId = "00000000441cc96b";
-const microsoft = "https://login.microsoftonline.com/consumers/oauth2/v2.0/";
+const xboxScope = "service::user.auth.xboxlive.com::MBI_SSL";
 const minecraft = "https://api.minecraftservices.com/";
 const live = "https://login.live.com/";
 const token = z.string().min(1).max(32768);
@@ -105,22 +104,10 @@ export async function resolvePlayer(name: string) {
 }
 
 export class MinecraftAuth {
-  private readonly clientId: string;
-  readonly flow: AppConfig["MINECRAFT_AUTH_FLOW"];
-
-  constructor(clientId?: string, flow: AppConfig["MINECRAFT_AUTH_FLOW"] = "microsoft") {
-    this.clientId = clientId || afkfleetClientId;
-    this.flow = clientId ? flow : "afkfleet";
-  }
-  private get scope() {
-    return this.flow === "afkfleet" ? "service::user.auth.xboxlive.com::MBI_SSL" : "XboxLive.signin offline_access";
-  }
   async start(signal?: AbortSignal) {
-    const body = new URLSearchParams({ client_id: this.clientId, scope: this.scope });
-    const legacy = this.flow === "afkfleet";
-    if (legacy) body.set("response_type", "device_code");
+    const body = new URLSearchParams({ client_id: afkfleetClientId, scope: xboxScope, response_type: "device_code" });
     const data = z.object({ user_code: z.string().min(1), device_code: token, verification_uri: z.url(),
-      interval: z.number().optional(), expires_in: z.number().positive() }).parse(await request(legacy ? live + "oauth20_connect.srf" : microsoft + "devicecode", {
+      interval: z.number().optional(), expires_in: z.number().positive() }).parse(await request(live + "oauth20_connect.srf", {
       method: "POST", signal, body,
     }));
     const url = new URL(data.verification_uri);
@@ -129,16 +116,16 @@ export class MinecraftAuth {
       expiresAt: Date.now() + Math.min(1800, data.expires_in) * 1000 };
   }
   async exchange(input: { device: string } | { refresh: string }, signal?: AbortSignal) {
-    const body = new URLSearchParams({ client_id: this.clientId });
-    const url = new URL(this.flow === "afkfleet" ? live + "oauth20_token.srf" : microsoft + "token");
+    const body = new URLSearchParams({ client_id: afkfleetClientId });
+    const url = new URL(live + "oauth20_token.srf");
     if ("device" in input) {
-      if (this.flow === "afkfleet") url.searchParams.set("client_id", this.clientId);
+      url.searchParams.set("client_id", afkfleetClientId);
       body.set("grant_type", "urn:ietf:params:oauth:grant-type:device_code");
       body.set("device_code", input.device);
     } else {
       body.set("grant_type", "refresh_token");
       body.set("refresh_token", input.refresh);
-      body.set("scope", this.scope);
+      body.set("scope", xboxScope);
     }
     const value = await request(url.href, { method: "POST", signal, body }, true);
     const error = z.object({ error: z.enum(["authorization_pending", "slow_down"]) }).safeParse(value);
@@ -148,7 +135,7 @@ export class MinecraftAuth {
   }
   async session(access: string, loadHead: boolean, signal?: AbortSignal) {
     const xbox = z.object({ Token: token }).parse(await post("https://user.auth.xboxlive.com/user/authenticate", {
-      Properties: { AuthMethod: "RPS", SiteName: "user.auth.xboxlive.com", RpsTicket: this.flow === "afkfleet" ? access : "d=" + access },
+      Properties: { AuthMethod: "RPS", SiteName: "user.auth.xboxlive.com", RpsTicket: access },
       RelyingParty: "http://auth.xboxlive.com", TokenType: "JWT",
     }, signal));
     const xsts = z.object({ Token: token, DisplayClaims: z.object({ xui: z.array(z.object({ uhs: token })).min(1) }) })

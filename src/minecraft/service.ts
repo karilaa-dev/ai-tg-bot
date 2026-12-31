@@ -523,7 +523,7 @@ export class MinecraftService {
 export function minecraftService(config: AppConfig, credentials: CodexCredentials, allowed: (id: number) => Promise<boolean>) {
   if (!isMinecraftConfigured(config)) return;
   const store = new MinecraftStore(join(config.FILE_STORAGE_PATH, ".minecraft"), config.WEB_UPLOAD_USER_MAX_BYTES);
-  const setup = new MinecraftSetup(store, new MinecraftAuth(config.MINECRAFT_CLIENT_ID, config.MINECRAFT_AUTH_FLOW), new TokenVault(config.MINECRAFT_TOKEN_KEY));
+  const setup = new MinecraftSetup(store, new MinecraftAuth(), new TokenVault(config.MINECRAFT_TOKEN_KEY));
   return new MinecraftService(store, setup, new ModalPlayers(config),
     (thread, host, saved) => agents(config, credentials, thread, host, saved), allowed, config.WEB_AUTOLOAD_MAX_BYTES);
 }

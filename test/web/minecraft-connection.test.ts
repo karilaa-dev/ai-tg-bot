@@ -30,7 +30,7 @@ async function database() {
 
 it("completes Microsoft device sign-in, exchanges Xbox tokens, then rotates the encrypted refresh token on reconnect", async () => {
   const { store, vault } = await database();
-  const auth = new MinecraftAuth("client");
+  const auth = new MinecraftAuth();
   const skin = new PNG({ width: 64, height: 64 });
   const profiles = ["astra", "new_name"];
   const hash = "0".repeat(64);
@@ -39,9 +39,10 @@ it("completes Microsoft device sign-in, exchanges Xbox tokens, then rotates the 
   vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
     requests.push([url, options]);
     switch (url) {
-      case "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode":
+      case "https://login.live.com/oauth20_connect.srf":
         return Response.json({ user_code: link.code, device_code: link.device, verification_uri: link.url, interval: 1, expires_in: 900 });
-      case "https://login.microsoftonline.com/consumers/oauth2/v2.0/token":
+      case "https://login.live.com/oauth20_token.srf?client_id=00000000441cc96b":
+      case "https://login.live.com/oauth20_token.srf":
         if (!tokenAttempts++) return Response.json({ error: "authorization_pending" }, { status: 400 });
         return Response.json({ access_token: "access", refresh_token: "rotated-" + tokenAttempts });
       case "https://user.auth.xboxlive.com/user/authenticate": return Response.json({ Token: "xbox" });
@@ -65,9 +66,9 @@ it("completes Microsoft device sign-in, exchanges Xbox tokens, then rotates the 
   const publicLink = await setup.start(42);
   expect(publicLink).toEqual({ code: link.code, url: link.url, expiresAt: expect.any(Number) });
   await vi.waitFor(async () => expect((await store.load(42))?.profile.head).toBeTruthy());
-  expect((requests[0][1].body as URLSearchParams).get("scope")).toBe("XboxLive.signin offline_access");
+  expect((requests[0][1].body as URLSearchParams).get("scope")).toBe("service::user.auth.xboxlive.com::MBI_SSL");
   expect((requests[1][1].body as URLSearchParams).get("device_code")).toBe("device");
-  expect(JSON.parse(String(requests[3][1].body)).Properties.RpsTicket).toBe("d=access");
+  expect(JSON.parse(String(requests[3][1].body)).Properties.RpsTicket).toBe("access");
   expect(JSON.parse(String(requests[4][1].body)).Properties.UserTokens).toEqual(["xbox"]);
   expect(JSON.parse(String(requests[5][1].body)).identityToken).toBe("XBL3.0 x=hash;xsts");
   expect(requests[6][1].headers).toEqual({ Authorization: "Bearer game" });
@@ -123,7 +124,7 @@ it("verifies the optional Java owner on preview and persists the canonical usern
   });
   vi.stubGlobal("fetch", lookup);
   const ping = vi.fn(async () => server);
-  const setup = new MinecraftSetup(store, new MinecraftAuth("client"), vault, ping);
+  const setup = new MinecraftSetup(store, new MinecraftAuth(), vault, ping);
   await expect(setup.preview(42, server.address, "invalid name")).rejects.toThrow("Java username");
   expect(lookup).not.toHaveBeenCalled();
   await expect(setup.preview(42, server.address, "alias")).rejects.toThrow("different Java account");
@@ -141,7 +142,7 @@ it("accepts a blank or omitted owner without a Minecraft profile lookup", async 
   await store.link(42, astraProfile, vault.seal(42, "refresh"));
   const lookup = vi.fn();
   vi.stubGlobal("fetch", lookup);
-  const setup = new MinecraftSetup(store, new MinecraftAuth("client"), vault, async () => server);
+  const setup = new MinecraftSetup(store, new MinecraftAuth(), vault, async () => server);
   expect(await setup.resolveOwner(42)).toBeUndefined();
   expect((await setup.preview(42, server.address, "   ")).owner).toBeUndefined();
   const preview = await setup.preview(42, server.address);

@@ -45,7 +45,7 @@ export interface Board {
 }
 export interface LiveReply { draft: TurnDraft; startedAt: number }
 export interface Snapshot {
-  configured: boolean; authFlow?: "microsoft" | "afkfleet"; profile?: Profile; server?: ServerInfo; link?: DeviceLink; issue?: string;
+  configured: boolean; profile?: Profile; server?: ServerInfo; link?: DeviceLink; issue?: string;
   replacement?: { key: string; profile: Profile };
   thread?: ToyThread; board?: Board; messages: Activity[]; files: BotFile[]; busy?: boolean; draft?: string;
   live?: LiveReply; terraLive?: LiveReply; terra?: Activity[]; compacting?: MessageDetails["action"]; responding?: boolean; autoLoadMaxBytes?: number;

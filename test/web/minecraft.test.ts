@@ -24,10 +24,9 @@ const signal = new AbortController().signal;
 const open = { id: "move", title: "Move items", state: "running" as const };
 describe("Minecraft Java sign-in", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
-  it.each(["afkfleet", "microsoft"] as const)("uses consistent %s device, refresh and Xbox requests", async flow => {
-    const auth = flow === "afkfleet" ? new MinecraftAuth() : new MinecraftAuth("test-app");
-    expect(auth.flow).toBe(flow);
-    const clientId = flow === "afkfleet" ? "00000000441cc96b" : "test-app";
+  it("uses afkfleet’s built-in public client for sign-in, refresh and Xbox authentication", async () => {
+    const auth = new MinecraftAuth();
+    const clientId = "00000000441cc96b";
     const responses = [
       Response.json({ user_code: "user", device_code: "device", verification_uri: "https://www.microsoft.com/link", expires_in: 900 }),
       Response.json({ error: "authorization_pending" }, { status: 400 }),
@@ -46,17 +45,18 @@ describe("Minecraft Java sign-in", () => {
     expect(await auth.exchange({ refresh: "refresh" })).toEqual({ access: "renewed", refresh: "refresh" });
     expect((await auth.session("renewed", false)).profile.name).toBe("Player");
     const [start, poll, , refresh, xbox, , game, account] = fetch.mock.calls;
-    const legacy = flow === "afkfleet";
-    const endpoint = legacy ? "https://login.live.com/" : "https://login.microsoftonline.com/consumers/oauth2/v2.0/";
-    const scope = legacy ? "service::user.auth.xboxlive.com::MBI_SSL" : "XboxLive.signin offline_access";
-    expect(start[0]).toBe(endpoint + (legacy ? "oauth20_connect.srf" : "devicecode"));
+    const endpoint = "https://login.live.com/";
+    const scope = "service::user.auth.xboxlive.com::MBI_SSL";
+    expect(start[0]).toBe(endpoint + "oauth20_connect.srf");
+    expect((start[1].body as URLSearchParams).get("response_type")).toBe("device_code");
     expect((start[1].body as URLSearchParams).get("scope")).toBe(scope);
     for (const [, options] of [start, poll, refresh]) {
       expect((options.body as URLSearchParams).get("client_id")).toBe(clientId);
     }
-    expect(poll[0]).toBe(endpoint + (legacy ? "oauth20_token.srf?client_id=" + clientId : "token"));
+    expect(poll[0]).toBe(endpoint + "oauth20_token.srf?client_id=" + clientId);
+    expect(refresh[0]).toBe(endpoint + "oauth20_token.srf");
     expect((refresh[1].body as URLSearchParams).get("scope")).toBe(scope);
-    expect(JSON.parse(String(xbox[1].body)).Properties.RpsTicket).toBe(legacy ? "renewed" : "d=renewed");
+    expect(JSON.parse(String(xbox[1].body)).Properties.RpsTicket).toBe("renewed");
     expect(JSON.parse(String(game[1].body)).identityToken).toBe("XBL3.0 x=uhs;xsts");
     expect(account[1].headers).toMatchObject({ Authorization: "Bearer java" });
     expect(fetch.mock.calls.every(([, options]) => options.redirect === "error")).toBe(true);

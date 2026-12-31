@@ -28,14 +28,14 @@ function supported(server: ServerInfo) {
 
 export class MinecraftSetup {
   private drafts = new Map<number, Draft>();
-  constructor(private store: MinecraftStore, private auth: Pick<MinecraftAuth, "start" | "exchange" | "session"> & Partial<Pick<MinecraftAuth, "flow">>,
+  constructor(private store: MinecraftStore, private auth: Pick<MinecraftAuth, "start" | "exchange" | "session">,
     private vault: TokenVault, private ping = serverStatus, private lookupOwner = resolvePlayer) {}
   pending(user: number) {
     const draft = this.drafts.get(user);
     const review = draft?.review;
     const replacement = review?.kind === "account" && review.until > Date.now()
       ? { key: review.key, profile: review.profile } : undefined;
-    return { authFlow: this.auth.flow, link: draft?.link, issue: draft?.issue, replacement };
+    return { link: draft?.link, issue: draft?.issue, replacement };
   }
   cancel(user: number) {
     const draft = this.drafts.get(user);

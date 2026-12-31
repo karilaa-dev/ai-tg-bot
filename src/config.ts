@@ -48,8 +48,6 @@ const ConfigSchema = z.object({
   CODEX_PROMPT_CACHE_TTL_MS: z.coerce.number().int().gt(IDLE_COMPACTION_LEAD_MS).default(CODEX_CACHE_MS),
   LEGACY_TURN_RECOVERY_GRACE_MS: z.coerce.number().int().positive().default(960_000),
   THREAD_TITLE_TIMEOUT_MS: z.coerce.number().int().min(0).default(30_000),
-  MINECRAFT_CLIENT_ID: OptionalStringSchema,
-  MINECRAFT_AUTH_FLOW: z.enum(["microsoft", "afkfleet"]).default("microsoft"),
   MINECRAFT_CLIENT_JAR: OptionalStringSchema,
   MINECRAFT_IMAGE_ID_FILE: OptionalStringSchema,
   MINECRAFT_TOKEN_KEY: z.preprocess(normalizeOptionalString, z.string().regex(/^[0-9a-fA-F]{64}$/).optional()),
