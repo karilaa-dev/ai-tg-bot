@@ -104,6 +104,19 @@ it("exits at the existing idle deadline when the controller disconnects", async 
   expect(Date.now()).toBeGreaterThanOrEqual(deadline - 5);
 });
 
+it("preserves the last committed deadline if a replacement worker disconnects during replay", async () => {
+  // The relay waits for acknowledgements after 32 frames, before ready.
+  const first = await worker(true, 33);
+  const deadline = Date.now() + 500;
+  first.send({ idleUntil: deadline });
+  await first.detach();
+  const replacement = await worker(false);
+  expect(await replacement.read()).toMatchObject({ event: "chat" });
+  await replacement.detach();
+  expect(await Promise.race([relay.exited, delay(2000, "timeout")])).toBe(0);
+  expect(Date.now()).toBeGreaterThanOrEqual(deadline - 5);
+});
+
 it("keeps a detached player available for active work after clearing a prior idle deadline", async () => {
   const first = await worker();
   first.send({ idleUntil: Date.now() - 1 });

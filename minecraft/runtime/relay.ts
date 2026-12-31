@@ -101,8 +101,10 @@ function serve(protocol: string) {
     controller = undefined;
     // If the worker goes away, the sandbox entrypoint must still exit at
     // the idle deadline. A live worker owns the final task and session check.
-    if (!ended && idleUntil !== null)
-      detachedTimeout = setTimeout(finish, idleUntil === undefined ? playerIdleMs : Math.max(0, idleUntil - Date.now()));
+    if (!ended && idleUntil !== null) {
+      idleUntil ??= Date.now() + playerIdleMs;
+      detachedTimeout = setTimeout(finish, Math.max(0, idleUntil - Date.now()));
+    }
     if (!ended && uuid && !stopping) stopping = client.stop().then(() => {
       stopping = undefined;
       pump();
@@ -112,9 +114,8 @@ function serve(protocol: string) {
   function connection(peer: Socket) {
     if (controller) detach();
     clearTimeout(detachedTimeout);
-    // A replacement worker owns a new task snapshot. Until it synchronizes,
-    // don't apply an expired deadline or a stale active-task exemption.
-    idleUntil = undefined;
+    // Replay may be interrupted before ready. Keep the last committed
+    // deadline or open-task exemption until a worker sends a new snapshot.
     controller = peer;
     announced = false;
     sent = 0;
