@@ -275,18 +275,24 @@ export class HorizonControl {
     const match = check.test(observed);
     if (match === undefined) return { pos, error: "Cannot verify the target block." };
     if (!match) return { pos, skipped: true, found: observed.state };
+    if (typeof observed.state !== "string" || !/^[a-z0-9_:,=\[\].-]+$/.test(observed.state))
+      return { pos, error: "Cannot verify the target state." };
+    const guard = " --toybox-state=" + observed.state;
+    const changed = { pos, skipped: true, reason: "target changed before edit" };
     if (mine) {
-      const [aim, result] = await this.run(["look-at block " + coords, "break " + coords], signal);
+      const [aim, result] = await this.run(["look-at block " + coords, "break " + coords + guard], signal);
       if (aim.error) {
         if (/^(?:no face of block .* is visible from here|block .* out of reach)/.test(String(aim.error)))
           return { pos, skipped: true, reason: "hidden or out of reach" };
         return aim;
       }
+      if (result?.error === "Toybox target changed before edit") return changed;
       if (result?.error) return result;
       if (result?.ok !== true) return { pos, error: "Cannot confirm the break. Inspect the block before continuing." };
       return { pos, ok: true, block: result.block, drops: result.drops, left: result.items_left_on_ground };
     }
-    const [row] = await this.run(["place " + coords + " --item " + item + (extra ? " --sneak" : "")], signal);
+    const [row] = await this.run(["place " + coords + " --item " + item + (extra ? " --sneak" : "") + guard], signal);
+    if (row.error === "Toybox target changed before edit") return changed;
     if (String(row.error).startsWith("no visible face to place "))
       return { pos, skipped: true, reason: "no reachable support" };
     if (!row.error && row.ok !== true) return { pos, error: "Cannot confirm placement. Inspect the block before continuing." };

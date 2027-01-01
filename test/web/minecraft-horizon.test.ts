@@ -758,8 +758,23 @@ it("edits independently visible, matching blocks without a model turn per obstac
     { skipped: true }, { skipped: true }, { ok: true }, { counts: {} },
   ] });
   expect(run.mock.calls.flatMap(([batch]) => batch).filter(l => /^(break|place) /.test(l))).toEqual([
-    "break 1 70 1", "break 3 70 1", "place 2 70 1 --item dirt --sneak", "place 3 70 1 --item dirt --sneak",
+    "break 1 70 1 --toybox-state=minecraft:mangrove_log[axis=y]",
+    "break 3 70 1 --toybox-state=minecraft:mangrove_log[axis=y]",
+    "place 2 70 1 --item dirt --sneak --toybox-state=minecraft:air",
+    "place 3 70 1 --item dirt --sneak --toybox-state=minecraft:air",
   ]);
+});
+
+it("skips a target changed after inspection without interpolating unsafe state into a script", async () => {
+  const stone = { loaded: true, state: "minecraft:stone", block: "minecraft:stone" };
+  const changed = { error: "Toybox target changed before edit" };
+  const run = vi.spyOn(control, "run")
+    .mockResolvedValueOnce([stone]).mockResolvedValueOnce([{ ok: true }, changed])
+    .mockResolvedValueOnce([{ loaded: true, state: "minecraft:air", block: "minecraft:air" }]).mockResolvedValueOnce([changed])
+    .mockResolvedValueOnce([{ ...stone, state: "minecraft:stone\njump" }]);
+  const plan = await control.play("break-visible 1 70 1 stone\nplace-visible 2 70 1 stone\nbreak-visible 3 70 1 stone", undefined, signal);
+  expect(plan).toMatchObject({ failedLine: 3, results: [{ skipped: true }, { skipped: true }, { error: expect.any(String) }] });
+  expect(run).toHaveBeenCalledTimes(5);
 });
 
 it("stops visible edits on uncertain writes or missing observations and preflights every branch", async () => {
