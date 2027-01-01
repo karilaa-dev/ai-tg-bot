@@ -106,7 +106,7 @@ try {
     costClient ??= createModalClient(config);
     return costClient.apps.fromName(config.MODAL_APP_NAME);
   }, logger);
-  const minecraft = minecraftService(config, codexRuntime.credentials, user => access.isAllowed(user));
+  const minecraft = minecraftService(config, codexRuntime.credentials, user => access.isAllowed(user), sandboxRuntime.withMinecraftWorkspace);
   const repository = new ConversationRepository(db.db, repos, bot.botInfo.id, undefined, costs, minecraft?.store);
   web = await startWebServer({
     db: db.db,

@@ -12,5 +12,8 @@ await fs.copyFile("modal-template/requirements.toml", "dist/modal-template/requi
 // Ship the same reviewed skill directories as the sandbox image.
 for (const name of CODEX_SKILLS) await fs.cp(`skills/${name}`, `dist/skills/${name}`, { recursive: true });
 
+// The no-shell Minecraft agents load this through mc_skill on the worker.
+await fs.cp("minecraft/skills/baritone", "dist/minecraft/skills/baritone", { recursive: true });
+
 // Validate the packaged files using the compiled image recipe's own asset list.
 await modalImageLayers();

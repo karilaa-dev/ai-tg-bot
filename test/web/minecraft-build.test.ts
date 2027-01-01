@@ -15,12 +15,12 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-it("rejects a substituted Baritone PR before any source is extracted or trusted", async () => {
+it("rejects a substituted Baritone revision before any source is extracted or trusted", async () => {
   const fetch = vi.fn(async () => new Response("wrong source"));
   vi.stubGlobal("fetch", fetch);
   await expect(download(baritone, root)).rejects.toThrow("Checksum mismatch");
   expect(fetch).toHaveBeenCalledWith(
-    expect.stringMatching(/^https:\/\/codeload\.github\.com\/luhnox\/horizon-baritone\/tar\.gz\/[a-f0-9]{40}$/),
+    expect.stringMatching(/^https:\/\/codeload\.github\.com\/albertovillaosorno\/horizon-baritone\/tar\.gz\/[a-f0-9]{40}$/),
     expect.anything(),
   );
   expect(await readdir(root)).toEqual([]);
@@ -45,7 +45,7 @@ it("does not fall back to a plain Horizon build when the launcher leaves out a m
     base: "nightly-2026-12-30-66610a2", horizon: "66610a21ef0f07dd79a9c333f58d96a10c3b4186",
     mods: [{ id: "toybox_identity" }], left_out: ["baritone"],
   }));
-  await expect(verifyRuntime(root)).rejects.toThrow("Baritone PR #4");
+  await expect(verifyRuntime(root)).rejects.toThrow("Baritone with the aim fixes");
 });
 
 it("refuses missing resources, mismatched Minecraft versions and tampered offline builds before downloading", async () => {

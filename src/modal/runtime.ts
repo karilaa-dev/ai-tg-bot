@@ -9,7 +9,7 @@ import { fileMaterializer, type RuntimeInput } from "../sandbox/files.js";
 import { SANDBOX_TELEGRAM_FILES, SANDBOX_WORKSPACE } from "../sandbox/paths.js";
 import { requestedFileSyncResult, syncThreadFiles, type ThreadFileSync } from "../sandbox/telegramFileMaterializer.js";
 import type {
-  CommandRuntime, SandboxActivityLease, SandboxCommandRequest, SandboxFileMaterializeRequest, SandboxFileReadRequest,
+  CommandRuntime, MinecraftFolder, WithMinecraftWorkspace, SandboxActivityLease, SandboxCommandRequest, SandboxFileMaterializeRequest, SandboxFileReadRequest,
   SandboxFileWriteRequest, SandboxSourceFileReadRequest, SandboxThreadFile, SandboxThreadFileSyncResult,
 } from "../sandbox/types.js";
 import {
@@ -196,7 +196,8 @@ export class ModalRuntime implements CommandRuntime {
     files: SandboxThreadFile[],
     operation: ((workspace: ModalWorkspace, synced: SandboxThreadFileSyncResult) => Promise<T>)
       | { family: string; run: (rpc: CodexRpc) => Promise<T> },
-    options: { durationMs?: number; source?: SandboxSourceFileReadRequest; writes?: boolean } = {},
+    options: { durationMs?: number; source?: SandboxSourceFileReadRequest; writes?: boolean;
+      minecraft?: (deployment: string) => Promise<MinecraftFolder> } = {},
   ): Promise<T> {
     const { userId, threadId, signal } = request;
     const { config, repos } = this.input;
@@ -210,7 +211,11 @@ export class ModalRuntime implements CommandRuntime {
     const setup = new Promise<void>(resolve => { ready = resolve; });
     const result = previous.then(async () => {
       throwIfAborted(signal);
-      const row: ChatWorkspace = await this.workspace(scope, options.source);
+      const folder = await options.minecraft?.(scope.deploymentId);
+      const row: ChatWorkspace = folder ? {
+        user_id: userId, thread_id: threadId, deployment_id: scope.deploymentId,
+        workspace_id: folder.id, verified_at: folder.ready ? 1 : null,
+      } : await this.workspace(scope, options.source);
       const batches = Math.ceil(files.length / config.TELEGRAM_FILE_RESTORE_CONCURRENCY);
       const requiredMs = Math.min(MAX_LIFETIME_MS / 2, ROTATION_GUARD_MS
         + (options.durationMs ?? config.TELEGRAM_FILE_RESTORE_TIMEOUT_MS) + batches * config.TELEGRAM_FILE_RESTORE_TIMEOUT_MS);
@@ -228,7 +233,8 @@ export class ModalRuntime implements CommandRuntime {
               throw new ExpiredDuringSetupError("Sandbox expired before workspace setup.", { cause: error });
             });
             await syncVolume(machine);
-            await repos.modalWorkspaces.initialized(row);
+            if (folder) await folder.initialized();
+            else await repos.modalWorkspaces.initialized(row);
             initialized = true;
           }
           return { workspace, release };
@@ -357,6 +363,27 @@ export class ModalRuntime implements CommandRuntime {
     };
     return this.enqueue(scope, [], { family: root.id, run }, { durationMs: MAX_COMMAND_MS });
   }
+
+  // Share lifecycle, volume commits, the per-folder queue and the exact
+  // same per-chat mount isolation. No regular attachments, device routing,
+  // Codex home, game session or host environment are visible to this process.
+  readonly withMinecraftWorkspace: WithMinecraftWorkspace = (scope, operation) => {
+    const { userId, threadId, signal } = scope;
+    const owner = { userId, threadId, signal };
+    return this.enqueue(owner, [], (workspace, files) => operation({
+      async execute(command, timeoutMs, maxOutputChars) {
+        const { threadFiles: _, ...result } = await workspace.execute({
+          ...owner, command: "/bin/bash", args: ["--noprofile", "--norc", "-c", command],
+          workingDir: SANDBOX_WORKSPACE, env: {}, stdin: "", timeoutMs, maxOutputChars,
+        }, timeoutMs, files, true);
+        return result;
+      },
+      async read(virtualPath, maxBytes) {
+        return (await workspace.read({ ...owner, virtualPath, maxBytes })).bytes;
+      },
+      write: (virtualPath, bytes) => workspace.write({ ...owner, virtualPath, bytes }),
+    }), { minecraft: scope.bind, durationMs: 120_000, writes: true });
+  };
 
   execute(request: SandboxCommandRequest) {
     const durationMs = Math.min(MAX_COMMAND_MS, request.timeoutMs);

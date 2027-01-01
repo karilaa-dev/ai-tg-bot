@@ -47,6 +47,7 @@ export async function workshop() {
   let sailing = false;
   let flight = false;
   let dropping = false;
+  let logs = false;
   const map = "filled_map[minecraft:map_id=42]";
   const noDrops = "execute unless entity @e[type=item," + loose + "] run difficulty";
   const arenaBounds = "x=-338,y=140,z=-35,dx=22,dy=4,dz=10";
@@ -208,15 +209,35 @@ export async function workshop() {
       await run("setblock -344 141 -33 air");
       await delay(200);
     },
-    async crops() {
+    async room() {
+      assert(home);
+      await run("tp astra -337.5 140 -28.5", "give astra stone_bricks 46", "give astra oak_planks 25");
+      await delay(550);
+    },
+    async mangroves() {
+      assert(home);
+      assert.match(await run(noDrops), /The difficulty is/, "Need an empty drop area");
+      logs = true;
+      await run("give astra diamond_axe", "give astra mangrove_log 2", "give astra dirt 4",
+        "fill -344 140 -30 -344 140 -27 mangrove_log keep", "setblock -344 140 -26 glass keep");
+      await delay(500);
+    },
+    async crops(wheatOnly = false) {
       assert(home);
       await run("fill -342 140 -35 -337 140 -32 glowstone keep",
         "setblock -340 140 -34 water", "fill -341 140 -33 -338 140 -33 farmland[moisture=7]",
-        "setblock -341 141 -33 wheat[age=7]", "setblock -340 141 -33 carrots[age=7]",
-        "setblock -339 141 -33 potatoes[age=7]", "setblock -338 141 -33 beetroots[age=3]",
+        ...(wheatOnly ? ["fill -341 141 -33 -338 141 -33 wheat[age=7]"] : [
+          "setblock -341 141 -33 wheat[age=7]", "setblock -340 141 -33 carrots[age=7]",
+          "setblock -339 141 -33 potatoes[age=7]", "setblock -338 141 -33 beetroots[age=3]",
+        ]),
         "setblock -337 141 -33 chest[facing=south] keep", "setblock -340 141 -35 sea_lantern keep",
         "tp astra -340.5 141 -31.5",
-        ...["wheat_seeds","carrot","potato","beetroot_seeds"].map(item => "give astra " + item + " 2"));
+        // One floating drop in the irrigation channel and one unrelated
+        // drop well outside the requested six-block farm radius.
+        ...(wheatOnly ? ["give astra wheat_seeds 12",
+          'summon item -339.5 140.8 -33.5 {Item:{id:"minecraft:beetroot",count:1}}',
+          'summon item -327.5 140 -31.5 {Item:{id:"minecraft:carrot",count:1}}'] :
+          ["wheat_seeds","carrot","potato","beetroot_seeds"].map(item => "give astra " + item + " 2")));
       await delay(750);
     },
     async arena() {
@@ -291,6 +312,7 @@ export async function workshop() {
           ...(recovery ? ["iron_helmet", "iron_sword", "bread"] : []),
           ...(flight ? ["elytra", "firework_rocket"] : []),
           ...(dropping ? [map] : []),
+          ...(logs ? ["diamond_axe", "mangrove_log", "dirt"] : []),
           ...(arena ? [...Object.values(armor), "iron_sword", "rotten_flesh", "bone", "bow", "arrow", "iron_shovel"] : [])].map(item => "clear astra minecraft:" + item),
         "kill " + entities,
         ...(sailing ? ["fill " + pool + " air replace water"] : []),

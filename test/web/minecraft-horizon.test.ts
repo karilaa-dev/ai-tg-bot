@@ -218,6 +218,50 @@ function answerStops(failed?: Channel) {
   ]);
 }
 
+it("sends a single validated selection to the native builder and returns independent coverage", async () => {
+  const build: import("../../src/minecraft/builder.js").BuildCells = [
+    [[5, 64, 1], "minecraft:oak_planks"], [[5, 64, 2], "minecraft:stone"],
+  ];
+  const report = { status: "paused", total: 2, matched: 1, missing: 0, occupied: 1, unloaded: 0,
+    samples: [{ pos: [5, 64, 2], wanted: "minecraft:stone", found: "minecraft:gold_block" }] };
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ player: { block_pos: [2, 64, 1] } }]);
+  const help = await control.play("help build", undefined, signal);
+  expect(help.results[0].usage).toContain("mc_play.schematic");
+  const line = "baritone build --for 20";
+  for (const script of ["jump\nbaritone build arch.nbt --for 5", line + "\n" + line, "jump"])
+    await expect(control.play(script, undefined, signal, build)).rejects.toThrow(/build/);
+  await expect(control.play("jump\n" + line, undefined, signal)).rejects.toThrow(/schematic/);
+  expect(run).not.toHaveBeenCalled();
+  const plan = control.play(line, undefined, signal, build);
+  await answerGoal("baritone 20 build " + JSON.stringify(build), JSON.stringify(report));
+  await expect(plan).resolves.toMatchObject({ completed: 1, results: [{ via: "baritone", ...report, position: [2, 64, 1] }] });
+});
+
+it("shows the requested properties for a block that exists with the wrong orientation", async () => {
+  vi.spyOn(control, "run").mockResolvedValueOnce([{ player: { block_pos: [2, 64, 1] } }]);
+  const wanted = "minecraft:oak_stairs[facing=north]", found = "minecraft:oak_stairs[facing=south]";
+  const pos: [number, number, number] = [5, 64, 2];
+  const plan = control.play("baritone build --for 5", undefined, signal, [[pos, wanted]]);
+  await answerGoal("baritone 5 build " + JSON.stringify([[pos, wanted]]), JSON.stringify({
+    status: "inactive", total: 1, matched: 0, missing: 0, occupied: 1, unloaded: 0,
+    samples: [{ pos, wanted: "minecraft:oak_stairs", found }],
+  }));
+  await expect(plan).resolves.toMatchObject({ results: [{ occupied: 1, samples: [{ pos, wanted, found }] }] });
+});
+
+it.each(["elapsed", "arrived", "{", JSON.stringify({
+  status: "inactive", total: 1, matched: 1, missing: 1, occupied: 0, unloaded: 0, samples: [],
+}), JSON.stringify({
+  status: "inactive", total: 1, matched: 0, missing: 1, occupied: 0, unloaded: 0,
+  samples: [{ pos: [500, 64, 1], wanted: "minecraft:stone", found: "minecraft:air" }],
+})])("stops later edits when the builder returns an incomplete report %s", async reply => {
+  const run = vi.spyOn(control, "run").mockResolvedValue([{ player: { block_pos: [2, 64, 1] } }]);
+  const plan = control.play("baritone build --for 5\nbreak 4 64 2", undefined, signal, [[[5, 64, 1], "minecraft:stone"]]);
+  await answerGoal('baritone 5 build [[[5,64,1],"minecraft:stone"]]', reply);
+  await expect(plan).resolves.toMatchObject({ completed: 0, failedLine: 1, error: expect.stringMatching(/builder report/) });
+  expect(run.mock.calls.map(([cmd]) => cmd)).toEqual([["state"]]);
+});
+
 it("matches nearby player profiles by observed entity id and follows the requested name", async () => {
   const profile = { id: 21, name: "Builder", uuid: "b".repeat(32) };
   const entities = [{ type: "minecraft:player", id: 8 }, { type: "minecraft:player", id: 21 }, { type: "minecraft:cow", id: 1 }];
@@ -274,6 +318,17 @@ it("does not execute the block change following an unreachable goal", async () =
   const plan = control.play("goto 7 -40 -5 --timeout 3\nbreak 7 -39 -5", undefined, signal);
   await answerGoal("7 -40 -5 0", "unreachable");
   await expect(plan).resolves.toMatchObject({ completed: 0, failedLine: 1, error: expect.stringContaining("unreachable") });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["state"]]);
+});
+
+it("reports an interrupted glide and stops ground actions until landing", async () => {
+  const run = vi.spyOn(control, "run").mockResolvedValue([{ player: {
+    block_pos: [11, 99, 13], fall_flying: true, on_ground: false,
+  } }]);
+  const plan = control.play("elytra 14 63 15 --timeout 60\ngoto 15 63 15", undefined, signal);
+  await answerGoal("elytra 14 63 15", "unreachable");
+  await expect(plan).resolves.toMatchObject({ failedLine: 1, error: expect.stringContaining("Still airborne"),
+    results: [{ fall_flying: true, on_ground: false, position: [11, 99, 13] }] });
   expect(run.mock.calls.map(([lines]) => lines)).toEqual([["state"]]);
 });
 
@@ -663,4 +718,84 @@ it("supports direct help for Baritone commands and short automation examples", a
   expect(results[1].usage).toContain("baritone farm");
   expect(results[2].usage).toContain("if block");
   expect(results[3].usage).toContain("$x");
+});
+
+it.each([
+  [0, [1.1, 64, 0.9], "south", [1, 64, 2]],
+  [90, [-1.1, 63.9375, 1.5], "west", [-3, 64, 1]],
+  [180, [3.4, 64, -2.9], "north", [3, 64, -5]],
+  [-90, [-0.9, 64, -1.2], "east", [0, 64, -2]],
+  [450, [-0.9, 64, -1.2], "west", [-3, 64, -2]],
+] as const)("reports the observed player's view and an unoccupied front cell for yaw %i", async (yaw, pos, facing, front) => {
+  const aim = { pos: [1, 63, 8], face: [0, 1, 0] };
+  const profile = { id: 21, name: "Builder", uuid: "b".repeat(32), pos, yaw, pitch: 30, aim };
+  vi.spyOn(control, "run").mockResolvedValueOnce([{ entities: [{ type: "minecraft:player", id: 21 }] }]);
+  const scan = control.play("entities 64 minecraft:player", undefined, signal);
+  await answerGoal("players 21", JSON.stringify([profile]));
+  await expect(scan).resolves.toMatchObject({ results: [{ entities: [{ ...profile, facing, front }] }] });
+});
+
+it("edits independently visible, matching blocks without a model turn per obstacle", async () => {
+  const wood = { loaded: true, state: "minecraft:mangrove_log[axis=y]", block: "minecraft:mangrove_log" };
+  const air = { loaded: true, state: "minecraft:air", block: "minecraft:air" };
+  const run = vi.spyOn(control, "run")
+    .mockResolvedValueOnce([wood])
+    .mockResolvedValueOnce([{ error: "no face of block [1, 70, 1] is visible from here: stone at [0, 70, 1] is in the way" }])
+    .mockResolvedValueOnce([{ ...wood, state: "minecraft:mangrove_log[axis=x]" }])
+    .mockResolvedValueOnce([wood])
+    .mockResolvedValueOnce([{ ok: true }, { ok: true, block: "minecraft:air", drops: { "minecraft:mangrove_log": 1 } }])
+    .mockResolvedValueOnce([wood])
+    .mockResolvedValueOnce([air])
+    .mockResolvedValueOnce([{ error: "no visible face to place minecraft:dirt against at [2, 70, 1]" }])
+    .mockResolvedValueOnce([air])
+    .mockResolvedValueOnce([{ ok: true }])
+    .mockResolvedValueOnce([{ counts: {} }]);
+  const script = ["for x 1 3", "break-visible $x 70 1 mangrove_log axis=y", "end",
+    "for x 1 3", "place-visible $x 70 1 dirt --sneak", "end", "inventory"].join("\n");
+  const result = await control.play(script, undefined, signal);
+  expect(result).toMatchObject({ completed: 7, results: [
+    { skipped: true }, { skipped: true }, { ok: true, drops: { "minecraft:mangrove_log": 1 } },
+    { skipped: true }, { skipped: true }, { ok: true }, { counts: {} },
+  ] });
+  expect(run.mock.calls.flatMap(([batch]) => batch).filter(l => /^(break|place) /.test(l))).toEqual([
+    "break 1 70 1", "break 3 70 1", "place 2 70 1 --item dirt --sneak", "place 3 70 1 --item dirt --sneak",
+  ]);
+});
+
+it("stops visible edits on uncertain writes or missing observations and preflights every branch", async () => {
+  const run = vi.spyOn(control, "run")
+    .mockResolvedValueOnce([{ loaded: true, state: "minecraft:stone", block: "minecraft:stone" }])
+    .mockResolvedValueOnce([{ ok: true }, { error: "no face of block [1, 70, 1] is visible from here" }])
+    .mockResolvedValueOnce([{ loaded: false }]);
+  for (const line of ["break-visible 1 70 1", "break-visible 1 70 1 log --timeout 5", "place-visible 1 2 3 stone --command", "place-visible /kill"]) {
+    await expect(control.play("jump\n" + line, undefined, signal)).rejects.toThrow();
+  }
+  expect(() => scriptLines("break-visible 1 2 3 oak_log", new Map())).toThrow();
+  expect(run).not.toHaveBeenCalled();
+  await expect(control.play("break-visible 1 70 1 stone\njump", undefined, signal)).resolves.toMatchObject({ failedLine: 1 });
+  await expect(control.play("place-visible 1 70 1 stone\njump", undefined, signal)).resolves.toMatchObject({ failedLine: 1 });
+  expect(run).toHaveBeenCalledTimes(3);
+});
+
+it.each(["break-visible", "place-visible"])("requires evidence before continuing after %s", async verb => {
+  const block = verb === "break-visible" ? "minecraft:stone" : "minecraft:air";
+  const run = vi.spyOn(control, "run")
+    .mockResolvedValueOnce([{ loaded: true, block, state: block }])
+    .mockResolvedValueOnce(verb === "break-visible" ? [{ ok: true }, {}] : [{ ok: false }]);
+  await expect(control.play(verb + " 1 70 1 stone\njump", undefined, signal)).resolves.toMatchObject({
+    failedLine: 1, error: expect.stringMatching(/Cannot confirm/),
+  });
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
+it("distinguishes a mapped incoming whisper from text, stale signatures, echoes and ambiguous names", () => {
+  const me = "a".repeat(32);
+  const builder = { name: "Builder", uuid: "b".repeat(32) };
+  const dm = { translation: "commands.message.display.incoming", peer: "Builder", text: "Follow me" };
+  const received = Date.now();
+  expect(chatEvent(dm, [builder], me, received)).toMatchObject({ ...builder, authenticated: false, serverWhisperAt: received });
+  for (const raw of [{ ...dm, peer: "builder" }, { ...dm, translation: "chat.type.text" }, { ...dm, ...builder },
+    { text: "Builder whispers to you: follow me" }, { ...builder, text: "follow", timestamp: received - 61000, signed: true, whisper: true }])
+    expect(chatEvent(raw, [builder], me)?.serverWhisperAt).toBeUndefined();
+  expect(chatEvent(dm, [builder, builder], me)?.serverWhisperAt).toBeUndefined();
 });

@@ -46,13 +46,16 @@ export class ModalWorkspace implements SandboxStorage {
   }
 
   async execute(
-    request: SandboxCommandRequest, timeoutMs: number, threadFiles: SandboxThreadFileSyncResult,
+    request: SandboxCommandRequest, timeoutMs: number, threadFiles: SandboxThreadFileSyncResult, offline = false,
   ): Promise<SandboxCommandResult> {
     const { signal, maxOutputChars: limit } = request;
     throwIfAborted(signal);
     const token = randomUUID();
     const args = this.argv("command", token, String(timeoutMs), String(limit), request.workingDir,
       JSON.stringify(request.env), request.stdin ? "1" : "0", request.command, ...request.args);
+    // A Minecraft script needs local computation only. Create the network
+    // namespace before the standard runner drops privileges. Fail closed.
+    if (offline) args.unshift("/usr/bin/unshare", "--net", "--");
     // Cancellation targets this command's PID namespace. Killing a shared VM
     // here would also cancel unrelated turns in the user's other chats.
     const cancel = () => {

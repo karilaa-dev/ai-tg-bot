@@ -172,6 +172,14 @@ try {
   await page.getByRole("dialog").waitFor();
   assert.equal(await page.getByLabel("Owner nickname").inputValue(), "Builder");
   await screenshot("preferences");
+  const trustWhispers = page.getByRole("checkbox", { name: "Allow unsigned owner whispers on this server" });
+  assert(!await trustWhispers.isChecked());
+  await trustWhispers.check();
+  await button("Save").click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert((await minecraft.snapshot(42)).board?.trustServerWhispers);
+  await button("Bot settings").click();
+  assert(await trustWhispers.isChecked());
   await nickname.fill("");
   await button("Save").click();
   await page.getByRole("dialog").waitFor({state:"detached"});

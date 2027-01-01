@@ -16,8 +16,12 @@ type DeviceTurn = { userId: number; threadId: string; workspace: string; client?
 const CHUNK = 1024 * 1024;
 
 export class RoutedRuntime implements CommandRuntime {
+  readonly withMinecraftWorkspace?: CommandRuntime["withMinecraftWorkspace"];
   constructor(private readonly input: RuntimeInput, private readonly modal: CommandRuntime, private readonly hub: DeviceHub,
-    private readonly turn?: DeviceTurn) {}
+    private readonly turn?: DeviceTurn) {
+    // Minecraft always runs in the cloud, even when a regular chat uses a device.
+    if (!turn) this.withMinecraftWorkspace = modal.withMinecraftWorkspace?.bind(modal);
+  }
 
   private async owned(userId: number, threadId: string) {
     const thread = await this.input.repos.threads.get(threadId);

@@ -17,10 +17,12 @@ async function compile(stage: string) {
   const group = join(stage, "mods");
   await mkdir(join(group, "baritone"), { recursive: true });
   execFileSync("tar", ["-xzf", await download(baritone, cache), "--strip-components=1", "-C", join(group, "baritone")]);
-  // PR #4 needs its ledge search to advance while paused and its launch
+  // The pinned Baritone revision needs its ledge search to advance while paused and its launch
   // movement to use the same fall limits as that search.
   // Named following needs the remote profile, since players normally have no custom name.
-  for (const patch of ["baritone-elytra.patch", "baritone-follow.patch", "baritone-mud.patch"]) {
+  // Farm pickups must stay inside the field. Additive builds must
+  // consider reachable overhead faces from a step.
+  for (const patch of ["baritone-elytra.patch", "baritone-follow.patch", "baritone-mud.patch", "baritone-builder.patch", "baritone-farm.patch"]) {
     execFileSync("patch", ["-p1", "--fuzz=0", "--batch", "-i", join(root, "minecraft", patch)], {
       cwd: join(group, "baritone"),
     });

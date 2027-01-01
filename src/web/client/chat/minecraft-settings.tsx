@@ -187,6 +187,8 @@ export function MinecraftSettings({ snap, pending, onSnapshot }: {
   const [saving, setSaving] = useState(false);
   const sending = useRef(false);
   const owner = snap.board?.owner?.name ?? "";
+  const [trustWhispers, setTrustWhispers] = useState(false);
+  const sameOwner = prefs.ownerName.trim() === owner;
   const ownerCheck = useOwnerCheck(panel === "overview" ? prefs.ownerName : undefined, owner);
   const locked = snap.board?.player !== "offline" || !!snap.busy;
   const disabled = pending || saving;
@@ -216,6 +218,7 @@ export function MinecraftSettings({ snap, pending, onSnapshot }: {
     setPanel(next);
     setError(undefined);
     setPrefs({ ownerName: owner });
+    setTrustWhispers(!!snap.board?.trustServerWhispers);
     setAddress(snap.server?.address ?? "");
     setPreview(undefined);
   };
@@ -239,11 +242,19 @@ export function MinecraftSettings({ snap, pending, onSnapshot }: {
               <IconChevronRight size={17} />
             </button>)}
           </div>
-          <form onSubmit={event => { event.preventDefault(); if (!disabled && ownerCheck.ok) void request("settings", prefs); }}>
+          <form onSubmit={event => { event.preventDefault(); if (!disabled && ownerCheck.ok) void request("settings", sameOwner ? { ...prefs, server: snap.server?.address, trustServerWhispers: trustWhispers } : prefs); }}>
             <OwnerSettings value={prefs} onChange={setPrefs} check={ownerCheck} />
+            {owner && sameOwner && <div className="mc-preferences">
+              <label className="mc-whisper-trust">
+                <input type="checkbox" checked={trustWhispers} aria-describedby="mc-trust-warning" disabled={disabled}
+                  onChange={event => setTrustWhispers(event.target.checked)} />
+                {t.trustWhispers}
+              </label>
+              <p id="mc-trust-warning">{t.trustWarning}</p>
+            </div>}
             <div className="chat-dialog-actions">
               {cancel}
-              <Button type="submit" variant="primary" disabled={disabled || !ownerCheck.ok || prefs.ownerName.trim() === owner}>{common.save}</Button>
+              <Button type="submit" variant="primary" disabled={disabled || !ownerCheck.ok || (sameOwner && trustWhispers === !!snap.board?.trustServerWhispers)}>{common.save}</Button>
             </div>
           </form>
         </>}

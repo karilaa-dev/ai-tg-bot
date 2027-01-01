@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { buildCells } from "../../src/minecraft/builder.js";
 import { scriptTimeoutMs } from "../../src/minecraft/horizon.js";
 import type { Frame } from "../../src/minecraft/modal.js";
 import { HorizonControl, playerInventory } from "./control.js";
@@ -30,7 +31,7 @@ const chat = z.object({
   whisper: z.boolean().optional(), timestamp: z.number().optional(), outgoing: z.boolean().optional(),
 });
 const action = z.discriminatedUnion("op", [
-  z.object({ op: z.literal("script"), script: z.string(), inspection: z.string().optional() }),
+  z.object({ op: z.literal("script"), script: z.string(), inspection: z.string().optional(), build: buildCells.optional() }),
   z.object({ op: z.literal("say"), text: z.string().min(1).max(240) }),
   z.object({ op: z.literal("whisper"), player: uuid, text: z.string().min(1).max(240) }),
   z.object({ op: z.literal("cancel") }),
@@ -46,14 +47,14 @@ export function recipient(players: Players, target: string) {
   return matches[0].name;
 }
 
-export function chatEvent(raw: unknown, players: Players, me: string): Frame | undefined {
+export function chatEvent(raw: unknown, players: Players, me: string, receivedAt = Date.now()): Frame | undefined {
   const parsed = chat.safeParse(raw);
   if (!parsed.success) return;
   const { text, uuid, name, signed, timestamp, whisper, outgoing } = parsed.data;
   if (!text) return;
   const system: Frame = { event: "chat", text: text.slice(0, 1024) };
-  // A converted chat component has no signed sender. Never accept packet
-  // credentials, grant owner control, or confirm a send from its display name.
+  // A converted component has no signature. Only an unambiguous incoming
+  // whisper gets separate provenance for the website's per-server opt-in.
   const { translation, peer } = parsed.data;
   if (translation) {
     if (translation === "commands.message.display.outgoing") return;
@@ -63,7 +64,9 @@ export function chatEvent(raw: unknown, players: Players, me: string): Frame | u
       try {
         recipient(players, player.uuid);
         if (player.uuid === me) return;
-        return { ...system, uuid: player.uuid, name: player.name, whisper, authenticated: false };
+        const incoming = whisper && !outgoing && !uuid && !name && signed === undefined && timestamp === undefined;
+        return { ...system, uuid: player.uuid, name: player.name, whisper, authenticated: false,
+          ...(incoming && { serverWhisperAt: receivedAt }) };
       } catch { /* Missing or ambiguous names stay read-only. */ }
     }
     return { ...system, name: peer?.slice(0, 64), whisper, authenticated: false };
@@ -72,7 +75,9 @@ export function chatEvent(raw: unknown, players: Players, me: string): Frame | u
   try { if (recipient(players, uuid) !== name) return system; }
   catch { return system; }
   const authenticated = signed === true && !!timestamp && Math.abs(Date.now() - timestamp) < 15_000;
-  return { event: "chat", uuid, name, text: text.slice(0, 1024), whisper, authenticated };
+  return { event: "chat", uuid, name, text: text.slice(0, 1024), whisper, authenticated,
+    ...(whisper && !outgoing && signed === false && timestamp && Math.abs(Date.now() - timestamp) < 15_000
+      ? { serverWhisperAt: timestamp } : {}) };
 }
 
 // A session owns exactly one headless client. Only the attach transport can be
@@ -188,7 +193,7 @@ export class Client {
     }
     for (const file of readdirSync(this.mod).filter(f => /^chat-\d+\.json$/.test(f)).sort()) {
       const path = join(this.mod, file);
-      const row = chatEvent(JSON.parse(readFileSync(path, "utf8")), table.players, table.uuid);
+      const row = chatEvent(JSON.parse(readFileSync(path, "utf8")), table.players, table.uuid, Math.floor(statSync(path).mtimeMs));
       rmSync(path);
       if (row) this.emit(row);
     }
@@ -208,7 +213,7 @@ export class Client {
     const controller = this.playing = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(scriptTimeoutMs)]);
     try {
-      const result = await this.control.play(cmd.script, cmd.inspection, signal);
+      const result = await this.control.play(cmd.script, cmd.inspection, signal, cmd.build);
       if ("cleanupError" in result) {
         // Retry through the full emergency stop. If it also fails, let the
         // relay queue the actual script result before closing the session.

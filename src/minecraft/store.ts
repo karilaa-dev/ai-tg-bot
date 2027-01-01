@@ -15,6 +15,8 @@ import { recordStorage, storageSchema } from "./storage.js";
 import { maxMinecraftFile, keepsPlayerOnline, openTask, type Activity, type Board, type BotFile, type Profile, type ServerInfo } from "./types.js";
 
 export interface State extends Board {
+  workspace?: { deployment: string; id: string; ready: boolean };
+  executorName?: string;
   codex?: string;
   toolVersion?: number;
   worldSince?: number;
@@ -39,14 +41,14 @@ export function publicBoard(state: State): Board {
   const { tasks, player, paused, started, issue, last, death, inventory, owner } = state;
   const progress = state.progress;
   const current = progress?.task ? tasks.find(t => t.id === progress.task) : undefined;
-  return { tasks, player, paused, started, issue, last, death, inventory, owner,
+  return { tasks, player, paused, started, issue, last, death, inventory, owner, trustServerWhispers: state.trustServerWhispers,
     progress: current && openTask(current) ? progress : undefined };
 }
 function readState(raw: string): State {
   // Keep only current fields when reading a profile created by an older worker.
   const state: State = JSON.parse(raw);
   const { codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight } = state;
-  return { ...publicBoard(state), idleSince: state.idleSince, codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight };
+  return { ...publicBoard(state), workspace: state.workspace, executorName: state.executorName, idleSince: state.idleSince, codex, toolVersion, worldSince, session, inventorySession, ownerSince, outbox, manual, disconnectedAt, idleCompact, generation, inFlight };
 }
 export function required(bot?: Bot): asserts bot is ConfiguredBot {
   if (!bot?.thread || !bot.server) throw new WebHttpError(409, "Finish Minecraft setup first.");
@@ -219,6 +221,24 @@ export class MinecraftStore {
       await tx.execute(sql`update minecraft_bots set thread_id = ${id}, server = ${JSON.stringify(server)}, state = ${JSON.stringify(state)} where user_id = ${user}`);
       await this.append(tx, id, { kind: "system", text: "Linked " + bot.profile.name + " to " + server.address });
     });
+  }
+  // Reserve the identity before touching the shared volume. Once verified,
+  // a missing folder or changed deployment must never create a blank replacement.
+  async workspace(user: number, thread: string, deployment: string) {
+    const { id, ready } = await this.change(user, bot => {
+      if (!bot.credential || bot.thread !== thread) throw new WebHttpError(409, "Minecraft account changed.");
+      const folder = bot.state.workspace ??= { deployment, id: crypto.randomUUID(), ready: false };
+      if (folder.deployment !== deployment) throw new WebHttpError(409, "Minecraft workspace deployment changed.");
+      return folder;
+    });
+    return { id, ready, initialized: async () => {
+      await this.change(user, bot => {
+        const folder = bot.state.workspace;
+        if (!bot.credential || bot.thread !== thread || !folder || folder.id !== id || folder.deployment !== deployment)
+          throw new WebHttpError(409, "Minecraft workspace changed.");
+        folder.ready = true;
+      });
+    } };
   }
   async summary(user: number) {
     const bot = await this.load(user);

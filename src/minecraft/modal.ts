@@ -19,6 +19,7 @@ const frameSchema = z.object({
   id: z.string().optional(), result: z.unknown().optional(), error: z.string().optional(),
   event: z.enum(["attached", "ready", "chat", "left", "status", "death", "inventory"]).optional(),
   runtime: z.string().optional(), login: z.boolean().optional(), uuid: z.string().nullish(), name: z.string().nullish(), text: z.string().optional(),
+  serverWhisperAt: z.number().int().positive().optional(),
   whisper: z.boolean().optional(), authenticated: z.boolean().optional(), reason: z.string().nullish(), eventId: z.string().optional(),
   inventory: z.object({ selected: z.number().int().min(0).max(8), slots: z.array(z.object({
     slot: z.number().int().min(5).max(45), item: z.string().max(160), count: z.number().int(),

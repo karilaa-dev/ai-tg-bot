@@ -1,0 +1,33 @@
+--- a/src/process/farm.rs
++++ b/src/process/farm.rs
+@@ -291,11 +291,27 @@
+             }
+         }
++        let mut settling = false;
+         for item in game.dropped.iter() {
+-            if item.on_ground && PICKUP_DROPPED.contains(&bare(&item.stack.item)) {
+-                // +0.1 because of farmland's 0.9375 dummy height lol
+-                goalz.push(rc(GoalBlock([item.position.x.floor() as i32, (item.position.y + 0.1).floor() as i32, item.position.z.floor() as i32])));
++            if !PICKUP_DROPPED.contains(&bare(&item.stack.item)) { continue; }
++            // Match the crop scan's fixed center and radius, including
++            // after moving to a field edge. Farmland is 15/16 block high.
++            let x = item.position.x.floor() as i32;
++            let y = item.position.y.floor() as i32;
++            let z = item.position.z.floor() as i32;
++            let pos = [x, (item.position.y + 0.1).floor() as i32, z];
++            if range != 0 && dist_sq(pos, center) > i64::from(range).pow(2) { continue; }
++            if !item.on_ground {
++                // Irrigation water can hold a drop indefinitely. For other
++                // airborne items wait for a stable target before pathing.
++                let water = |h| bare(&super::baritone_gworld::block_name(game, [x, h, z])) == "water";
++                if !water(y) && !water(y - 1) {
++                    settling = true;
++                    continue;
++                }
+             }
++            goalz.push(rc(GoalBlock(pos)));
+         }
+         if goalz.is_empty() {
++            if settling { return PathingCommand::RequestPause; }
+             if has_immature_crop && core.settings.flag("farmWaitForGrowth") {
+                 return PathingCommand::RequestPause;

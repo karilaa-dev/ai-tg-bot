@@ -1,6 +1,6 @@
 import { branches, expandLoops } from "./automation.js";
 
-export const playerRuntime = "horizon-4";
+export const playerRuntime = "horizon-5";
 export const maxScriptLength = 4096;
 // Enough for every slot of a double chest and a final verification.
 export const maxScriptLines = 64;
@@ -18,7 +18,7 @@ export const nativeGameplay = new Set(`
 `.trim().split(/\s+/));
 
 export const baritoneActions = [
-  "pickup [ITEM ...]", "farm [RADIUS]", "follow players|entities|player NAME...|entity MOB...",
+  "build", "pickup [ITEM ...]", "farm [RADIUS]", "follow players|entities|player NAME...|entity MOB...",
   "explore [X Z]", "goto BLOCK|Y|X Z|X Y Z", "mine [COUNT] BLOCK...", "tunnel [HEIGHT WIDTH DEPTH]",
   "axis", "surface", "thisway DISTANCE",
 ];
@@ -27,6 +27,8 @@ export const localCommands = new Map([
   ["repeat", "repeat N ... end (each instruction on a separate line, up to 64 expanded lines)"],
   ["for", "for x FROM TO ... end (inclusive, ascending or descending). Use $x in the body. Nest up to four levels."],
   ["if", "if block X Y Z BLOCK [property=value] or if FIELD OP NUMBER. FIELD is health, food, time (0–23999), free (slots), count ITEM. OP is == != < <= > >=. Optional else, finish with end."],
+  ["break-visible", "break-visible X Y Z BLOCK [property=value] — skip a mismatched, hidden or distant target"],
+  ["place-visible", "place-visible X Y Z ITEM [--sneak] — place only in air with reachable support, otherwise skip"],
   ["goto", "goto X Y Z [--near R] [--timeout S] (Baritone)"],
   ["horizon", "horizon goto X Y Z [--near R] [--sprint] [--direct] [--timeout S]"],
   ["elytra", "elytra X Y Z [--timeout S]"],
@@ -42,6 +44,8 @@ const block = [integer, integer, integer].join(" ");
 const timeout = "(?: --timeout (?:[1-9]|[1-5][0-9]|60))?";
 const keys = "(w|a|s|d|space|shift|ctrl|q|e|f|[1-9]|left|right|up|down|backspace|delete|home|end)";
 const guarded = new Map<string, RegExp>([
+  ["break-visible", new RegExp("^" + block + " (?:minecraft:)?[a-z0-9_]+(?: [a-z_]+=[a-z0-9_]+)?$")],
+  ["place-visible", new RegExp("^" + block + " (?:minecraft:)?[a-z0-9_]+(?: --sneak)?$")],
   ["boats", /^$/],
   ["boat", new RegExp("^[1-9][0-9]{0,9}(?: " + integer + " " + integer + "){1,8}" + timeout + "$")],
   ["elytra", new RegExp("^" + block + timeout + "$")],
@@ -79,6 +83,10 @@ export function scriptLines(script: string, native?: ReadonlyMap<string, string>
       return line;
     }
     if (["if", "for", "repeat"].includes(name)) throw new Error(at + "Check automation syntax with help " + name + ".");
+    if (native && (name === "break-visible" || name === "place-visible")) {
+      const required = name === "break-visible" ? ["block", "look-at", "break"] : ["block", "place"];
+      if (required.some(v => !native.has(v))) throw new Error(at + "Missing Horizon block controls.");
+    }
     const rule = guarded.get(name);
     const verb = name === "horizon" ? "goto" : localCommands.has(name) ? undefined : name;
     if (!/^[a-z][a-z-]*$/.test(name)
@@ -89,6 +97,8 @@ export function scriptLines(script: string, native?: ReadonlyMap<string, string>
     if (name === "baritone" && (!baritoneActions.some(action => action.split(" ")[0] === args[0])
       || args.indexOf("--for") !== args.length - 2 || args.at(-2) !== "--for" || !/^(?:[1-9]|[1-5][0-9]|60)$/.test(args.at(-1)!)))
       throw new Error(at + "Use baritone ACTION --for SECONDS. See help baritone.");
+    if (name === "baritone" && args[0] === "build" && args.length !== 3)
+      throw new Error(at + "Use baritone build --for SECONDS with the schematic argument. File paths are not allowed.");
     if (name === "boat" || name === "elytra") {
       const values = args.slice(0, args.at(-2) === "--timeout" ? -2 : undefined).map(Number);
       if (name === "boat" && values.shift()! > 2_147_483_647) throw new Error(at + "Invalid boat entity ID.");

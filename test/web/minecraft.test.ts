@@ -208,6 +208,44 @@ describe("private Minecraft workspace", () => {
     expect(state.toolVersion).toBeGreaterThan(6);
   });
 
+  it("keeps a Terra assignment across related tasks and starts fresh once all tasks close", async () => {
+    const task = async (id: string, state: "running" | "done" | "waiting") =>
+      await service.handle(42, { tool: "mc_task", args: { id, title: id, state } }, signal) as { executorName: string };
+    const first = await task("floor", "running");
+    expect(first.executorName).toMatch(/^terra_[a-f0-9]+$/);
+    for (const result of [await task("floor", "waiting"), await task("stairs", "running"), await task("floor", "done")])
+      expect(result.executorName).toBe(first.executorName);
+    expect(await service.handle(42, { tool: "mc_status", args: {} }, signal)).toMatchObject({ executorName: first.executorName, executor: "idle" });
+    await task("stairs", "done");
+    expect((await task("ceiling", "running")).executorName).not.toBe(first.executorName);
+  });
+
+  it.each(["active", "paused", "waiting", "stopped", "offline", "rejected"])("reviews abandoned running work once and respects %s state", async mode => {
+    await service.close();
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      store = new MinecraftStore(root, 1000);
+      const setup = testSetup(store, server);
+      vi.spyOn(setup, "token").mockResolvedValue("local-test");
+      service = new MinecraftService(store, setup, provider, () => ({
+        send, reply, busy: false, async close() {}, stop,
+      }), async () => true);
+      if (mode !== "offline") await service.action(42, { action: "connect" });
+      if (mode === "rejected") send.mockRejectedValueOnce(new Error("Submission failed"));
+      await service.send(42, { text: "Work", requestId: crypto.randomUUID() });
+      await service.handle(42, { tool: "mc_task", args: open }, signal);
+      if (mode === "paused") await service.action(42, { action: "pause" });
+      if (mode === "waiting") await service.handle(42, { tool: "mc_ask", args: { task: open.id, title: "Which wall?", choices: [] } }, signal);
+      if (mode === "stopped") await service.action(42, { action: "stop", task: open.id });
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(send).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(150_000);
+      expect(send).toHaveBeenCalledTimes(mode === "active" ? 2 : 1);
+      if (mode === "active") expect(send.mock.calls[1][0]).toContain("Internal status check");
+      expect(run.mock.calls.filter(([cmd]) => cmd.op === "script")).toHaveLength(0);
+    } finally { await service.close(); vi.useRealTimers(); }
+  });
+
   it("releases the idle AI process without disconnecting the player, then resumes its saved context", async () => {
     await service.close();
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
@@ -460,6 +498,45 @@ describe("private Minecraft workspace", () => {
     await expect(check(astraProfile.name)).rejects.toThrow();
     await expect(check("")).resolves.toEqual({ name: undefined });
     expect((await service.snapshot(42)).board?.owner).toBeUndefined();
+  });
+
+  it("requires per-server consent for relayed owner DMs and never takes commands from converted public chat", async () => {
+    const settings = { action: "settings", ownerName: "Builder" } as const;
+    const optIn = { ...settings, trustServerWhispers: true, server: server.address };
+    await expect(service.action(42, optIn)).rejects.toThrow("Save the owner first");
+    await service.action(42, settings);
+    await service.players.connect(42, true);
+    const frame = { event: "chat" as const, name: "Builder", uuid: "a".repeat(32), whisper: true,
+      authenticated: false, text: "следуй за мной", at: Date.now(), serverWhisperAt: Date.now() };
+    await event({ ...frame, eventId: "dm-before" });
+    await event({ ...frame, eventId: "dm-again" });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith({
+      op: "whisper", player: frame.uuid, text: expect.stringContaining("без подписи"),
+    }));
+    expect(reply).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    await expect(service.action(42, { ...optIn, server: "elsewhere" })).rejects.toThrow();
+    await service.action(42, optIn);
+    const dm = { ...frame, at: Date.now(), serverWhisperAt: Date.now() };
+    expect((await store.load(42))?.state.trustServerWhispers).toBe(true);
+    await event({ ...dm, eventId: "public", whisper: false });
+    await event({ ...dm, eventId: "wrong-name", name: "other" });
+    await event({ ...dm, eventId: "wrong-uuid", uuid: "b".repeat(32) });
+    await event({ ...dm, eventId: "missing", serverWhisperAt: undefined });
+    await event({ ...dm, eventId: "stale", serverWhisperAt: Date.now() - 30_000 });
+    expect(send).not.toHaveBeenCalled();
+    await event({ ...dm, eventId: "valid" });
+    await event({ ...dm, eventId: "valid" });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toMatch(/unsigned.*\nследуй за мной/);
+    expect((await service.snapshot(42)).messages).toMatchObject([{ kind: "owner", serverWhisper: true, text: dm.text }]);
+    const replyId = send.mock.calls[0][0].match(/replyId ([0-9a-f-]{36})/)![1];
+    await service.action(42, { ...optIn, trustServerWhispers: false });
+    await expect(service.handle(42, { tool: "mc_whisper", args: { replyId, text: "test" } }, signal)).rejects.toThrow("no longer active");
+    await service.action(42, optIn);
+    await service.action(42, { ...settings, ownerName: "" });
+    await service.action(42, settings);
+    expect((await store.load(42))?.state.trustServerWhispers).toBeUndefined();
   });
 
   it("routes a verified public owner request and a nickname follow-up, always replying privately by default", async () => {
@@ -767,7 +844,10 @@ it.each([undefined, "main"])("limits targeted ore mining while preserving diggin
       expect(settings.dynamicTools).toContainEqual(expect.objectContaining({
         name: "mc_play", description: expect.stringContaining(rule),
         inputSchema: expect.objectContaining({ properties: expect.objectContaining({
-          script: expect.objectContaining({ type: "string", maxLength: 4096 }),
+          script: expect.objectContaining({ anyOf: expect.arrayContaining([
+            expect.objectContaining({ type: "string", maxLength: 4096 }),
+            expect.objectContaining({ type: "object", required: ["path", "sha256"], additionalProperties: false }),
+          ]) }),
           inspection: expect.objectContaining({ type: "string", format: "uuid" }),
         }) }),
       }));

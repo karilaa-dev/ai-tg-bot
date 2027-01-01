@@ -37,6 +37,8 @@ async function fixture() {
   await store.change(42, async ({ state }, log, tx) => {
     state.tasks.push({ id: "pending", title: "Build a tower", state: "waiting" });
     state.codex = "current-session";
+    state.trustServerWhispers = true;
+    state.workspace = { id: "kept", deployment: "test", ready: true };
     state.inventory = { slots: [], selected: 0, at: Date.now() };
     state.worldSince = 100;
     await log({ kind: "owner", text: "A message to preserve" });
@@ -79,6 +81,8 @@ it("stages a new login without exposing secrets, then atomically switches the of
     owner, generation: 1, worldSince: 100, tasks: [], player: "offline",
   } });
   expect(bot.state.inventory).toBeUndefined();
+  expect(bot.state.trustServerWhispers).toBeUndefined();
+  expect(bot.state.workspace).toEqual({ id: "kept", deployment: "test", ready: true });
   expect(bot.state.codex).toBeUndefined();
   expect((await store.summary(42))?.title).toBe(replacement.name);
   expect(await checkStorage()).toEqual(["minecraft:chest"]);
@@ -132,6 +136,8 @@ it("checks server identity and version, clears owner access and observations for
   expect(bot.state).toMatchObject({ player: "offline", generation: 1, tasks: [] });
   expect(bot.state.owner).toBeUndefined();
   expect(bot.state.inventory).toBeUndefined();
+  expect(bot.state.trustServerWhispers).toBeUndefined();
+  expect(bot.state.workspace).toEqual({ id: "kept", deployment: "test", ready: true });
   expect(bot.state.worldSince).toBeGreaterThanOrEqual(before);
   expect(await checkStorage()).toHaveLength(0);
   await checkHistory();

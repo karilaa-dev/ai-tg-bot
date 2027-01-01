@@ -9,6 +9,8 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
         baritone_elytra_behavior::firework_count,
         baritone_goals::{GoalBlock, GoalNear, GoalRef, rc},
         baritone_gworld::is_air_at,
+        baritone_schematic::{BlockSpec, StaticSchematic},
+        baritone_schematic_legacy::legacy_block_name,
         baritone_settings::Settings,
     };
     use std::{
@@ -19,9 +21,20 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
     };
 
     enum Travel {
-        Walk { goal: GoalRef, timed: bool },
-        Flight { target: [i32; 3], airborne: bool },
+        Walk {
+            goal: GoalRef,
+            timed: bool,
+        },
+        Flight {
+            target: [i32; 3],
+            airborne: bool,
+        },
         Work(&'static str),
+        Build {
+            cells: Vec<([i32; 3], BlockSpec)>,
+            progress: ([i32; 3], usize),
+            changed: Instant,
+        },
     }
     struct Active {
         id: String,
@@ -41,6 +54,133 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
             && !name.ends_with("_ore")
             && name != "ancient_debris"
+    }
+
+    // Use Baritone's file builder directly. The host selects and validates
+    // the requested room. No user paths, NBT, commands or sign text enter
+    // the authenticated client's filesystem through a builder argument.
+    fn build(
+        b: &mut Baritone,
+        game: &mut Game<'_>,
+        feet: [i32; 3],
+        data: &str,
+    ) -> std::result::Result<Travel, &'static str> {
+        if data.len() > 524_288 {
+            return Err("too-large");
+        }
+        let cells: Vec<([i32; 3], String)> = serde_json::from_str(data).map_err(|_| "invalid")?;
+        if cells.is_empty() || cells.len() > 4096 {
+            return Err("invalid");
+        }
+        let mut origin = cells[0].0;
+        let mut end = origin;
+        for (pos, _) in &cells {
+            for i in 0..3 {
+                if pos[i].abs_diff(feet[i]) > 20_000
+                    || pos[i].unsigned_abs() > 29_999_984
+                    || (i == 1 && !(-2048..=2047).contains(&pos[i]))
+                {
+                    return Err("too-far");
+                }
+                origin[i] = origin[i].min(pos[i]);
+                end[i] = end[i].max(pos[i]);
+            }
+        }
+        let size = [0, 1, 2].map(|i| end[i] - origin[i] + 1);
+        if size.iter().any(|n| *n > 128) || size.iter().product::<i32>() > 65536 {
+            return Err("too-large");
+        }
+        let name = "Toybox".to_string();
+        let mut scheme = StaticSchematic {
+            name: name.clone(),
+            size,
+            blocks: vec![None; size.iter().product::<i32>() as usize],
+        };
+        let mut expected = Vec::with_capacity(cells.len());
+        for (pos, state) in cells {
+            let spec = if let Some(id) = state.strip_prefix("legacy:") {
+                BlockSpec::named(legacy_block_name(id.parse().map_err(|_| "invalid")?))
+            } else {
+                BlockSpec::parse(&state)
+            };
+            let at = scheme.index([0, 1, 2].map(|i| pos[i] - origin[i]));
+            if spec.is_air() || scheme.blocks[at].is_some() {
+                return Err("invalid-block");
+            }
+            let resolved = b
+                .core
+                .states
+                .resolve(&spec.name, &spec.props)
+                .ok_or("unknown-block")?;
+            if !spec.props.iter().all(|(k, v)| {
+                resolved
+                    .props
+                    .iter()
+                    .any(|(key, value)| key.as_ref() == k.as_str() && value.as_ref() == v.as_str())
+            }) {
+                return Err("unknown-state");
+            }
+            scheme.blocks[at] = Some(spec.clone());
+            expected.push((pos, spec));
+        }
+        // Otherwise BuilderProcess may break existing blocks *even with*
+        // allowBreak=false. The normal walking restrictions stay in force.
+        b.core
+            .settings
+            .set("buildIgnoreExisting", "true")
+            .map_err(|_| "disabled")?;
+        // On wide builds complete supports before closing walls and roofs.
+        // A small span can use a newly placed lintel to finish a pillar.
+        // Forcing that work into separate layers can remove the last step.
+        let span = f64::from(size[0] - 1).hypot(f64::from(size[2] - 1));
+        if span > b.core.settings.float("blockReachDistance") {
+            b.core
+                .settings
+                .set("buildInLayers", "true")
+                .map_err(|_| "disabled")?;
+        }
+        b.procs
+            .build
+            .build_file(&mut b.core, game, name, scheme, origin);
+        Ok(Travel::Build {
+            progress: (feet, expected.len()),
+            cells: expected,
+            changed: Instant::now(),
+        })
+    }
+
+    fn report(game: &Game<'_>, cells: &[([i32; 3], BlockSpec)], status: &str) -> String {
+        let (mut matched, mut missing, mut occupied, mut unloaded) = (0, 0, 0, 0);
+        let mut samples = Vec::new();
+        for (pos, spec) in cells {
+            let [x, y, z] = *pos;
+            let found = if !game.world.chunks.contains_key(&(x >> 4, z >> 4)) {
+                unloaded += 1;
+                "unloaded".to_owned()
+            } else {
+                let id = game.world.block(x, y, z);
+                let state = game.block_state_string(id).unwrap_or_else(|| "?".into());
+                let block = BlockSpec::parse(&state);
+                if block.name == spec.name && spec.props.iter().all(|p| block.props.contains(p)) {
+                    matched += 1;
+                    continue;
+                }
+                if block.is_air() {
+                    missing += 1;
+                } else {
+                    occupied += 1;
+                }
+                state
+            };
+            if samples.len() < 6 {
+                samples.push(serde_json::json!({"pos": pos, "wanted": spec.name, "found": found}));
+            }
+        }
+        serde_json::json!({
+            "status": status, "total": cells.len(), "matched": matched, "missing": missing,
+            "occupied": occupied, "unloaded": unloaded, "samples": samples
+        })
+        .to_string()
     }
 
     fn command(
@@ -187,10 +327,13 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
             let Ok(seconds @ 1..=60) = seconds.parse::<u64>() else {
                 return Err("invalid");
             };
-            return Ok((
-                command(b, game, feet, line)?,
-                now + Duration::from_secs(seconds),
-            ));
+            let route = if let Some(data) = line.strip_prefix("build ") {
+                catch_unwind(AssertUnwindSafe(|| build(b, game, feet, data)))
+                    .map_err(|_| "failed")??
+            } else {
+                command(b, game, feet, line)?
+            };
+            return Ok((route, now + Duration::from_secs(seconds)));
         }
         let flight = args.strip_prefix("elytra ");
         let values = flight
@@ -249,6 +392,30 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
     fn status(b: &mut Baritone, game: &Game<'_>, work: &mut Active) -> Option<&'static str> {
         let elapsed = Instant::now() >= work.until;
         let arrived = match &mut work.route {
+            Travel::Build {
+                progress, changed, ..
+            } => {
+                // Give control back promptly when we cannot reach a face.
+                // A distant approach counts. Shuffling between adjacent
+                // cells without placing anything must not reset the clock.
+                if let Some(feet) = b.core.player_feet(game) {
+                    let now = (feet, b.procs.build.incorrect().count());
+                    if progress.1 != now.1 || (0..3).any(|i| feet[i].abs_diff(progress.0[i]) >= 2) {
+                        *progress = now;
+                        *changed = Instant::now();
+                    }
+                }
+                return if b.procs.build.is_paused() {
+                    Some("paused")
+                } else if elapsed {
+                    Some("elapsed")
+                } else if changed.elapsed() >= Duration::from_secs(6) {
+                    Some("stalled")
+                } else {
+                    (!b.procs.by_name("builder").is_some_and(|p| p.is_active()))
+                        .then_some("inactive")
+                };
+            }
             Travel::Work(process) => {
                 // The inventory pauser stays registered even when idle. Only
                 // watch the selected process, and do not infer task success.
@@ -290,6 +457,22 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
         Some(if arrived { "arrived" } else { "unreachable" })
     }
 
+    // Horizon normally waits up to a second for drops after *each* break.
+    // A stationary player cannot pick up remote drops. Keep four ticks to
+    // observe them, retain the full window for nearby pickups, and never
+    // change the time spent mining or the server's block confirmation.
+    if let Some(p) = &game.player
+        && let Some(task) = &mut game.agent.task
+        && let crate::game::agent::TaskKind::Break(b) = &mut task.kind
+        && let Some(until) = &mut b.collect_until
+    {
+        let [x, y, z] = b.pos.map(|c| f64::from(c) + 0.5);
+        if (p.position.x - x).hypot(p.position.z - z) > 2.5 || (p.position.y + 0.9 - y).abs() > 3.0
+        {
+            *until = (*until).min(b.broke_tick + 4);
+        }
+    }
+
     let dir = std::path::Path::new("horizon-mod-data/toybox_identity");
     let finish = |id: &str, status: &str| {
         if fs::write(dir.join("reply.tmp"), format!("{id} {status}")).is_ok() {
@@ -309,13 +492,38 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
         let request = line.as_deref().and_then(|line| line.split_once(' '));
         // The native entities command omits player identities. Resolve only the
         // observed entity IDs through the same profile table Baritone uses.
-        if let Some((id, ids)) = request.and_then(|(id, args)| Some((id, args.strip_prefix("players ")?))) {
-            let players: Vec<_> = ids.split_whitespace().take(40).filter_map(|word| {
-                let entity = word.parse::<u32>().ok()?;
-                let name = game.remote_player_name(entity)?;
-                let uuid = game.remote_player_uuid(entity)?;
-                Some(serde_json::json!({"id": entity, "name": name, "uuid": format!("{uuid:032x}")}))
-            }).collect();
+        if let Some((id, ids)) =
+            request.and_then(|(id, args)| Some((id, args.strip_prefix("players ")?)))
+        {
+            let players: Vec<_> = ids
+                .split_whitespace()
+                .take(40)
+                .filter_map(|word| {
+                    let entity = word.parse::<u32>().ok()?;
+                    let name = game.remote_player_name(entity)?;
+                    let uuid = game.remote_player_uuid(entity)?;
+                    let m = game.mobs.iter().find(|m| {
+                        m.id == entity && !m.removed && m.kind.id == "minecraft:player"
+                    })?;
+                    let (yaw, pitch) = (m.head_yaw, m.head_pitch);
+                    let p = m.position;
+                    let eye = [p.x, p.y + m.eye_height(), p.z];
+                    if !yaw.is_finite() || !pitch.is_finite() || !eye.iter().all(|v| v.is_finite())
+                    {
+                        return None;
+                    }
+                    // Server rotations are quantized and interpolated. This is
+                    // a block-ray estimate, distinct from the feet-level front.
+                    let ray = crate::game::view_vector(yaw, pitch);
+                    let aim = game
+                        .clip_crosshair_ray(eye, ray, 5.0)
+                        .map(|hit| serde_json::json!({"pos": hit.pos, "face": hit.face}));
+                    Some(serde_json::json!({
+                        "id": entity, "name": name, "uuid": format!("{uuid:032x}"),
+                        "pos": [p.x, p.y, p.z], "yaw": yaw, "pitch": pitch, "aim": aim
+                    }))
+                })
+                .collect();
             return finish(id, &serde_json::Value::Array(players).to_string());
         }
         if request.is_none() && active.is_none() {
@@ -334,6 +542,9 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
             if let Some(work) = active.take() {
                 b.core.settings = work.saved;
                 if let Some(result) = done {
+                    if let Travel::Build { cells, .. } = &work.route {
+                        return finish(&work.id, &report(game, cells, result));
+                    }
                     return finish(&work.id, result);
                 }
             }

@@ -62,7 +62,7 @@ async function worker(login = true, burst = 1) {
     peer.end();
     await closed;
   };
-  expect(await read()).toEqual({ event: "attached", runtime: "horizon-4", login });
+  expect(await read()).toEqual({ event: "attached", runtime: "horizon-5", login });
   if (login) {
     send({ uuid, burst });
     expect(await read()).toEqual(ready);

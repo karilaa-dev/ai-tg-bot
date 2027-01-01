@@ -4,7 +4,7 @@ Each website user can link one Java Edition account and confirm one server runni
 
 ## Managing a player
 
-**Chat** is one ongoing management conversation. The bot maintains the task list and can ask questions here. Send a correction, file or photo while a reply is still streaming. Ask for a report and download the attachment from the answer or **Files**. Attach a `.litematic` file and give a build origin, orientation and source of materials. Terra can read relative coordinates and place simple blocks one at a time in survival.
+**Chat** is one ongoing management conversation. The bot maintains the task list and can ask questions here. Send a correction, file or photo while a reply is still streaming. Ask for a report and download the attachment from the answer or **Files**. Attach a schematic and give a build origin, orientation and source of materials. Terra can use Baritone to build a room or layer at a time in survival and check the result against the upload.
 
 - **Bot settings** lets you replace the Java account or the server. Disconnect and let the active turn finish first. Confirm the new profile or server preview before switching. Messages and private files stay in the thread. The game state and model context reset. Recheck owner access after switching servers.
 - **Notebook** shows the server's saved locations, notes and journal. Ask the bot to remember a place with a name, dimension, coordinates and note, or to record a longer observation. Search the locations, copy a position or download the journal as Markdown. You can read them offline.
@@ -23,20 +23,30 @@ Optionally enter the **Owner nickname** of your other Minecraft Java account dur
 
 Use public chat or whisper to the bot in ordinary language, for example “Check the downstairs chests and tell me how many planks we have.” The bot receives it in the same management thread and can delegate work to Terra, ask a follow-up and send a private reply. You can answer in the game or on the website. There are no bot commands or required prefixes.
 
-Use a trusted online-mode server with signed player chat. Horizon must verify the signed message and the player's UUID must match the linked owner and the live player list. Server text, matching display names and unsigned plugin whispers cannot grant control. Server operators can see whispers. Private replies never fall back to public chat.
+By default Horizon must verify the signed message and the player’s UUID must match the linked owner and the live player list. Server operators can see whispers. Private replies never fall back to public chat.
 
-On servers that convert chat to system messages, the player reads standard translated public messages and whispers. It can reply socially when the sender matches a unique online profile. Use the website for commands on these servers. Only the linked owner’s authenticated messages reach the management chat. Other players can get isolated social replies without access to management history, game actions or private files. The owner can approve a particular request. The controller can send a public line or private message while the agent plays. Owner replies default to private, and the bot avoids emojis unless asked.
+Some servers convert whispers into unsigned system messages. To give commands on a server you trust, save the owner first. Then open **Bot settings** and enable **Allow unsigned owner whispers on this server**. This gives the server and its plugins the power to impersonate you. The bot accepts only recent incoming whispers in the standard translated format for a unique, online profile matching the linked owner. Changing the owner or server clears the setting. Unsigned public messages and plain text that looks like a whisper never authorize tasks. With the setting off, the bot can privately explain why a converted owner whisper could not start work.
+
+Other players can get isolated social replies without access to management history, game actions or private files. The owner can approve a particular request. The controller can send a public line or private message while the agent plays. Owner replies default to private, and the bot avoids emojis unless asked.
 
 ## How the player works
 
-Astra manages the conversation, tasks and owner decisions. It hands a running task to one Terra agent. Only that agent can use `mc_play`. Terra can survey the area, craft, build from a Litematica file, harvest, replant, interact with mobs and recover dropped gear. It chooses a short plan, runs the known steps together and checks the result before deciding what to do next.
+Astra manages the conversation, tasks and owner decisions. It hands a running task to one Terra agent. Only that agent can use `mc_play`. Terra can survey the area, craft, build from a schematic, harvest, replant, interact with mobs and recover dropped gear. It chooses a short plan, runs the known steps together and checks the result before deciding what to do next.
 
-The player runs [Horizon](https://github.com/horizon-rust/horizon) headlessly with [Horizon Baritone PR #4](https://github.com/luhnox/horizon-baritone/pull/4). Terra prefers Baritone for movement and supported work. It uses Horizon for observations, precise interactions and fallback. For example, `entities 64 minecraft:player` identifies nearby players by entity ID, profile name and UUID. Use `baritone follow player Alice --for 30` to follow the named player and recheck the distance before continuing. Each leg waits for arrival before the next command. Add `--timeout S` (1–60 seconds) to any travel command. The whole script still has a 75-second limit.
+The player runs [Horizon](https://github.com/horizon-rust/horizon) headlessly with [Horizon Baritone PR #4](https://github.com/luhnox/horizon-baritone/pull/4) and two additional camera fixes from its author. Terra prefers Baritone for movement and supported work. It uses Horizon for observations, precise interactions and fallback. Both agents can load the [Baritone skill](skills/baritone/SKILL.md) through `mc_skill` with just the topic needed for the current job. `entities 64 minecraft:player` identifies nearby players by entity ID, profile name and UUID. For a matched player, `front` estimates a free-standing cell ahead of their body and `aim` estimates the block and face in their line of sight up to five blocks away. Check support and occupancy before placing. Use `baritone follow player Alice --for 30` to follow the named player and recheck the distance before continuing. Each leg waits for arrival before the next command. Add `--timeout S` (1–60 seconds) to any travel command. The whole script still has a 75-second limit.
 
 - `goto X Y Z [--near R]` walks to a foot block or a radius of 0–9 blocks. Baritone cannot dig or place blocks to clear a route. Use `horizon goto X Y Z [--direct]` for Horizon’s own pathfinder. With `--direct`, it can walk straight toward the target if it cannot find a route. Horizon also handles short moves and local movement inside `collect` and `hunt`.
-- `baritone ACTION --for SECONDS` runs a registered gameplay action for up to 60 seconds. Use `help baritone` for the syntax of pickup, follow, farm, explore, mine, tunnel and navigation goals. For example, `baritone pickup stone_bricks --for 5` targets only dropped stone bricks. `elapsed` and `inactive` mean the process stopped. Verify the result with a world or inventory check. Only request digging for tasks that require it.
-- `elytra X Y Z` asks Baritone to take off, steer, use rockets and land near the target. Equip usable wings and carry at least six plain rockets. Choose a high, clear ledge and open landing area. A successful flight ends on the ground within 16 blocks horizontally and four vertically. Check the landing position before walking the last stretch. An interrupted flight may leave the player airborne.
+- `baritone ACTION --for SECONDS` runs a registered gameplay action for up to 60 seconds. Use `help baritone` for the syntax of build, pickup, follow, farm, explore, mine, tunnel and navigation goals. For `mine`, the requested count includes items already held. For example, `baritone pickup stone_bricks --for 5` targets only dropped stone bricks. `elapsed` and `inactive` mean the process stopped. Verify the result with a world or inventory check. Only request digging for tasks that require it.
+- `elytra X Y Z` asks Baritone to take off, steer, use rockets and land near the target. Equip usable wings and carry at least six plain rockets. Choose a high, clear ledge and open landing area. Budget up to 60 seconds per flight. A successful flight ends on the ground within 16 blocks horizontally and four vertically. Check the landing position before walking the last stretch. An interrupted flight may leave the player airborne. The error reports an observed glide. Check current flight and ground status before continuing.
 - `boats` lists the nearest 16 boats within 32 blocks, their entity IDs, positions and occupancy. Walk within reach of an empty boat. Use `boat ID X Z [X Z ...]` for one to eight waypoints. Horizon boards, steers between them and dismounts at the last one. Use open water and choose waypoints around obstacles. A blocked route stops the script.
+
+### Building from a schematic
+
+Upload a Litematica `.litematic`, Sponge `.schem`, vanilla structure `.nbt` or MCEdit `.schematic` file. MCEdit support uses the legacy numeric IDs and omits data variants. Check special blocks before building. Define the world position of schematic coordinate [0,0,0] and keep the original orientation. To build one room or layer at a time, specify an inclusive box of relative coordinates. Negative coordinates are allowed. Check the [building guide](skills/baritone/references/building.md) for a complete tool call.
+
+Terra passes the private upload ID, origin and optional box with `baritone build --for 50` in `mc_play`. The worker sends just the selected positions and block states to the native builder. Each run supports 4,096 non-air blocks in a region of up to 65,536 cells with a maximum of 128 blocks on each axis. Stock the hotbar first. Wide builds use Baritone’s bottom-up layers. Short spans keep the flexible order so a lintel can support a pillar. Baritone fills gaps, preserves other blocks and ignores schematic air. It does not import entities, container contents or sign text. The blocks view in `mc_read` includes plain sign lines for separate work.
+
+Compare `matched` with `total`. The report also counts `missing`, `occupied` and `unloaded` cells with examples. A paused builder may need supplies. The builder yields with `stalled` after six seconds without a change in remaining work or movement of at least two blocks on any axis. Inspect the missing section and adjust the approach before continuing. The samples include requested properties for modern blocks. An occupied cell can have the correct block with the wrong orientation. Scan openings and the perimeter separately.
 
 ### Terra scripts
 
@@ -72,6 +82,8 @@ end
 blocks 3 120 7 5 120 7
 inventory
 ```
+
+Batch independent changes with `break-visible X Y Z BLOCK [property=value]` and `place-visible X Y Z ITEM [--sneak]`. They skip known mismatches or inaccessible faces and report positions to inspect from a different stand. Ordinary `break` and `place` suit steps that depend on one another. Horizon waits briefly for distant drops after a confirmed break. Check for leftovers and use targeted pickup.
 
 Both the worker and player expand and validate scripts before gameplay. Use up to four nested blocks. The limits below also apply after loop expansion. Results and errors use expanded line numbers and mark skipped instructions. Keep inspected slot transfers together before any condition. An unavailable observation or failed action stops execution.
 
@@ -119,7 +131,7 @@ A failure reports the line and completed prefix. Earlier world changes remain. P
 
 ## Storage reports
 
-Terra records confirmed container contents by dimension and position. The storage index combines both halves of a double chest and excludes uncertain transfers from totals until a fresh inspection. Ask the bot for a saved CSV or a comparison with a Litematica upload even when offline. These are last-seen counts. Other players may have changed the contents. Schematic counts describe blocks and can differ from the items needed to build them.
+Terra records confirmed container contents by dimension and position. The storage index combines both halves of a double chest and excludes uncertain transfers from totals until a fresh inspection. Ask the bot for a saved CSV or a comparison with a schematic upload even when offline. These are last-seen counts. Other players may have changed the contents. Schematic counts describe blocks and can differ from the items needed to build them.
 
 ## Configuration
 
@@ -130,6 +142,7 @@ Enable web chat and the existing Codex and Modal credentials. Set these values o
 | `MINECRAFT_TOKEN_KEY` | Stable, private 32-byte key encoded as 64 hexadecimal characters. Back it up securely. Losing it requires relinking accounts. |
 | `MINECRAFT_IMAGE_ID` | Prebuilt runtime image ID from an explicit `bun run minecraft:build --publish` for the configured Modal app. |
 | `MINECRAFT_IMAGE_ID_FILE` | Optional alternative to a fixed image. Each new connection reads the ID from this local file. A fixed ID takes precedence. |
+| `MINECRAFT_AUTO_COMPACT_TOKENS` | Context threshold during active play for both Astra and Terra. Defaults to 96,000 tokens. Accepts 64,000 through 256,000. Regular chat settings stay unchanged. |
 | `MINECRAFT_CLIENT_JAR` | Optional local path to Mojang's unmodified Java 26.4.1 client. Otherwise the worker retrieves it once when the player status or inventory is first shown from Mojang's pinned download URL. |
 
 The inventory reader verifies the client digest and reads only vanilla texture and model resources in memory. It never runs the client. The authenticated API returns the vanilla heart and hunger icons, current inventory and equipment hints. Block icons use a compact isometric projection. Some special models, tints and animated states are approximate. Unavailable icons fall back to initials and the full item ID in the detail panel. No resource pack is required.
@@ -140,9 +153,17 @@ Use a public server where automation is permitted. The worker checks the destina
 
 Minecraft uses Astra for orchestration and Terra for gameplay, independently of the main chat model. It reuses the Codex session, steering, streaming and compaction code in a dedicated Codex home with local execution and connectors disabled. Web search uses cached mode. A tool schema change starts a fresh native context with a bounded recap. Management history remains in SQLite.
 
+Astra keeps the conversation and the task board. It reuses Terra while work remains open. Opening a task on an empty board supplies a new `executorName` so Astra can start Terra with a fresh context and a short handoff. Both models can compact during a single long turn. The existing idle compaction timer runs separately. If an accepted owner request leaves the player online with a running task and both agents idle for at least 20 seconds, the worker can ask Astra to reconcile progress once. It never automatically repeats an action. The player disconnects after 30 idle minutes. Pending questions survive disconnection.
+
 The player receives a short-lived session on stdin. A native hook provides the current UUID list and player chat identity, blocks server transfers and connects the local controller to Baritone. The game and its control socket stay inside the sandbox.
 
 The bot uses `mc_locations` and `mc_journal` to remember places and longer notes. Recent entries appear in its status. It can read uploads by ID, page through schematics and binary data, save private drafts and attach selected files to a response. Other players' social messages have no tool access.
+
+### Shared Minecraft workspace
+
+Astra and Terra use `mc_workspace` in the same persistent Minecraft folder on the regular cloud runtime. Only that folder is mounted into the isolated command runner. Network access is disabled. Regular chat files, player credentials and the game control socket are unavailable. The binding lives in the Minecraft thread’s SQLite state and the folder contents live on the configured cloud volume. Back up both when moving a deployment.
+
+Use task folders for plans, progress, Python analysis and generated scripts. `importFile` copies a private Minecraft upload into the workspace. `exportPath` saves a private copy in Minecraft Files. Commands run with a 30-second default and a 120-second maximum. Large block lists can go directly to JSON with `mc_read`, `view: "blocks"` and `saveTo`. Terra can run a reviewed script by relative path and SHA-256 digest. The player still applies the same limits to file and inline scripts. Use `saveResultsTo` for large surveys. The reply retains build coverage, skipped edits and errors. See the [automation guide](skills/baritone/references/automation.md).
 
 Admin usage estimates include the bot, Terra, in-game replies and connected time. Minecraft uses a dedicated billing tag. The estimate falls back to the base cost for connected time when daily charges are unavailable. Earlier logs can establish time but cannot reconstruct token use.
 
@@ -161,7 +182,7 @@ export MINECRAFT_HORIZON_RESOURCES=/path/to/prepared/26.4.1
 bun run minecraft:build
 ```
 
-The builder downloads the [compiled Linux runtime](https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.3/toybox-horizon-linux-x86_64.tar.gz) and verifies its [pinned SHA-256](../scripts/horizon.ts) before extraction. For an offline or prerelease build set `MINECRAFT_HORIZON_NATIVE` to the same archive. Missing or mismatched binaries stop the build.
+The builder downloads the compiled Linux runtime from the [pinned release URL](../scripts/horizon.ts) and verifies its SHA-256 before extraction. For an offline or prerelease build set `MINECRAFT_HORIZON_NATIVE` to the same archive. Missing or mismatched binaries stop the build.
 
 Keep the printed build directory private. It includes game resources. Retain a copy outside `dist` before a full app build. To reuse it offline set `MINECRAFT_PLAYER_DIR` to that directory. The build verifies the private archive and rebundles the current relay. The live tests use the same variable to locate `player/relay.mjs`.
 
@@ -169,7 +190,7 @@ Keep the printed build directory private. It includes game resources. Retain a c
 
 ### Updating the native release
 
-Only run `bun run minecraft:native` when updating the native code. The [release builder](../scripts/build-horizon.ts) uses a separate launcher cache under `$XDG_CACHE_HOME/toybox-horizon` or `~/.cache/toybox-horizon`. It verifies the launcher and [Baritone PR #4 at 51ab69c](https://github.com/luhnox/horizon-baritone/commit/51ab69cc0e29c92fbface69886d141c45dee0cf4), then compiles the mods against [Horizon at 66610a2](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186). Use a clean Linux x86-64 build environment with a C linker. GNU patch applies the [takeoff fixes](baritone-elytra.patch) to PR #4. These let the paused search run, preserve its fall limits for launch and avoid lava. The [follow patch](baritone-follow.patch) looks up the current player profile for each entity. The archive includes the modified source. This step needs no Minecraft resources or account.
+Only run `bun run minecraft:native` when updating the native code. The [release builder](../scripts/build-horizon.ts) uses a separate launcher cache under `$XDG_CACHE_HOME/toybox-horizon` or `~/.cache/toybox-horizon`. It verifies the launcher and the Baritone source archive at [1727b6e](https://github.com/albertovillaosorno/horizon-baritone/commit/1727b6e0117d0b5746b3276a8aaca4539846b4c9). This revision contains [PR #4 at 51ab69c](https://github.com/luhnox/horizon-baritone/commit/51ab69cc0e29c92fbface69886d141c45dee0cf4), a [fix to aim before clicking](https://github.com/albertovillaosorno/horizon-baritone/commit/f528305b2fb9b0bd52616ba300a783fe27db3e2a) and a fix to restore the view after sending movement. The builder compiles the mods against [Horizon at 66610a2](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186). Use a clean Linux x86-64 build environment with a C linker. GNU patch applies the [takeoff fixes](baritone-elytra.patch) to PR #4. These let the paused search run, preserve its fall limits for launch and avoid lava. The [follow patch](baritone-follow.patch) looks up the current player profile for each entity. The [mud patch](baritone-mud.patch) handles fractional walking height. The [farm patch](baritone-farm.patch) restricts pickup goals to the requested radius and handles floating crops. The [builder patch](baritone-builder.patch) keeps route planning from placing scaffolding, checks the actual face before using a block and lets the builder step onto completed courses. The archive includes the modified source. This step needs no Minecraft resources or account.
 
 Pin the next release URL and checksum in [horizon.ts](../scripts/horizon.ts), test the archive with `MINECRAFT_HORIZON_NATIVE`, then attach only `dist/minecraft/toybox-horizon-linux-x86_64.tar.gz` and its `.sha256` to the release. The archive includes the compiled client, native libraries, mod sources and licenses. Never upload the private `horizon.tar.gz` or the prepared player directory.
 
@@ -198,6 +219,9 @@ bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=boat
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=elytra
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=drop
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=baritone
+bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=builder
+bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=room
+bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=automation
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=storage
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=craft
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=recovery
@@ -206,7 +230,7 @@ bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=hostile
 
 The default run exercises a blocked goal, warehouse transfer, seven-block schematic, crops and livestock. Isolate a scenario with `--only=arch`, `--only=farm` or `--only=mob`. The storage test checks stale inspections, blocked access, partial merges, a full chest and moving 35 and 36 full stacks in a single script each way.
 
-The boat scenario verifies a two-waypoint crossing and dismount. The Elytra scenario uses a temporary ledge and landing pad. Keep X −354 through −271 and Z −47 through −13 clear above Y 138. The test checks the landing and wing durability against the actual game.
+The room scenario builds a small house in four layers and scans the doorway, interior and perimeter for misplaced blocks. The automation scenario checks native mining targets and guarded edits. It also verifies that Baritone harvests and replants wheat, collects a drop floating in the irrigation channel and leaves a drop outside the field alone. The builder scenario runs the native Baritone process on the seven-block upload, checks coverage on a second pass and verifies the arch and both openings in the world. The boat scenario verifies a two-waypoint crossing and dismount. The Elytra scenario uses a temporary ledge and landing pad. Keep X −354 through −271 and Z −47 through −13 clear above Y 138. The test checks the landing and wing durability against the actual game.
 
 Recovery kills and respawns the test player. It requires a non-hardcore world with `keep_inventory` disabled. Add `--missing-food` to take away the bread drop. Hostile combat temporarily changes the world from Peaceful to Normal. The fixture restores Peaceful afterward.
 

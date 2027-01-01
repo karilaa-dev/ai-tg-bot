@@ -364,7 +364,7 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
           maxFileBytes={maxFileBytes} terra={view === "terra"} action={action} refresh={refresh} fail={() => setError(t.failed)} />
           : view === "notebook" ? <MinecraftNotebook key={snap.server?.address} revision={snap.thread?.lastActivity} />
           : <PlayerPanel view={view} key={view + snap.server?.address} snap={snap} fail={() => setError(t.failed)} />}
-        {view === "chat" && <footer className="mc-chat-policy">{board.owner ? t.ownerChat.replace("{name}", board.owner.name) : t.safe}</footer>}
+        {view === "chat" && <footer className="mc-chat-policy">{board.owner ? (board.trustServerWhispers ? t.ownerRelayed : t.ownerChat).replace("{name}", board.owner.name) : t.safe}</footer>}
       </>}
   </div>;
 }

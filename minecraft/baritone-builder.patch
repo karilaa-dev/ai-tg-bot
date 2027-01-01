@@ -1,0 +1,119 @@
+--- a/src/process/build.rs
++++ b/src/process/build.rs
+@@ -86,2 +86,3 @@
+ pub struct BuilderProcess {
++    pub additive_click: Option<(Pos, [i32; 3], usize)>,
+     incorrect_positions: Option<HashSet<Pos>>,
+@@ -106,2 +107,3 @@
+         Self {
++            additive_click: None,
+             incorrect_positions: None,
+@@ -256,2 +258,3 @@
+         core.inventory.place_at = None;
++        self.additive_click = None;
+         self.incorrect_positions = None;
+@@ -391,3 +394,10 @@
+                     let facing = ctx.is_looking_at(placement.place_against) && ctx.selected_face() == Some(placement.side);
+-                    click = facing || ctx.player_rotations().is_really_close_to(placement.rot);
++                    // For additive work require the actual intended face, including
++                    // when sneak just changed the player's eye height.
++                    click = if valid_settings.build_ignore_existing {
++                        let [vx, _, vz] = ctx.delta_movement();
++                        facing && ctx.is_crouching() && vx.hypot(vz) < 0.035
++                    } else {
++                        facing || ctx.player_rotations().is_really_close_to(placement.rot)
++                    };
+                 });
+@@ -395,2 +405,5 @@
+                 if click {
++                    if valid_settings.build_ignore_existing {
++                        self.additive_click = Some((placement.place_against, placement.side, placement.hotbar_selection));
++                    }
+                     core.input.set_input_force_state(Input::ClickRight, true);
+@@ -449,3 +462,6 @@
+         }
+-        core.path_hooks = Some(dyn_hooks);
++        // BuilderHooks overrides allowPlace and treats movement scaffolding
++        // as free on the blueprint. Never let traversal consume a block in
++        // additive mode. Only the checked placement above can place one.
++        core.path_hooks = (!valid_settings.build_ignore_existing).then_some(dyn_hooks);
+         match goal {
+@@ -582,4 +598,8 @@
+         let center = ctx.player_feet();
++        // Toybox additive builds can stall indefinitely on the top row
++        // from an adjacent step. Test the reachable faces above us too.
++        // possible_to_place checks collision, support, range and ray hit.
++        let top = if vs.build_ignore_existing { 5 } else { 1 };
+         for dx in -5..=5 {
+-            for dy in -5..=1 {
++            for dy in -5..=top {
+                 for dz in -5..=5 {
+@@ -589,4 +609,16 @@
+                     if mh::is_replaceable(x, y, z, &curr, calc.bsi) && !valid(&curr, Some(&desired), false, vs) {
+-                        if dy == 1 && calc.bsi.get0(x, y + 1, z).is_air() {
+-                            continue;
++                        if dy >= 1 {
++                            let above = calc.bsi.get0(x, y + 1, z);
++                            // Keep an unfinished column low enough to step onto
++                            // until its last block can be placed from here.
++                            if above.is_air() {
++                                if !vs.build_ignore_existing { continue; }
++                                // Look one layer ahead in the original schematic.
++                                let plan = self.real_schematic.as_ref().unwrap_or(&hooks.schematic);
++                                let (a, b, c) = (x - self.origin[0], y + 1 - self.origin[1], z - self.origin[2]);
++                                if plan.in_schematic(a, b, c, &above) {
++                                    let next = plan.desired_state(a, b, c, &above, &hooks.placeable);
++                                    if !next.is_air() && contains_blockstate(&hooks.placeable, &next, vs) { continue; }
++                                }
++                            }
+                         }
+@@ -736,2 +768,41 @@
+         }
++        let feet = ctx.player_feet();
++        // Use a completed lower course as a step. The normal GoalPlace
++        // assumes pathing can pillar up through an unbuilt cell.
++        if hooks.valid.build_ignore_existing && pos[1] > feet[1]
++            && mh::can_walk_on_at(calc, pos[0], pos[1] - 1, pos[2])
++            && mh::can_walk_through_at(calc, pos[0], pos[1] + 1, pos[2]) {
++            return rc(GoalBlock(pos));
++        }
++        // GoalAdjacent cannot reach a hole surrounded by completed floor
++        // blocks. Prefer a completed neighbor to shuffling between a
++        // pair of empty cells and blocking each placement with our body.
++        if hooks.valid.build_ignore_existing && pos[1] <= feet[1] {
++            let mut stands = Vec::new();
++            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
++                let [x, y, z] = [pos[0] + dx, pos[1], pos[2] + dz];
++                if mh::can_walk_on_at(calc, x, y, z) && mh::can_walk_through_at(calc, x, y + 1, z)
++                    && mh::can_walk_through_at(calc, x, y + 2, z) {
++                    stands.push(rc(GoalBlock([x, y + 1, z])));
++                }
++            }
++            if !stands.is_empty() { return rc(GoalComposite(stands)); }
++        }
++        let player = ctx.position();
++        let overlapping = (player[0] - f64::from(pos[0]) - 0.5).abs() < 0.8
++            && (player[2] - f64::from(pos[2]) - 0.5).abs() < 0.8
++            && (feet[1]..=feet[1] + 1).contains(&pos[1]);
++        if hooks.valid.build_ignore_existing && overlapping {
++            // Our body blocks this placement. GoalPlace would require us
++            // to stand *above* that empty cell. Let the pathfinder choose
++            // a reachable adjacent stand without digging or scaffolding.
++            let mut stands = Vec::new();
++            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
++                if feet[0] + dx == pos[0] && feet[2] + dz == pos[2] { continue; }
++                for dy in [0, -1, 1] {
++                    stands.push(rc(GoalBlock([feet[0] + dx, feet[1] + dy, feet[2] + dz])));
++                }
++            }
++            return rc(GoalComposite(stands));
++        }
+         let allow_same_level = !calc.bsi.get0(pos[0], pos[1] + 1, pos[2]).is_air();
+@@ -800,2 +871,3 @@
+     fn on_tick(&mut self, core: &mut Core, game: &mut Game<'_>, calc_failed: bool, safe_to_cancel: bool) -> PathingCommand {
++        self.additive_click = None;
+         self.expected_start = core.pathing.expected_segment_start();
+@@ -809,2 +881,3 @@
+     fn cancel(&mut self) {
++        self.additive_click = None;
+         self.incorrect_positions = None;

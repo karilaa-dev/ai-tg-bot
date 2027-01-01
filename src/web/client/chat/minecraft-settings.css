@@ -39,6 +39,8 @@
   user-select: all;
 }
 .chat-dialog.mc-settings-dialog form { grid-template-columns: minmax(0, 1fr); margin-top: 0; }
+.mc-preferences label.mc-whisper-trust { grid-template-columns: 16px minmax(0, 1fr); align-items: start; cursor: pointer; }
+.mc-whisper-trust input { width: 16px; height: 16px; accent-color: var(--mc-green); }
 .mc-settings-dialog .chat-dialog-actions { margin-top: 0; }
 .mc-settings-dialog .chat-dialog-actions > :first-child:nth-last-child(3) { margin-right: auto; }
 .mc-settings-dialog .mc-server p { font-size: 13px; line-height: 1.5; color: var(--chat-subtle); }

@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { zstdDecompressSync } from "node:zlib";
 
 type Params = Record<string, unknown>;
-type ResponseItem = string | { name: string; arguments: object } | { item: Params };
+type ResponseItem = string | { name: string; arguments: object; inputTokens?: number } | { item: Params; inputTokens?: number };
 export type Reply = ResponseItem | { status: number };
 
 export function responseEvents(reply: ResponseItem, n: number) {
@@ -26,9 +26,10 @@ export function responseEvents(reply: ResponseItem, n: number) {
   send("response.output_item.added", { item: { ...item, ...initial, status: "in_progress" }, output_index: 0 });
   if (typeof reply === "string") send("response.output_text.delta", { item_id: item.id, delta: reply, output_index: 0, content_index: 0 });
   send("response.output_item.done", { item: { ...item, status: "completed" }, output_index: 0 });
+  const inputTokens = typeof reply === "string" ? 500 : reply.inputTokens ?? 500;
   send("response.completed", { response: { id: "resp_" + n, status: "completed", output: [], usage: {
-    input_tokens: 500, input_tokens_details: { cached_tokens: 100 }, output_tokens: 14,
-    output_tokens_details: { reasoning_tokens: 3 }, total_tokens: 514,
+    input_tokens: inputTokens, input_tokens_details: { cached_tokens: 100 }, output_tokens: 14,
+    output_tokens_details: { reasoning_tokens: 3 }, total_tokens: inputTokens + 14,
   } } });
   return frames.join("");
 }

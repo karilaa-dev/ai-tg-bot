@@ -205,7 +205,7 @@ export class MinecraftSetup {
         const sameWorld = review.kind === "account";
         const keepOwner = sameWorld && state.owner?.uuid !== profile.uuid;
         bot.state = {
-          ...fresh(), generation: state.generation + 1, ownerSince: Date.now(),
+          ...fresh(), workspace: state.workspace, generation: state.generation + 1, ownerSince: Date.now(),
           owner: keepOwner ? state.owner : undefined,
           worldSince: sameWorld ? state.worldSince : Date.now(),
         };

@@ -23,7 +23,10 @@ import { WebHttpError } from "../web/auth.js";
 import { raceWithAbort } from "../files/cancel.js";
 
 export const agentEnvironments = 'include_local = false\ndefault = "none"\n';
-export const agentConfig = `cli_auth_credentials_store = "ephemeral"
+// A single Terra assignment can span thousands of calls without ever going idle.
+// Codex applies this limit to both native threads, including in the middle of a turn.
+export const agentConfig = (tokens: number) => `model_auto_compact_token_limit = ${tokens}
+cli_auth_credentials_store = "ephemeral"
 mcp_oauth_credentials_store = "disabled"
 approval_policy = "never"
 sandbox_mode = "read-only"
@@ -62,7 +65,7 @@ enabled = false
 async function launch(config: AppConfig, credentials: CodexCredentials, thread: string) {
   const root = resolve(config.FILE_STORAGE_PATH, ".minecraft-codex", thread);
   await mkdir(root, { recursive: true, mode: 0o700 });
-  await writeFile(join(root, "config.toml"), agentConfig, { mode: 0o600 });
+  await writeFile(join(root, "config.toml"), agentConfig(config.MINECRAFT_AUTO_COMPACT_TOKENS), { mode: 0o600 });
   await writeFile(join(root, "environments.toml"), agentEnvironments, { mode: 0o600 });
   const login: Login = await credentials.oauth(AbortSignal.timeout(40_000)).catch(e => {
     if (e instanceof NoChatGPTLogin && config.OPENAI_API_KEY) return { type: "apiKey" as const, apiKey: config.OPENAI_API_KEY };
@@ -125,7 +128,7 @@ export interface AgentSession {
 
 type Connection = { rpc: CodexRpc; provider: CodexProvider } & Partial<Awaited<ReturnType<typeof loginCodex>>>;
 type Turn = { id?: string; corrected?: () => void; reply: BotReply; done: Promise<void>; ended?: boolean };
-const sharedTools = new Set<Tool>(["mc_status", "mc_storage", "mc_read", "mc_write", "mc_route", "mc_locations", "mc_journal", "mc_play"]);
+const sharedTools = new Set<Tool>(["mc_status", "mc_storage", "mc_read", "mc_write", "mc_workspace", "mc_skill", "mc_route", "mc_locations", "mc_journal", "mc_play"]);
 const toolResult = (output: unknown, success = true) => ({
   success, contentItems: [{ type: "inputText", text: JSON.stringify(output) ?? "null" } satisfies ContentItem],
 });
@@ -139,11 +142,11 @@ function readableHandoff(value: unknown) {
   return text.slice(0, 32_000);
 }
 // Keep ordinary Horizon movement obstacles distinct from uncertain writes.
-const obstacleReason = /^(?:no visible face to place |that entity is out of reach or hidden|block \[[-0-9, ]+\] is [0-9.]+ blocks away, out of reach|there is no block at |no path |(?:Baritone (?:goto|elytra)|Horizon boat) (?:unreachable|timed out|occupied|stuck|no-boat|too-far|mounted|equip-elytra|need-rockets)\.)/;
+const obstacleReason = /^(?:no face of block \[[-0-9, ]+\] is visible from here|no visible face to place |that entity is out of reach or hidden|block \[[-0-9, ]+\] is [0-9.]+ blocks away, out of reach|there is no block at |no path |(?:Baritone (?:goto|elytra)|Horizon boat) (?:unreachable|timed out|occupied|stuck|no-boat|too-far|mounted|equip-elytra|need-rockets)\.)/;
 const disabled = () => toolResult({ error: "This tool is unavailable in the current turn." }, false);
 
-// No local environment, shell, app connectors or live web tools are available
-// here. Native cached search and the restricted RPC handlers are all we need.
+// Codex has no local environment, host shell, connectors or live web tools.
+// The restricted mc_workspace handler runs in the isolated cloud folder.
 export class MinecraftAgents implements AgentSession {
   private connecting?: Promise<Connection>;
   private connection?: Connection;
@@ -254,7 +257,7 @@ export class MinecraftAgents implements AgentSession {
     const call = { tool, args: input.data } as Call;
     const common = { toolName: tool, toolCallId: String(params.callId) };
     // The activity stream should not duplicate notebooks, private chat or file contents.
-    const args = call.tool === "mc_play" ? { commands: call.args.script.trim().split("\n").length }
+    const args = call.tool === "mc_play" && typeof call.args.script === "string" ? { commands: call.args.script.trim().split("\n").length }
       : "name" in call.args ? { name: call.args.name } : {};
     reply.emit({ ...common, type: "tool_execution_start", args });
     let failed = true;
@@ -269,11 +272,13 @@ export class MinecraftAgents implements AgentSession {
           if (obstacleReason.test(plan.error)) obstacle = plan.error;
           return toolResult(plan, false);
         }
-        const lastDropAction = call.args.script.trim().split("\n").map(line => line.trim())
+        const lastDropAction = typeof call.args.script === "string" && call.args.script.trim().split("\n").map(line => line.trim())
           .findLast(line => /^(break|hunt|attack|collect|entities|drop|(key|hold) +q)\b/.test(line));
         if (plan && lastDropAction && /^(break|hunt|attack|collect)\b/.test(lastDropAction))
           output = { ...plan, dropCheck: "Check entities for task drops, collect only your own and verify inventory." };
       }
+      if (tool === "mc_workspace" && asRecord(output)?.exitCode !== undefined && asRecord(output)?.exitCode !== 0)
+        return toolResult(output, false);
       if (tool === "mc_ask") reply.postedQuestion();
       if (tool === "mc_task" || tool === "mc_answer") reply.continueWork();
       if (tool === "prepare_response") output = reply.stage(output as Prepared);
