@@ -139,7 +139,7 @@ function readableHandoff(value: unknown) {
   return text.slice(0, 32_000);
 }
 // Keep ordinary Horizon movement obstacles distinct from uncertain writes.
-const obstacleReason = /^(?:no visible face to place |that entity is out of reach or hidden|block \[[-0-9, ]+\] is [0-9.]+ blocks away, out of reach|there is no block at |no path |Baritone (?:unreachable|timed out)\.)/;
+const obstacleReason = /^(?:no visible face to place |that entity is out of reach or hidden|block \[[-0-9, ]+\] is [0-9.]+ blocks away, out of reach|there is no block at |no path |(?:Baritone (?:goto|elytra)|Horizon boat) (?:unreachable|timed out|occupied|stuck|no-boat|too-far|mounted|equip-elytra|need-rockets)\.)/;
 const disabled = () => toolResult({ error: "This tool is unavailable in the current turn." }, false);
 
 // No local environment, shell, app connectors or live web tools are available

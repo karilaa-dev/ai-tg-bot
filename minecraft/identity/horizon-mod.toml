@@ -1,7 +1,7 @@
 id = "toybox_identity"
 name = "Toybox player identity"
-version = "0.1.0"
-description = "Keep the session on one server and report player identities to the local controller."
+version = "0.2.0"
+description = "Keep the session on one server, report player identities and control travel locally."
 api = "0.2"
 side = "client"
 capabilities = ["registries"]
@@ -16,6 +16,13 @@ id = "navigation"
 target = "horizon_client::game::client_tick::Game::tick_client_lead"
 kind = "HEAD"
 helper = "src/navigation.rs"
+bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }]
+
+[[native.mixin]]
+id = "boat"
+target = "horizon_client::game::client_tick::Game::tick_client_lead"
+kind = "HEAD"
+helper = "src/boat.rs"
 bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }]
 
 [[native.mixin]]

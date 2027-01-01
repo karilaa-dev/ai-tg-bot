@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -34,6 +34,31 @@ it("checks the whole script before sending even the first command", async () => 
   expect(() => scriptLines("state" + " ".repeat(maxScriptLength))).toThrow();
 });
 
+it("allows bounded boat waypoints and Elytra destinations without exposing native control commands", async () => {
+  const route = Array.from({ length: 8 }, (_, i) => i + " " + -i).join(" ");
+  const travel = [
+    "boat 2147483647 -29999984 29999984 --timeout 60", "boat 1 " + route + " --timeout 1",
+    "elytra -29999984 -2048 29999984 --timeout 1", "elytra 29999984 2047 -29999984 --timeout 60",
+  ];
+  expect(scriptLines("boats\n" + travel.join("\n"))).toEqual(["boats", ...travel]);
+  const run = vi.spyOn(control, "run");
+  for (const bad of [
+    "stop", "baritone goto 1 2 3", "#elytra 1 2 3", "elytra stop", "boat stop", "boat 1 2 3 --near 1",
+    "boats list", "boats 1", "boats --timeout 3", "boat list",
+    "boat 0 1 2", "boat 01 1 2", "boat -1 1 2", "boat 2147483648 1 2", "boat 1.5 1 2", "boat 1",
+    "boat 1 2", "boat 1 2 3 4", "boat 1 " + route + " 9 9", "boat 1 1.5 2", "boat 1 -29999985 1",
+    "boat 1 0 0 1 29999985", "boat 1 2 3 --timeout 0", "boat 1 2 3 --timeout 61",
+    "elytra 1 2", "elytra 1 2 3 4", "elytra 1 2.5 3", "elytra 29999985 1 2", "elytra 1 2 -29999985",
+    "elytra 0 -2049 0", "elytra 0 2048 0", "elytra 1 2 3 --near 1", "elytra 1 2 3 --timeout 61",
+  ]) {
+    await expect(control.play("jump\n" + bad, undefined, signal), bad).rejects.toThrow("Line 2");
+  }
+  for (const line of travel)
+    expect(() => scriptLines(line + "\nscreen\nclick-slot 300 shift")).toThrow("Line 3");
+  expect(run).not.toHaveBeenCalled();
+  expect(await readdir(dir)).toEqual([]);
+});
+
 it("runs a native batch through stdin and keeps the completed prefix on a nonzero exit", async () => {
   await writeFile(join(dir, "horizon-ctl"), `#!/bin/sh
 printf '%s\\n' "$*" >> "$2/args"
@@ -54,11 +79,27 @@ it("rejects an incomplete native reply even if the process exited successfully",
   await expect(control.play("state\njump", undefined, signal)).rejects.toThrow(/complete Horizon response/);
 });
 
-async function answerGoal(args: string, status: string) {
-  const goal = await vi.waitFor(() => readFile(join(dir, "goal"), "utf8"), { interval: 5 });
-  const [id, ...words] = goal.split(" ");
-  expect(words.join(" ")).toBe(args);
-  await writeFile(join(dir, "reply"), id + " " + status);
+type Channel = "goal" | "boat";
+
+function waitForGoal(args: string, channel: Channel) {
+  return vi.waitFor(async () => {
+    const [id, ...words] = (await readFile(join(dir, channel), "utf8")).split(" ");
+    expect(words.join(" ")).toBe(args);
+    expect(id).not.toBe("");
+    return id;
+  }, { interval: 5 });
+}
+
+async function answerGoal(args: string, status: string, channel: Channel = "goal") {
+  const id = await waitForGoal(args, channel);
+  await writeFile(join(dir, channel === "boat" ? "boat-reply" : "reply"), id + " " + status);
+}
+
+function answerStops(failed?: Channel) {
+  return Promise.all([
+    answerGoal("stop", failed === "goal" ? "failed" : "stopped"),
+    answerGoal("stop", failed === "boat" ? "failed" : "stopped", "boat"),
+  ]);
 }
 
 it("waits for its own Baritone goal, then maps a native failure to the original line and skips later goals", async () => {
@@ -84,18 +125,123 @@ it("does not execute the block change following an unreachable goal", async () =
   expect(run.mock.calls.map(([lines]) => lines)).toEqual([["state"]]);
 });
 
-it("aborts a pending walk and requires both Horizon and Baritone to acknowledge stop", async () => {
+it("batches Horizon commands around boat waypoints, walking and Elytra travel in script order", async () => {
+  const { first, run } = await inspect();
+  const boats = [{ id: 42, type: "minecraft:oak_boat", pos: [0.5, 63, 2.5], occupied: false }];
+  const dock = [-10, 63, 3], shore = [-9, 64, 3], landing = [50, 75, -24];
+  run.mockClear().mockResolvedValueOnce([{ ok: true }, { ok: true }])
+    .mockResolvedValueOnce([{ player: { block_pos: dock } }])
+    .mockResolvedValueOnce([{ player: { block_pos: shore } }])
+    .mockResolvedValueOnce([{ player: { block_pos: landing } }])
+    .mockResolvedValueOnce([{ ok: true }, { ok: true }]);
+  await writeFile(join(dir, "boat-reply"), "old unreachable");
+  const script = [
+    "close", "jump", "boats", "boat 42 -3 8 -10 3 --timeout 4", "goto -9 64 3 --near 1",
+    "elytra 50 75 -24 --timeout 6", "select 1", "inventory",
+  ];
+  const plan = control.play(script.join("\n"), undefined, signal);
+  await answerGoal("list", JSON.stringify({ boats }), "boat");
+  await answerGoal("42 -3 8 -10 3", "arrived", "boat");
+  await answerGoal("-9 64 3 1", "arrived");
+  await answerGoal("elytra 50 75 -24", "arrived");
+  await expect(plan).resolves.toEqual({ completed: 8, results: [
+    { ok: true }, { ok: true }, { boats }, { ok: true, via: "horizon", position: dock },
+    { ok: true, via: "baritone", position: shore }, { ok: true, via: "baritone", position: landing },
+    { ok: true }, { ok: true },
+  ] });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([
+    ["close", "jump"], ["state"], ["state"], ["state"], ["select 1", "inventory"],
+  ]);
+
+  run.mockClear().mockResolvedValueOnce([menu]);
+  await expect(control.play("click-slot 300 shift", first.inspection, signal))
+    .resolves.toMatchObject({ completed: 0, error: expect.stringMatching(/inspection/i) });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["screen"]]);
+});
+
+it.each([
+  ["invalid JSON", '{"boats":'],
+  ["invalid boat", '{"boats":[{"id":0,"type":"minecraft:oak_boat","pos":[0,63,2],"occupied":false}]}'],
+])("retains completed actions when a boat scan fails (%s)", async (_, reply) => {
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ ok: true }, { ok: true }]);
+  const plan = control.play("select 1\nplace 1 2 3\nboats\njump", undefined, signal);
+  await answerGoal("list", reply, "boat");
+  const error = expect.stringMatching(/boat scan failed/i);
+  await expect(plan).resolves.toMatchObject({ completed: 2, failedLine: 3, error,
+    results: [{ ok: true }, { ok: true }, { line: 3, error }] });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["select 1", "place 1 2 3"]]);
+});
+
+it("reports the failed scan line on timeout without running the rest", async () => {
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ ok: true }]);
+  const plan = control.play("jump\nboats\nselect 1", undefined, signal);
+  await waitForGoal("list", "boat");
+  deadline.abort();
+  await expect(plan).resolves.toMatchObject({ completed: 1, failedLine: 2, error: expect.stringMatching(/boat scan failed/i) });
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("propagates parent cancellation during a boat scan", async () => {
+  const cancel = new AbortController();
+  const plan = control.play("boats", undefined, cancel.signal);
+  await waitForGoal("list", "boat");
+  cancel.abort(new Error("cancelled by owner"));
+  await expect(plan).rejects.toThrow("cancelled by owner");
+});
+
+it.each([
+  ["boat", "boat 7 6 -5", "7 6 -5"],
+  ["goal", "elytra 6 90 -5", "elytra 6 90 -5"],
+] as const)("keeps the completed prefix and skips later actions after an unreachable %s target", async (channel, command, args) => {
+  const position = [4, 65, -5];
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ ok: true }, { ok: true }])
+    .mockResolvedValueOnce([{ player: { block_pos: position } }]);
+  const plan = control.play("jump\nselect 1\n" + command + "\nbreak 6 64 -5", undefined, signal);
+  await answerGoal(args, "unreachable", channel);
+  const error = expect.stringMatching(/unreachable/i);
+  await expect(plan).resolves.toMatchObject({ completed: 2, failedLine: 3, error,
+    results: [{ ok: true }, { ok: true }, { line: 3, error, position }] });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["jump", "select 1"], ["state"]]);
+});
+
+it.each([
+  ["goal", "goto 7 -60 -5", "7 -60 -5 0"],
+  ["goal", "elytra 7 90 -5", "elytra 7 90 -5"],
+  ["boat", "boat 15 7 -5", "15 7 -5"],
+] as const)("interrupts pending travel on %s (%s) and stops both native controllers", async (channel, command, args) => {
   const run = vi.spyOn(control, "run").mockResolvedValue([{ ok: true }]);
   const abort = new AbortController();
-  const pending = expect(control.play("goto 7 -60 -5\njump", undefined, abort.signal)).rejects.toThrow();
-  await vi.waitFor(() => readFile(join(dir, "goal")), { interval: 5 });
+  const pending = expect(control.play(command + "\njump", undefined, abort.signal)).rejects.toThrow();
+  await waitForGoal(args, channel);
   abort.abort();
   await pending;
-  await rm(join(dir, "goal"));
   const stopping = control.stop();
-  await answerGoal("stop", "stopped");
+  await answerStops();
   await stopping;
   expect(run.mock.calls.map(([lines]) => lines)).toEqual([["stop", "release"]]);
+});
+
+it("stops the boat and Baritone when a waypoint times out and never runs the next line", async () => {
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ ok: true }, { ok: true }])
+    .mockResolvedValueOnce([{ player: { block_pos: [0, 63, -3] } }]);
+  const plan = control.play("boat 42 21 -7 --timeout 5\njump", undefined, signal);
+  await waitForGoal("42 21 -7", "boat");
+  expect(timeout).toHaveBeenCalledWith(5000);
+  deadline.abort();
+  await answerStops();
+  await expect(plan).resolves.toMatchObject({ completed: 0, failedLine: 1, error: expect.stringMatching(/timed out/i) });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["stop", "release"], ["state"]]);
+});
+
+it.each(["goal", "boat"] as const)("rejects a stop the %s controller could not confirm", async channel => {
+  vi.spyOn(control, "run").mockResolvedValue([{ ok: true }]);
+  const stopping = expect(control.stop()).rejects.toThrow(/stop/i);
+  await answerStops(channel);
+  await stopping;
 });
 
 const pos = [7, -60, -3];

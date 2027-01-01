@@ -32,6 +32,10 @@ export async function workshop() {
     .map(match => match.slice(1).map(Number));
   const cube = "-354 139 -36 -315 146 -24";
   const floor = "-354 139 -36 -315 139 -24";
+  const pool = "-342 141 -33 -317 141 -27";
+  const ledge = "-351 158 -32 -347 160 -28";
+  const landing = "-305 139 -47 -271 139 -13";
+  const flightClear = "execute if blocks " + ledge + " -351 310 -32 all if blocks " + landing + " -305 310 -47 all run difficulty";
   const fixtureTag = "toybox_test_" + crypto.randomUUID().replaceAll("-", "");
   const entities = "@e[tag=" + fixtureTag + "]";
   const loose = "x=-354,y=139,z=-36,dx=39,dy=7,dz=12";
@@ -40,6 +44,8 @@ export async function workshop() {
   let home: number[] | undefined;
   let arena = false;
   let recovery = false;
+  let sailing = false;
+  let flight = false;
   const arenaBounds = "x=-338,y=140,z=-35,dx=22,dy=4,dz=10";
   const opponent = "@e[tag=" + fixtureTag + ",limit=1]";
   const armor = { head: "iron_helmet", chest: "iron_chestplate", legs: "iron_leggings", feet: "iron_boots" };
@@ -57,6 +63,50 @@ export async function workshop() {
         'setblock -344 140 -33 minecraft:chest[facing=south]{Items:[{Slot:0b,id:"minecraft:iron_ingot",count:55}]} keep',
         "tp astra -347.5 140 -27.5", "gamemode survival astra");
       await delay(550);
+    },
+    async boat() {
+      assert(home);
+      sailing = true;
+      // Keep the water contained and lit, even if the world is in a cold biome.
+      await run("fill -343 140 -34 -316 141 -26 sea_lantern keep", "fill " + pool + " water replace sea_lantern",
+        "tp astra -342.5 142 -29.5 -90 0",
+        'summon oak_boat -340.5 142 -29.5 {Rotation:[-90.0f,0.0f],Tags:["' + fixtureTag + '"]}');
+      await delay(1000);
+    },
+    async verifyBoat() {
+      assert(sailing);
+      const result = await run("data get entity astra Pos",
+        "data get entity @e[type=oak_boat,tag=" + fixtureTag + ",limit=1] Pos",
+        "execute as astra on vehicle run difficulty");
+      assert.doesNotMatch(result, /The difficulty is|Unknown or incomplete command|Incorrect argument/, "Expected a dismounted player");
+      const pair = positions(result);
+      assert.equal(pair.length, 2, "Expected both the player and the tagged boat");
+      return pair;
+    },
+    async elytra() {
+      assert(home);
+      assert.match(await run(flightClear), /The difficulty is/, "Need clear takeoff and landing areas");
+      flight = true;
+      // A 19-block drop with an east-facing opening. Baritone accepts stone
+      // for landing and requires open air over the center of the pad.
+      await run("fill " + landing + " stone keep", "fill " + ledge + " light_blue_concrete keep",
+        "fill -350 159 -31 -347 160 -29 air", "tp astra -347.5 159 -29.5 -90 0",
+        "item replace entity astra armor.chest with minecraft:elytra");
+      await delay(550);
+    },
+    async rockets() {
+      assert(flight);
+      await run("give astra minecraft:firework_rocket[fireworks={flight_duration:1,explosions:[]}] 64");
+      await delay(900);
+    },
+    async verifyLanding() {
+      assert(flight);
+      const result = await run("data get entity astra Pos",
+        "execute as astra at @s if entity @s[gamemode=survival,nbt={OnGround:1b}] if block ~ ~-1 ~ stone run difficulty");
+      assert.match(result, /The difficulty is/, "Expected a grounded survival player on the landing pad");
+      const [pos] = positions(result);
+      assert(pos);
+      return pos;
     },
     async equipForRecovery() {
       assert(home);
@@ -211,19 +261,23 @@ export async function workshop() {
       // checked empty before the run. Do not clear the rest of the world.
       // Calcite keeps equipped armor outside Inventory. Clear only fixture
       // gear in the slots that this scenario populated.
-      const gear = arena ? armor : recovery ? { head: armor.head } : {};
-      await run("gamemode creative astra", "tp astra " + home.join(" "),
+      const gear = arena ? armor : recovery ? { head: armor.head } : flight ? { chest: "elytra" } : {};
+      await run(...(sailing ? ["ride astra dismount"] : []), "gamemode creative astra", "tp astra " + home.join(" "),
         ...Object.entries(gear).map(([slot, item]) => "execute if items entity astra armor." + slot +
           " minecraft:" + item + " run item replace entity astra armor." + slot + " with minecraft:air"),
         ...["coal", "stick", "torch", "chest", "iron_ingot", "stone_bricks", "oak_planks", "wheat_seeds", "wheat", "carrot", "potato",
           "beetroot_seeds", "beetroot", "poisonous_potato", "netherite_sword", "beef", "leather",
           ...(recovery ? ["iron_helmet", "iron_sword", "bread"] : []),
+          ...(flight ? ["elytra", "firework_rocket"] : []),
           ...(arena ? [...Object.values(armor), "iron_sword", "rotten_flesh", "bone", "bow", "arrow", "iron_shovel"] : [])].map(item => "clear astra minecraft:" + item),
-        "kill " + entities, "setblock -340 140 -34 air", "fill " + cube + " air",
+        "kill " + entities,
+        ...(sailing ? ["fill " + pool + " air replace water"] : []),
+        ...(flight ? ["fill " + ledge + " air", "fill " + landing + " air"] : []),
+        "setblock -340 140 -34 air", "fill " + cube + " air",
         "kill @e[type=item," + loose + "]", "kill @e[type=experience_orb," + loose + "]");
       await delay(500);
-      const restored = await run(compareAir, "data get entity astra Pos", "data get entity astra Inventory");
-      assert.match(restored, /The difficulty is/, "Check for leftover test blocks");
+      const restored = await run(compareAir, ...(flight ? [flightClear] : []), "data get entity astra Pos", "data get entity astra Inventory");
+      assert.equal(restored.match(/The difficulty is/g)?.length, flight ? 2 : 1, "Check for leftover test blocks");
       assert.deepEqual(positions(restored), [home]);
       assert.match(restored, /astra has the following entity data: \[\]/, "Check player inventory");
     },

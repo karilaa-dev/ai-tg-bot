@@ -19,7 +19,7 @@ import { testSetup, calciteProvider, calciteAddress } from "../helpers/minecraft
 
 const useAgents = process.argv.includes("--agents");
 const only = process.argv.find(arg => arg.startsWith("--only="))?.slice(7) ?? (useAgents ? "arch" : undefined);
-const cases = ["arch", "craft", "farm", "recovery", "hostile", ...(useAgents ? [] : ["mob", "storage"])];
+const cases = ["arch", "craft", "farm", "recovery", "hostile", ...(useAgents ? [] : ["mob", "storage", "boat", "elytra"])];
 assert(!only || cases.includes(only), "Choose --only=" + cases.join("|"));
 const missingFood = process.argv.includes("--missing-food");
 assert(!missingFood || only === "recovery");
@@ -134,7 +134,7 @@ async function play(lines: string[], inspection?: string) {
   assert.equal(plan.completed, lines.length);
   assert.equal(plan.results.length, lines.length);
   for (const [i, line] of lines.entries()) {
-    if (line.startsWith("goto ")) assert.equal((plan.results[i] as { via: string }).via, "baritone");
+    if (/^(goto|elytra|boat) /.test(line)) assert.equal((plan.results[i] as { via: string }).via, line.startsWith("boat ") ? "horizon" : "baritone");
   }
   return plan;
 }
@@ -392,6 +392,47 @@ async function livestock() {
   console.log("PASS three test mobs cleared, loot collected and stored");
 }
 
+async function boating() {
+  await area.boat();
+  type Scan = { boats: { id: number; type: string; pos: number[]; occupied: boolean }[] };
+  const { boats } = (await play(["state", "boats"])).results[1] as Scan;
+  assert.equal(boats.length, 1);
+  const [boat] = boats;
+  assert.equal(boat.type, "minecraft:oak_boat");
+  assert.equal(boat.occupied, false);
+  const route = await play(["state", "boat " + boat.id + " -332 -30 -322 -29 --timeout 25", "wait 12", "boats"]);
+  const arrived = (route.results.at(-1) as Scan).boats.find(b => b.id === boat.id);
+  assert(arrived && !arrived.occupied, "Expected the same empty boat on arrival");
+  const [player, vehicle] = await area.verifyBoat();
+  const distance = ([x,,z]: number[]) => Math.hypot(x + 321.5, z + 28.5);
+  assert(distance(vehicle) <= 4 && distance(arrived.pos) <= 4, "The boat missed the destination");
+  assert(distance(player) <= 6, "The player did not dismount near the destination");
+  console.log("PASS sailed with Horizon and dismounted near the final waypoint", player, vehicle);
+}
+
+async function flying() {
+  const leg = "elytra -288 140 -30 --timeout 60";
+  assert.match((await run([leg])).error ?? "", /equip-elytra/);
+  await area.elytra();
+  assert.match((await run([leg])).error ?? "", /need-rockets/);
+  await area.rockets();
+  const before = await observe();
+  assert.equal(before.position[1], 159);
+  assert.equal(before.counts["minecraft:firework_rocket"], 64);
+  const durability = (slots: Slot[]) => slots.find(s => s.item === "minecraft:elytra")?.durability_left;
+  const fresh = durability(before.slots);
+  assert(fresh && fresh > 400, "Expected an undamaged Elytra");
+  const flight = await play(["state", leg, "wait 10", "state", "inventory"]);
+  const { player } = flight.results[3] as { player: { on_ground: boolean; fall_flying: boolean } };
+  assert(player.on_ground && !player.fall_flying, "Expected to finish gliding before continuing the script");
+  const left = durability((flight.results[4] as Inventory).armor);
+  assert(left && left < fresh, "Expected flight to use Elytra durability");
+  const [x,y,z] = await area.verifyLanding();
+  assert.equal(y, 140);
+  assert(Math.hypot(x + 287.5, z + 29.5) <= 16, "Landed too far from the target");
+  console.log("PASS Baritone launched from the ledge and landed on the stone pad", x, y, z);
+}
+
 async function death() {
   await area.equipForRecovery();
   for (let i = 0; i < 30; i++) {
@@ -495,6 +536,8 @@ try {
       if (only === "craft") await crafting();
       if (only === "storage") await packedStorage();
       if (only === "hostile") await hostile();
+      if (only === "boat") await boating();
+      if (only === "elytra") await flying();
       if (only === "recovery") {
         await death();
         // Drops scatter around the death point. The collection radius moves
