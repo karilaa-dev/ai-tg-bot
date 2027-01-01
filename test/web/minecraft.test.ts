@@ -716,6 +716,9 @@ it.each([undefined, "main"])("limits targeted ore mining while preserving diggin
     }), expect.any(AbortSignal));
     if (!saved) {
       expect(settings.dynamicTools).toContainEqual(expect.objectContaining({
+        name: "mc_play", description: expect.stringContaining("drop for one or drop all"),
+      }));
+      expect(settings.dynamicTools).toContainEqual(expect.objectContaining({
         name: "mc_play", description: expect.stringContaining("Move all requested stacks that fit in one trip"),
       }));
       expect(settings.dynamicTools).toContainEqual(expect.objectContaining({

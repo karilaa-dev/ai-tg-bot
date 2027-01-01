@@ -227,7 +227,10 @@ it("validates the entire Terra script and suggests a drop check only when the sc
     ] };
     handle.mockResolvedValueOnce(arrived);
     expect(await play(travel)).toEqual({ success: true, data: arrived });
-    const scripts = [...scansFirst, script, travel];
+    const give = "break 1 64 3\nselect 1\ndrop\ninventory";
+    handle.mockResolvedValueOnce(response);
+    expect(await play(give)).toEqual({ success: true, data: response });
+    const scripts = [...scansFirst, script, travel, give];
     expect(handle.mock.calls.map(([call]) => call)).toEqual(scripts.map(script => ({ tool: "mc_play", args: { ...task, script } })));
     const calls = bot.terraLive?.draft.toolActivity?.calls;
     expect(calls?.map(c => JSON.parse(c.args!.text))).toEqual(scripts.map(script => ({ commands: script.split("\n").length })));

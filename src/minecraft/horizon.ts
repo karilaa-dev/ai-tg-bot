@@ -1,65 +1,81 @@
-// Use native travel hooks between batches of horizon-ctl commands. Never
-// forward commands for chat, networking, files, debug hooks or other worlds.
-export const playerRuntime = "horizon-2";
+export const playerRuntime = "horizon-3";
 export const maxScriptLength = 4096;
 // Enough for every slot of a double chest and a final verification.
 export const maxScriptLines = 64;
 export const scriptTimeoutMs = 75_000;
 export const playerIdleMs = 30 * 60_000;
-const integer = "-?[0-9]{1,8}";
-const number = integer + "(?:\\.[0-9]{1,6})?";
-const point = [number, number, number].join(" ");
-const block = [integer, integer, integer].join(" ");
-const face = "(?: (?:down|up|north|south|west|east))?";
-const item = "(?:minecraft:)?[a-z][a-z0-9_]{0,95}";
-const duration = "(?:(?:[0-9]|1[0-4])(?:\\.[0-9]{1,3})?|15)";
-const timeout = "(?: --timeout (?:[1-9]|[1-5][0-9]|60))?";
-const entity = "[0-9]{1,10}";
-const radius = "(?:[1-9]|[1-5][0-9]|6[0-4])";
-const patterns: Record<string, string> = {
-  state: "", inventory: "", screen: "", "looking-at": "", block,
-  blocks: block + " " + block,
-  "find-block": item + "(?: " + radius + ")?",
-  entities: "(?:" + radius + "(?: " + item + ")?)?",
-  boats: "", boat: "[1-9][0-9]{0,9}(?: " + integer + " " + integer + "){1,8}" + timeout,
-  elytra: block + timeout,
-  goto: block + "(?: --near [0-9])?" + timeout,
-  move: "(?:forward|back|left|right) " + duration + "(?: --sprint)?(?: --sneak)?(?: --jump)?",
-  jump: "", look: number + " " + number, "look-at": "(?:" + point + "|block " + block + face + "|entity " + entity + ")",
-  turn: number + " " + number + "(?: --over " + duration + ")?",
-  hold: "(?:w|a|s|d|space|shift|ctrl) " + duration,
-  select: "(?:[1-9]|" + item + ")", "use-item": "(?:--hold " + duration + ")?",
-  break: block + timeout, place: block + "(?: --item " + item + ")?(?: --sneak)?",
-  interact: block + face + "(?: --sneak)?", "interact-entity": entity,
-  attack: entity, hunt: entity + timeout, collect: "(?:[1-9]|1[0-6])?",
-  "open-inventory": "", "click-slot": "[0-9]{1,3}(?: right| shift)?", close: "",
-  wait: "(?:[1-9]|[1-9][0-9]|[12][0-9]{2}|300)", sleep: duration,
-};
-const allowed = new Map(Object.entries(patterns).map(([name, args]) => [name, new RegExp("^(?:" + args + ")$")]));
 
-// Check the complete plan before moving. The same check runs at the player
-// boundary. Whitespace is canonical so error line numbers match Terra's input.
-export function scriptLines(script: string): string[] {
+export const baritoneActions = [
+  "pickup [ITEM ...]", "farm [RADIUS]", "follow players|entities|player NAME...|entity MOB...",
+  "explore [X Z]", "goto BLOCK|Y|X Z|X Y Z", "mine [COUNT] BLOCK...", "tunnel [HEIGHT WIDTH DEPTH]",
+  "axis", "surface", "thisway DISTANCE",
+];
+export const localCommands = new Map([
+  ["help", "help [COMMAND]"],
+  ["goto", "goto X Y Z [--near R] [--timeout S] (Baritone)"],
+  ["horizon", "horizon goto X Y Z [--near R] [--sprint] [--direct] [--timeout S]"],
+  ["elytra", "elytra X Y Z [--timeout S]"],
+  ["boats", "boats"],
+  ["boat", "boat ID X Z [X Z ...] [--timeout S]"],
+  ["baritone", "baritone ACTION --for SECONDS (1–60). Check the result after elapsed or inactive."],
+]);
+
+// Only parse arguments we interpret ourselves or need to constrain across
+// commands. Horizon owns the syntax and diagnostics for native gameplay.
+const integer = "-?[0-9]{1,8}";
+const block = [integer, integer, integer].join(" ");
+const timeout = "(?: --timeout (?:[1-9]|[1-5][0-9]|60))?";
+const keys = "(w|a|s|d|space|shift|ctrl|q|e|f|[1-9]|left|right|up|down|backspace|delete|home|end)";
+const guarded = new Map<string, RegExp>([
+  ["boats", /^$/],
+  ["boat", new RegExp("^[1-9][0-9]{0,9}(?: " + integer + " " + integer + "){1,8}" + timeout + "$")],
+  ["elytra", new RegExp("^" + block + timeout + "$")],
+  ["goto", new RegExp("^" + block + "(?: --near [0-9])?" + timeout + "$")],
+  ["horizon", /^goto .+$/],
+  ["help", /^(?:[a-z][a-z-]*)?$/],
+  ["type-back", /^$/],
+  ["drop", /^(?:all)?$/],
+  ["key", new RegExp("^" + keys + " (down|up|tap|repeat)$")],
+  ["hold", new RegExp("^" + keys + " [0-9]+(?:[.][0-9]+)?$")],
+  ["click-slot", /^(?:0|[1-9][0-9]{0,2})(?: right)?(?: shift)?$/],
+  ["interact", new RegExp("^" + block + "(?: |$)")],
+  ["wait", /^(?:[1-9]|[1-9][0-9]|[12][0-9]{2}|300)$/],
+  ["sleep", /^(?:(?:[0-9]|1[0-4])(?:[.][0-9]+)?|15)$/],
+  ["wait-for", /^(?:screen |loaded\b|chat |event )/],
+]);
+
+// At the player boundary require every native verb to be in the installed
+// gameplay catalog. horizon-ctl script also accepts undocumented test hooks.
+export function scriptLines(script: string, native?: ReadonlyMap<string, string>): string[] {
   if (typeof script !== "string" || script.length > maxScriptLength) throw new Error("Invalid or oversized Horizon script.");
   const lines = script.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
   if (lines.length > maxScriptLines) throw new Error("Use at most " + maxScriptLines + " commands per script.");
   let canClick = true;
   return lines.map((raw, index) => {
-    const line = raw.replace(/ +/g, " ").replace(/^ | $/g, "");
-    const [name, ...args] = line.split(" ");
     const at = "Line " + (index + 1) + ". ";
-    if (/[^a-z0-9_:. -]/.test(line) || !allowed.get(name)?.test(args.join(" ")))
-      throw new Error(at + "Use a supported Horizon gameplay command and check its arguments.");
+    const trimmed = raw.replace(/^ +| +$/g, "");
+    const line = trimmed.startsWith("type ") ? trimmed : trimmed.replace(/ +/g, " ");
+    const [name, ...args] = line.split(" ");
+    const rule = guarded.get(name);
+    if (/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(raw) || !/^[a-z][a-z-]*$/.test(name)
+      || (name === "type" ? !args.length : /[^a-zA-Z0-9_:.,=+~ -]/.test(line))
+      || ["chat", "command", "quit", "launch", "script", "connect", "disconnect"].includes(name)
+      || (native && !localCommands.has(name) && !native.has(name))
+      || (rule && !rule.test(args.join(" "))) || (name === "hold" && Number(args[1]) > 60))
+      throw new Error(at + "Check the gameplay command and arguments. Use help for available commands.");
+    if (name === "baritone" && (!baritoneActions.some(action => action.split(" ")[0] === args[0])
+      || args.indexOf("--for") !== args.length - 2 || args.at(-2) !== "--for" || !/^(?:[1-9]|[1-5][0-9]|60)$/.test(args.at(-1)!)))
+      throw new Error(at + "Use baritone ACTION --for SECONDS. See help baritone.");
     if (name === "boat" || name === "elytra") {
       const values = args.slice(0, args.at(-2) === "--timeout" ? -2 : undefined).map(Number);
       if (name === "boat" && values.shift()! > 2_147_483_647) throw new Error(at + "Invalid boat entity ID.");
       if (values.some((v, i) => name === "elytra" && i === 1 ? v < -2048 || v > 2047 : Math.abs(v) > 29_999_984))
         throw new Error(at + "Travel destination outside world bounds.");
     }
-    if (name === "blocks") {
+    if (name === "blocks" || name === "light") {
       const p = args.map(Number);
       const cells = [0, 1, 2].reduce((n, i) => n * (Math.abs(p[i] - p[i + 3]) + 1), 1);
-      if (cells > 256) throw new Error(at + "Survey up to 256 blocks at once.");
+      if (p.length !== 6 || !p.every(Number.isSafeInteger) || cells > 256) throw new Error(at + "Survey up to 256 blocks at once.");
     }
     // A new container needs its own observation before any slot clicks.
     if (name === "click-slot" && !canClick) throw new Error(at + "Inspect the open screen before starting a slot script.");

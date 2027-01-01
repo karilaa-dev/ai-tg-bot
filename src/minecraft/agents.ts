@@ -269,9 +269,9 @@ export class MinecraftAgents implements AgentSession {
           if (obstacleReason.test(plan.error)) obstacle = plan.error;
           return toolResult(plan, false);
         }
-        const lastDropAction = call.args.script.trim().split("\n").map(line => line.trim().split(" ")[0])
-          .findLast(op => ["break", "hunt", "attack", "collect", "entities"].includes(op));
-        if (plan && lastDropAction && lastDropAction !== "entities")
+        const lastDropAction = call.args.script.trim().split("\n").map(line => line.trim())
+          .findLast(line => /^(break|hunt|attack|collect|entities|drop|(key|hold) +q)\b/.test(line));
+        if (plan && lastDropAction && /^(break|hunt|attack|collect)\b/.test(lastDropAction))
           output = { ...plan, dropCheck: "Check entities for task drops, collect only your own and verify inventory." };
       }
       if (tool === "mc_ask") reply.postedQuestion();

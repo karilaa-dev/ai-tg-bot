@@ -19,7 +19,7 @@ import { testSetup, calciteProvider, calciteAddress } from "../helpers/minecraft
 
 const useAgents = process.argv.includes("--agents");
 const only = process.argv.find(arg => arg.startsWith("--only="))?.slice(7) ?? (useAgents ? "arch" : undefined);
-const cases = ["arch", "craft", "farm", "recovery", "hostile", ...(useAgents ? [] : ["mob", "storage", "boat", "elytra"])];
+const cases = ["arch", "craft", "farm", "recovery", "hostile", ...(useAgents ? [] : ["mob", "storage", "drop", "baritone", "boat", "elytra"])];
 assert(!only || cases.includes(only), "Choose --only=" + cases.join("|"));
 const missingFood = process.argv.includes("--missing-food");
 assert(!missingFood || only === "recovery");
@@ -203,7 +203,14 @@ async function packedStorage() {
   await area.changeIronCount(23);
   const current = await inspect(source);
   await assert.rejects(shift(initial, expected), /inspection/i);
-  const carried = await shift(current, stack(current, iron));
+  const split = opened(await play(["click-slot 302", "click-slot 0 right", "click-slot 302", "wait 5", "screen"], current.inspection));
+  assert.equal(stack(split, iron, true).count, 1);
+  assert.equal(stack(split, iron).count, 22);
+  const reopened = await inspect(source);
+  assert.equal(stack(reopened, iron, true).count, 1);
+  assert.equal(stack(reopened, iron).count, 22);
+  console.log("PASS withdrew one ingot from a stack of 23 and confirmed both counts after reopening");
+  const carried = await shift(reopened, stack(reopened, iron));
   assert.equal(stack(carried, iron, true).count, 23);
 
   await area.packedStorage();
@@ -392,6 +399,53 @@ async function livestock() {
   console.log("PASS three test mobs cleared, loot collected and stored");
 }
 
+function droppedItems(scan: unknown) {
+  const { entities } = scan as { entities: { item: { item: string; count: number } }[] };
+  return entities.map(({ item }) => [item.item, item.count]).sort();
+}
+
+async function dropping() {
+  const help = (await play(["help", "help drop", "help baritone"])).results;
+  const { commands } = help[0] as { commands: string[] };
+  for (const name of ["drop", "select", "key", "mouse", "menu", "baritone", "horizon"]) assert(commands.includes(name));
+  for (const name of ["launch", "session", "logs", "tp", "chat", "command", "script", "options", "mount-menu"]) assert(!commands.includes(name));
+  assert.match((help[1] as { usage: string }).usage, /drop \[all\]/);
+  await area.dropSupplies();
+  const map = "minecraft:filled_map", bricks = "minecraft:stone_bricks";
+  assert.deepEqual((await observe()).counts, { [map]: 2, [bricks]: 64 });
+  // Throw in opposite directions and wait past the pickup delay.
+  const { results } = await play(["look 90 0", "select 1", "wait 2", "drop", "wait 6", "inventory",
+    "look -90 0", "select 2", "wait 2", "drop all", "wait 45", "inventory", "entities 6 minecraft:item"]);
+  assert.deepEqual((results[5] as Inventory).counts, { [map]: 1, [bricks]: 64 });
+  assert.deepEqual((results[11] as Inventory).counts, { [map]: 1 });
+  assert.deepEqual(droppedItems(results[12]), [[map, 1], [bricks, 64]]);
+  await area.verifyDrops();
+  console.log("PASS dropped one filled map and a full stack of 64 bricks, kept the other map");
+  return { map, bricks };
+}
+
+async function baritonePickup() {
+  const { map, bricks } = await dropping();
+  const { results } = await play(["baritone pickup stone_bricks --for 5", "wait 12", "entities 12 minecraft:item"]);
+  const job = results[0] as { via: string; status: string };
+  assert.equal(job.via, "baritone");
+  assert(["inactive", "elapsed"].includes(job.status));
+  assert.deepEqual(droppedItems(results[2]), [[map, 1]]);
+  const picked = await observe();
+  assert.deepEqual(picked.counts, { [map]: 1, [bricks]: 64 });
+
+  // A matching item appearing later must not reactivate the old process.
+  const check = await play(["look -90 0", "select stone_bricks", "wait 2", "drop", "wait 60", "entities 12 minecraft:item"]);
+  const idle = await observe();
+  assert(Math.hypot(...idle.position.map((n, i) => n - picked.position[i])) < 0.1, "Movement continued after pickup");
+  assert.deepEqual(idle.counts, { [map]: 1, [bricks]: 63 });
+  assert.deepEqual(droppedItems(check.results.at(-1)), [[map, 1], [bricks, 1]]);
+  const back = await play(["horizon goto -348 140 -28 --direct --timeout 5", "wait 8", "inventory"]);
+  assert.equal((back.results[0] as { arrived: boolean }).arrived, true);
+  assert.deepEqual((back.results[2] as Inventory).counts, idle.counts);
+  console.log("PASS Baritone picked up only the requested stack, stayed idle and yielded to Horizon goto");
+}
+
 async function boating() {
   await area.boat();
   type Scan = { boats: { id: number; type: string; pos: number[]; occupied: boolean }[] };
@@ -535,6 +589,8 @@ try {
       if (!only || only === "mob") await livestock();
       if (only === "craft") await crafting();
       if (only === "storage") await packedStorage();
+      if (only === "drop") await dropping();
+      if (only === "baritone") await baritonePickup();
       if (only === "hostile") await hostile();
       if (only === "boat") await boating();
       if (only === "elytra") await flying();

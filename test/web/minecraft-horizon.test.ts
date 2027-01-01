@@ -3,14 +3,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chatEvent, Client, recipient } from "../../minecraft/runtime/client.js";
-import { HorizonControl, playerInventory, storageContents } from "../../minecraft/runtime/control.js";
+import { gameplayCatalog, HorizonControl, playerInventory, storageContents } from "../../minecraft/runtime/control.js";
 import { maxScriptLength, maxScriptLines, scriptLines } from "../../src/minecraft/horizon.js";
 
 const signal = new AbortController().signal;
+const nativeUsage = [
+  "state", "inventory", "menu", "screen", "open-inventory", "click-slot SLOT [right] [shift]", "close",
+  "select SLOT", "drop [all]", "interact X Y Z", "block X Y Z", "blocks", "light", "effects", "break", "place",
+  "jump", "goto X Y Z [--direct]", "look-at", "key", "hold", "mouse", "stop", "release", "type TEXT", "type-back", "wait", "sleep",
+];
 let dir: string;
 let control: HorizonControl;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "mc-horizon-"));
+  vi.spyOn(HorizonControl.prototype, "catalog").mockReturnValue(new Map(nativeUsage.map(usage => [usage.split(" ")[0], usage])));
   control = new HorizonControl(join(dir, "horizon-ctl"), dir, dir);
 });
 afterEach(async () => {
@@ -18,20 +24,102 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+it("discovers gameplay without exposing alternate session, file, admin or chat commands", () => {
+  const reference = [
+    "## Session", "| `launch` | CLI only | Start another client |",
+    "## Act on the world", "| `drop [all]` | `drop` | Drop the held item |",
+    "## Move and look", "| `camera-path PATH` | CLI only | Load a file |", "| `tp` | CLI only | Teleport |",
+    "## Screens, menus and chat", "| `command TEXT` | CLI only | Run command |",
+    "## World and cheats", "| `fill` | CLI only | Fill blocks |", "| `wait TICKS` | CLI only | Wait |",
+  ];
+  const map = gameplayCatalog(reference.join("\n"));
+  expect(map.get("drop")).toContain("drop [all]");
+  expect(map.has("wait")).toBe(true);
+  for (const verb of ["launch", "camera-path", "tp", "command", "fill", "enchant"]) expect(map.has(verb)).toBe(false);
+});
+
 it("checks the whole script before sending even the first command", async () => {
   const run = vi.spyOn(control, "run");
   for (const bad of [
-    "chat hello", "chat #goto 1 2 3", "#mine diamond_ore", "command stop", "connect play.example.org",
+    "drop 64", "chat hello", "chat #goto 1 2 3", "#mine diamond_ore", "command stop", "connect play.example.org",
     "script tasks", "launch", "quit", "logs", "fill 0 0 0 1 1 1 stone", "jump; quit", "state\rchat hi",
     "goto 1 2 3 --direct", "goto 1 2 3 --timeout 61", "sleep 16", "wait 301", "blocks 0 0 0 -16 15 0",
+    "light 0 0 0 -16 15 0", "unknown-command", "horizon chat hello", "trace capture", "world-delete test --confirm",
+    "baritone chat hello --for 3", "baritone pickup stone --for 0", "baritone pickup stone --for 99 --for 3",
+    "click-slot +300 shift", "click-slot 0300 shift",
+    "click-slot 300.0 shift", "click-slot '300' shift", "click-slot 300 shift extra", "key t tap", "hold t 1",
+    "key key.keyboard.t tap", "type hello\rcommand test", "type hi\0", "type-back extra",
   ]) {
-    await expect(control.play("jump\n" + bad, undefined, signal)).rejects.toThrow("Line 2");
+    await expect(control.play("inventory\n" + bad, undefined, signal), bad).rejects.toThrow("Line 2");
   }
+  for (const bad of ["key ctrl down\nkey v tap", "type hello\nchat hello"])
+    await expect(control.play("jump\n" + bad, undefined, signal), bad).rejects.toThrow();
   await expect(control.play("interact 3 64 2\nscreen\nclick-slot 300 shift", undefined, signal)).rejects.toThrow("Line 3");
   expect(run).not.toHaveBeenCalled();
   expect(scriptLines("  goto   -4 64 2  \r\nblocks 0 0 0 -15 15 0\r\n")).toEqual(["goto -4 64 2", "blocks 0 0 0 -15 15 0"]);
   expect(() => scriptLines("state\n".repeat(maxScriptLines + 1))).toThrow();
   expect(() => scriptLines("state" + " ".repeat(maxScriptLength))).toThrow();
+});
+
+it("accepts Horizon input, native options, bounded light queries and local help", () => {
+  const lines = [
+    "drop", "drop all", "look-at block 1 2 3 up --over 0.4", "effects", "menu", "light 0 0 0 -15 15 0",
+    "key q tap", "hold q 0.1", "mouse right click", "stop", "release", "help", "help drop", "horizon goto 1 2 3 --direct",
+  ];
+  expect(scriptLines(lines.join("\n"))).toEqual(lines);
+});
+
+it("batches drops and explicit Horizon navigation without invoking Baritone", async () => {
+  const lines = ["select 1", "drop", "select 2", "drop all", "horizon goto 1 2 3 --direct", "inventory"];
+  const results = lines.map(() => ({ ok: true }));
+  const run = vi.spyOn(control, "run").mockResolvedValue(results);
+  await expect(control.play(lines.join("\n"), undefined, signal)).resolves.toMatchObject({ completed: 6, results });
+  expect(run.mock.calls.map(([batch]) => batch)).toEqual([
+    ["select 1", "drop", "select 2", "drop all", "goto 1 2 3 --direct", "inventory"],
+  ]);
+  expect(await readdir(dir)).toEqual([]);
+});
+
+it("releases held keys if a failed native command skips key-up", async () => {
+  const lines = ["key w down", "break 10 70 20", "key w up"];
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ ok: true }, { line: 2, error: "out of reach" }])
+    .mockResolvedValueOnce([{ ok: true }]);
+  await expect(control.play(lines.join("\n"), undefined, signal)).resolves.toMatchObject({
+    completed: 1, failedLine: 2, error: "out of reach",
+  });
+  expect(run.mock.calls.map(([batch]) => batch)).toEqual([lines, ["release"]]);
+});
+
+it("keeps nested menu stacks while compacting empty screen slots", async () => {
+  const station = { station: "Anvil", slots: [{ slot: 600, stack: { item: "minecraft:iron_sword", count: 1 } }] };
+  vi.spyOn(control, "run").mockResolvedValue([station, { slots: [planks, { slot: 301, item: null }] }]);
+  await expect(control.play("menu\nscreen", undefined, signal)).resolves.toEqual({
+    completed: 2, results: [station, { slots: [planks] }],
+  });
+});
+
+it("refuses to type into chat and skips the rest of the script", async () => {
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ screen: "chat" }]);
+  await expect(control.play("type Workshop\nclose", undefined, signal)).resolves.toMatchObject({
+    completed: 0, failedLine: 1, error: expect.any(String),
+  });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["screen"]]);
+});
+
+it.each(["sign", "book", "station"])("quotes literal text after checking the open %s", async screen => {
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ screen }]).mockResolvedValueOnce([{ ok: true }]);
+  const text = 'Workshop  #3 "запад"';
+  await expect(control.play("type " + text, undefined, signal)).resolves.toMatchObject({ completed: 1 });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["screen"], ["type " + JSON.stringify(text)]]);
+});
+
+it("answers native help from the player's catalog without executing a game command", async () => {
+  const run = vi.spyOn(control, "run");
+  const result = await control.play("help\nhelp drop", undefined, signal);
+  expect(result.completed).toBe(2);
+  expect(result.results[0].commands).toEqual(expect.arrayContaining(["baritone", "drop", "stop"]));
+  expect(result.results[1]).toEqual({ usage: "drop [all]" });
+  expect(run).not.toHaveBeenCalled();
 });
 
 it("allows bounded boat waypoints and Elytra destinations without exposing native control commands", async () => {
@@ -43,7 +131,7 @@ it("allows bounded boat waypoints and Elytra destinations without exposing nativ
   expect(scriptLines("boats\n" + travel.join("\n"))).toEqual(["boats", ...travel]);
   const run = vi.spyOn(control, "run");
   for (const bad of [
-    "stop", "baritone goto 1 2 3", "#elytra 1 2 3", "elytra stop", "boat stop", "boat 1 2 3 --near 1",
+    "baritone goto 1 2 3", "#elytra 1 2 3", "elytra stop", "boat stop", "boat 1 2 3 --near 1",
     "boats list", "boats 1", "boats --timeout 3", "boat list",
     "boat 0 1 2", "boat 01 1 2", "boat -1 1 2", "boat 2147483648 1 2", "boat 1.5 1 2", "boat 1",
     "boat 1 2", "boat 1 2 3 4", "boat 1 " + route + " 9 9", "boat 1 1.5 2", "boat 1 -29999985 1",
@@ -101,6 +189,19 @@ function answerStops(failed?: Channel) {
     answerGoal("stop", failed === "boat" ? "failed" : "stopped", "boat"),
   ]);
 }
+
+it("reports elapsed Baritone work as a completed step and continues the same script", async () => {
+  const position = [7, 64, -5];
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ ok: true }])
+    .mockResolvedValueOnce([{ player: { block_pos: position } }])
+    .mockResolvedValueOnce([{ counts: { "minecraft:stone": 4 } }]);
+  const plan = control.play("jump\nbaritone pickup stone --for 3\ninventory", undefined, signal);
+  await answerGoal("baritone 3 pickup stone", "elapsed");
+  await expect(plan).resolves.toMatchObject({ completed: 3, results: [
+    { ok: true }, { via: "baritone", status: "elapsed", position }, { counts: { "minecraft:stone": 4 } },
+  ] });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["jump"], ["state"], ["inventory"]]);
+});
 
 it("waits for its own Baritone goal, then maps a native failure to the original line and skips later goals", async () => {
   const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ ok: true }])
@@ -275,6 +376,18 @@ it("uses Horizon slot IDs for contiguous shift-clicks and refreshes the inspecti
   ]);
 });
 
+it("allows precise transfers and recovery of an inspected cursor stack", async () => {
+  const { first, run } = await inspect();
+  const held = { ...menu, slots: empty, carried: { item: planks.item, count: 16 } };
+  run.mockResolvedValueOnce([menu]).mockResolvedValueOnce([{ ok: true }, held]).mockResolvedValueOnce([block, { dimension }]);
+  const picked = await control.play("click-slot 300\nscreen", first.inspection, signal);
+  if (!("inspection" in picked)) throw new Error("Missing cursor inspection");
+  const clicks = ["click-slot 0 right", "click-slot 300"];
+  run.mockResolvedValueOnce([held]).mockResolvedValueOnce([{ ok: true }, { ok: true }]);
+  expect(await control.play(clicks.join("\n"), picked.inspection, signal)).toMatchObject({ completed: 2 });
+  expect(run.mock.calls.at(-1)?.[0]).toEqual(clicks);
+});
+
 it("keeps completed clicks but withholds the inspection if the final block check failed", async () => {
   const { first, run } = await inspect();
   run.mockResolvedValueOnce([menu]).mockResolvedValueOnce([{ ok: true }, menu])
@@ -311,7 +424,6 @@ it.each([
   ["missing", "click-slot 300 shift"],
   ["wrong id", "click-slot 300 shift"],
   ["changed", "click-slot 300 shift"],
-  ["left click", "click-slot 300"],
   ["delayed", "sleep 15\nclick-slot 300 shift"],
   ["interleaved", "click-slot 300 shift\nwait 4\nclick-slot 303 shift"],
   ["delayed deposit", "wait 1\nclick-slot 8 shift"],

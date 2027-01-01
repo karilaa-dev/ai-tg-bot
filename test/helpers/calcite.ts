@@ -46,6 +46,9 @@ export async function workshop() {
   let recovery = false;
   let sailing = false;
   let flight = false;
+  let dropping = false;
+  const map = "filled_map[minecraft:map_id=42]";
+  const noDrops = "execute unless entity @e[type=item," + loose + "] run difficulty";
   const arenaBounds = "x=-338,y=140,z=-35,dx=22,dy=4,dz=10";
   const opponent = "@e[tag=" + fixtureTag + ",limit=1]";
   const armor = { head: "iron_helmet", chest: "iron_chestplate", legs: "iron_leggings", feet: "iron_boots" };
@@ -63,6 +66,24 @@ export async function workshop() {
         'setblock -344 140 -33 minecraft:chest[facing=south]{Items:[{Slot:0b,id:"minecraft:iron_ingot",count:55}]} keep',
         "tp astra -347.5 140 -27.5", "gamemode survival astra");
       await delay(550);
+    },
+    async dropSupplies() {
+      assert(home);
+      assert.match(await run(noDrops), /The difficulty is/, "Need an empty drop area");
+      dropping = true;
+      await run("item replace entity astra hotbar.0 with minecraft:" + map + " 2",
+        "item replace entity astra hotbar.1 with minecraft:stone_bricks 64");
+      await delay(500);
+    },
+    async verifyDrops() {
+      assert(dropping);
+      // A zero limit counts the retained map without removing it.
+      const result = await run("clear astra minecraft:" + map + " 0",
+        'execute at astra if entity @e[type=item,distance=..6,nbt={Item:{id:"minecraft:filled_map",count:1,components:{"minecraft:map_id":42}}}]' +
+        ' if entity @e[type=item,distance=..6,nbt={Item:{id:"minecraft:stone_bricks",count:64}}]' +
+        ' unless items entity astra hotbar.1 * run difficulty');
+      assert.match(result, /Found 1 matching item/, "Expected one matching map in inventory");
+      assert.match(result, /The difficulty is/, "Expected one nearby map and all 64 stone bricks on the ground");
     },
     async boat() {
       assert(home);
@@ -269,6 +290,7 @@ export async function workshop() {
           "beetroot_seeds", "beetroot", "poisonous_potato", "netherite_sword", "beef", "leather",
           ...(recovery ? ["iron_helmet", "iron_sword", "bread"] : []),
           ...(flight ? ["elytra", "firework_rocket"] : []),
+          ...(dropping ? [map] : []),
           ...(arena ? [...Object.values(armor), "iron_sword", "rotten_flesh", "bone", "bow", "arrow", "iron_shovel"] : [])].map(item => "clear astra minecraft:" + item),
         "kill " + entities,
         ...(sailing ? ["fill " + pool + " air replace water"] : []),
@@ -278,6 +300,7 @@ export async function workshop() {
       await delay(500);
       const restored = await run(compareAir, ...(flight ? [flightClear] : []), "data get entity astra Pos", "data get entity astra Inventory");
       assert.equal(restored.match(/The difficulty is/g)?.length, flight ? 2 : 1, "Check for leftover test blocks");
+      if (dropping) assert.match(await run(noDrops), /The difficulty is/, "Check for leftover drops");
       assert.deepEqual(positions(restored), [home]);
       assert.match(restored, /astra has the following entity data: \[\]/, "Check player inventory");
     },

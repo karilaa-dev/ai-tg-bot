@@ -33,7 +33,8 @@ Astra manages the conversation, tasks and owner decisions. It hands a running ta
 
 The player runs [Horizon](https://github.com/horizon-rust/horizon) headlessly with [Horizon Baritone PR #4](https://github.com/luhnox/horizon-baritone/pull/4). Terra can use either one or combine them in a single script. Each leg waits for arrival before the next command. Add `--timeout S` (1–60 seconds) to any travel command. The whole script still has a 75-second limit.
 
-- `goto X Y Z [--near R]` walks to a foot block or a radius of 0–9 blocks. Baritone cannot dig or place blocks to clear a route. Horizon handles short moves and local movement inside `collect` and `hunt`.
+- `goto X Y Z [--near R]` walks to a foot block or a radius of 0–9 blocks. Baritone cannot dig or place blocks to clear a route. Use `horizon goto X Y Z [--direct]` for Horizon’s own pathfinder. With `--direct`, it can walk straight toward the target if it cannot find a route. Horizon also handles short moves and local movement inside `collect` and `hunt`.
+- `baritone ACTION --for SECONDS` runs a registered gameplay action for up to 60 seconds. Use `help baritone` for the syntax of pickup, follow, farm, explore, mine, tunnel and navigation goals. For example, `baritone pickup stone_bricks --for 5` targets only dropped stone bricks. `elapsed` and `inactive` mean the process stopped. Verify the result with a world or inventory check. Only request digging for tasks that require it.
 - `elytra X Y Z` asks Baritone to take off, steer, use rockets and land near the target. Equip usable wings and carry at least six plain rockets. Choose a high, clear ledge and open landing area. A successful flight ends on the ground within 16 blocks horizontally and four vertically. Check the landing position before walking the last stretch. An interrupted flight may leave the player airborne.
 - `boats` lists the nearest 16 boats within 32 blocks, their entity IDs, positions and occupancy. Walk within reach of an empty boat. Use `boat ID X Z [X Z ...]` for one to eight waypoints. Horizon boards, steers between them and dismounts at the last one. Use open water and choose waypoints around obstacles. A blocked route stops the script.
 
@@ -47,6 +48,18 @@ boat 42 18 12 30 16 --timeout 30
 goto 33 64 16 --timeout 10
 state
 ```
+
+Use `help` inside a script to list available controls or `help drop` to look up one command. Check the item’s components in `inventory` first, especially the map ID for a filled map. If it is in slot 0 and the recipient is nearby, face them and run the following script.
+
+```text
+select 1
+drop
+wait 5
+inventory
+entities 5 minecraft:item
+```
+
+`drop` throws one item. `drop all` throws the selected stack. An inventory change confirms the throw. Check for the intended player picking it up before claiming delivery.
 
 Terra can also walk to a chest, open it and inspect its slots in one request.
 
@@ -68,9 +81,13 @@ wait 5
 screen
 ```
 
+For a partial transfer, click the source, right-click the destination once per item and return the remainder to the source. Keep the clicks together at the start of the script. Check `screen` for the contents and any stack held on the cursor.
+
 Use the slot numbers from the latest `screen`. Hotbar slots are 0–8, main inventory slots 9–35 and chest slots 300–353. Deposits use player-side slots. A trip can fill all 36 available inventory slots. Check the resulting counts because a click can partially merge stacks or leave them in place when the destination is full. Reopen for a fresh server check when counts matter.
 
-The worker and player validate the entire script before it starts. A script can contain up to 64 lines and 4,096 characters and run for 75 seconds. The player batches consecutive [Horizon commands](https://github.com/horizon-rust/horizon/blob/66610a21ef0f07dd79a9c333f58d96a10c3b4186/docs/horizon-ctl-commands.md) through `horizon-ctl script` between native travel commands. The allowlist is in [horizon.ts](../src/minecraft/horizon.ts). Scripts have no shell, file, chat, connection or raw Baritone command access.
+A script can contain up to 64 lines and 4,096 characters and run for 75 seconds. Before acting, the player checks every command against the gameplay catalog from the pinned [Horizon client](https://github.com/horizon-rust/horizon/blob/66610a21ef0f07dd79a9c333f58d96a10c3b4186/docs/horizon-ctl-commands.md) and the local actions above. Horizon parses ordinary arguments as it runs each batch. Gameplay includes keyboard and mouse input, station menus, book controls, and typing in open sign, book or station editors. The player releases held inputs at the end of the script, including after a failed step.
+
+Scripts control the linked player only. They cannot start clients, switch worlds or servers, access files, run console commands, change settings or use cheats. Astra handles conversation and connection changes. Headless mode has no rendered widgets or pixel controls.
 
 A failure reports the line and completed prefix. Earlier world changes remain. Pause, Stop and controller loss cancel movement and pending commands. Inspect the world before retrying an interrupted action.
 
@@ -118,7 +135,7 @@ export MINECRAFT_HORIZON_RESOURCES=/path/to/prepared/26.4.1
 bun run minecraft:build
 ```
 
-The builder downloads the [compiled Linux runtime](https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.1/toybox-horizon-linux-x86_64.tar.gz) and verifies its [pinned SHA-256](../scripts/horizon.ts) before extraction. For an offline or prerelease build set `MINECRAFT_HORIZON_NATIVE` to the same archive. Missing or mismatched binaries stop the build.
+The builder downloads the [compiled Linux runtime](https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.2/toybox-horizon-linux-x86_64.tar.gz) and verifies its [pinned SHA-256](../scripts/horizon.ts) before extraction. For an offline or prerelease build set `MINECRAFT_HORIZON_NATIVE` to the same archive. Missing or mismatched binaries stop the build.
 
 Keep the printed build directory private. It includes game resources. Retain a copy outside `dist` before a full app build. To reuse it offline set `MINECRAFT_PLAYER_DIR` to that directory. The build verifies the private archive and rebundles the current relay. The live tests use the same variable to locate `player/relay.mjs`.
 
@@ -153,6 +170,8 @@ Use an otherwise empty, disposable local Calcite 26.4.1 world. Set `MINECRAFT_PL
 bun --no-env-file test/web/minecraft-workshop-live.ts --live
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=boat
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=elytra
+bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=drop
+bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=baritone
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=storage
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=craft
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=recovery
