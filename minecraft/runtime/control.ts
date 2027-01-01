@@ -4,11 +4,12 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { checkBuild, type BuildCells } from "../../src/minecraft/builder.js";
 import { branches, condition } from "../../src/minecraft/automation.js";
 import { baritoneActions, localCommands, nativeGameplay, scriptLines, scriptTimeoutMs, storageClick } from "../../src/minecraft/horizon.js";
 
 type Row = Record<string, unknown>;
-const separate = /^(?:if|else|end|goto|elytra|boat|boats|baritone|help|type|type-back)(?: |$)/;
+const separate = /^(?:if|else|end|goto|elytra|boat|boats|baritone|help|type|type-back|break-visible|place-visible)(?: |$)/;
 
 // The installed reference supplies usage and availability, never permission.
 export function gameplayCatalog(reference: string) {
@@ -29,10 +30,31 @@ const boatScan = z.object({ boats: z.array(z.object({
   id: z.int().positive(), type: z.string().max(96), pos: z.tuple([z.number(), z.number(), z.number()]),
   occupied: z.boolean(), mounted: z.boolean().optional(),
 })).max(16) });
+const position = z.tuple([z.int(), z.int(), z.int()]);
+const buildReport = z.object({
+  status: z.enum(["paused", "elapsed", "inactive", "stalled"]), total: z.int().positive().max(4096),
+  matched: z.int().nonnegative(), missing: z.int().nonnegative(), occupied: z.int().nonnegative(), unloaded: z.int().nonnegative(),
+  samples: z.array(z.object({ pos: position, wanted: z.string(), found: z.string() })).max(6),
+});
 const profiles = z.array(z.object({
   id: z.int().nonnegative(), uuid: z.string().regex(/^[0-9a-f]{32}$/), name: z.string().regex(/^[a-zA-Z0-9_]{1,16}$/),
+  pos: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  yaw: z.number().optional(), pitch: z.number().optional(),
+  aim: z.object({ pos: position, face: position }).nullish(),
 })).max(40);
-const position = z.tuple([z.int(), z.int(), z.int()]);
+
+// Pick the first feet-level cell ahead that clears the player's 0.6-block
+// hitbox, including when their feet straddle a boundary at negative coordinates.
+function playerView(profile: z.infer<typeof profiles>[number]) {
+  if (!profile.pos || profile.yaw === undefined) return;
+  const [x, y, z] = profile.pos;
+  const index = ((Math.floor(profile.yaw / 90 + 0.5) % 4) + 4) % 4;
+  const [dx, dz] = [[0, 1], [-1, 0], [0, -1], [1, 0]][index];
+  const facing = ["south", "west", "north", "east"][index];
+  const ahead = (v: number, step: number) => Math.floor(v + step * 0.299999) + step;
+  return { pos: profile.pos, yaw: profile.yaw, pitch: profile.pitch, aim: profile.aim, facing,
+    front: [ahead(x, dx), Math.floor(y + 0.125), ahead(z, dz)] };
+}
 const slot = z.object({
   slot: z.int(), item: z.string().max(160).nullable(), count: z.int().positive().optional(),
   max_damage: z.int().optional(), durability_left: z.int().optional(), components: z.string().optional(),
@@ -109,6 +131,7 @@ export class HorizonControl {
     if (!name) return { commands: [...new Set([...this.catalog().keys(), ...localCommands.keys()])].sort() };
     const usage = localCommands.get(name) ?? this.catalog().get(name);
     const action = baritoneActions.find(a => a.split(" ")[0] === name);
+    if (name === "build") return { usage: "baritone build --for SECONDS (1–60) with mc_play.schematic { id, origin:[x,y,z], box?:{from,to} }. Places into air only. Check matched, missing, occupied and unloaded." };
     if (!usage && action) return { usage: "baritone " + action + " --for SECONDS (1–60)" };
     if (!usage) return { error: "Unknown gameplay command. Use help to list commands." };
     return name === "baritone" ? { usage, actions: baritoneActions } : { usage };
@@ -176,7 +199,9 @@ export class HorizonControl {
       const names = new Map(profiles.parse(JSON.parse(response)).map(p => [p.id, p]));
       for (const entity of players) {
         const profile = names.get(entity.id);
-        if (profile) Object.assign(entity, profile);
+        // The native profile is sampled after the script. Preserve pos and
+        // distance from each scan, including multiple scans of one player.
+        if (profile) Object.assign(entity, { name: profile.name, uuid: profile.uuid, latestView: playerView(profile) });
       }
     } catch {
       // A missing observation must never erase the result of earlier writes.
@@ -184,7 +209,7 @@ export class HorizonControl {
     }
   }
 
-  private async travel(line: string, signal: AbortSignal): Promise<Row> {
+  private async travel(line: string, signal: AbortSignal, build?: BuildCells): Promise<Row> {
     if (line === "boats") {
       try {
         const reply = await this.navigate("boat", "list", AbortSignal.any([signal, AbortSignal.timeout(5000)]));
@@ -198,7 +223,9 @@ export class HorizonControl {
     const [command, seconds] = line.split(work ? " --for " : " --timeout ");
     const [mode, ...args] = command.split(" ");
     const boat = mode === "boat";
-    const payload = work ? ["baritone", seconds, ...args].join(" ")
+    const building = work && args[0] === "build";
+    const payload = building ? "baritone " + seconds + " build " + JSON.stringify(build)
+      : work ? ["baritone", seconds, ...args].join(" ")
       : mode === "goto" ? [...args.slice(0, 3), args[4] ?? "0"].join(" ") : boat ? args.join(" ") : command;
     const deadline = AbortSignal.timeout(Number(seconds ?? 60) * 1000 + (work ? 2000 : 0));
     const status = await this.navigate(boat ? "boat" : "goal", payload, AbortSignal.any([signal, deadline]))
@@ -206,14 +233,76 @@ export class HorizonControl {
     if (status === "timed out") await this.stop();
     const [state] = await this.check(["state"], signal);
     const position = (state.player as Row | undefined)?.block_pos;
+    if (building && (status.startsWith("{") || ["inactive", "elapsed", "paused", "stalled", "arrived"].includes(status))) {
+      try {
+        const result = buildReport.parse(JSON.parse(status));
+        if (result.total !== build?.length || result.matched + result.missing + result.occupied + result.unloaded !== result.total)
+          throw new Error();
+        // A correctly named block with the wrong orientation still needs
+        // attention. Restore the requested properties from the trusted slice.
+        for (const sample of result.samples) {
+          const cell = build.find(([pos]) => pos.every((value, i) => value === sample.pos[i]));
+          if (!cell) throw new Error();
+          if (!cell[1].startsWith("legacy:")) sample.wanted = cell[1];
+        }
+        return { via: "baritone", ...result, position };
+      } catch {
+        return { error: "Incomplete builder report. Check the world before continuing.", position };
+      }
+    }
     if (work && status === "invalid" && args[0] === "follow" && args[1] === "player")
       return { error: "No matching player in range. Check entities 64 minecraft:player before following by name.", position };
     if (work && (status === "inactive" || status === "elapsed")) return { via: "baritone", status, position };
+    // A flight error stops the rest of the script, including any planned
+    // state check. Preserve the observation even for a file-backed script.
+    const flight = mode === "elytra" ? state.player as Row | undefined : undefined;
+    if (status !== "arrived" && (flight?.fall_flying || flight?.on_ground === false))
+      return { error: "Baritone elytra " + status + ". Still airborne. Check state and prioritize a safe landing before walking.",
+        position, on_ground: flight.on_ground, fall_flying: flight.fall_flying };
     return status === "arrived" ? { ok: true, via: boat ? "horizon" : "baritone", position }
       : { error: (boat ? "Horizon boat" : "Baritone " + (work ? args[0] : mode)) + " " + status + ". Check state before continuing.", position };
   }
 
-  private async execute(lines: string[], signal: AbortSignal) {
+  // Inspect before editing. Only skip known failures that precede a write.
+  // A lost response, changed aim during mining or rejected placement stops
+  // the script exactly as it would for the ordinary break/place commands.
+  private async editVisible(line: string, signal: AbortSignal): Promise<Row> {
+    const [verb, x, y, z, item, extra] = line.split(" ");
+    const pos = [x, y, z].map(Number);
+    const coords = [x, y, z].join(" ");
+    const mine = verb === "break-visible";
+    const expected = mine ? [item, extra].filter(Boolean).join(" ") : "air";
+    const check = condition("if block " + coords + " " + expected);
+    const [observed] = await this.run([check.command], signal);
+    if (observed.error) return observed;
+    const match = check.test(observed);
+    if (match === undefined) return { pos, error: "Cannot verify the target block." };
+    if (!match) return { pos, skipped: true, found: observed.state };
+    if (typeof observed.state !== "string" || !/^[a-z0-9_:,=\[\].-]+$/.test(observed.state))
+      return { pos, error: "Cannot verify the target state." };
+    const guard = " --toybox-state=" + observed.state;
+    const changed = { pos, skipped: true, reason: "target changed before edit" };
+    if (mine) {
+      const [aim, result] = await this.run(["look-at block " + coords, "break " + coords + guard], signal);
+      if (aim.error) {
+        if (/^(?:no face of block .* is visible from here|block .* out of reach)/.test(String(aim.error)))
+          return { pos, skipped: true, reason: "hidden or out of reach" };
+        return aim;
+      }
+      if (result?.error === "Toybox target changed before edit") return changed;
+      if (result?.error) return result;
+      if (result?.ok !== true) return { pos, error: "Cannot confirm the break. Inspect the block before continuing." };
+      return { pos, ok: true, block: result.block, drops: result.drops, left: result.items_left_on_ground };
+    }
+    const [row] = await this.run(["place " + coords + " --item " + item + (extra ? " --sneak" : "") + guard], signal);
+    if (row.error === "Toybox target changed before edit") return changed;
+    if (String(row.error).startsWith("no visible face to place "))
+      return { pos, skipped: true, reason: "no reachable support" };
+    if (!row.error && row.ok !== true) return { pos, error: "Cannot confirm placement. Inspect the block before continuing." };
+    return row;
+  }
+
+  private async execute(lines: string[], signal: AbortSignal, build?: BuildCells) {
     const rows: Row[] = [];
     const jumps = branches(lines);
     while (rows.length < lines.length) {
@@ -223,6 +312,7 @@ export class HorizonControl {
       while (end < lines.length && !separate.test(lines[end])) end++;
       const line = lines[start];
       if (end > start) rows.push(...await this.run(lines.slice(start, end).map(l => l.replace(/^horizon /, "")), signal));
+      else if (/^(?:break|place)-visible /.test(line)) rows.push(await this.editVisible(line, signal));
       else if (line.startsWith("if ") || line === "else") {
         let take = false;
         if (line.startsWith("if ")) {
@@ -244,7 +334,7 @@ export class HorizonControl {
         const editors = line === "type-back" ? ["station"] : ["sign", "book", "station"];
         if (!editors.includes(String(current.screen))) rows.push({ error: "Open a sign, book or station editor first." });
         else rows.push(...await this.run([line === "type-back" ? line : "type " + JSON.stringify(line.slice(5))], signal));
-      } else rows.push(await this.travel(line, signal));
+      } else rows.push(await this.travel(line, signal, build));
       const last = rows.at(-1)!;
       if (last.error) {
         last.line = rows.length;
@@ -254,8 +344,9 @@ export class HorizonControl {
     return rows;
   }
 
-  async play(script: string, inspection: string | undefined, signal: AbortSignal) {
+  async play(script: string, inspection: string | undefined, signal: AbortSignal, build?: BuildCells) {
     const lines = scriptLines(script, this.catalog());
+    checkBuild(lines, build);
     const seen = this.inspection;
     this.inspection = undefined;
     const clicks = lines.filter(line => line.startsWith("click-slot "));
@@ -270,7 +361,7 @@ export class HorizonControl {
     let rows: Row[];
     let released = true;
     try {
-      rows = await this.execute(lines, signal);
+      rows = await this.execute(lines, signal, build);
     } finally {
       // A failed line can skip a matching key-up or mouse-up.
       if (lines.some(l => /^(?:key|mouse|hold) /.test(l))) {

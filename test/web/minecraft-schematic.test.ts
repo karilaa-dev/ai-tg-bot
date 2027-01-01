@@ -1,7 +1,8 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import { expect, it } from "vitest";
-import { materials, placements } from "../../src/minecraft/litematic.js";
-import { region, schematic, testArch } from "../helpers/litematic.js";
+import { materials, placementFile, placements, type BlockBox } from "../../src/minecraft/litematic.js";
+import { prepareBuild } from "../../src/minecraft/builder.js";
+import { alternateArch, region, schematic, signEntity, testArch, testRoom } from "../helpers/litematic.js";
 
 const air = { name: "minecraft:air" };
 const stone = { name: "minecraft:stone" };
@@ -23,6 +24,21 @@ it("reads the seven non-air blocks of the Calcite arch in build order", () => {
     { pos: [1, 2, 0], block: "minecraft:oak_planks" },
     { pos: [2, 2, 0], block: "minecraft:oak_planks" },
   ]);
+});
+
+it("keeps a stable world origin when a room exceeds one page and is built by layer", () => {
+  const room = testRoom();
+  expect(placements(room)).toMatchObject({ total: 71, next: 64 });
+  const origin: [number, number, number] = [30, 70, -10];
+  const cells = [15, 15, 16, 25].flatMap((count, y) => {
+    const page = placementFile(room, 0, { from: [0, y, 0], to: [4, y, 4] });
+    const batch = prepareBuild(page, origin);
+    expect(batch).toHaveLength(count);
+    expect(batch.every(([pos]) => pos[1] === 70 + y)).toBe(true);
+    return batch;
+  });
+  expect(cells).toEqual(prepareBuild(placementFile(room, 0), origin));
+  expect(cells.at(-1)).toEqual([[34, 73, -6], "minecraft:oak_planks"]);
 });
 
 it("reads reversed axes from the minimum corner and preserves block states across multiple regions", () => {
@@ -82,4 +98,64 @@ it("rejects a double with the same size as the expected long array", () => {
   expect(bytes[at - 3]).toBe(12);
   bytes[at - 3] = 6;
   expect(() => placements(gzipSync(Buffer.concat([bytes.subarray(0, at + 11), bytes.subarray(at + 15)])))).toThrow();
+});
+
+it("pages only the requested room, including reverse corners and literal sign text", () => {
+  const sign = { name: "minecraft:spruce_wall_sign" };
+  const text = JSON.stringify({ text: "Top ", extra: [{ text: "floor", clickEvent: { action: "run_command", value: "secret" } }] });
+  const file = schematic([
+    region("hall", [4, 5, 6], [-3, 1, 1], [air, stone, sign], [0b01_10_01n],
+      [signEntity([1, 0, 0], [text, "Boxes", "", "Привет"], ['"Back"']), signEntity([2, 0, 0], ["wrong"], [])]),
+    region("roof", [3, 6, 6], [1, 1, 1], [air, stone], [1n]),
+  ]);
+  const box: BlockBox = { from: [4, 5, 7], to: [3, 5, 6] };
+  const result = placements(file, 0, 1, box);
+  expect(result).toEqual({ total: 2, next: 1, regions: 2, blocks: [{
+    pos: [3, 5, 6], block: sign.name, sign: { front: ["Top floor", "Boxes", "", "Привет"], back: ["Back"] },
+  }] });
+  expect(placements(file, result.next, 1, box).blocks).toEqual([{ block: stone.name, pos: [4, 5, 6] }]);
+  expect(placements(file, 0, 64, { from: [7, 6, 5], to: [7, 6, 5] }).total).toBe(0);
+  expect(materials(file).counts).toEqual({ [stone.name]: 3, [sign.name]: 1 });
+});
+
+it("keeps large pages out of context while preserving the same cursor for workspace processing", () => {
+  const file = schematic([region("big", [0, 0, 0], [4097, 1, 1], [air, stone],
+    [...Array(128).fill(0x5555555555555555n), 1n])]);
+  expect(placements(file).next).toBe(64);
+  const saved = placementFile(file, 0);
+  expect(saved.next).toBe(4096);
+  expect(saved.blocks).toHaveLength(4096);
+  expect(placementFile(file, saved.next!).blocks).toEqual([{ pos: [4096, 0, 0], block: stone.name }]);
+});
+
+it.each(["sponge2", "sponge3", "structure", "palettes", "legacy"] as const)("normalizes %s and rejects invalid data before gameplay", format => {
+  const result = placementFile(alternateArch(format), 0);
+  expect(result.total).toBe(2);
+  expect(result.blocks.map(b => b.pos)).toEqual([[0, 0, 0], [2, 0, 0]]);
+  const cells = prepareBuild(result, [-10, 60, 90]);
+  const states = format.startsWith("sponge") ? ["minecraft:oak_log[axis=y]", "minecraft:oak_log[axis=y]"]
+    : format === "structure" || format === "palettes" ? ["minecraft:stone", "minecraft:stone"] : ["legacy:1", "legacy:3"];
+  expect(cells).toEqual([[[-10, 60, 90], states[0]], [[-8, 60, 90], states[1]]]);
+  expect(() => placements(alternateArch(format, true))).toThrow();
+});
+
+it.each(["sponge2", "sponge3"] as const)("uses the signed %s offset for scans, boxes and builds", format => {
+  const file = alternateArch(format, false, [-3, 1, 4]);
+  expect(placements(file).blocks.map(b => b.pos)).toEqual([[-3, 1, 4], [-1, 1, 4]]);
+  const selected = placementFile(file, 0, { from: [-1, 1, 4], to: [-1, 1, 4] });
+  expect(prepareBuild(selected, [10, 60, 20])).toEqual([[[9, 61, 24], "minecraft:oak_log[axis=y]"]]);
+  expect(() => placements(alternateArch(format, false, [2, 3]))).toThrow();
+});
+
+it("refuses unsafe or ambiguous schematic selections without leaking tile payloads into a build", () => {
+  const point = (x: number, block = "minecraft:stone") => ({ pos: [x, 0, 0] as [number, number, number], block });
+  const origin: [number, number, number] = [0, 60, 0];
+  for (const blocks of [[], [point(0), point(0)], [point(1), point(141)], [point(30_000_000)],
+    [point(0, "minecraft:stone; command")], [point(0, "unknown:blocks")]])
+    expect(() => prepareBuild({ blocks }, origin)).toThrow();
+  expect(() => prepareBuild({ blocks: [point(0)], next: 1 }, origin)).toThrow();
+  const name = "minecraft:oak_sign";
+  const file = schematic([region("sign", [0, 1, 0], [1, 1, 1], [air, { name }], [1n],
+    [signEntity([0, 0, 0], ["hello"], [])])]);
+  expect(prepareBuild(placements(file), origin)).toEqual([[[0, 61, 0], name]]);
 });

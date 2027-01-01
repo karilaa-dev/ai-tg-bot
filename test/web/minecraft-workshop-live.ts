@@ -14,12 +14,12 @@ import { MinecraftService } from "../../src/minecraft/service.js";
 import { MinecraftStore } from "../../src/minecraft/store.js";
 import type { InventorySlot } from "../../src/minecraft/types.js";
 import { workshop } from "../helpers/calcite.js";
-import { testArch } from "../helpers/litematic.js";
+import { testArch, testRoom } from "../helpers/litematic.js";
 import { testSetup, calciteProvider, calciteAddress } from "../helpers/minecraft.js";
 
 const useAgents = process.argv.includes("--agents");
 const only = process.argv.find(arg => arg.startsWith("--only="))?.slice(7) ?? (useAgents ? "arch" : undefined);
-const cases = ["arch", "craft", "farm", "recovery", "hostile", ...(useAgents ? [] : ["mob", "storage", "drop", "baritone", "boat", "elytra"])];
+const cases = ["arch", "craft", "farm", "recovery", "hostile", ...(useAgents ? [] : ["mob", "storage", "drop", "baritone", "builder", "room", "automation", "boat", "elytra"])];
 assert(!only || cases.includes(only), "Choose --only=" + cases.join("|"));
 const missingFood = process.argv.includes("--missing-food");
 assert(!missingFood || only === "recovery");
@@ -94,6 +94,7 @@ const service = new MinecraftService(store, setup, calciteProvider(root),
         return route;
       }
       if (call.tool !== "mc_play") return host.handle(call, signal);
+      if (typeof call.args.script !== "string") throw new Error("Use inline scripts in the local test world.");
       const lines = scriptLines(call.args.script);
       lines.forEach(guard);
       // Spawn just before the first scan, so the agent's thinking time
@@ -273,6 +274,29 @@ async function arch() {
   const materials = [...new Set(plan.blocks.map(b => b.block))];
   const taken = await shift(chest, ...materials.map(item => stack(chest, item)));
   assert.deepEqual(taken.storage, []);
+  if (only === "builder") {
+    const action = () => invoke({ tool: "mc_play", args: {
+      task: task.id, generation, script: "baritone build --for 35\nwait 8\ninventory",
+      schematic: { id: file.id, origin: [-349, 140, -32] },
+    } }) as Promise<Plan>;
+    await play(["close", "goto -348 141 -29 --timeout 15"]);
+    console.log("Builder stock", (await observe()).slots.map(s => [s.slot, s.item, s.count]));
+    // Check the real file ID through the service and relay twice. A
+    // finished schematic must consume no extra stock or start demolition.
+    for (let i = 0; i < 2; i++) {
+      const result = await action();
+      assert(!result.error, result.error);
+      assert.equal(result.completed, 3);
+      const report = result.results[0] as Record<string, unknown>;
+      console.log("Builder report", JSON.stringify(report), "remaining", (result.results[2] as Inventory).counts);
+      assert.equal(report.via, "baritone");
+      assert.equal(report.matched, 7);
+      assert.equal(report.missing, 0);
+      assert.equal(report.occupied, 0);
+      assert.deepEqual((result.results[2] as Inventory).counts, {});
+    }
+    return verifyArch();
+  }
   // Baritone must reach the step before any of the seven placements begin.
   const commands = plan.blocks.map(({ pos: [x, y, z], block }) =>
     "place " + [-349 + x, 140 + y, -32 + z].join(" ") + " --item " + block);
@@ -422,6 +446,71 @@ async function dropping() {
   await area.verifyDrops();
   console.log("PASS dropped one filled map and a full stack of 64 bricks, kept the other map");
   return { map, bricks };
+}
+
+async function room() {
+  await area.room();
+  await service.send(42, { requestId: crypto.randomUUID(), text: "Build this room.",
+    files: [new File([new Uint8Array(testRoom())], "room.litematic")] });
+  const { id } = (await service.snapshot(42)).files[0];
+  const expected = new Map<string, string>();
+  for (const [y, count] of [15, 15, 16, 25].entries()) {
+    if (y) await play(["goto -336 " + (140 + y) + " -29 --timeout 12", "wait 4"]);
+    const result = await invoke({ tool: "mc_play", args: {
+      task: task.id, generation, script: "baritone build --for 45\nwait 8\nblocks -340 140 -34 -334 144 -28",
+      schematic: { id, origin: [-339, 140, -33], box: { from: [0, y, 0], to: [4, y, 4] } },
+    } }) as Plan;
+    assert(!result.error, result.error);
+    const [report, , scan] = result.results as [{ total: number; matched: number }, unknown, { blocks: [number, number, number, string][] }];
+    console.log("Course", y, JSON.stringify(report));
+    assert.equal(report.total, count);
+    assert.equal(report.matched, count);
+    // Verify the doorway, interior and one-block perimeter after every course.
+    // A duplicated click can leave a stray block outside the schematic.
+    for (let z = -33; z <= -29; z++) for (let x = -339; x <= -335; x++) {
+      const cell = [x, 140 + y, z].join();
+      if (y === 3) expected.set(cell, "minecraft:oak_planks");
+      else if (x === -339 || x === -335 || z === -33 || (z === -29 && (x !== -337 || y === 2)))
+        expected.set(cell, "minecraft:stone_bricks");
+    }
+    assert.deepEqual(new Map(scan.blocks.map(([x, h, z, name]) => [[x, h, z].join(), name])), expected);
+  }
+  assert.deepEqual((await observe()).counts, {});
+  console.log("PASS 71 blocks in four layers, clear doorway and no stray blocks");
+}
+
+async function automation() {
+  await area.mangroves();
+  const scan = "blocks -344 140 -30 -344 140 -26";
+  const log = "minecraft:mangrove_log", glass = "minecraft:glass";
+  const counts = (row: unknown) => (row as { counts: Record<string, number> }).counts;
+  const mining = await play(["select diamond_axe", "baritone mine 2 mangrove_log --for 4", scan,
+    "baritone mine 6 mangrove_log --for 20", scan, "inventory"]);
+  assert.deepEqual(counts(mining.results[2]), { [log]: 4, [glass]: 1 });
+  assert.deepEqual(counts(mining.results[4]), { [glass]: 1 });
+  assert.equal(counts(mining.results[5])[log], 6);
+  console.log("PASS native mine counted two existing logs and gathered four more");
+
+  const changes = await play(["goto -343 140 -28 --timeout 10",
+    "place-visible -344 140 -27 dirt", "place-visible -344 140 -26 dirt",
+    "break-visible -344 140 -26 dirt", "break-visible -344 140 -27 dirt", "wait 5", scan]);
+  for (const i of [2, 3]) assert.equal((changes.results[i] as { skipped: boolean }).skipped, true);
+  for (const i of [1, 4]) assert.equal((changes.results[i] as { ok: boolean }).ok, true);
+  assert.deepEqual(counts(changes.results[6]), { [glass]: 1 });
+  console.log("PASS guarded edits skipped glass and continued with the matching block");
+
+  await area.crops(true);
+  const row = "blocks -341 141 -33 -338 141 -33";
+  const farm = await play([row, "baritone farm 6 --for 15", "wait 10", row, "inventory", "entities 24 minecraft:item"]);
+  const wheat = (value: unknown) => (value as { blocks: [number, number, number, string][] }).blocks.map(b => b[3]);
+  assert.deepEqual(wheat(farm.results[0]), Array(4).fill("minecraft:wheat[age=7]"));
+  assert.equal(wheat(farm.results[3]).length, 4);
+  assert(wheat(farm.results[3]).every(b => /^minecraft:wheat\[age=[0-6]\]$/.test(b)));
+  assert.equal(counts(farm.results[4])["minecraft:wheat"], 4);
+  assert.equal(counts(farm.results[4])["minecraft:beetroot"], 1);
+  assert.equal(counts(farm.results[4])["minecraft:carrot"], undefined);
+  assert.deepEqual(droppedItems(farm.results[5]), [["minecraft:carrot", 1]]);
+  console.log("PASS native farm harvested, replanted and collected only in-range drops, including floating items");
 }
 
 async function baritonePickup() {
@@ -583,7 +672,7 @@ try {
     assert.equal((await observe()).position[1], 140);
     if (useAgents) await managedTask();
     else {
-      if (!only || only === "arch") {
+      if (!only || only === "arch" || only === "builder") {
         const failed = await run(["state", "goto -348 146 -28 --timeout 2", "select 3"]);
         assert.equal(failed.completed, 1);
         assert.equal(failed.failedLine, 2);
@@ -599,6 +688,8 @@ try {
       if (only === "storage") await packedStorage();
       if (only === "drop") await dropping();
       if (only === "baritone") await baritonePickup();
+      if (only === "automation") await automation();
+      if (only === "room") await room();
       if (only === "hostile") await hostile();
       if (only === "boat") await boating();
       if (only === "elytra") await flying();

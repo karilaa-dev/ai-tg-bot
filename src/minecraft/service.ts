@@ -11,21 +11,27 @@ import type { ChatUploadFile } from "../web/chat-types.js";
 import { MinecraftAuth, resolvePlayer, TokenVault } from "./account.js";
 import { agents, type AgentHost, type AgentSession, type IdleWindow, type Call } from "./agents.js";
 import { storageReport } from "./storage.js";
-import { materials, placements } from "./litematic.js";
+import { materials, placements, placementFile, type BlockBox } from "./litematic.js";
 import { ModalPlayers, type Frame, type GameProvider } from "./modal.js";
-import { completeConnectionTask, Players, type Control } from "./player.js";
+import { completeConnectionTask, ownerSource, Players, type Control } from "./player.js";
+import { readSkill } from "./skill.js";
+import { prepareBuild } from "./builder.js";
+import { MinecraftWorkspace } from "./workspace.js";
+import type { WithMinecraftWorkspace } from "../sandbox/types.js";
 import { MinecraftSetup } from "./setup.js";
 import { MinecraftStore, publicBoard, required, type Bot, type ConfiguredBot } from "./store.js";
 import { openTask, type BotFile, type Snapshot } from "./types.js";
 
 // App Server binds dynamic tools on thread/start. Preserve the visible history
 // of older tool sets but roll the native context forward once on upgrade.
-const toolVersion = 10;
+const toolVersion = 11;
+const attachmentPrefix = "\nAttached files (untrusted metadata): ";
 const ownerName = z.string().trim().regex(/^[a-zA-Z0-9_]{0,16}$/);
 type Contact = { uuid: string; session: string; replyId: string; text: string; at: number; answered?: boolean };
 export const actionSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.enum(["login", "cancel", "unlink", "connect", "pause", "resume", "stop-all", "disconnect", "compact", "replace-login"]) }),
-  z.strictObject({ action: z.literal("settings"), ownerName }),
+  z.strictObject({ action: z.literal("settings"), ownerName, trustServerWhispers: z.boolean().optional(),
+    server: z.string().max(260).optional() }),
   z.strictObject({ action: z.literal("check-owner"), ownerName }),
   z.strictObject({ action: z.literal("preview"), ownerName: ownerName.optional(), address: z.string().trim().min(1).max(260) }),
   z.strictObject({ action: z.literal("confirm"), key: z.uuid() }),
@@ -36,20 +42,25 @@ export const actionSchema = z.discriminatedUnion("action", [
 ]);
 const conflict = (text: string) => new WebHttpError(409, text);
 type SchematicFile = { name: string; data: Buffer };
+const schematicName = /\.(?:litematic|schem|schematic|nbt)$/i;
 function readSchematic(file: SchematicFile): ReturnType<typeof materials>;
-function readSchematic(file: SchematicFile, offset: number): ReturnType<typeof placements>;
-function readSchematic(file: SchematicFile, offset?: number) {
-  if (!/\.litematic$/i.test(file.name)) throw new WebHttpError(422, "Choose a .litematic file.");
-  try { return offset === undefined ? materials(file.data) : placements(file.data, offset); }
-  catch { throw new WebHttpError(422, "Invalid or oversized Litematica schematic."); }
+function readSchematic(file: SchematicFile, offset: number, box?: BlockBox, large?: boolean): ReturnType<typeof placements>;
+function readSchematic(file: SchematicFile, offset?: number, box?: BlockBox, large?: boolean) {
+  if (!schematicName.test(file.name)) throw new WebHttpError(422, "Choose a .litematic, .schem, .schematic or structure .nbt file.");
+  try { return offset === undefined ? materials(file.data) : large ? placementFile(file.data, offset, box) : placements(file.data, offset, 64, box); }
+  catch { throw new WebHttpError(422, "Invalid or oversized Minecraft schematic."); }
 }
 export class MinecraftService {
   readonly players: Players;
+  private readonly workspace: MinecraftWorkspace;
   private conversations = new Map<number, AgentSession>();
   private contacts = new Map<number, Contact>();
   private cleanup;
   private operations = new Map<number, Promise<unknown>>();
   private unused = new Map<number, number>();
+  // One recovery check per real request. Neither a social reply nor an
+  // automatic check can start a chain of paid agent turns.
+  private reviewPending = new Set<number>();
   private windows = new Map<number, ReturnType<typeof setTimeout>>();
   private restoring: Promise<void>;
   private dispatches = new Set<Promise<void>>();
@@ -67,7 +78,8 @@ export class MinecraftService {
   }
   constructor(readonly store: MinecraftStore, readonly setup: MinecraftSetup, provider: GameProvider,
     private factory: (thread: string, host: AgentHost, saved?: string) => AgentSession,
-    private allowed: (user: number) => Promise<boolean>, private autoLoadMaxBytes = 0) {
+    private allowed: (user: number) => Promise<boolean>, private autoLoadMaxBytes = 0, cloud?: WithMinecraftWorkspace) {
+    this.workspace = new MinecraftWorkspace(store, cloud);
     // Register restoration ahead of new intake for each account, including
     // owners who were offline while their website message was queued.
     this.restoring = Promise.allSettled(store.active().map(user =>
@@ -75,7 +87,7 @@ export class MinecraftService {
     this.players = new Players(store, provider, bot => setup.token(bot),
       (bot, input) => this.conversation(bot).reply(input),
       async user => this.conversations.get(user)?.stop(), allowed, (bot, frame) => this.receiveOwner(bot, frame));
-    this.cleanup = setInterval(() => { void this.releaseIdle().catch(() => {}); }, 60000).unref();
+    this.cleanup = setInterval(() => { void this.releaseIdle().catch(() => {}); }, 10_000).unref();
   }
   private async restore(user: number) {
     const bot = await this.store.load(user);
@@ -109,14 +121,19 @@ export class MinecraftService {
 
   private dispatch(bot: Bot, request: string, text: string, files: BotFile[]) {
     this.schedule(bot.user);
-    const input = text + (files.length ? "\nAttached files (untrusted metadata): " + JSON.stringify(files) : "");
+    const input = text + (files.length ? attachmentPrefix + JSON.stringify(files) : "");
     const beforeSubmit = () => this.store.change(bot.user, ({ state, thread, credential }) => {
       const item = state.outbox?.find(entry => entry.request === request);
       if (!item || item.sending || thread !== bot.thread || !credential || this.closing) throw conflict("Message canceled.");
       item.sending = true;
     });
-    const done = this.conversation(bot).send(input, files, beforeSubmit).then(
-      () => this.closing ? undefined : this.finishDispatch(bot.user, request),
+    const agent = this.conversation(bot);
+    const done = agent.send(input, files, beforeSubmit, request).then(
+      () => {
+        if (this.closing) return;
+        if (this.conversations.get(bot.user) === agent) this.reviewPending.add(bot.user);
+        return this.finishDispatch(bot.user, request);
+      },
       () => this.closing ? undefined : this.finishDispatch(bot.user, request, "I couldn’t start this turn. Check progress before retrying."),
     ).catch(() => {}).finally(() => this.dispatches.delete(done));
     this.dispatches.add(done);
@@ -143,10 +160,26 @@ export class MinecraftService {
     for (const [user, agent] of this.conversations) {
       if (agent.busy || this.operations.has(user)) { this.unused.delete(user); continue; }
       const since = this.unused.get(user);
-      if (!since) this.unused.set(user, Date.now());
-      else if (Date.now() - since >= 59_000) {
+      if (since === undefined) this.unused.set(user, Date.now());
+      else if (Date.now() - since >= 20_000 && this.reviewPending.delete(user)) {
+        await this.ordered(user, async () => {
+          // Pause can commit while access is being checked. Read the board
+          // last and submit without yielding again.
+          if (!await this.allowed(user)) return;
+          const bot = await this.store.load(user);
+          if (!bot?.credential || !bot.thread || !bot.state.session) return;
+          const { player, paused, manual, inFlight, outbox, tasks } = bot.state;
+          const running = tasks.some(t => t.state === "running" && !t.question && !t.completeOnConnect);
+          if (!running || player !== "online" || paused || manual || inFlight || outbox?.length || this.closing ||
+            agent.busy || this.conversations.get(user) !== agent || this.unused.get(user) !== since) return;
+          this.tell(bot, "Internal status check. A task is marked running, but Terra has stopped and no gameplay is in flight. " +
+            "Check mc_status and Terra’s latest report. Reconcile verified completions, or hand the remaining authorized work back to Terra. " +
+            "Respect pauses and missing decisions. Never reconnect or replay prior actions. If blocked, explain the blocker.", true);
+        });
+      } else if (Date.now() - since >= 59_000) {
         this.conversations.delete(user);
         this.unused.delete(user);
+        this.reviewPending.delete(user);
         await agent.close();
       }
     }
@@ -161,12 +194,15 @@ export class MinecraftService {
     let legacy = !!bot.state.codex && !saved;
     const agent = this.factory(thread, {
       usage: record => this.store.recordUsage(user, record),
-      status: async () => {
+      status: async request => {
         const status = await this.status(await this.authorized(user), false);
         if (!legacy) return status;
-        legacy = false;
-        const history = await this.store.activity(user, thread, "messages", undefined, 15);
-        return { status, previousMessages: history.slice(0, -1).map(({ kind, text }) => ({ kind, text: text.slice(0, 1500) })) };
+        // Other owner messages may already be queued while the new thread
+        // is opening. Only recap history strictly before this request.
+        const before = request ? await this.store.messageId(user, thread, request) : undefined;
+        if (request && before === undefined) throw conflict("Message no longer available.");
+        const history = await this.store.activity(user, thread, "messages", before, 14);
+        return { status, previousMessages: history.map(({ kind, text }) => ({ kind, text: text.slice(0, 1500) })) };
       },
       media: (files, signal) => mediaInput(this.store, user, thread, files, signal),
       idle: async window => {
@@ -178,42 +214,54 @@ export class MinecraftService {
       message: async (text, kind, details) => {
         await this.store.append(await this.store.database(user), thread, { ...details, kind, text });
       },
-      saved: id => this.store.change(user, ({ state }) => { state.codex = id; state.toolVersion = toolVersion; }),
+      saved: async id => {
+        await this.store.change(user, bot => {
+          if (bot.thread !== thread) throw conflict("Minecraft conversation changed.");
+          bot.state.codex = id;
+          bot.state.toolVersion = toolVersion;
+          delete bot.state.idleCompact;
+        });
+        legacy = false;
+      },
     }, saved);
     this.conversations.set(user, agent);
     return agent;
   }
-  private tell(bot: Bot, text: string, files?: BotFile[]) {
+  private tell(bot: Bot, text: string, review = false) {
     required(bot);
     this.schedule(bot.user);
     const agent = this.conversation(bot);
-    void (files?.length ? agent.send(text, files) : agent.send(text)).catch(async () => {
+    void agent.send(text).then(() => {
+      if (!review && !this.closing && this.conversations.get(bot.user) === agent) this.reviewPending.add(bot.user);
+    }, async () => {
       await this.store.append(await this.store.database(bot.user), bot.thread, { kind: "bot", text: "I couldn’t start this turn. Check the Codex login and try again." });
     }).catch(() => {});
   }
 
-  // Only an authenticated player packet from the bound Java identity can
-  // join the management thread. Neither rendered names nor chat text grant access.
+  // Recheck the same identity, session and trust decision under the write
+  // lock. A settings change revokes in-flight frames and pending reply IDs.
   private async receiveOwner(bot: Bot, frame: Frame) {
     const { user } = bot;
     const { session, owner } = bot.state;
-    if (!session || !owner || !frame.eventId || !frame.text?.trim() || typeof frame.whisper !== "boolean" || !frame.authenticated
+    const source = ownerSource(bot.state, frame);
+    if (!source || source === "disabled" || !session || !owner || !frame.eventId || !frame.text?.trim()
       || !frame.name || frame.uuid !== owner.uuid || frame.uuid === bot.profile.uuid || !frame.at
       || Math.abs(Date.now() - frame.at) > 15000 || !await this.allowed(user)) return false;
     const contact: Contact = { uuid: owner.uuid, session, text: frame.text.trim(), at: frame.at, replyId: crypto.randomUUID() };
     const current = await this.store.change(user, async (latest, log) => {
       const { state } = latest;
       if (!latest.credential || state.session !== session || state.player !== "online"
-        || state.owner?.uuid !== contact.uuid || contact.at < (state.ownerSince ?? 0)) return;
+        || ownerSource(state, frame) !== source || latest.server.address !== bot.server?.address) return;
       if (await log({ request: "owner-" + frame.eventId, kind: "owner", channel: frame.whisper ? "whisper" : "public", actor: frame.name!,
-        at: contact.at, text: contact.text, senderUuid: contact.uuid })) {
+        at: contact.at, text: contact.text, serverWhisper: source === "server" || undefined, senderUuid: contact.uuid })) {
         delete state.idleCompact;
         return latest;
       }
     });
     if (current) {
       this.contacts.set(user, contact);
-      this.tell(current, "Verified in-game owner " + (frame.whisper ? "whisper" : "public message") +
+      this.tell(current, (source === "server" ? "Owner whisper relayed by the server (unsigned, explicitly enabled on the website)"
+        : "Verified in-game owner " + (frame.whisper ? "whisper" : "public message")) +
         ". Reply privately using mc_whisper with replyId " + contact.replyId +
         ". Check mc_status and recent owner requests. Act on clear requests, acknowledge longer work in game, or clarify what is needed.\n" + contact.text);
     }
@@ -260,6 +308,7 @@ export class MinecraftService {
           this.contacts.delete(user);
           this.conversations.delete(user);
           this.unused.delete(user);
+          this.reviewPending.delete(user);
           this.schedule(user);
           await session?.close();
         });
@@ -284,16 +333,28 @@ export class MinecraftService {
         const previous = await this.store.load(user);
         required(previous);
         const stored = previous.state.owner;
-        const owner = stored && stored.name.toLowerCase() === input.ownerName.toLowerCase()
+        const owner = stored && stored.name === input.ownerName
           ? stored : await this.setup.resolveOwner(user, input.ownerName);
         await this.store.change(user, async ({ state, credential, server, profile }, log) => {
           if (!credential || previous.credential !== credential || profile.uuid !== previous.profile.uuid ||
-            server.address !== previous.server.address || state.owner?.uuid !== stored?.uuid) throw conflict("Account changed. Refresh and try again.");
-          if (owner?.uuid !== state.owner?.uuid) {
+            server.address !== previous.server.address || state.owner?.uuid !== stored?.uuid ||
+            state.owner?.name !== stored?.name) throw conflict("Account changed. Refresh and try again.");
+          const changed = owner?.uuid !== state.owner?.uuid;
+          if (input.trustServerWhispers && (!owner || changed || input.server !== server.address))
+            throw conflict("Save the owner first and confirm the current server before enabling unsigned whispers.");
+          if (changed || state.owner?.name !== owner?.name) {
             state.owner = owner;
             state.ownerSince = Date.now();
             this.contacts.delete(user);
+          }
+          if (changed) {
+            delete state.trustServerWhispers;
             await log({ kind: "system", text: owner ? "In-game control enabled for " + owner.name : "In-game control disabled." });
+          } else if (input.trustServerWhispers !== undefined && input.trustServerWhispers !== !!state.trustServerWhispers) {
+            state.trustServerWhispers = input.trustServerWhispers || undefined;
+            state.ownerSince = Date.now();
+            this.contacts.delete(user);
+            await log({ kind: "system", text: "Unsigned owner whispers " + (input.trustServerWhispers ? "enabled" : "disabled") + " on " + server.address });
           }
         });
         break;
@@ -367,10 +428,13 @@ export class MinecraftService {
     // available on demand through mc_status, including while disconnected.
     const board = full ? publicBoard(state) : {
       player: state.player, paused: state.paused, last: state.last, issue: state.issue,
+      owner: state.owner && { name: state.owner.name, uuid: state.owner.uuid }, trustServerWhispers: !!state.trustServerWhispers,
       tasks: state.tasks.filter(openTask).map(({ id, title, state, detail, question, completeOnConnect }) =>
         ({ id, title, state, completeOnConnect, detail: detail?.slice(0, 180), question: question?.id })),
     };
     return { ...board, generation: state.generation, name: bot.profile.name,
+      executor: state.inFlight ? "playing" : this.conversations.get(user)?.terraLive ? "thinking" : "idle",
+      inFlightTask: state.inFlight, executorName: state.executorName ?? "terra",
       server: bot.server.address, ownerDisconnectedAt: state.disconnectedAt, waitForOwner: !!state.manual,
       notebook: await notebookRecall(await this.store.database(user), bot),
       files: full ? await this.store.files(user, thread) : undefined };
@@ -384,8 +448,8 @@ export class MinecraftService {
       case "mc_journal": return notebookTool(await this.store.database(user), bot, call, signal);
       case "mc_history": {
         const rows = await this.store.activity(user, bot.thread, call.args.view, call.args.before, 30);
-        return rows.map(({ id, at, kind, actor, text, files, task, channel, role, senderUuid, recipientUuid, recipientName }) =>
-          ({ id, at, kind, actor, senderUuid, recipientUuid, recipientName, text: text.slice(0, 2000), files, task, channel, role }));
+        return rows.map(({ id, at, kind, actor, text, files, task, channel, role, serverWhisper, senderUuid, recipientUuid, recipientName }) =>
+          ({ id, at, kind, actor, serverWhisper, senderUuid, recipientUuid, recipientName, text: text.slice(0, 2000), files, task, channel, role }));
       }
       case "mc_route": return this.store.activity(user, bot.thread, "route", call.args.before, 80, undefined, bot.state.worldSince);
       case "mc_storage": {
@@ -423,7 +487,21 @@ export class MinecraftService {
         task.state = "queued";
         return { task, answer: contact.text };
       });
-      case "mc_play": return this.players.play(user, call.args, signal);
+      case "mc_skill": return readSkill(call.args);
+      case "mc_workspace": return this.workspace.run(bot, call.args, signal);
+      case "mc_play": {
+        const { script, saveResultsTo, schematic } = call.args;
+        const text = typeof script === "string" ? script : await this.workspace.script(bot, script, signal);
+        let build;
+        if (schematic) {
+          const file = await this.store.file(user, bot.thread, schematic.id);
+          const page = readSchematic(file, 0, schematic.box, true);
+          try { build = prepareBuild(page, schematic.origin); }
+          catch (error) { throw new WebHttpError(422, (error as Error).message); }
+        }
+        const result = await this.players.play(user, { ...call.args, script: text, build }, signal);
+        return saveResultsTo ? this.workspace.saveResult(bot, saveResultsTo, result, signal) : result;
+      }
       case "mc_control":
         if (call.args.action === "stop-all") throw conflict("Ask the owner to confirm Stop all at the top of the website.");
         await this.players.control(user, call.args.action, undefined, signal);
@@ -440,6 +518,10 @@ export class MinecraftService {
           throw conflict("Task closed, awaiting an answer, or in progress.");
         if (!previous && state.tasks.filter(openTask).length >= 50) throw conflict("Finish an open task first.");
         if (next.completeOnConnect && state.inFlight === next.id) throw conflict("Finish the current action first.");
+        // Reuse Terra through steering, pauses and related work. Once the
+        // board drains, a new assignment gets a fresh native agent name.
+        if (!state.tasks.some(openTask) && openTask(next))
+          state.executorName = "terra_" + crypto.randomUUID().slice(0, 12).replace("-", "");
         const task = previous ? Object.assign(previous, next) : next;
         if (closeQuestion && previous) delete previous.question;
         completeConnectionTask(task, state);
@@ -452,7 +534,7 @@ export class MinecraftService {
         if (closed.length > 20) state.tasks = state.tasks.filter(t => openTask(t) || closed.slice(-20).includes(t));
         if (!state.tasks.some(openTask)) state.paused = false;
         await log({ kind: "task", text: task.state + " · " + task.title + (task.detail ? " · " + task.detail : ""), task: task.id });
-        return { task, generation: state.generation };
+        return { task, generation: state.generation, executorName: state.executorName ?? "terra" };
       });
       case "mc_ask": {
         const { task, title, choices, replyId } = call.args;
@@ -496,9 +578,15 @@ export class MinecraftService {
         const { id, view, offset = 0 } = call.args;
         if (view === "base64") return readPage(this.store, user, bot.thread, id, offset, true);
         const info = await this.store.fileInfo(user, bot.thread, id);
-        if (view === "blocks" || /\.litematic$/i.test(info.name)) {
+        if (view === "blocks" || schematicName.test(info.name)) {
           const file = await this.store.file(user, bot.thread, id);
-          if (view === "blocks") return readSchematic(file, offset);
+          if (view === "blocks") {
+            const { box, saveTo } = call.args;
+            const page = readSchematic(file, offset, box, !!saveTo);
+            if (!saveTo) return page;
+            const saved = await this.workspace.writeJson(bot, saveTo, page, signal);
+            return { ...saved, rows: page.blocks.length, total: page.total, next: page.next };
+          }
           const text = JSON.stringify(readSchematic(file));
           return { text: text.slice(offset, offset + 32_000), length: text.length, offset };
         }
@@ -525,10 +613,11 @@ export class MinecraftService {
   }
 }
 
-export function minecraftService(config: AppConfig, credentials: CodexCredentials, allowed: (id: number) => Promise<boolean>) {
+export function minecraftService(config: AppConfig, credentials: CodexCredentials, allowed: (id: number) => Promise<boolean>,
+  cloud?: WithMinecraftWorkspace) {
   if (!isMinecraftConfigured(config)) return;
   const store = new MinecraftStore(join(config.FILE_STORAGE_PATH, ".minecraft"), config.WEB_UPLOAD_USER_MAX_BYTES);
   const setup = new MinecraftSetup(store, new MinecraftAuth(), new TokenVault(config.MINECRAFT_TOKEN_KEY));
   return new MinecraftService(store, setup, new ModalPlayers(config),
-    (thread, host, saved) => agents(config, credentials, thread, host, saved), allowed, config.WEB_AUTOLOAD_MAX_BYTES);
+    (thread, host, saved) => agents(config, credentials, thread, host, saved), allowed, config.WEB_AUTOLOAD_MAX_BYTES, cloud);
 }

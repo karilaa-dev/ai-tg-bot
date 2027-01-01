@@ -1,6 +1,6 @@
 id = "toybox_identity"
 name = "Toybox player identity"
-version = "0.3.1"
+version = "0.4.0"
 description = "Keep the session on one server, report player identities and control travel locally."
 api = "0.2"
 side = "client"
@@ -31,3 +31,33 @@ target = "horizon_client_lib::net::open_server_socket"
 kind = "RETURN"
 helper = "src/handshake.rs"
 bindings = [{ name = "result", ty = "horizon_protocol::Result<(Connection, String, u16)>", value = "$value" }]
+
+[[native.mixin]]
+id = "builder_use"
+target = "horizon_client::game::remote::interaction_actions::Game::remote_use"
+kind = "HEAD"
+cancellable = true
+helper = "src/builder_use.rs"
+bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }]
+
+[[native.mixin]]
+id = "edit_guard"
+target = "horizon_client::game::agent::Game::agent_command"
+kind = "HEAD"
+cancellable = true
+helper = "src/edit_guard.rs"
+bindings = [
+    { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+    { name = "words", ty = "&[&str]", value = "words" },
+]
+
+[[native.mixin]]
+id = "sneak_guard"
+target = "horizon_client::game::agent::Game::step_task"
+kind = "HEAD"
+cancellable = true
+helper = "src/sneak_guard.rs"
+bindings = [
+    { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+    { name = "kind", ty = "&mut TaskKind", value = "kind" },
+]

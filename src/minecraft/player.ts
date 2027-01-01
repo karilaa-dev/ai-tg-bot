@@ -1,4 +1,5 @@
 import { asRecord } from "../util/records.js";
+import { checkBuild, type BuildCells } from "./builder.js";
 import { playerIdleMs, scriptLines, storageClick } from "./horizon.js";
 import { storageObservation } from "./storage.js";
 import { raceWithAbort } from "../files/cancel.js";
@@ -13,6 +14,14 @@ export function acceptsChat(name: string, frame: Frame) {
   if (!frame.uuid || !frame.name || !frame.text) return false;
   if (frame.whisper) return true;
   return new RegExp("(^|[^A-Za-z0-9_])" + name + "([^A-Za-z0-9_]|$)", "i").test(frame.text);
+}
+export function ownerSource(state: State, frame: Frame) {
+  if (!state.owner || state.owner.uuid !== frame.uuid || !frame.name || typeof frame.whisper !== "boolean"
+      || !frame.at || frame.at < (state.ownerSince ?? 0) || Math.abs(Date.now() - frame.at) >= 15_000) return;
+  if (frame.authenticated === true) return "signed";
+  if (frame.authenticated === false && frame.whisper && frame.name === state.owner.name && frame.serverWhisperAt
+      && frame.serverWhisperAt >= (state.ownerSince ?? 0) && Math.abs(Date.now() - frame.serverWhisperAt) < 15_000)
+    return state.trustServerWhispers === true ? "server" : "disabled";
 }
 export function safeReply(value: string) {
   const text = value.trim();
@@ -39,7 +48,7 @@ function offline(state: State, reason?: string) {
   delete state.inventorySession;
   delete state.inFlight;
 }
-type Play = Extract<Call, { tool: "mc_play" }>["args"];
+type Play = Extract<Call, { tool: "mc_play" }>["args"] & { script: string; build?: BuildCells };
 type Recipient = { owner: string } | {
   signal?: AbortSignal;
   whisperTo?: string; name?: string;
@@ -50,6 +59,7 @@ type Session = {
   chatStyle?: string;
   publicPlayers?: Set<string>;
   lastReply?: number;
+  lastTrustNotice?: number;
   replying?: boolean;
   pendingReplies?: { text: string; request: string; at: number; whisper: boolean }[];
   action?: AbortController;
@@ -329,13 +339,13 @@ export class Players {
     const id = crypto.randomUUID();
     const { generation, task, inspection } = args;
     let lines: string[];
-    try { lines = scriptLines(args.script); }
+    try { lines = scriptLines(args.script); checkBuild(lines, args.build); }
     catch (error) { throw conflict((error as Error).message); }
     const clicks = lines.some(line => line.startsWith("click-slot "));
     const open = lines.at(-1) === "screen" && lines.findLast(line => line.startsWith("interact "));
     if (!inspection && lines.some(storageClick))
       throw conflict("Use screen to read the latest storage inspection before moving items.");
-    const command = { op: "script", script: lines.join("\n"), ...(inspection && { inspection }) };
+    const command = { op: "script", script: lines.join("\n"), ...(inspection && { inspection }), ...(args.build && { build: args.build }) };
     const connection = this.live.get(user);
     const valid = (s: State) => this.live.get(user) === connection && !signal.aborted &&
       !s.paused && s.player === "online" && s.generation === generation &&
@@ -352,7 +362,7 @@ export class Players {
       state.progress = { task, text: lines.length === 1 ? lines[0] : lines.length + " commands · " + lines[0], at: Date.now() };
       connection.action = cancel;
       connection.inspection = undefined;
-      await log({ kind: "action", task, actionId: id, text: "Terra · " + command.script,
+      await log({ kind: "action", task, actionId: id, text: "Terra · " + command.script + (args.schematic ? "\nSchematic " + JSON.stringify(args.schematic) : ""),
         storageIntent: clicks && seen ? { pos: seen.pos, transfer: true }
           : open ? { pos: open.split(" ").slice(1, 4).map(Number), transfer: false } : undefined });
     });
@@ -435,14 +445,33 @@ export class Players {
         return;
       }
       const fresh = await this.store.append(db, bot.thread, { ...common, kind: "chat", actor: frame.name ?? "Server",
+        serverWhisper: frame.serverWhisperAt ? true : undefined,
         senderUuid: frame.uuid ?? undefined, session, channel: frame.whisper ? "whisper" : frame.uuid || frame.whisper === false ? "public" : "system",
         text: frame.text.replace(/[\u0000-\u001f\u007f]/g, " ") });
       if (!fresh || player?.session !== session || this.live.get(user) !== player || bot.state.player !== "online"
         || !frame.uuid || !frame.name || Math.abs(Date.now() - (frame.at ?? 0)) >= 15000) return;
-      if (typeof frame.whisper === "boolean" && frame.authenticated && bot.state.owner?.uuid === frame.uuid
-        && (frame.at ?? 0) >= (bot.state.ownerSince ?? 0) && this.ownerMessage) {
+      const source = ownerSource(bot.state, frame);
+      // A delayed relay or an owner change can invalidate the frame after
+      // arrival. Don't let the social responder answer a stale owner order.
+      if (!source && frame.serverWhisperAt && frame.uuid === bot.state.owner?.uuid) return;
+      if (source === "disabled") {
+        // A social model cannot act. Explain how to enable commands once
+        // per minute, only to the linked profile and never in public.
+        if (Date.now() - (player.lastTrustNotice ?? 0) >= 60_000) {
+          player.lastTrustNotice = Date.now();
+          const notice = /[іїєґ]/i.test(frame.text)
+            ? "Сервер передає повідомлення без підпису. Надішли команду на сайті або дозволь такі приватні повідомлення в налаштуваннях бота."
+            : /[а-яё]/i.test(frame.text)
+              ? "Сервер передаёт сообщения без подписи. Отправь команду на сайте или разреши такие личные сообщения в настройках бота."
+              : "This server sends unsigned whispers. Use the website for commands or enable unsigned owner whispers in Bot settings.";
+          void this.notifyOwner(user, session, frame.uuid, notice).catch(() => {});
+        }
+        return;
+      }
+      if (source && this.ownerMessage) {
         try {
-          if (await this.ownerMessage(bot, frame)) return;
+          await this.ownerMessage(bot, frame);
+          return;
         } catch {
           await this.store.append(db, bot.thread, { kind: "system", session, text: "Could not forward the owner message." });
           return;

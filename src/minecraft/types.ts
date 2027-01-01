@@ -31,6 +31,7 @@ export type MessageDetails = Pick<WebMessage, "durationMs" | "toolActivity" | "o
 export interface Activity extends MessageDetails {
   id: number; at: number; kind: "owner" | "bot" | "agent" | "task" | "action" | "system" | "chat" | "reply" | "file" | "status" | "death" | "compact";
   snapshot?: Observation; inventoryBeforeDeath?: PlayerInventory;
+  serverWhisper?: boolean;
   session?: string; actionId?: string; senderUuid?: string;
   recipientUuid?: string; recipientName?: string;
   channel?: "public" | "whisper" | "system"; delivery?: "attempted" | "confirmed" | "failed";
@@ -39,7 +40,7 @@ export interface Activity extends MessageDetails {
 export type PlayerState = "offline" | "joining" | "online" | "disconnecting" | "recovering";
 export interface Board {
   tasks: Task[]; player: PlayerState; paused: boolean; started?: number;
-  issue?: string; owner?: Profile;
+  issue?: string; owner?: Profile; trustServerWhispers?: boolean;
   inventory?: PlayerInventory;
   last?: Observation; death?: Observation; progress?: { text: string; at: number; task?: string };
 }

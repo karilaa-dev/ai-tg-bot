@@ -180,12 +180,12 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   const second = transport();
   const exec = vi.spyOn(Sandbox.prototype, "exec").mockResolvedValueOnce(first.proc as never).mockResolvedValueOnce(second.proc as never);
   const open = provider.open(bot, "game-token", async () => {}, vi.fn());
-  first.emit({ event: "attached", runtime: "horizon-4", login: true });
+  first.emit({ event: "attached", runtime: "horizon-5", login: true });
   first.emit({ event: "ready", uuid: astraProfile.uuid });
   const player = await open;
   expect(create.mock.calls[0][0]).toMatchObject({
     secretSources: [],
-    tags: expect.arrayContaining([{ tagName: "runtime", tagValue: "horizon-4" }, { tagName: "bot", tagValue: bot.thread }, { tagName: "session", tagValue: "session" }, { tagName: "volume", tagValue: "mc-" + bot.thread }]),
+    tags: expect.arrayContaining([{ tagName: "runtime", tagValue: "horizon-5" }, { tagName: "bot", tagValue: bot.thread }, { tagName: "session", tagValue: "session" }, { tagName: "volume", tagValue: "mc-" + bot.thread }]),
     definition: { entrypointArgs: ["node", "/opt/horizon/relay.mjs", String(protocol)], runtime: "vm",
       name: "mc-" + astraProfile.uuid, timeoutSecs: 86400, includeOidcIdentityToken: false,
       resources: { milliCpu: 125, milliCpuMax: 2000, memoryMb: 128, memoryMbMax: 1024 },
@@ -197,10 +197,10 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   player.detach();
   first.end();
   const vm = exec.mock.contexts[0] as Sandbox;
-  const tags = vi.spyOn(vm, "getTags").mockResolvedValue({ session: "session", bot: bot.thread!, runtime: "horizon-4" });
+  const tags = vi.spyOn(vm, "getTags").mockResolvedValue({ session: "session", bot: bot.thread!, runtime: "horizon-5" });
   vi.spyOn(sdk.sandboxes, "fromName").mockResolvedValue(vm);
   const recovery = provider.open(bot, undefined, async () => {}, vi.fn());
-  second.emit({ event: "attached", runtime: "horizon-4", login: false });
+  second.emit({ event: "attached", runtime: "horizon-5", login: false });
   second.emit({ event: "ready", uuid: astraProfile.uuid });
   const restored = await recovery;
   expect(second.writes).toEqual([]);
@@ -244,7 +244,7 @@ it("acknowledges only persisted frames and reports control loss before rejecting
   const vm = { detach: vi.fn(), terminate: vi.fn() };
   const event = vi.fn(async () => persist.promise);
   const connecting = connectPlayer(vm, proc, astraProfile.uuid, undefined, event, () => actions.push("lost"));
-  emit({ event: "attached", runtime: "horizon-4", login: false });
+  emit({ event: "attached", runtime: "horizon-5", login: false });
   emit({ event: "ready", uuid: astraProfile.uuid });
   const player = await connecting;
   emit({ event: "chat", eventId: "chat", text: "hello", authenticated: true });
@@ -268,7 +268,7 @@ it.each(["acknowledged", "late", "missing", "closed stream"])("waits for Modal t
   const vm = { detach: vi.fn(), terminate: vi.fn(() => stopped.promise) };
   const lost = vi.fn();
   const connecting = connectPlayer(vm, proc, astraProfile.uuid, undefined, async () => {}, lost);
-  emit({ event: "attached", runtime: "horizon-4", login: false });
+  emit({ event: "attached", runtime: "horizon-5", login: false });
   emit({ event: "ready", uuid: astraProfile.uuid });
   const player = await connecting;
   const deadline = new AbortController();

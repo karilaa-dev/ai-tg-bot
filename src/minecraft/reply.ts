@@ -12,8 +12,8 @@ import type { Call } from "./tools.js";
 
 export type Prepared = Pick<MessageDetails, "files" | "openui" | "openuiLanguage"> & { text?: string };
 
-// Minecraft has no shell or workspace paths. Delivery refers to immutable
-// versions in the owner's private file store, including files Terra created.
+// Only immutable copies in the owner's private store can be delivered,
+// including files exported from the shared Minecraft workspace.
 export function prepareFiles(call: Extract<Call, { tool: "prepare_response" }>, files: BotFile[]): Prepared {
   const { text, openui, openui_language } = call.args;
   if (!text?.trim() && !files.length) throw new WebHttpError(400, "Provide text or file IDs.");

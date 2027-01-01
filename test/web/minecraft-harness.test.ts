@@ -9,7 +9,7 @@ import { TEST_PNG } from "../helpers/codexMedia.js";
 import { localCodex } from "../helpers/localCodex.js";
 import { astraProfile, testSetup } from "../helpers/minecraft.js";
 
-const profile = { config: agentConfig, environments: agentEnvironments };
+const profile = { config: agentConfig(loadTestConfig({}).MINECRAFT_AUTO_COMPACT_TOKENS), environments: agentEnvironments };
 const server = { address: "test.local", version: "26.4.1", protocol: 779, motd: "Test" };
 const signal = new AbortController().signal;
 
@@ -188,8 +188,22 @@ function mockSession(readThread?: (id: string) => Promise<Params>, config = load
   const bot = new MinecraftAgents(async () => ({ rpc, provider: "openai-codex" }), host, undefined, config);
   const call = (threadId: string, turnId: string, tool: string, args: object) =>
     rpc.onRequest!("item/tool/call", { threadId, turnId, tool, arguments: args, callId: crypto.randomUUID() }, signal);
-  return { bot, request, rpc, idle, message, handle, start, end, call };
+  return { bot, request, rpc, idle, message, handle, start, end, call, host };
 }
+
+it("commits a replacement context only after the first turn accepts its recap", async () => {
+  const { bot, host, end } = mockSession();
+  const saved = vi.spyOn(host, "saved");
+  const status = vi.spyOn(host, "status");
+  try {
+    await expect(bot.send("Cancelled", [], async () => { throw new Error("Cancelled"); })).rejects.toThrow("Cancelled");
+    expect(saved).not.toHaveBeenCalled();
+    await bot.send("Continue", [], undefined, "message-1");
+    expect(status).toHaveBeenLastCalledWith("message-1");
+    expect(saved).toHaveBeenCalledExactlyOnceWith("bot");
+    end("bot", "turn1");
+  } finally { await bot.close(); }
+});
 
 it("validates the entire Terra script and suggests a drop check only when the script omits a scan", async () => {
   const { bot, rpc, call, handle, start, end, request } = mockSession();
@@ -522,3 +536,109 @@ it.each([
       if (expected) expect(idle.mock.calls[0]![0]!.expiresAt).toBeGreaterThanOrEqual(started + config.CODEX_PROMPT_CACHE_TTL_MS);
     } finally { await bot.close(); }
   });
+
+it("compacts Astra and Terra mid-turn in the pinned CLI and continues gameplay without duplicating a write", async () => {
+  const compacted: string[] = [];
+  const writes: string[] = [];
+  let controller = 0, worker = 0;
+  const upstream = await localCodex((p, n, url) => {
+    if (n > 15) return { status: 400 };
+    const model = String(p.model);
+    const last = (p.input as Params[] | undefined)?.at(-1);
+    if (url.endsWith("/compact") || last?.type === "compaction_trigger") {
+      compacted.push(model);
+      return { item: { type: "compaction", id: "cmp_" + n, encrypted_content: "cmp_checkpoint_" + model } };
+    }
+    if (model === "gpt-6.1-terra") {
+      worker++;
+      if (worker <= 2) return { name: "mc_play", arguments: { task: "stock", generation: 2,
+        script: worker === 1 ? "place 1 65 3 --item dirt" : "block 1 65 3" }, inputTokens: worker === 1 ? 111_000 : 25_000 };
+      return "Verified.";
+    }
+    controller++;
+    if (controller === 1) return { name: "mc_status", arguments: {}, inputTokens: 110_000 };
+    if (controller === 2) return { item: { type: "function_call", namespace: "collaboration", name: "spawn_agent",
+      call_id: "job1", id: "job1", arguments: JSON.stringify({ task_name: "terra_stock", message: "Place dirt and verify.",
+        fork_turns: "none", model: "gpt-6.1-terra" }) } };
+    return "Assigned.";
+  }, undefined, profile);
+  try {
+    await upstream.runtime.withCodex!({ userId: 1, threadId: "bot" }, async rpc => {
+      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test" });
+      expect((await rpc.request("config/read")).config).toMatchObject({ model_auto_compact_token_limit: 96_000 });
+      const bot = new MinecraftAgents(async () => ({ rpc, provider: "openai" }), {
+        async handle(call) {
+          if (call.tool === "mc_play") writes.push(String(call.args.script));
+          return { completed: 1 };
+        },
+        async usage() {}, async saved() {}, async message() {}, async status() { return {}; },
+      });
+      try {
+        await bot.send("Place dirt and verify.");
+        await vi.waitFor(() => expect(worker).toBe(3), { timeout: 8000 });
+        expect(compacted).toEqual(["gpt-6.3-astra", "gpt-6.1-terra"]);
+        expect(writes).toEqual(["place 1 65 3 --item dirt", "block 1 65 3"]);
+      } finally { await bot.close(); }
+    });
+  } finally { await upstream.close(); }
+}, 16000);
+
+it("shares the skill and computer between Astra and Terra without granting controller gameplay", async () => {
+  const { bot, rpc, call, handle, start, end } = mockSession();
+  try {
+    await bot.send("Plan an arch");
+    rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1", item: {
+      type: "subAgentActivity", kind: "started", agentThreadId: "worker", model: "gpt-6.1-terra",
+    } });
+    start("worker", "build");
+    for (const [id, turn] of [["bot", "turn1"], ["worker", "build"]]) {
+      expect(await call(id, turn, "mc_skill", { topic: "building" })).toMatchObject({ success: true });
+      expect(await call(id, turn, "mc_workspace", { command: "ls tasks/" })).toMatchObject({ success: true });
+      expect(await call(id, turn, "mc_workspace", { exportPath: "../private" })).toMatchObject({ success: false });
+    }
+    expect(await call("bot", "turn1", "mc_play", { task: "arch", generation: 1, script: "state" })).toMatchObject({ success: false });
+    expect(handle.mock.calls.map(([call]) => call.tool)).toEqual(["mc_skill", "mc_workspace", "mc_skill", "mc_workspace"]);
+    end("worker", "build");
+    end("bot", "turn1");
+  } finally { await bot.close(); }
+});
+
+it("keeps Astra while a fresh native Terra receives only its own assignment after the board empties", async () => {
+  const prompts: string[] = [], controllers: string[] = [];
+  let job = 0, assigned = 0;
+  const upstream = await localCodex((p, n) => {
+    if (n > 15) return { status: 400 };
+    if (p.model === "gpt-6.1-terra") {
+      prompts.push(JSON.stringify(p.input));
+      return "Finished the assignment.";
+    }
+    if (assigned === job) return "Assigned.";
+    assigned = job;
+    const id = "job_" + job;
+    return { item: { type: "function_call", namespace: "collaboration", name: "spawn_agent", call_id: id, id,
+      arguments: JSON.stringify({ task_name: "terra_" + job, message: "work-marker-" + job,
+        fork_turns: "none", model: "gpt-6.1-terra" }) } };
+  }, undefined, profile);
+  try {
+    await upstream.runtime.withCodex!({ userId: 1, threadId: "bot" }, async rpc => {
+      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test" });
+      const bot = new MinecraftAgents(async () => ({ rpc, provider: "openai" }), {
+        async handle() { throw new Error("Unexpected action"); }, async usage() {}, async message() {},
+        async saved(id) { controllers.push(id); }, async status() { return {}; },
+      });
+      try {
+        for (job = 1; job <= 2; job++) {
+          await bot.send("controller-marker-" + job);
+          await vi.waitFor(() => {
+            expect(prompts).toHaveLength(job);
+            expect(bot.busy).toBe(false);
+          }, { timeout: 6000 });
+        }
+        expect(controllers).toHaveLength(1);
+        expect(prompts[0]).toContain("work-marker-1");
+        expect(prompts[1]).toContain("work-marker-2");
+        expect(prompts[1]).not.toMatch(/work-marker-1|controller-marker-/);
+      } finally { await bot.close(); }
+    });
+  } finally { await upstream.close(); }
+}, 16000);
