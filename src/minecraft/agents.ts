@@ -107,7 +107,7 @@ export interface AgentHost {
   usage(record: MinecraftMeter): Promise<void>;
   handle(call: Call, signal: AbortSignal): Promise<unknown>;
   message(text: string, kind: "bot" | "agent" | "compact", details?: MessageDetails): Promise<void>;
-  status(): Promise<unknown>;
+  status(currentText?: string): Promise<unknown>;
   saved(id: string): Promise<void>;
   idle?(window?: IdleWindow): Promise<void>;
   media?(files: BotFile[], signal: AbortSignal): Promise<Media[]>;
@@ -239,9 +239,8 @@ export class MinecraftAgents implements AgentSession {
     const id = asRecord(opened.thread)?.id;
     if (typeof id !== "string" || opened.model !== model || this.saved && this.saved !== id)
       throw new Error("Unexpected Minecraft conversation.");
-    if (!this.saved) await this.host.saved(id);
     this.models.set(id, model);
-    this.saved = this.thread = id;
+    this.thread = id;
     return { ...connection, threadId: id };
   }
 
@@ -463,7 +462,7 @@ export class MinecraftAgents implements AgentSession {
           }
         }
         await current?.done;
-        const status = await raceWithAbort(this.host.status(), signal);
+        const status = await raceWithAbort(this.host.status(text), signal);
         if (!running) await beforeSubmit?.();
         signal.throwIfAborted();
         const active: Turn = { reply: new BotReply(), done: Promise.resolve() };
@@ -477,7 +476,17 @@ export class MinecraftAgents implements AgentSession {
             tool: (p, cancelled) => this.tool(p, active.reply, false, cancelled) },
           start: { input, effort: this.config.CODEX_REASONING_EFFORT,
             additionalContext: { gameplayPolicy, minecraft: { kind: "untrusted", value: JSON.stringify(status) } } },
-          onStarted: async (id, corrected) => { active.id = id; active.corrected = corrected; ready.resolve(); },
+          onStarted: async (id, corrected) => {
+            active.id = id;
+            active.corrected = corrected;
+            // Opening an empty thread is not an upgrade. Keep the previous
+            // checkpoint until Codex accepts a turn with the new context.
+            if (!this.saved) {
+              await this.host.saved(threadId);
+              this.saved = threadId;
+            }
+            ready.resolve();
+          },
         }).then(async result => {
           signal.throwIfAborted();
           const { text, details } = active.reply.finish(result.text);

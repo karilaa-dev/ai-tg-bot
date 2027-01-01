@@ -188,24 +188,28 @@ describe("private Minecraft workspace", () => {
     });
   });
 
-  it("refreshes an old single-action tool context while keeping the conversation and task board", async () => {
+  it("refreshes a v3.3.3 tool context while keeping the conversation and task board", async () => {
     await store.change(42, async ({ state }, log) => {
       state.codex = "previous-context";
-      state.toolVersion = 6;
+      state.toolVersion = 10;
+      state.idleCompact = { expiresAt: Date.now() + 60_000, model: "old", provider: "old" };
       state.tasks.push(open);
       await log({ kind: "owner", text: "Move supplies to the workshop." });
       await log({ kind: "bot", text: "I found the chest." });
     });
     await service.send(42, { text: "Carry on.", requestId: crypto.randomUUID() });
-    expect(await host.status()).toMatchObject({
+    expect(await host.status("Carry on.")).toMatchObject({
       status: { tasks: [open] },
       previousMessages: [{ kind: "owner", text: "Move supplies to the workshop." }, { kind: "bot", text: "I found the chest." }],
     });
-    expect(await host.status()).not.toHaveProperty("previousMessages");
+    // A failed first submission must not consume the recap.
+    expect(await host.status("Resume")).toMatchObject({ previousMessages: expect.arrayContaining([{ kind: "owner", text: "Carry on." }]) });
     await host.saved("script-context");
+    expect(await host.status()).not.toHaveProperty("previousMessages");
     const state = (await store.load(42))!.state;
     expect(state.codex).toBe("script-context");
-    expect(state.toolVersion).toBeGreaterThan(6);
+    expect(state.toolVersion).toBeGreaterThan(10);
+    expect(state.idleCompact).toBeUndefined();
   });
 
   it("keeps a Terra assignment across related tasks and starts fresh once all tasks close", async () => {

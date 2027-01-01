@@ -188,8 +188,20 @@ function mockSession(readThread?: (id: string) => Promise<Params>, config = load
   const bot = new MinecraftAgents(async () => ({ rpc, provider: "openai-codex" }), host, undefined, config);
   const call = (threadId: string, turnId: string, tool: string, args: object) =>
     rpc.onRequest!("item/tool/call", { threadId, turnId, tool, arguments: args, callId: crypto.randomUUID() }, signal);
-  return { bot, request, rpc, idle, message, handle, start, end, call };
+  return { bot, request, rpc, idle, message, handle, start, end, call, host };
 }
+
+it("commits a replacement context only after the first turn accepts its recap", async () => {
+  const { bot, host, end } = mockSession();
+  const saved = vi.spyOn(host, "saved");
+  try {
+    await expect(bot.send("Cancelled", [], async () => { throw new Error("Cancelled"); })).rejects.toThrow("Cancelled");
+    expect(saved).not.toHaveBeenCalled();
+    await bot.send("Continue");
+    expect(saved).toHaveBeenCalledExactlyOnceWith("bot");
+    end("bot", "turn1");
+  } finally { await bot.close(); }
+});
 
 it("validates the entire Terra script and suggests a drop check only when the script omits a scan", async () => {
   const { bot, rpc, call, handle, start, end, request } = mockSession();

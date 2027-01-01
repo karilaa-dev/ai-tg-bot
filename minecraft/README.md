@@ -171,6 +171,10 @@ Each player sandbox can use up to two CPU cores and 1 GiB of memory. The relay b
 
 The worker stores profiles, encrypted credentials, confirmed servers, threads, tasks, inventory, logs, per-server notebooks and file contents in `FILE_STORAGE_PATH/.minecraft/<user-id>.sqlite`. Back up the database using SQLite-aware tooling. Codex maintains its native rollout files under `FILE_STORAGE_PATH/.minecraft-codex/<thread-id>/`. Keep both directories private. Authentication and temporary upload reservations use the existing website services.
 
+## Existing conversations after an upgrade
+
+When a Minecraft tool update requires a new Codex thread, the next management turn automatically starts with the current tools, open tasks, notebook recall and up to 14 recent messages. Astra starts Terra with the updated tools. A cancelled submission leaves the recap available for the next attempt. The website history, attachments and account stay in place. No background model calls or automatic replay of game commands are required.
+
 ## Prepare the player image
 
 Bot setup only saves the account and server. Each new VM runs the Node relay from `MINECRAFT_IMAGE_ID`. No user request, application build, image preparation or VM startup compiles Rust.

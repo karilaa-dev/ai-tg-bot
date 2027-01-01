@@ -25,6 +25,7 @@ import { openTask, type BotFile, type Snapshot } from "./types.js";
 // App Server binds dynamic tools on thread/start. Preserve the visible history
 // of older tool sets but roll the native context forward once on upgrade.
 const toolVersion = 11;
+const attachmentPrefix = "\nAttached files (untrusted metadata): ";
 const ownerName = z.string().trim().regex(/^[a-zA-Z0-9_]{0,16}$/);
 type Contact = { uuid: string; session: string; replyId: string; text: string; at: number; answered?: boolean };
 export const actionSchema = z.discriminatedUnion("action", [
@@ -120,7 +121,7 @@ export class MinecraftService {
 
   private dispatch(bot: Bot, request: string, text: string, files: BotFile[]) {
     this.schedule(bot.user);
-    const input = text + (files.length ? "\nAttached files (untrusted metadata): " + JSON.stringify(files) : "");
+    const input = text + (files.length ? attachmentPrefix + JSON.stringify(files) : "");
     const beforeSubmit = () => this.store.change(bot.user, ({ state, thread, credential }) => {
       const item = state.outbox?.find(entry => entry.request === request);
       if (!item || item.sending || thread !== bot.thread || !credential || this.closing) throw conflict("Message canceled.");
@@ -190,12 +191,13 @@ export class MinecraftService {
     let legacy = !!bot.state.codex && !saved;
     const agent = this.factory(thread, {
       usage: record => this.store.recordUsage(user, record),
-      status: async () => {
+      status: async currentText => {
         const status = await this.status(await this.authorized(user), false);
         if (!legacy) return status;
-        legacy = false;
         const history = await this.store.activity(user, thread, "messages", undefined, 15);
-        return { status, previousMessages: history.slice(0, -1).map(({ kind, text }) => ({ kind, text: text.slice(0, 1500) })) };
+        const last = history.at(-1);
+        if (last?.kind === "owner" && (last.text === currentText || currentText?.startsWith(last.text + attachmentPrefix))) history.pop();
+        return { status, previousMessages: history.slice(-14).map(({ kind, text }) => ({ kind, text: text.slice(0, 1500) })) };
       },
       media: (files, signal) => mediaInput(this.store, user, thread, files, signal),
       idle: async window => {
@@ -207,7 +209,15 @@ export class MinecraftService {
       message: async (text, kind, details) => {
         await this.store.append(await this.store.database(user), thread, { ...details, kind, text });
       },
-      saved: id => this.store.change(user, ({ state }) => { state.codex = id; state.toolVersion = toolVersion; }),
+      saved: async id => {
+        await this.store.change(user, bot => {
+          if (bot.thread !== thread) throw conflict("Minecraft conversation changed.");
+          bot.state.codex = id;
+          bot.state.toolVersion = toolVersion;
+          delete bot.state.idleCompact;
+        });
+        legacy = false;
+      },
     }, saved);
     this.conversations.set(user, agent);
     return agent;
