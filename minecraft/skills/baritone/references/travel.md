@@ -10,7 +10,7 @@ state
 
 Renew promptly for sustained following. For a rendezvous stop when close. If tracking stops, check range, dimension, name and obstacles. Avoid repeated walks to stale coordinates.
 
-For “in front of me” use `front`, a feet-level cell clear of the player's body. Check occupancy, support and reach. `facing`, `yaw` and `pitch` describe the view. For “where I am looking” use `aim`, an estimated block hit up to five blocks away. Add the face vector to the hit position for an adjacent placement. A null hit needs another observation. Recheck if the player moved.
+Each scan keeps its own `pos` and distance. The `latestView` object is sampled after the script. For “in front of me” use `latestView.front`, a feet-level cell clear of the player's body. Check occupancy, support and reach. Its `facing`, `yaw` and `pitch` describe the view. For “where I am looking” use `latestView.aim`, an estimated block hit up to five blocks away. Add the face vector to the hit position for an adjacent placement. A null hit needs another observation. Recheck if the player moved.
 
 ## Walking
 

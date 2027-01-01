@@ -194,10 +194,12 @@ function mockSession(readThread?: (id: string) => Promise<Params>, config = load
 it("commits a replacement context only after the first turn accepts its recap", async () => {
   const { bot, host, end } = mockSession();
   const saved = vi.spyOn(host, "saved");
+  const status = vi.spyOn(host, "status");
   try {
     await expect(bot.send("Cancelled", [], async () => { throw new Error("Cancelled"); })).rejects.toThrow("Cancelled");
     expect(saved).not.toHaveBeenCalled();
-    await bot.send("Continue");
+    await bot.send("Continue", [], undefined, "message-1");
+    expect(status).toHaveBeenLastCalledWith("message-1");
     expect(saved).toHaveBeenCalledExactlyOnceWith("bot");
     end("bot", "turn1");
   } finally { await bot.close(); }

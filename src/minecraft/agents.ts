@@ -107,7 +107,7 @@ export interface AgentHost {
   usage(record: MinecraftMeter): Promise<void>;
   handle(call: Call, signal: AbortSignal): Promise<unknown>;
   message(text: string, kind: "bot" | "agent" | "compact", details?: MessageDetails): Promise<void>;
-  status(currentText?: string): Promise<unknown>;
+  status(request?: string): Promise<unknown>;
   saved(id: string): Promise<void>;
   idle?(window?: IdleWindow): Promise<void>;
   media?(files: BotFile[], signal: AbortSignal): Promise<Media[]>;
@@ -119,7 +119,7 @@ export interface AgentSession {
   readonly terraLive?: ReturnType<BotReply["live"]>;
   readonly compacting?: MessageDetails["action"];
   readonly responding?: boolean;
-  send(text: string, files?: BotFile[], beforeSubmit?: () => Promise<void>): Promise<void>;
+  send(text: string, files?: BotFile[], beforeSubmit?: () => Promise<void>, request?: string): Promise<void>;
   reply(prompt: string): Promise<string>;
   compact?(idle?: IdleWindow): Promise<void>;
   stop(): Promise<void>;
@@ -430,7 +430,7 @@ export class MinecraftAgents implements AgentSession {
     }
   }
 
-  send(text: string, files: BotFile[] = [], beforeSubmit?: () => Promise<void>) {
+  send(text: string, files: BotFile[] = [], beforeSubmit?: () => Promise<void>, request?: string) {
     const signal = this.work.signal;
     return this.queue(async () => {
       if (signal.aborted) return;
@@ -462,7 +462,7 @@ export class MinecraftAgents implements AgentSession {
           }
         }
         await current?.done;
-        const status = await raceWithAbort(this.host.status(text), signal);
+        const status = await raceWithAbort(this.host.status(request), signal);
         if (!running) await beforeSubmit?.();
         signal.throwIfAborted();
         const active: Turn = { reply: new BotReply(), done: Promise.resolve() };

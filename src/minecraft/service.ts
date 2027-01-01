@@ -128,7 +128,7 @@ export class MinecraftService {
       item.sending = true;
     });
     const agent = this.conversation(bot);
-    const done = agent.send(input, files, beforeSubmit).then(
+    const done = agent.send(input, files, beforeSubmit, request).then(
       () => {
         if (this.closing) return;
         if (this.conversations.get(bot.user) === agent) this.reviewPending.add(bot.user);
@@ -194,13 +194,15 @@ export class MinecraftService {
     let legacy = !!bot.state.codex && !saved;
     const agent = this.factory(thread, {
       usage: record => this.store.recordUsage(user, record),
-      status: async currentText => {
+      status: async request => {
         const status = await this.status(await this.authorized(user), false);
         if (!legacy) return status;
-        const history = await this.store.activity(user, thread, "messages", undefined, 15);
-        const last = history.at(-1);
-        if (last?.kind === "owner" && (last.text === currentText || currentText?.startsWith(last.text + attachmentPrefix))) history.pop();
-        return { status, previousMessages: history.slice(-14).map(({ kind, text }) => ({ kind, text: text.slice(0, 1500) })) };
+        // Other owner messages may already be queued while the new thread
+        // is opening. Only recap history strictly before this request.
+        const before = request ? await this.store.messageId(user, thread, request) : undefined;
+        if (request && before === undefined) throw conflict("Message no longer available.");
+        const history = await this.store.activity(user, thread, "messages", before, 14);
+        return { status, previousMessages: history.map(({ kind, text }) => ({ kind, text: text.slice(0, 1500) })) };
       },
       media: (files, signal) => mediaInput(this.store, user, thread, files, signal),
       idle: async window => {
@@ -331,19 +333,22 @@ export class MinecraftService {
         const previous = await this.store.load(user);
         required(previous);
         const stored = previous.state.owner;
-        const owner = stored && stored.name.toLowerCase() === input.ownerName.toLowerCase()
+        const owner = stored && stored.name === input.ownerName
           ? stored : await this.setup.resolveOwner(user, input.ownerName);
         await this.store.change(user, async ({ state, credential, server, profile }, log) => {
           if (!credential || previous.credential !== credential || profile.uuid !== previous.profile.uuid ||
-            server.address !== previous.server.address || state.owner?.uuid !== stored?.uuid) throw conflict("Account changed. Refresh and try again.");
+            server.address !== previous.server.address || state.owner?.uuid !== stored?.uuid ||
+            state.owner?.name !== stored?.name) throw conflict("Account changed. Refresh and try again.");
           const changed = owner?.uuid !== state.owner?.uuid;
           if (input.trustServerWhispers && (!owner || changed || input.server !== server.address))
             throw conflict("Save the owner first and confirm the current server before enabling unsigned whispers.");
-          if (changed) {
-            delete state.trustServerWhispers;
+          if (changed || state.owner?.name !== owner?.name) {
             state.owner = owner;
             state.ownerSince = Date.now();
             this.contacts.delete(user);
+          }
+          if (changed) {
+            delete state.trustServerWhispers;
             await log({ kind: "system", text: owner ? "In-game control enabled for " + owner.name : "In-game control disabled." });
           } else if (input.trustServerWhispers !== undefined && input.trustServerWhispers !== !!state.trustServerWhispers) {
             state.trustServerWhispers = input.trustServerWhispers || undefined;

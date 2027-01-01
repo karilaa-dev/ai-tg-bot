@@ -128,15 +128,23 @@ it("keeps large pages out of context while preserving the same cursor for worksp
   expect(placementFile(file, saved.next!).blocks).toEqual([{ pos: [4096, 0, 0], block: stone.name }]);
 });
 
-it.each(["sponge2", "sponge3", "structure", "legacy"] as const)("normalizes %s and rejects invalid data before gameplay", format => {
+it.each(["sponge2", "sponge3", "structure", "palettes", "legacy"] as const)("normalizes %s and rejects invalid data before gameplay", format => {
   const result = placementFile(alternateArch(format), 0);
   expect(result.total).toBe(2);
   expect(result.blocks.map(b => b.pos)).toEqual([[0, 0, 0], [2, 0, 0]]);
   const cells = prepareBuild(result, [-10, 60, 90]);
   const states = format.startsWith("sponge") ? ["minecraft:oak_log[axis=y]", "minecraft:oak_log[axis=y]"]
-    : format === "structure" ? ["minecraft:stone", "minecraft:stone"] : ["legacy:1", "legacy:3"];
+    : format === "structure" || format === "palettes" ? ["minecraft:stone", "minecraft:stone"] : ["legacy:1", "legacy:3"];
   expect(cells).toEqual([[[-10, 60, 90], states[0]], [[-8, 60, 90], states[1]]]);
   expect(() => placements(alternateArch(format, true))).toThrow();
+});
+
+it.each(["sponge2", "sponge3"] as const)("uses the signed %s offset for scans, boxes and builds", format => {
+  const file = alternateArch(format, false, [-3, 1, 4]);
+  expect(placements(file).blocks.map(b => b.pos)).toEqual([[-3, 1, 4], [-1, 1, 4]]);
+  const selected = placementFile(file, 0, { from: [-1, 1, 4], to: [-1, 1, 4] });
+  expect(prepareBuild(selected, [10, 60, 20])).toEqual([[[9, 61, 24], "minecraft:oak_log[axis=y]"]]);
+  expect(() => placements(alternateArch(format, false, [2, 3]))).toThrow();
 });
 
 it("refuses unsafe or ambiguous schematic selections without leaking tile payloads into a build", () => {

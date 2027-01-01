@@ -28,7 +28,12 @@ class Reader {
         const data = this.take(this.take(4).readInt32BE());
         return new Uint8Array(data.buffer, data.byteOffset, data.length);
       }
-      case 11: this.take(this.take(4).readInt32BE() * 4); return null;
+      case 11: {
+        // Sponge Offset is a signed TAG_Int_Array. Skip large unrelated
+        // arrays (for example preview pixels) without expanding them.
+        const data = this.take(this.take(4).readInt32BE() * 4);
+        return data.length === 12 ? [data.readInt32BE(0), data.readInt32BE(4), data.readInt32BE(8)] : null;
+      }
       case 12: return this.take(this.take(4).readInt32BE() * 8);
       case 8: return this.string();
       case 9: {
@@ -176,13 +181,15 @@ function structure(root: Record<string, Tag>): Region {
   // palette entry zero, which need not be air.
   const size = triple(root.size);
   const volume = volumeOf(size);
-  if (!Array.isArray(root.palette) || !Array.isArray(root.blocks) || !root.palette.length || root.palette.length > 65535) throw invalid();
-  const palette = [null, ...root.palette.map(blockState)];
+  // Always use variant zero so scanning, material counts and building agree.
+  const selected = Array.isArray(root.palettes) ? root.palettes[0] : root.palette;
+  if (!Array.isArray(selected) || !Array.isArray(root.blocks) || !selected.length || selected.length > 65535) throw invalid();
+  const palette = [null, ...selected.map(blockState)];
   const indexes = new Uint16Array(volume);
   for (const value of root.blocks) {
     const { pos, state } = compound(value);
     const xyz = triple(pos);
-    if (xyz.some((n, i) => n < 0 || n >= size[i]) || typeof state !== "number" || state < 0 || state >= root.palette.length) throw invalid();
+    if (xyz.some((n, i) => n < 0 || n >= size[i]) || typeof state !== "number" || state < 0 || state >= selected.length) throw invalid();
     const i = (xyz[1] * size[2] + xyz[2]) * size[0] + xyz[0];
     if (indexes[i]) throw invalid();
     indexes[i] = state + 1;
@@ -221,8 +228,9 @@ function worldEdit(root: Record<string, Tag>): Region {
     }
     palette[id] = blockState(match[2] ? { Name: match[1], Properties: properties } : { Name: match[1] });
   }
+  const origin: Vec = body.Offset === undefined ? [0, 0, 0] : triple(body.Offset);
   let offset = 0;
-  return { origin: [0, 0, 0], size, palette, index(i) {
+  return { origin, size, palette, index(i) {
     let index = 0;
     for (let shift = 0; shift <= 14 && offset < data.length; shift += 7) {
       const byte = data[offset++];

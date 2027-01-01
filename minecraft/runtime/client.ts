@@ -75,9 +75,7 @@ export function chatEvent(raw: unknown, players: Players, me: string, receivedAt
   try { if (recipient(players, uuid) !== name) return system; }
   catch { return system; }
   const authenticated = signed === true && !!timestamp && Math.abs(Date.now() - timestamp) < 15_000;
-  return { event: "chat", uuid, name, text: text.slice(0, 1024), whisper, authenticated,
-    ...(whisper && !outgoing && signed === false && timestamp && Math.abs(Date.now() - timestamp) < 15_000
-      ? { serverWhisperAt: timestamp } : {}) };
+  return { event: "chat", uuid, name, text: text.slice(0, 1024), whisper, authenticated };
 }
 
 // A session owns exactly one headless client. Only the attach transport can be

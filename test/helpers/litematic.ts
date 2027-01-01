@@ -78,18 +78,22 @@ export function testRoom() {
   }));
 }
 
-export function alternateArch(format: "sponge2" | "sponge3" | "structure" | "legacy", corrupt = false) {
+export function alternateArch(format: "sponge2" | "sponge3" | "structure" | "palettes" | "legacy", corrupt = false, offset?: number[]) {
   const short = (key: string, value: number) => tag(2, key, int(value).subarray(2));
   const bytes = (key: string, values: number[]) => tag(7, key, int(values.length), Buffer.from(values));
   const point = (key: string, v: Vec) => tag(9, key, Buffer.of(3), int(3), ...v.map(int));
   const dims = [short("Width", 3), short("Height", 1), short("Length", 1)];
   if (format === "legacy") return gzipSync(compound("", ...dims, tag(8, "Materials", string("Alpha")),
     bytes("Blocks", [1, 0, 3]), bytes("AddBlocks", [corrupt ? 16 : 0, 0])));
-  if (format === "structure") {
-    const entry = (x: number) => Buffer.concat([point("pos", [x, 0, 0]), numberTag("state", 0), end]);
+  if (offset) dims.push(tag(11, "Offset", int(offset.length), ...offset.map(int)));
+  if (format === "structure" || format === "palettes") {
+    const block = (id: string) => Buffer.concat([tag(8, "Name", string("minecraft:" + id)), end]);
+    const variant = (...items: Buffer[]) => Buffer.concat([Buffer.of(10), int(items.length), ...items]);
+    const entry = (x: number) => Buffer.concat([point("pos", [x, 0, 0]), numberTag("state", corrupt ? 1 : 0), end]);
     return compound("", point("size", [3, 1, 1]),
-      list("palette", Buffer.concat([tag(8, "Name", string("minecraft:stone")), end])),
-      list("blocks", entry(corrupt ? 3 : 2), entry(0)));
+      format === "structure" ? list("palette", block("stone"))
+        : tag(9, "palettes", Buffer.of(9), int(2), variant(block("stone")), variant(block("dirt"), block("sand"))),
+      list("blocks", entry(corrupt && format === "structure" ? 3 : 2), entry(0)));
   }
   const palette = compound("Palette", numberTag("minecraft:air", 0), numberTag("minecraft:oak_log[axis=y]", 1));
   const data = bytes(format === "sponge2" ? "BlockData" : "Data", corrupt ? [1, 0, 128] : [1, 0, 1]);

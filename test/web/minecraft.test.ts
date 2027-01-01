@@ -197,13 +197,15 @@ describe("private Minecraft workspace", () => {
       await log({ kind: "owner", text: "Move supplies to the workshop." });
       await log({ kind: "bot", text: "I found the chest." });
     });
-    await service.send(42, { text: "Carry on.", requestId: crypto.randomUUID() });
-    expect(await host.status("Carry on.")).toMatchObject({
+    const first = crypto.randomUUID();
+    await service.send(42, { text: "Carry on.", requestId: first });
+    await service.send(42, { text: "Later request", requestId: crypto.randomUUID() });
+    expect(await host.status("message-" + first)).toMatchObject({
       status: { tasks: [open] },
       previousMessages: [{ kind: "owner", text: "Move supplies to the workshop." }, { kind: "bot", text: "I found the chest." }],
     });
     // A failed first submission must not consume the recap.
-    expect(await host.status("Resume")).toMatchObject({ previousMessages: expect.arrayContaining([{ kind: "owner", text: "Carry on." }]) });
+    expect(await host.status()).toMatchObject({ previousMessages: expect.arrayContaining([{ kind: "owner", text: "Carry on." }]) });
     await host.saved("script-context");
     expect(await host.status()).not.toHaveProperty("previousMessages");
     const state = (await store.load(42))!.state;
@@ -507,6 +509,20 @@ describe("private Minecraft workspace", () => {
     await expect(check(astraProfile.name)).rejects.toThrow();
     await expect(check("")).resolves.toEqual({ name: undefined });
     expect((await service.snapshot(42)).board?.owner).toBeUndefined();
+  });
+
+  it("saves the verified new name for the same owner and invalidates earlier whisper timestamps", async () => {
+    const old = { uuid: "a".repeat(32), name: "OldName" };
+    await store.change(42, ({ state }) => {
+      state.owner = old;
+      state.ownerSince = 1;
+      state.trustServerWhispers = true;
+    });
+    await service.action(42, { action: "settings", ownerName: "Builder" });
+    const { state } = (await store.load(42))!;
+    expect(state.owner).toEqual({ uuid: old.uuid, name: "Builder" });
+    expect(state.ownerSince).toBeGreaterThan(1);
+    expect(state.trustServerWhispers).toBe(true);
   });
 
   it("requires per-server consent for relayed owner DMs and never takes commands from converted public chat", async () => {

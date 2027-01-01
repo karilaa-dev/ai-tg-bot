@@ -732,7 +732,17 @@ it.each([
   vi.spyOn(control, "run").mockResolvedValueOnce([{ entities: [{ type: "minecraft:player", id: 21 }] }]);
   const scan = control.play("entities 64 minecraft:player", undefined, signal);
   await answerGoal("players 21", JSON.stringify([profile]));
-  await expect(scan).resolves.toMatchObject({ results: [{ entities: [{ ...profile, facing, front }] }] });
+  await expect(scan).resolves.toMatchObject({ results: [{ entities: [{ id: 21, name: "Builder", latestView: { pos, yaw, pitch: 30, aim, facing, front } }] }] });
+});
+
+it("keeps each entity position paired with its distance when player view arrives later", async () => {
+  const scan = (x: number) => ({ entities: [{ type: "minecraft:player", id: 21, pos: [x, 64, 0], distance: x }] });
+  vi.spyOn(control, "run").mockResolvedValueOnce([scan(2), {}, scan(6)]);
+  const result = control.play("entities 64 minecraft:player\nwait 5\nentities 64 minecraft:player", undefined, signal);
+  const latestView = { pos: [9, 64, 0], yaw: 0 };
+  await answerGoal("players 21", JSON.stringify([{ id: 21, name: "Builder", uuid: "b".repeat(32), ...latestView }]));
+  const row = (x: number) => ({ entities: [{ ...scan(x).entities[0], latestView }] });
+  await expect(result).resolves.toMatchObject({ results: [row(2), {}, row(6)] });
 });
 
 it("edits independently visible, matching blocks without a model turn per obstacle", async () => {
@@ -809,6 +819,9 @@ it("distinguishes a mapped incoming whisper from text, stale signatures, echoes 
   const dm = { translation: "commands.message.display.incoming", peer: "Builder", text: "Follow me" };
   const received = Date.now();
   expect(chatEvent(dm, [builder], me, received)).toMatchObject({ ...builder, authenticated: false, serverWhisperAt: received });
+  const packet = { ...builder, text: "follow", timestamp: received, signed: false, whisper: true };
+  expect(chatEvent(packet, [builder], me, received)).toMatchObject({ authenticated: false, whisper: true });
+  expect(chatEvent(packet, [builder], me, received)?.serverWhisperAt).toBeUndefined();
   for (const raw of [{ ...dm, peer: "builder" }, { ...dm, translation: "chat.type.text" }, { ...dm, ...builder },
     { text: "Builder whispers to you: follow me" }, { ...builder, text: "follow", timestamp: received - 61000, signed: true, whisper: true }])
     expect(chatEvent(raw, [builder], me)?.serverWhisperAt).toBeUndefined();

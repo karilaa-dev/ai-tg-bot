@@ -46,13 +46,14 @@ const profiles = z.array(z.object({
 // Pick the first feet-level cell ahead that clears the player's 0.6-block
 // hitbox, including when their feet straddle a boundary at negative coordinates.
 function playerView(profile: z.infer<typeof profiles>[number]) {
-  if (!profile.pos || profile.yaw === undefined) return profile;
+  if (!profile.pos || profile.yaw === undefined) return;
   const [x, y, z] = profile.pos;
   const index = ((Math.floor(profile.yaw / 90 + 0.5) % 4) + 4) % 4;
   const [dx, dz] = [[0, 1], [-1, 0], [0, -1], [1, 0]][index];
   const facing = ["south", "west", "north", "east"][index];
   const ahead = (v: number, step: number) => Math.floor(v + step * 0.299999) + step;
-  return { ...profile, facing, front: [ahead(x, dx), Math.floor(y + 0.125), ahead(z, dz)] };
+  return { pos: profile.pos, yaw: profile.yaw, pitch: profile.pitch, aim: profile.aim, facing,
+    front: [ahead(x, dx), Math.floor(y + 0.125), ahead(z, dz)] };
 }
 const slot = z.object({
   slot: z.int(), item: z.string().max(160).nullable(), count: z.int().positive().optional(),
@@ -198,7 +199,9 @@ export class HorizonControl {
       const names = new Map(profiles.parse(JSON.parse(response)).map(p => [p.id, p]));
       for (const entity of players) {
         const profile = names.get(entity.id);
-        if (profile) Object.assign(entity, playerView(profile));
+        // The native profile is sampled after the script. Preserve pos and
+        // distance from each scan, including multiple scans of one player.
+        if (profile) Object.assign(entity, { name: profile.name, uuid: profile.uuid, latestView: playerView(profile) });
       }
     } catch {
       // A missing observation must never erase the result of earlier writes.

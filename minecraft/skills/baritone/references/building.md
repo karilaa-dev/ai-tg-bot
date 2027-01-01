@@ -1,6 +1,6 @@
 # Build from a schematic
 
-Use the native builder for ordinary placements. Get the private file ID from `mc_status`. Check materials with `mc_read` or `mc_storage`, then sample `mc_read` with `view` set to `blocks`. Confirm the approved origin, orientation and footprint. Relative [0,0,0] maps to `origin`. Offsets can be negative.
+Use the native builder for ordinary placements. Get the private file ID from `mc_status`. Check materials with `mc_read` or `mc_storage`, then sample `mc_read` with `view` set to `blocks`. Confirm the approved origin, orientation and footprint. Relative [0,0,0] maps to `origin`. Sponge offsets are included in reported positions and may be negative. Use the paste origin without adding the offset again. Vanilla structures use the first palette variant.
 
 Supported files are .litematic, Sponge .schem, vanilla .nbt structures and MCEdit .schematic. MCEdit uses numeric IDs and ignores data variants. Convert variants first. There is no interactive Litematica placement, rotation or mirroring. Resolve overlapping non-air regions or incompatible block states before retrying.
 
