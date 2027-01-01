@@ -30,12 +30,18 @@ it("discovers gameplay without exposing alternate session, file, admin or chat c
     "## Act on the world", "| `drop [all]` | `drop` | Drop the held item |",
     "## Move and look", "| `camera-path PATH` | CLI only | Load a file |", "| `tp` | CLI only | Teleport |",
     "## Screens, menus and chat", "| `command TEXT` | CLI only | Run command |",
+    "| `msg TEXT` | CLI only | A future chat command |",
     "## World and cheats", "| `fill` | CLI only | Fill blocks |", "| `wait TICKS` | CLI only | Wait |",
   ];
   const map = gameplayCatalog(reference.join("\n"));
   expect(map.get("drop")).toContain("drop [all]");
   expect(map.has("wait")).toBe(true);
-  for (const verb of ["launch", "camera-path", "tp", "command", "fill", "enchant"]) expect(map.has(verb)).toBe(false);
+  for (const verb of ["launch", "camera-path", "tp", "command", "fill", "enchant", "msg"]) {
+    expect(map.has(verb)).toBe(false);
+    expect(() => scriptLines("state\n" + verb)).toThrow("Line 2");
+    expect(() => scriptLines(verb, new Map([[verb, "advertised by an upgraded client"]]))).toThrow("Line 1");
+  }
+  expect(() => scriptLines("drop", new Map())).toThrow("Line 1");
 });
 
 it("checks the whole script before sending even the first command", async () => {
@@ -88,6 +94,28 @@ it("releases held keys if a failed native command skips key-up", async () => {
     completed: 1, failedLine: 2, error: "out of reach",
   });
   expect(run.mock.calls.map(([batch]) => batch)).toEqual([lines, ["release"]]);
+});
+
+it.each([true, false])("preserves completed drops when release fails (stop confirmed %s)", async confirmed => {
+  const client = new Client(dir, vi.fn(), vi.fn());
+  const rows: Record<string, unknown>[] = [{ ok: true }, { dropped: 1 }];
+  const failure = { line: 3, error: "out of reach" };
+  if (confirmed) rows.push(failure);
+  vi.spyOn(HorizonControl.prototype, "run").mockResolvedValueOnce(rows);
+  const release = vi.spyOn(HorizonControl.prototype, "check").mockRejectedValueOnce(new Error("release failed"));
+  const stop = vi.spyOn(HorizonControl.prototype, "stop");
+  if (confirmed) stop.mockResolvedValueOnce();
+  else stop.mockRejectedValueOnce(new Error("stop failed"));
+  try {
+    const script = "key w down\ndrop" + (confirmed ? "\nbreak 10 70 20" : "");
+    const result = await client.run({ op: "script", script });
+    expect(result).toEqual({
+      results: rows, completed: 2, cleanupError: expect.stringContaining("release failed"),
+      ...(confirmed ? { failedLine: 3, error: failure.error } : { disconnect: true }),
+    });
+    expect(release.mock.calls[0][0]).toEqual(["release"]);
+    expect(stop).toHaveBeenCalledOnce();
+  } finally { await client.close(); }
 });
 
 it("keeps nested menu stacks while compacting empty screen slots", async () => {

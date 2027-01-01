@@ -5,6 +5,16 @@ export const maxScriptLines = 64;
 export const scriptTimeoutMs = 75_000;
 export const playerIdleMs = 30 * 60_000;
 
+// A client upgrade can extend the command reference. Expose new verbs only
+// after reviewing their effect on the linked player and the host.
+export const nativeGameplay = new Set(`
+  observe events input-log state looking-at entities block light blocks find-block inventory screen messages menu narration effects chat-log
+  move goto jump look turn mouse-move look-at look-at-block look-at-entity
+  emote break place interact use-item attack select drop hunt collect hold key mouse interact-entity release stop
+  open-inventory click-slot close type type-back respawn book signedit
+  wait wait-for sleep
+`.trim().split(/\s+/));
+
 export const baritoneActions = [
   "pickup [ITEM ...]", "farm [RADIUS]", "follow players|entities|player NAME...|entity MOB...",
   "explore [X Z]", "goto BLOCK|Y|X Z|X Y Z", "mine [COUNT] BLOCK...", "tunnel [HEIGHT WIDTH DEPTH]",
@@ -57,10 +67,10 @@ export function scriptLines(script: string, native?: ReadonlyMap<string, string>
     const line = trimmed.startsWith("type ") ? trimmed : trimmed.replace(/ +/g, " ");
     const [name, ...args] = line.split(" ");
     const rule = guarded.get(name);
+    const verb = name === "horizon" ? "goto" : localCommands.has(name) ? undefined : name;
     if (/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(raw) || !/^[a-z][a-z-]*$/.test(name)
       || (name === "type" ? !args.length : /[^a-zA-Z0-9_:.,=+~ -]/.test(line))
-      || ["chat", "command", "quit", "launch", "script", "connect", "disconnect"].includes(name)
-      || (native && !localCommands.has(name) && !native.has(name))
+      || (verb && (!nativeGameplay.has(verb) || (native && !native.has(verb))))
       || (rule && !rule.test(args.join(" "))) || (name === "hold" && Number(args[1]) > 60))
       throw new Error(at + "Check the gameplay command and arguments. Use help for available commands.");
     if (name === "baritone" && (!baritoneActions.some(action => action.split(" ")[0] === args[0])

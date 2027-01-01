@@ -4,27 +4,19 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { baritoneActions, localCommands, scriptLines, scriptTimeoutMs, storageClick } from "../../src/minecraft/horizon.js";
+import { baritoneActions, localCommands, nativeGameplay, scriptLines, scriptTimeoutMs, storageClick } from "../../src/minecraft/horizon.js";
 
 type Row = Record<string, unknown>;
 const separate = /^(?:goto|elytra|boat|boats|baritone|help|type|type-back)(?: |$)/;
 
-// Discover gameplay from the pinned client's command reference. The script
-// dispatcher also knows hidden hooks, so never send it an unknown verb.
+// The installed reference supplies usage and availability, never permission.
 export function gameplayCatalog(reference: string) {
   const commands = new Map<string, string>();
-  const excluded = new Set([
-    "tp", "camera", "camera-path", "pad", "mount-menu", "chat", "command",
-    "options", "options-get", "options-set", "pause", "resume", "ui", "click", "set",
-    "click-button", "click-at", "drag-at", "scroll-at",
-  ]);
-  let gameplay = false;
   for (const line of reference.split("\n")) {
-    if (line.startsWith("## ")) gameplay = /^## (?:Observe \(JSON state\)|Move and look|Act on the world|Screens, menus and chat)$/.test(line);
     const entry = /^\| `(([a-z-]+)[^`]*)` \| [^|]+ \| ([^|]+)/.exec(line);
     if (!entry) continue;
     const [, usage, verb, description] = entry;
-    if ((gameplay || ["wait", "wait-for", "sleep"].includes(verb)) && !excluded.has(verb))
+    if (nativeGameplay.has(verb))
       commands.set(verb, usage.replaceAll("\\|", "|") + " — " + description.trim());
   }
   commands.set("effects", "effects");
@@ -233,11 +225,15 @@ export class HorizonControl {
       }
     }
     let rows: Row[];
+    let released = true;
     try {
       rows = await this.execute(lines, signal);
     } finally {
       // A failed line can skip a matching key-up or mouse-up.
-      if (lines.some(l => /^(?:key|mouse|hold) /.test(l))) await this.check(["release"]);
+      if (lines.some(l => /^(?:key|mouse|hold) /.test(l))) {
+        try { await this.check(["release"], AbortSignal.timeout(2000)); }
+        catch { released = false; }
+      }
     }
     for (const [i, row] of rows.entries()) {
       const line = lines[i];
@@ -247,8 +243,11 @@ export class HorizonControl {
     const last = rows.at(-1)!;
     const failed = typeof last.error === "string";
     const results = rows.map(compact);
-    if (failed) return { results, completed: rows.length - 1, failedLine: rows.length, error: last.error };
-    const result = { results, completed: rows.length };
+    const result = failed
+      ? { results, completed: rows.length - 1, failedLine: rows.length, error: last.error }
+      : { results, completed: rows.length };
+    if (!released) return { ...result, cleanupError: "Input release failed. Verify state before continuing. Do not replay completed actions." };
+    if (failed) return result;
     if (lines.at(-1) !== "screen" || !last.container) return result;
     // Remote double and ender chests use a sentinel instead of a single
     // block position. Bind them to the actual block we just interacted with.

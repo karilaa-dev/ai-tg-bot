@@ -19,7 +19,7 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
     };
 
     enum Travel {
-        Walk(GoalRef),
+        Walk { goal: GoalRef, timed: bool },
         Flight { target: [i32; 3], airborne: bool },
         Work(&'static str),
     }
@@ -141,10 +141,16 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
             b.procs.goal.path();
         }
         if let Some(goal) = b.procs.goal.goal() {
-            return Ok(Travel::Walk(goal.clone()));
+            return Ok(Travel::Walk {
+                goal: goal.clone(),
+                timed: true,
+            });
         }
         if verb == "surface" && feet[1] > 63 && is_air_at(game, [feet[0], feet[1] + 1, feet[2]]) {
-            return Ok(Travel::Walk(rc(GoalBlock(feet))));
+            return Ok(Travel::Walk {
+                goal: rc(GoalBlock(feet)),
+                timed: true,
+            });
         }
         Err("unreachable")
     }
@@ -235,7 +241,7 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
             };
             let goal = rc(GoalNear(target, near));
             b.procs.goal.set_goal_and_path(goal.clone());
-            Travel::Walk(goal)
+            Travel::Walk { goal, timed: false }
         };
         Ok((route, now + Duration::from_secs(60)))
     }
@@ -252,11 +258,17 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
                 return (!b.procs.by_name(process).is_some_and(|p| p.is_active()))
                     .then_some("inactive");
             }
-            Travel::Walk(goal) => {
+            Travel::Walk { goal, timed } => {
                 if !elapsed && (b.procs.goal.goal().is_some() || b.core.pathing_busy()) {
                     return None;
                 }
-                b.core.player_feet(game).is_some_and(|p| goal.is_in_goal(p))
+                let reached = b.core.player_feet(game).is_some_and(|p| goal.is_in_goal(p));
+                // A sliced job can still make progress when its time runs out.
+                // Ordinary travel requires arrival before the next step.
+                if elapsed && *timed && !reached {
+                    return Some("elapsed");
+                }
+                reached
             }
             Travel::Flight { target, airborne } => {
                 let player = game.player.as_ref();

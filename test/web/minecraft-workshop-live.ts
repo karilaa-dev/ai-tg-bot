@@ -444,6 +444,14 @@ async function baritonePickup() {
   assert.equal((back.results[0] as { arrived: boolean }).arrived, true);
   assert.deepEqual((back.results[2] as Inventory).counts, idle.counts);
   console.log("PASS Baritone picked up only the requested stack, stayed idle and yielded to Horizon goto");
+
+  // A one-second slice cannot cover 28 blocks. Verification in the same
+  // script must still run and ordinary travel must still wait for arrival.
+  const timed = await play(["baritone goto -320 140 -28 --for 1", "state", "goto -348 140 -28 --timeout 10"]);
+  assert.equal((timed.results[0] as { status: string }).status, "elapsed");
+  assert((timed.results[1] as { player: unknown }).player);
+  assert.equal((timed.results[2] as { ok: boolean }).ok, true);
+  console.log("PASS timed walk expired and allowed verification and the return walk");
 }
 
 async function boating() {
