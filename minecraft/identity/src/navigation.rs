@@ -307,6 +307,17 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
             None
         };
         let request = line.as_deref().and_then(|line| line.split_once(' '));
+        // The native entities command omits player identities. Resolve only the
+        // observed entity IDs through the same profile table Baritone uses.
+        if let Some((id, ids)) = request.and_then(|(id, args)| Some((id, args.strip_prefix("players ")?))) {
+            let players: Vec<_> = ids.split_whitespace().take(40).filter_map(|word| {
+                let entity = word.parse::<u32>().ok()?;
+                let name = game.remote_player_name(entity)?;
+                let uuid = game.remote_player_uuid(entity)?;
+                Some(serde_json::json!({"id": entity, "name": name, "uuid": format!("{uuid:032x}")}))
+            }).collect();
+            return finish(id, &serde_json::Value::Array(players).to_string());
+        }
         if request.is_none() && active.is_none() {
             return;
         }

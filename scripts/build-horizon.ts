@@ -19,9 +19,12 @@ async function compile(stage: string) {
   execFileSync("tar", ["-xzf", await download(baritone, cache), "--strip-components=1", "-C", join(group, "baritone")]);
   // PR #4 needs its ledge search to advance while paused and its launch
   // movement to use the same fall limits as that search.
-  execFileSync("patch", ["-p1", "--fuzz=0", "--batch", "-i", join(root, "minecraft/baritone-elytra.patch")], {
-    cwd: join(group, "baritone"),
-  });
+  // Named following needs the remote profile, since players normally have no custom name.
+  for (const patch of ["baritone-elytra.patch", "baritone-follow.patch", "baritone-mud.patch"]) {
+    execFileSync("patch", ["-p1", "--fuzz=0", "--batch", "-i", join(root, "minecraft", patch)], {
+      cwd: join(group, "baritone"),
+    });
+  }
   execFileSync("tar", ["-xzf", await download(launcher, cache), "-C", stage, "horizon-launcher"]);
   // Trust only the checked PR tree and these project files, never other mods
   // installed in a developer's personal launcher or a local build directory.

@@ -348,6 +348,30 @@ describe("private Minecraft workspace", () => {
     expect((await snap())[1].question).toEqual(waiting.question);
   });
 
+  it("dismisses only the exact superseded question and rejects a closure racing an answer", async () => {
+    await service.players.connect(42, true);
+    const ask = async (id: string) => {
+      await service.handle(42, { tool: "mc_task", args: { ...open, id } }, signal);
+      await service.handle(42, { tool: "mc_ask", args: { task: id, title: "Drop it?", choices: [] } }, signal);
+      return (await service.snapshot(42)).board!.tasks.find(t => t.id === id)!.question!.id;
+    };
+    const first = await ask("old"), second = await ask("other");
+    expect((await store.load(42))!.state.idleSince).toEqual(expect.any(Number));
+    const close = (id: string, closeQuestion?: string, state: "stopped" | "running" = "stopped") =>
+      service.handle(42, { tool: "mc_task", args: { ...open, id, state, closeQuestion } }, signal);
+    await expect(close("old")).rejects.toThrow();
+    await expect(close("old", second)).rejects.toThrow();
+    await expect(close("old", first, "running")).rejects.toThrow();
+    await close("old", first);
+    await expect(service.action(42, { action: "answer", id: first, text: "Yes" })).rejects.toThrow();
+    await service.action(42, { action: "answer", id: second, text: "No" });
+    await expect(close("other", second)).rejects.toThrow();
+    const { tasks, idleSince } = (await store.load(42))!.state;
+    expect(tasks.map(t => t.state)).toEqual(["stopped", "queued"]);
+    expect(tasks[0].question).toBeUndefined();
+    expect(idleSince).toBeUndefined();
+  });
+
   it("resumes an offline join-only goal even when connection finishes the last task", async () => {
     await service.handle(42, { tool: "mc_task", args: { ...open, completeOnConnect: true } }, signal);
     await service.handle(42, { tool: "mc_task", args: { ...open, state: "waiting" } }, signal);
@@ -602,6 +626,25 @@ describe("private Minecraft workspace", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("answers a requested player's unsigned public chat without forwarding commands or other players", async () => {
+    await service.action(42, { action: "settings", ownerName: "Builder" });
+    await service.players.connect(42, true);
+    await service.handle(42, { tool: "mc_chat_style", args: { instructions: "Friendly", publicPlayers: ["builder"] } }, signal);
+    const line = { event: "chat" as const, eventId: "plain", name: "Builder", uuid: "a".repeat(32),
+      authenticated: false, whisper: false, at: Date.now(), text: "Follow me" };
+    await event({ ...line, eventId: "other", name: "Other", uuid: "c".repeat(32) });
+    await event({ ...line, eventId: "missing", uuid: undefined });
+    expect(reply).not.toHaveBeenCalled();
+    await event(line);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledWith({ op: "say", text: "Hello!" }));
+    expect(send).not.toHaveBeenCalled();
+    expect((await service.snapshot(42)).board?.tasks).toEqual([]);
+    await service.players.disconnect(42);
+    await service.players.connect(42, true);
+    await event({ ...line, eventId: "rejoin" });
+    expect(reply).toHaveBeenCalledOnce();
+  });
+
   it("lets the chat model skip a message and drops tone guidance on reconnect", async () => {
     await service.players.connect(42, true);
     await service.handle(42, { tool: "mc_chat_style", args: { instructions: "Use rhymes" } }, signal);
@@ -703,7 +746,7 @@ it.each([undefined, "main"])("limits targeted ore mining while preserving diggin
     expect(settings.developerInstructions).toContain(rule);
     expect(settings.developerInstructions).toContain("breaking ore in the way of a build");
     expect(settings.developerInstructions).toContain("Only Terra can call mc_play");
-    expect(settings.developerInstructions).toContain("combine Horizon actions and Baritone travel");
+    expect(settings.developerInstructions).toContain("prefer Baritone whenever it can safely do the job");
     expect(settings.developerInstructions).toContain("Use all available capacity each trip");
     expect(settings.developerInstructions).not.toContain("Toybox → Minecraft");
     const turn = request.mock.calls.find(([name]) => name === "turn/start")![1];

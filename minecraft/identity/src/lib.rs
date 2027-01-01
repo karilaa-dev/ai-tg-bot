@@ -19,6 +19,35 @@ fn write(host: &dyn ClientHost, name: &str, data: serde_json::Value) {
     let _ = host.data_files().write(&path, data.to_string().as_bytes());
 }
 
+// No Chat Reports sends vanilla translation components without a player packet.
+// Text::plain() alone returns just the translation key. Keep this separate from
+// packet identity even when the displayed name matches an online player.
+fn server_line(mut line: &mod_api::text::Text) -> serde_json::Value {
+    use mod_api::text::TextContent;
+    while let TextContent::Literal(value) = &line.content
+        && value.is_empty()
+        && let [child] = line.children.as_slice()
+    {
+        line = child;
+    }
+    if let TextContent::Translatable { key, arguments, .. } = &line.content
+        && let [peer, body] = arguments.as_slice()
+        && matches!(
+            key.as_str(),
+            "chat.type.text"
+                | "commands.message.display.incoming"
+                | "commands.message.display.outgoing"
+        )
+    {
+        let mut text = body.plain();
+        for child in &line.children {
+            text.push_str(&child.plain());
+        }
+        return json!({"translation": key, "peer": peer.plain(), "text": text});
+    }
+    json!({"text": line.plain()})
+}
+
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
     fn client_connect_pre(&self, _: &dyn ClientHost, _: &mut ClientConnectPreEvent<'_>) -> Flow {
@@ -76,6 +105,7 @@ impl Hooks for Mod {
                     "text": message.body, "signed": message.signed, "timestamp": message.timestamp_ms,
                     "whisper": kind != "minecraft:chat", "outgoing": kind == "minecraft:msg_command_outgoing"})
             }
+            (None, _) if event.sender == 0 => server_line(event.message),
             _ => json!({"text": event.message.plain()}),
         };
         let n = self.serial.fetch_add(1, Relaxed);

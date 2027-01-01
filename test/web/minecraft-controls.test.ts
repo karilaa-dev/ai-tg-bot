@@ -423,6 +423,30 @@ it.each(["queued", "running", "waiting", "paused"] as const)(
   },
 );
 
+it("starts the idle clock after the last action even when older questions remain across sessions", async () => {
+  const advance = idleClock();
+  const questions = ["first", "second"].map(id => ({
+    ...work, id, state: "waiting" as const, question: { id: crypto.randomUUID(), items: [{ title: "Which chest?", choices: [] }] },
+  }));
+  await store.change(user, ({ state }) => { state.tasks.push(...questions); });
+  await players.connect(user, true);
+  await begin();
+  advance(idleLimit);
+  await players.check();
+  expect(logout).not.toHaveBeenCalled();
+  await store.change(user, ({ state }) => { state.tasks[2].state = "done"; });
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(Date.now() + idleLimit);
+  advance(idleLimit - 1);
+  await restartWorker();
+  await waitUntil(async () => expect((await state()).player).toBe("online"));
+  expect(player.setIdleDeadline).toHaveBeenLastCalledWith(Date.now() + 1);
+  advance(1);
+  await players.check();
+  await waitUntil(async () => expect((await state()).player).toBe("offline"));
+  expect(logout).toHaveBeenCalledOnce();
+  expect((await state()).tasks.slice(0, 2)).toEqual(questions);
+});
+
 it("does not count time spent finishing an in-flight command towards the idle period", async () => {
   const advance = idleClock();
   await players.connect(user, true);

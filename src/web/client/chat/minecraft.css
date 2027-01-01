@@ -191,6 +191,7 @@
 /* Keep chat readable with the task list open on a landscape phone or above
    the on-screen keyboard. Every tab and task control remains accessible. */
 @media (max-height: 480px) {
+  .mc-chat-policy { padding: 2px 10px; font-size: 12px; }
   .mc-view .chat-view-header { min-height: 44px; padding-block: 3px; }
   .mc-menu button, .mc-menu button:is(:nth-child(4), :nth-child(7)) { padding-block: 6px; min-height: 32px; }
   .mc-menu button svg { display: none; }

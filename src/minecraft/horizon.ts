@@ -1,4 +1,6 @@
-export const playerRuntime = "horizon-3";
+import { branches, expandLoops } from "./automation.js";
+
+export const playerRuntime = "horizon-4";
 export const maxScriptLength = 4096;
 // Enough for every slot of a double chest and a final verification.
 export const maxScriptLines = 64;
@@ -22,6 +24,9 @@ export const baritoneActions = [
 ];
 export const localCommands = new Map([
   ["help", "help [COMMAND]"],
+  ["repeat", "repeat N ... end (each instruction on a separate line, up to 64 expanded lines)"],
+  ["for", "for x FROM TO ... end (inclusive, ascending or descending). Use $x in the body. Nest up to four levels."],
+  ["if", "if block X Y Z BLOCK [property=value] or if FIELD OP NUMBER. FIELD is health, food, time (0–23999), free (slots), count ITEM. OP is == != < <= > >=. Optional else, finish with end."],
   ["goto", "goto X Y Z [--near R] [--timeout S] (Baritone)"],
   ["horizon", "horizon goto X Y Z [--near R] [--sprint] [--direct] [--timeout S]"],
   ["elytra", "elytra X Y Z [--timeout S]"],
@@ -58,17 +63,25 @@ const guarded = new Map<string, RegExp>([
 // gameplay catalog. horizon-ctl script also accepts undocumented test hooks.
 export function scriptLines(script: string, native?: ReadonlyMap<string, string>): string[] {
   if (typeof script !== "string" || script.length > maxScriptLength) throw new Error("Invalid or oversized Horizon script.");
-  const lines = script.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
-  if (lines.length > maxScriptLines) throw new Error("Use at most " + maxScriptLines + " commands per script.");
+  const source = script.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  if (source.length > maxScriptLines) throw new Error("Use at most " + maxScriptLines + " commands per script.");
+  const invalid = source.findIndex(line => /[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(line));
+  if (invalid >= 0) throw new Error("Line " + (invalid + 1) + ". Invalid gameplay script.");
+  const lines = expandLoops(source, maxScriptLines);
   let canClick = true;
-  return lines.map((raw, index) => {
+  const commands = lines.map((raw, index) => {
     const at = "Line " + (index + 1) + ". ";
     const trimmed = raw.replace(/^ +| +$/g, "");
     const line = trimmed.startsWith("type ") ? trimmed : trimmed.replace(/ +/g, " ");
     const [name, ...args] = line.split(" ");
+    if (line.startsWith("if ") || line === "else" || line === "end") {
+      canClick = false;
+      return line;
+    }
+    if (["if", "for", "repeat"].includes(name)) throw new Error(at + "Check automation syntax with help " + name + ".");
     const rule = guarded.get(name);
     const verb = name === "horizon" ? "goto" : localCommands.has(name) ? undefined : name;
-    if (/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(raw) || !/^[a-z][a-z-]*$/.test(name)
+    if (!/^[a-z][a-z-]*$/.test(name)
       || (name === "type" ? !args.length : /[^a-zA-Z0-9_:.,=+~ -]/.test(line))
       || (verb && (!nativeGameplay.has(verb) || (native && !native.has(verb))))
       || (rule && !rule.test(args.join(" "))) || (name === "hold" && Number(args[1]) > 60))
@@ -92,6 +105,9 @@ export function scriptLines(script: string, native?: ReadonlyMap<string, string>
     if (!["click-slot", "screen", "inventory", "state", "open-inventory", "wait", "sleep"].includes(name)) canClick = false;
     return line;
   });
+  branches(commands);
+  if (commands.join("\n").length > maxScriptLength) throw new Error("Expanded script is too long.");
+  return commands;
 }
 
 export function storageClick(line: string) {

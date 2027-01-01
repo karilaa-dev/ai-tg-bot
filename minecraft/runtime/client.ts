@@ -24,6 +24,8 @@ const status = z.object({
 });
 const disconnected = z.object({ server: z.object({ joined: z.literal(false) }) });
 const chat = z.object({
+  translation: z.enum(["chat.type.text", "commands.message.display.incoming", "commands.message.display.outgoing"]).optional(),
+  peer: z.string().optional(),
   text: z.string(), name: name.nullish(), uuid: uuid.optional(), signed: z.boolean().optional(),
   whisper: z.boolean().optional(), timestamp: z.number().optional(), outgoing: z.boolean().optional(),
 });
@@ -50,6 +52,22 @@ export function chatEvent(raw: unknown, players: Players, me: string): Frame | u
   const { text, uuid, name, signed, timestamp, whisper, outgoing } = parsed.data;
   if (!text) return;
   const system: Frame = { event: "chat", text: text.slice(0, 1024) };
+  // A converted chat component has no signed sender. Never accept packet
+  // credentials, grant owner control, or confirm a send from its display name.
+  const { translation, peer } = parsed.data;
+  if (translation) {
+    if (translation === "commands.message.display.outgoing") return;
+    const whisper = translation === "commands.message.display.incoming";
+    const player = players.find(p => p.name === peer);
+    if (player) {
+      try {
+        recipient(players, player.uuid);
+        if (player.uuid === me) return;
+        return { ...system, uuid: player.uuid, name: player.name, whisper, authenticated: false };
+      } catch { /* Missing or ambiguous names stay read-only. */ }
+    }
+    return { ...system, name: peer?.slice(0, 64), whisper, authenticated: false };
+  }
   if (!uuid || !name || (outgoing && uuid !== me)) return system;
   try { if (recipient(players, uuid) !== name) return system; }
   catch { return system; }

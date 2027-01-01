@@ -1,0 +1,16 @@
+--- a/src/game/world.rs
++++ b/src/game/world.rs
+@@ -72,7 +72,12 @@
+             pos: [m.position.x, m.position.y, m.position.z],
+             yaw: m.yaw,
+             kind: m.kind.id.to_string(),
+-            name: m.custom_name.clone(),
++            // Toybox, 2027-01-01: follow the profile for this player's live entity.
++            name: if m.kind.id == "minecraft:player" {
++                game.remote_player_name(m.id).map(str::to_owned)
++            } else {
++                m.custom_name.clone()
++            },
+         })
+         .collect()
+ }

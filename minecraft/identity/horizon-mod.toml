@@ -1,6 +1,6 @@
 id = "toybox_identity"
 name = "Toybox player identity"
-version = "0.3.0"
+version = "0.3.1"
 description = "Keep the session on one server, report player identities and control travel locally."
 api = "0.2"
 side = "client"

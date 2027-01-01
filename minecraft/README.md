@@ -8,7 +8,7 @@ Each website user can link one Java Edition account and confirm one server runni
 
 - **Bot settings** lets you replace the Java account or the server. Disconnect and let the active turn finish first. Confirm the new profile or server preview before switching. Messages and private files stay in the thread. The game state and model context reset. Recheck owner access after switching servers.
 - **Notebook** shows the server's saved locations, notes and journal. Ask the bot to remember a place with a name, dimension, coordinates and note, or to record a longer observation. Search the locations, copy a position or download the journal as Markdown. You can read them offline.
-- **Connect** joins the game. After 30 minutes with no open tasks, the bot disconnects and stops its Modal VM. Queued, running, paused and waiting tasks keep the player online. Completing or stopping the last task starts a fresh 30 minutes.
+- **Connect** joins the game. The player disconnects and stops its Modal VM after 30 minutes with no tasks left except unanswered questions. Questions stay available on the website. Queued, running, paused and other waiting tasks keep the player online. The controller can close a superseded task by identifying its pending question.
 - **Disconnect** interrupts the bot, logs the owner's decision and preserves open work. The bot waits for a new request. **Resume** continues paused tasks. A new message can also ask it to rejoin. Asking an offline question does not force a connection.
 - **Stop** asks for confirmation, interrupts work, closes tasks and questions, and disconnects. History and files stay in the same thread.
 - **Game chat** records public and private messages and shows the delivery status of replies. The default policy answers direct mentions and private messages. Filter private messages by player to see both sides. Older replies without a saved recipient stay under all private messages. Ask the bot to mute social replies, restore replies to mentions and whispers, or answer a particular Java username. These preferences are independent of owner access.
@@ -25,13 +25,13 @@ Use public chat or whisper to the bot in ordinary language, for example “Check
 
 Use a trusted online-mode server with signed player chat. Horizon must verify the signed message and the player's UUID must match the linked owner and the live player list. Server text, matching display names and unsigned plugin whispers cannot grant control. Server operators can see whispers. Private replies never fall back to public chat.
 
-Only the linked owner’s authenticated messages reach the management chat. Other players can get isolated social replies without access to management history, game actions or private files. The owner can approve a particular request. The controller can send a public line or private message while the agent plays. Owner replies default to private, and the bot avoids emojis unless asked.
+On servers that convert chat to system messages, the player reads standard translated public messages and whispers. It can reply socially when the sender matches a unique online profile. Use the website for commands on these servers. Only the linked owner’s authenticated messages reach the management chat. Other players can get isolated social replies without access to management history, game actions or private files. The owner can approve a particular request. The controller can send a public line or private message while the agent plays. Owner replies default to private, and the bot avoids emojis unless asked.
 
 ## How the player works
 
 Astra manages the conversation, tasks and owner decisions. It hands a running task to one Terra agent. Only that agent can use `mc_play`. Terra can survey the area, craft, build from a Litematica file, harvest, replant, interact with mobs and recover dropped gear. It chooses a short plan, runs the known steps together and checks the result before deciding what to do next.
 
-The player runs [Horizon](https://github.com/horizon-rust/horizon) headlessly with [Horizon Baritone PR #4](https://github.com/luhnox/horizon-baritone/pull/4). Terra can use either one or combine them in a single script. Each leg waits for arrival before the next command. Add `--timeout S` (1–60 seconds) to any travel command. The whole script still has a 75-second limit.
+The player runs [Horizon](https://github.com/horizon-rust/horizon) headlessly with [Horizon Baritone PR #4](https://github.com/luhnox/horizon-baritone/pull/4). Terra prefers Baritone for movement and supported work. It uses Horizon for observations, precise interactions and fallback. For example, `entities 64 minecraft:player` identifies nearby players by entity ID, profile name and UUID. Use `baritone follow player Alice --for 30` to follow the named player and recheck the distance before continuing. Each leg waits for arrival before the next command. Add `--timeout S` (1–60 seconds) to any travel command. The whole script still has a 75-second limit.
 
 - `goto X Y Z [--near R]` walks to a foot block or a radius of 0–9 blocks. Baritone cannot dig or place blocks to clear a route. Use `horizon goto X Y Z [--direct]` for Horizon’s own pathfinder. With `--direct`, it can walk straight toward the target if it cannot find a route. Horizon also handles short moves and local movement inside `collect` and `hunt`.
 - `baritone ACTION --for SECONDS` runs a registered gameplay action for up to 60 seconds. Use `help baritone` for the syntax of pickup, follow, farm, explore, mine, tunnel and navigation goals. For example, `baritone pickup stone_bricks --for 5` targets only dropped stone bricks. `elapsed` and `inactive` mean the process stopped. Verify the result with a world or inventory check. Only request digging for tasks that require it.
@@ -48,6 +48,32 @@ boat 42 18 12 30 16 --timeout 30
 goto 33 64 16 --timeout 10
 state
 ```
+
+Baritone can harvest, replant and pick up drops in one run. Survey the area first. Use a radius entirely within the requested field and keep the right seeds in the hotbar. All supported crops and bare farmland in the radius are eligible. For a uniform field, a single script can do the work and check it.
+
+```text
+baritone farm 8 --for 45
+inventory
+blocks 3 119 4 12 120 10
+entities 12 minecraft:item
+```
+
+For repeated work use `repeat N` or `for x FROM TO` with an inclusive range in either direction. Use one lowercase letter for the variable and reference it with `$x`. Branch on a freshly observed block and optional property, or compare `health`, `food`, `free` inventory slots, `time` of day in ticks, or `count ITEM` to a number. Use `else` for an alternative and `end` to close each block. For example, check a short row within reach and apply bone meal only to newly planted wheat.
+
+```text
+for x 3 5
+  if block $x 120 7 wheat age=0
+    if count bone_meal >= 1
+      select bone_meal
+      interact $x 120 7
+    end
+  end
+end
+blocks 3 120 7 5 120 7
+inventory
+```
+
+Both the worker and player expand and validate scripts before gameplay. Use up to four nested blocks. The limits below also apply after loop expansion. Results and errors use expanded line numbers and mark skipped instructions. Keep inspected slot transfers together before any condition. An unavailable observation or failed action stops execution.
 
 Use `help` inside a script to list available controls or `help drop` to look up one command. Check the item’s components in `inventory` first, especially the map ID for a filled map. If it is in slot 0 and the recipient is nearby, face them and run the following script.
 
@@ -135,7 +161,7 @@ export MINECRAFT_HORIZON_RESOURCES=/path/to/prepared/26.4.1
 bun run minecraft:build
 ```
 
-The builder downloads the [compiled Linux runtime](https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.2/toybox-horizon-linux-x86_64.tar.gz) and verifies its [pinned SHA-256](../scripts/horizon.ts) before extraction. For an offline or prerelease build set `MINECRAFT_HORIZON_NATIVE` to the same archive. Missing or mismatched binaries stop the build.
+The builder downloads the [compiled Linux runtime](https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.3/toybox-horizon-linux-x86_64.tar.gz) and verifies its [pinned SHA-256](../scripts/horizon.ts) before extraction. For an offline or prerelease build set `MINECRAFT_HORIZON_NATIVE` to the same archive. Missing or mismatched binaries stop the build.
 
 Keep the printed build directory private. It includes game resources. Retain a copy outside `dist` before a full app build. To reuse it offline set `MINECRAFT_PLAYER_DIR` to that directory. The build verifies the private archive and rebundles the current relay. The live tests use the same variable to locate `player/relay.mjs`.
 
@@ -143,7 +169,7 @@ Keep the printed build directory private. It includes game resources. Retain a c
 
 ### Updating the native release
 
-Only run `bun run minecraft:native` when updating the native code. The [release builder](../scripts/build-horizon.ts) uses a separate launcher cache under `$XDG_CACHE_HOME/toybox-horizon` or `~/.cache/toybox-horizon`. It verifies the launcher and [Baritone PR #4 at 51ab69c](https://github.com/luhnox/horizon-baritone/commit/51ab69cc0e29c92fbface69886d141c45dee0cf4), then compiles the mods against [Horizon at 66610a2](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186). Use a clean Linux x86-64 build environment with a C linker. GNU patch applies the [takeoff fixes](baritone-elytra.patch) to PR #4. These let the paused search run, preserve its fall limits for launch and avoid lava. The archive includes the modified source. This step needs no Minecraft resources or account.
+Only run `bun run minecraft:native` when updating the native code. The [release builder](../scripts/build-horizon.ts) uses a separate launcher cache under `$XDG_CACHE_HOME/toybox-horizon` or `~/.cache/toybox-horizon`. It verifies the launcher and [Baritone PR #4 at 51ab69c](https://github.com/luhnox/horizon-baritone/commit/51ab69cc0e29c92fbface69886d141c45dee0cf4), then compiles the mods against [Horizon at 66610a2](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186). Use a clean Linux x86-64 build environment with a C linker. GNU patch applies the [takeoff fixes](baritone-elytra.patch) to PR #4. These let the paused search run, preserve its fall limits for launch and avoid lava. The [follow patch](baritone-follow.patch) looks up the current player profile for each entity. The archive includes the modified source. This step needs no Minecraft resources or account.
 
 Pin the next release URL and checksum in [horizon.ts](../scripts/horizon.ts), test the archive with `MINECRAFT_HORIZON_NATIVE`, then attach only `dist/minecraft/toybox-horizon-linux-x86_64.tar.gz` and its `.sha256` to the release. The archive includes the compiled client, native libraries, mod sources and licenses. Never upload the private `horizon.tar.gz` or the prepared player directory.
 

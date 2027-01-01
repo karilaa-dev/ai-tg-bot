@@ -1,0 +1,12 @@
+--- a/src/pathing/movement/movement_helper.rs
++++ b/src/pathing/movement/movement_helper.rs
+@@ -274,7 +274,8 @@
+     if state.is_block("ladder") || (is_climbable(state) && ctx.allow_vines) {
+         return Ternary::Yes;
+     }
+-    if state.is_block("farmland") || state.is_block("dirt_path") || state.is_block("soul_sand") {
++    // Toybox, 2027-01-01: mud also supports walking at a fractional height.
++    if state.is_block("mud") || state.is_block("farmland") || state.is_block("dirt_path") || state.is_block("soul_sand") {
+         return Ternary::Yes;
+     }
+     if state.is_block("ender_chest") || state.is_block("chest") || state.is_block("trapped_chest") {

@@ -4,7 +4,7 @@ import { Loader } from "@cloudflare/kumo/components/loader";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { InventoryViewer, Location, Vitals } from "./minecraft-inventory.js";
 import { IconTerminal2, IconFiles, IconMessageCircle, IconMessage, IconRoute, IconBackpack, IconRobot, IconBook2, IconChevronDown, IconDownload, IconFile, IconListCheck, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconPlug, IconPlugOff } from "@tabler/icons-react";
-import { openTask, type Activity, type BotFile, type Snapshot } from "../../../minecraft/types.js";
+import { keepsPlayerOnline, openTask, type Activity, type BotFile, type Snapshot } from "../../../minecraft/types.js";
 import type { ToyThread } from "../../chat-types.js";
 import { TranscriptSkeleton } from "./transcript.js";
 import { useActivityScrollback } from "./minecraft-history.js";
@@ -343,7 +343,7 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
         {last && <div className="mc-place" data-current={online} title={t.seen + " · " + new Date(last.at).toLocaleString()}>
           <Location last={last} /><Vitals last={last} />
         </div>}
-        {view === "messages" && online && !open.length && <p className="mc-chat-policy">{t.idlePolicy}</p>}
+        {view === "messages" && online && !open.some(keepsPlayerOnline) && <p className="mc-chat-policy">{t.idlePolicy}</p>}
         {view === "messages" && open.length > 0 && <section className="mc-tasks">
           <div className="mc-taskbar">
             <button type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}><IconListCheck size={17} />{t.tasks} · {open.length}<IconChevronDown size={14} /></button>

@@ -4,10 +4,11 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { branches, condition } from "../../src/minecraft/automation.js";
 import { baritoneActions, localCommands, nativeGameplay, scriptLines, scriptTimeoutMs, storageClick } from "../../src/minecraft/horizon.js";
 
 type Row = Record<string, unknown>;
-const separate = /^(?:goto|elytra|boat|boats|baritone|help|type|type-back)(?: |$)/;
+const separate = /^(?:if|else|end|goto|elytra|boat|boats|baritone|help|type|type-back)(?: |$)/;
 
 // The installed reference supplies usage and availability, never permission.
 export function gameplayCatalog(reference: string) {
@@ -28,6 +29,9 @@ const boatScan = z.object({ boats: z.array(z.object({
   id: z.int().positive(), type: z.string().max(96), pos: z.tuple([z.number(), z.number(), z.number()]),
   occupied: z.boolean(), mounted: z.boolean().optional(),
 })).max(16) });
+const profiles = z.array(z.object({
+  id: z.int().nonnegative(), uuid: z.string().regex(/^[0-9a-f]{32}$/), name: z.string().regex(/^[a-zA-Z0-9_]{1,16}$/),
+})).max(40);
 const position = z.tuple([z.int(), z.int(), z.int()]);
 const slot = z.object({
   slot: z.int(), item: z.string().max(160).nullable(), count: z.int().positive().optional(),
@@ -104,6 +108,8 @@ export class HorizonControl {
   private help(name?: string): Row {
     if (!name) return { commands: [...new Set([...this.catalog().keys(), ...localCommands.keys()])].sort() };
     const usage = localCommands.get(name) ?? this.catalog().get(name);
+    const action = baritoneActions.find(a => a.split(" ")[0] === name);
+    if (!usage && action) return { usage: "baritone " + action + " --for SECONDS (1–60)" };
     if (!usage) return { error: "Unknown gameplay command. Use help to list commands." };
     return name === "baritone" ? { usage, actions: baritoneActions } : { usage };
   }
@@ -160,6 +166,24 @@ export class HorizonControl {
     if (goal !== "stopped" || boat !== "stopped") throw new Error("Could not confirm travel stop.");
   }
 
+  private async identifyPlayers(rows: Row[], signal: AbortSignal) {
+    const players = rows.flatMap(row => Array.isArray(row.entities) ? row.entities.slice(0, 40) : [])
+      .filter(e => e?.type === "minecraft:player" && Number.isSafeInteger(e.id) && e.id >= 0);
+    if (!players.length) return;
+    const ids = [...new Set(players.map(e => e.id))].slice(0, 40);
+    try {
+      const response = await this.navigate("goal", "players " + ids.join(" "), AbortSignal.any([signal, AbortSignal.timeout(2000)]));
+      const names = new Map(profiles.parse(JSON.parse(response)).map(p => [p.id, p]));
+      for (const entity of players) {
+        const profile = names.get(entity.id);
+        if (profile) Object.assign(entity, profile);
+      }
+    } catch {
+      // A missing observation must never erase the result of earlier writes.
+      signal.throwIfAborted();
+    }
+  }
+
   private async travel(line: string, signal: AbortSignal): Promise<Row> {
     if (line === "boats") {
       try {
@@ -182,19 +206,38 @@ export class HorizonControl {
     if (status === "timed out") await this.stop();
     const [state] = await this.check(["state"], signal);
     const position = (state.player as Row | undefined)?.block_pos;
+    if (work && status === "invalid" && args[0] === "follow" && args[1] === "player")
+      return { error: "No matching player in range. Check entities 64 minecraft:player before following by name.", position };
     if (work && (status === "inactive" || status === "elapsed")) return { via: "baritone", status, position };
     return status === "arrived" ? { ok: true, via: boat ? "horizon" : "baritone", position }
-      : { error: (boat ? "Horizon boat" : "Baritone " + mode) + " " + status + ". Check state before continuing.", position };
+      : { error: (boat ? "Horizon boat" : "Baritone " + (work ? args[0] : mode)) + " " + status + ". Check state before continuing.", position };
   }
 
   private async execute(lines: string[], signal: AbortSignal) {
     const rows: Row[] = [];
+    const jumps = branches(lines);
     while (rows.length < lines.length) {
+      signal.throwIfAborted();
       const start = rows.length;
       let end = start;
       while (end < lines.length && !separate.test(lines[end])) end++;
       const line = lines[start];
       if (end > start) rows.push(...await this.run(lines.slice(start, end).map(l => l.replace(/^horizon /, "")), signal));
+      else if (line.startsWith("if ") || line === "else") {
+        let take = false;
+        if (line.startsWith("if ")) {
+          const check = condition(line);
+          const [observed] = await this.run([check.command], signal);
+          const value = check.test(observed);
+          if (value === undefined || observed.error) {
+            rows.push({ error: observed.error || "Could not verify condition. Inspect the world.", line: start + 1 });
+            break;
+          }
+          take = value;
+          rows.push({ condition: value });
+        } else rows.push({ skipped: true });
+        if (!take) while (rows.length < jumps.get(start)!) rows.push({ skipped: true });
+      } else if (line === "end") rows.push({ end: true });
       else if (line.startsWith("help")) rows.push(this.help(line.split(" ")[1]));
       else if (line.startsWith("type")) {
         const [current] = await this.check(["screen"], signal);
@@ -237,12 +280,14 @@ export class HorizonControl {
     }
     for (const [i, row] of rows.entries()) {
       const line = lines[i];
+      if (row.skipped) continue;
       if (line.startsWith("interact ")) this.opened = row.error ? undefined : line.split(" ").slice(1, 4).map(Number);
       else if (line === "close" || line === "open-inventory" || /^(?:interact-entity|goto|boat|elytra|horizon|baritone|key|mouse|use-item|hold)\b/.test(line)) this.opened = undefined;
     }
     const last = rows.at(-1)!;
     const failed = typeof last.error === "string";
     const results = rows.map(compact);
+    await this.identifyPlayers(results, signal);
     const result = failed
       ? { results, completed: rows.length - 1, failedLine: rows.length, error: last.error }
       : { results, completed: rows.length };

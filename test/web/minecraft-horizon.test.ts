@@ -8,7 +8,7 @@ import { maxScriptLength, maxScriptLines, scriptLines } from "../../src/minecraf
 
 const signal = new AbortController().signal;
 const nativeUsage = [
-  "state", "inventory", "menu", "screen", "open-inventory", "click-slot SLOT [right] [shift]", "close",
+  "entities", "state", "inventory", "menu", "screen", "open-inventory", "click-slot SLOT [right] [shift]", "close",
   "select SLOT", "drop [all]", "interact X Y Z", "block X Y Z", "blocks", "light", "effects", "break", "place",
   "jump", "goto X Y Z [--direct]", "look-at", "key", "hold", "mouse", "stop", "release", "type TEXT", "type-back", "wait", "sleep",
 ];
@@ -217,6 +217,29 @@ function answerStops(failed?: Channel) {
     answerGoal("stop", failed === "boat" ? "failed" : "stopped", "boat"),
   ]);
 }
+
+it("matches nearby player profiles by observed entity id and follows the requested name", async () => {
+  const profile = { id: 21, name: "Builder", uuid: "b".repeat(32) };
+  const entities = [{ type: "minecraft:player", id: 8 }, { type: "minecraft:player", id: 21 }, { type: "minecraft:cow", id: 1 }];
+  vi.spyOn(control, "run").mockResolvedValueOnce([{ entities }]).mockResolvedValueOnce([{ player: { block_pos: [1, 64, 2] } }]);
+  const scan = control.play("entities 32", undefined, signal);
+  await answerGoal("players 8 21", JSON.stringify([profile]));
+  await expect(scan).resolves.toMatchObject({ results: [{ entities: [
+    { id: 8 }, profile, { id: 1 },
+  ] }] });
+  expect(entities[0]).not.toHaveProperty("name");
+  expect(entities[2]).not.toHaveProperty("name");
+  const plan = control.play("baritone follow player Builder --for 20", undefined, signal);
+  await answerGoal("baritone 20 follow player Builder", "elapsed");
+  await expect(plan).resolves.toMatchObject({ completed: 1, results: [{ via: "baritone", status: "elapsed" }] });
+});
+
+it("reports a missing follow target without switching to a nearby player", async () => {
+  vi.spyOn(control, "run").mockResolvedValueOnce([{ player: { block_pos: [1, 64, 2] } }]);
+  const plan = control.play("baritone follow player Builder --for 10", undefined, signal);
+  await answerGoal("baritone 10 follow player Builder", "invalid");
+  await expect(plan).resolves.toMatchObject({ completed: 0, error: expect.stringContaining("No matching player") });
+});
 
 it("reports elapsed Baritone work as a completed step and continues the same script", async () => {
   const position = [7, 64, -5];
@@ -494,6 +517,21 @@ it("converts hotbar, armor, offhand and durability to the website inventory with
   })).toMatchObject({ selected: 1, slots: [{ slot: 5 }, { slot: 9 }, { slot: 37, maxDamage: 250, damage: 37, enchanted: true }, { slot: 45 }] });
 });
 
+it("reads converted chat and whispers as social messages only and ignores echoes", () => {
+  const me = "a".repeat(32);
+  const peer = { name: "Builder", uuid: "b".repeat(32) };
+  const players = [peer, { name: "astra", uuid: me }];
+  const line = { translation: "chat.type.text", peer: "Builder", text: "Привет, astra!" };
+  expect(chatEvent(line, players, me)).toEqual({ event: "chat", text: line.text, ...peer, authenticated: false, whisper: false });
+  const dm = { ...line, translation: "commands.message.display.incoming", signed: true, timestamp: Date.now(), ...peer };
+  expect(chatEvent(dm, players, me)).toMatchObject({ ...peer, authenticated: false, whisper: true });
+  expect(chatEvent({ ...dm, translation: "commands.message.display.outgoing" }, players, me)).toBeUndefined();
+  expect(chatEvent({ ...line, peer: "astra" }, players, me)).toBeUndefined();
+  for (const roster of [[], [...players, { name: "builder", uuid: "d".repeat(32) }], [...players, peer]]) {
+    expect(chatEvent(dm, roster, me)).toEqual({ event: "chat", text: line.text, name: "Builder", whisper: true, authenticated: false });
+  }
+});
+
 it("only authenticates fresh signed player messages matching the live UUID and name", () => {
   const me = "a".repeat(32);
   const owner = { uuid: "b".repeat(32), name: "Builder" };
@@ -573,4 +611,56 @@ it.each(["cancel", "close", "disconnect"])("rejects a script interrupted by %s d
       reason === "disconnect" ? { message: "Player disconnected." } : { name: "AbortError" });
     expect(stop).toHaveBeenCalledTimes(reason === "close" ? 0 : 1);
   } finally { await client.close(); }
+});
+
+it("preflights bounded loops and all conditional branches before gameplay", async () => {
+  const run = vi.spyOn(control, "run");
+  for (const script of [
+    "repeat 0\njump\nend", "repeat 9\nrepeat 8\njump\nend\nend", "repeat 2\nend",
+    "for x 1 3\nfor x 1 2\njump\nend\nend", "for x 1 3\nblock $z 70 1\nend",
+    "if food > 10\njump", "if health > 0\njump\nelse\ncommand stop\nend",
+    "if count stone >= 1\nclick-slot 300 shift\nend", "if food < 6\nkey t tap\nend",
+    "if block 1 2 3 wheat age=7;quit\njump\nend", "if time < 2\nstate\nelse\nstate\nelse\njump\nend",
+    "if food < 8\nstate\nend\nend", "else\njump", "repeat 2\nchat hello\nend",
+  ]) await expect(control.play("jump\n" + script, undefined, signal), script).rejects.toThrow();
+  expect(run).not.toHaveBeenCalled();
+  expect(scriptLines("for x 1 -1\n  repeat 2\n    block $x 70 1\n  end\nend"))
+    .toEqual([1, 1, 0, 0, -1, -1].map(x => "block " + x + " 70 1"));
+});
+
+it("checks each crop and item count live and skips changes to mature plants", async () => {
+  const crop = (age: number) => [{ block: "minecraft:wheat", state: "minecraft:wheat[age=" + age + "]", loaded: true }];
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce(crop(7)).mockResolvedValueOnce(crop(0))
+    .mockResolvedValueOnce([{ counts: { "minecraft:bone_meal": 2 } }]).mockResolvedValueOnce([{ ok: true }, { ok: true }]);
+  const script = "for x 4 5\nif block $x 70 1 wheat age=0\nif count bone_meal >= 1\nselect bone_meal\ninteract $x 70 1\nend\nend\nend";
+  const result = await control.play(scriptLines(script).join("\n"), undefined, signal);
+  expect(result.completed).toBe(12);
+  expect(result.results[0]).toEqual({ condition: false });
+  expect(result.results[3]).toEqual({ skipped: true });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([
+    ["block 4 70 1"], ["block 5 70 1"], ["inventory"], ["select bone_meal", "interact 5 70 1"],
+  ]);
+});
+
+it("can run Baritone in a conditional and stops safely when an observation is unavailable", async () => {
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ time: { time_of_day: 2000 } }])
+    .mockResolvedValueOnce([{ hotbar: [], main: [] }])
+    .mockResolvedValueOnce([{ player: { block_pos: [8, 119, 7] } }])
+    .mockResolvedValueOnce([{ loaded: false }]);
+  const script = ["if time >= 13000", "goto 1 2 3", "else", "if free > 0", "baritone farm 8 --for 45", "end", "end",
+    "if block 1 2 3 wheat age=7", "break 1 2 3", "else", "jump", "end"].join("\n");
+  const plan = control.play(script, undefined, signal);
+  await answerGoal("baritone 45 farm 8", "inactive");
+  const result = await plan;
+  expect(result).toMatchObject({ completed: 7, failedLine: 8, error: expect.stringContaining("verify condition") });
+  expect(result.results[4]).toMatchObject({ status: "inactive", via: "baritone" });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["state"], ["inventory"], ["state"], ["block 1 2 3"]]);
+});
+
+it("supports direct help for Baritone commands and short automation examples", async () => {
+  const { results } = await control.play("help follow\nhelp farm\nhelp if\nhelp for", undefined, signal);
+  expect(results[0].usage).toContain("baritone follow");
+  expect(results[1].usage).toContain("baritone farm");
+  expect(results[2].usage).toContain("if block");
+  expect(results[3].usage).toContain("$x");
 });

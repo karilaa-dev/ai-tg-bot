@@ -12,7 +12,7 @@ import type { MinecraftMeter } from "./agents.js";
 import { fileType } from "./files.js";
 import { initializeNotebook } from "./notebook.js";
 import { recordStorage, storageSchema } from "./storage.js";
-import { maxMinecraftFile, openTask, type Activity, type Board, type BotFile, type Profile, type ServerInfo } from "./types.js";
+import { maxMinecraftFile, keepsPlayerOnline, openTask, type Activity, type Board, type BotFile, type Profile, type ServerInfo } from "./types.js";
 
 export interface State extends Board {
   codex?: string;
@@ -252,10 +252,10 @@ export class MinecraftStore {
       const log = (entry: Entry) => this.append(tx, bot.thread, { session: bot.state.session ?? session, ...entry }, bot.state.last?.dimension);
       const wasOnline = bot.state.player === "online";
       const result = await action(bot, log, tx);
-      // Track the empty board at the same transaction boundary as task
+      // Track idle time at the same transaction boundary as task
       // changes. Telemetry and worker reattachment leave the clock alone.
       const { state } = bot;
-      if ((state.player === "online" || state.player === "recovering") && !state.inFlight && !state.tasks.some(openTask))
+      if ((state.player === "online" || state.player === "recovering") && !state.inFlight && !state.tasks.some(keepsPlayerOnline))
         state.idleSince ??= Date.now();
       else delete state.idleSince;
       // Charge one interval per connected player, including pauses and

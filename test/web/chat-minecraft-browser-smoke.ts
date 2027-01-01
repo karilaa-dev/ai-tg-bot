@@ -153,7 +153,7 @@ try {
   await page.locator(".mc-server").getByText(/Calcite/).waitFor();
   if (!live) await page.locator(".mc-server img").waitFor();
   await page.locator(".mc-owner-review").getByText("Builder").waitFor();
-  const idlePolicy = page.getByText("The bot disconnects after 30 minutes with no open tasks.");
+  const idlePolicy = page.getByText("The bot disconnects after 30 idle minutes. Unanswered questions stay saved.");
   await idlePolicy.waitFor();
   await screenshot("confirm");
   await button("Add to Toybox").click();
@@ -283,7 +283,7 @@ try {
   await input.press("Enter");
   const card = page.locator(".chat-question-choices");
   await card.waitFor({ timeout: live ? 120000 : 12000 });
-  await idlePolicy.waitFor({ state: "hidden" });
+  await idlePolicy.waitFor();
   await screenshot("question");
   if (!live) {
     // Dismissing in another tab must leave this tab's task answerable.

@@ -20,7 +20,7 @@ import { openTask, type BotFile, type Snapshot } from "./types.js";
 
 // App Server binds dynamic tools on thread/start. Preserve the visible history
 // of older tool sets but roll the native context forward once on upgrade.
-const toolVersion = 9;
+const toolVersion = 10;
 const ownerName = z.string().trim().regex(/^[a-zA-Z0-9_]{0,16}$/);
 type Contact = { uuid: string; session: string; replyId: string; text: string; at: number; answered?: boolean };
 export const actionSchema = z.discriminatedUnion("action", [
@@ -430,13 +430,18 @@ export class MinecraftService {
         return this.handle(user, { tool: "mc_status", args: {} }, signal);
       case "mc_task": return this.store.change(user, async ({ state }, log) => {
         signal.throwIfAborted();
-        const { first, ...next } = call.args;
+        const { first, closeQuestion, ...next } = call.args;
         const previous = state.tasks.find(t => t.id === next.id);
-        if (previous && (!openTask(previous) || previous.question || (state.inFlight === next.id && next.state !== "running")))
+        // Only close the exact pending question seen by the controller. An
+        // intervening answer or a replacement question invalidates the request.
+        if (closeQuestion !== previous?.question?.id || (closeQuestion && openTask(next)))
+          throw conflict("Check mc_status before closing a superseded question.");
+        if (previous && (!openTask(previous) || (state.inFlight === next.id && next.state !== "running")))
           throw conflict("Task closed, awaiting an answer, or in progress.");
         if (!previous && state.tasks.filter(openTask).length >= 50) throw conflict("Finish an open task first.");
         if (next.completeOnConnect && state.inFlight === next.id) throw conflict("Finish the current action first.");
         const task = previous ? Object.assign(previous, next) : next;
+        if (closeQuestion && previous) delete previous.question;
         completeConnectionTask(task, state);
         if (!previous || first) {
           state.tasks = state.tasks.filter(t => t.id !== task.id);
@@ -471,7 +476,7 @@ export class MinecraftService {
       }
       case "mc_chat_style":
         signal.throwIfAborted();
-        this.players.setChatStyle(user, bot.state.session, call.args.instructions);
+        this.players.setChatStyle(user, bot.state.session, call.args.instructions, call.args.publicPlayers);
         return "Updated chat guidance for this connection.";
       case "prepare_response": {
         const files = await Promise.all([...new Set(call.args.file_ids ?? [])].map(id => this.store.fileInfo(user, bot.thread, id)));

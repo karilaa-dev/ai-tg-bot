@@ -51,5 +51,7 @@ export interface Snapshot {
   live?: LiveReply; terraLive?: LiveReply; terra?: Activity[]; compacting?: MessageDetails["action"]; responding?: boolean; autoLoadMaxBytes?: number;
 }
 export const openTask = (task: Task) => task.state !== "stopped" && task.state !== "done";
+// An unanswered question survives logout, but needs no running player VM.
+export const keepsPlayerOnline = (task: Task) => openTask(task) && !task.question;
 export { MAX_FILE_BYTES as maxMinecraftFile } from "../files/limits.js";
 export const protocol = 779;
