@@ -16,7 +16,7 @@ export const nativeAsset = "toybox-horizon-linux-x86_64.tar.gz";
 // Keep reusing this exact release across app updates until the native code changes.
 export const runtime = {
   url: "https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.1/" + nativeAsset,
-  sha256: "0dc1f7627957efb8a646cef05030801f0a134356f55e5b20842166b2077e6054",
+  sha256: "e162b90b753b7d976a121c65a34ba1a7f70bb7116f22d226797d6312e5b77f10",
 };
 
 // https://github.com/luhnox/horizon-baritone/pull/4. The PR uses game internals.

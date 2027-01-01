@@ -135,6 +135,7 @@ fn toybox_navigation(game: &mut crate::game::Game<'_>) {
                                 (p.position.x - f64::from(target[0]) - 0.5)
                                     .hypot(p.position.z - f64::from(target[2]) - 0.5)
                                     <= 16.0
+                                    && (p.position.y - f64::from(target[1])).abs() <= 4.0
                             })
                     }
                 };

@@ -134,8 +134,13 @@ export class HorizonControl {
 
   private async travel(line: string, signal: AbortSignal): Promise<Row> {
     if (line === "boats") {
-      const reply = await this.navigate("boat", "list", AbortSignal.any([signal, AbortSignal.timeout(5000)]));
-      return boatScan.parse(JSON.parse(reply));
+      try {
+        const reply = await this.navigate("boat", "list", AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+        return boatScan.parse(JSON.parse(reply));
+      } catch {
+        signal.throwIfAborted();
+        return { error: "Horizon boat scan failed. Check state before continuing." };
+      }
     }
     const [command, seconds] = line.split(" --timeout ");
     const [mode, ...args] = command.split(" ");

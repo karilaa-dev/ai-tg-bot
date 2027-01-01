@@ -5,6 +5,7 @@ import type { AppConfig } from "../config.js";
 import { raceWithAbort } from "../files/cancel.js";
 import { createModalClient, MAX_LIFETIME_MS, sandboxGoneAtExecStart } from "../modal/client.js";
 import { MODAL_REQUESTS } from "../modal/resources.js";
+import { playerRuntime } from "./horizon.js";
 import type { Bot } from "./store.js";
 import { resolveServer } from "./server.js";
 
@@ -17,7 +18,7 @@ export interface Player {
 const frameSchema = z.object({
   id: z.string().optional(), result: z.unknown().optional(), error: z.string().optional(),
   event: z.enum(["attached", "ready", "chat", "left", "status", "death", "inventory"]).optional(),
-  login: z.boolean().optional(), uuid: z.string().nullish(), name: z.string().nullish(), text: z.string().optional(),
+  runtime: z.string().optional(), login: z.boolean().optional(), uuid: z.string().nullish(), name: z.string().nullish(), text: z.string().optional(),
   whisper: z.boolean().optional(), authenticated: z.boolean().optional(), reason: z.string().nullish(), eventId: z.string().optional(),
   inventory: z.object({ selected: z.number().int().min(0).max(8), slots: z.array(z.object({
     slot: z.number().int().min(5).max(45), item: z.string().max(160), count: z.number().int(),
@@ -33,7 +34,6 @@ export interface GameProvider {
   terminate(bot: Bot): Promise<void>;
   close(): void;
 }
-const runtime = "horizon-2";
 const relay = ["node", "/opt/horizon/relay.mjs"];
 export class PlayerGone extends Error {}
 export class PlayerNotReady extends Error {}
@@ -51,7 +51,7 @@ export class ModalPlayers implements GameProvider {
       if (!bot.state.session || !bot.thread || tags.session !== bot.state.session || tags.bot !== bot.thread) throw new PlayerGone();
       // An incompatible relay cannot be reattached. Stop only the matching
       // session so that its name is free for the next login.
-      if (attach && tags.runtime !== runtime) {
+      if (attach && tags.runtime !== playerRuntime) {
         await vm.terminate({ wait: true });
         throw new PlayerGone();
       }
@@ -92,7 +92,7 @@ export class ModalPlayers implements GameProvider {
         timeoutMs: MAX_LIFETIME_MS, includeOidcIdentityToken: false,
         // Billing groups sandbox costs by the volume tag, even for players
         // without a mounted volume.
-        tags: { bot: bot.thread, session: bot.state.session, runtime, volume: "mc-" + bot.thread },
+        tags: { bot: bot.thread, session: bot.state.session, runtime: playerRuntime, volume: "mc-" + bot.thread },
         command: [...relay, String(bot.server.protocol)],
       });
     } else vm = await this.existing(bot, true);
@@ -169,6 +169,7 @@ export async function connectPlayer(vm: { detach(): void; terminate(options: { w
     },
   };
   async function read() {
+    let attached = false;
     const decoder = new TextDecoder();
     let partial = "";
     for await (const chunk of process.stdout) {
@@ -180,8 +181,16 @@ export async function connectPlayer(vm: { detach(): void; terminate(options: { w
         if (closed.signal.aborted) return;
         if (line.length > 2 ** 21) throw new Error("Oversized game response");
         const frame = frameSchema.parse(JSON.parse(line));
-        if (frame.event === "attached" && frame.login) {
-          if (!login) throw new PlayerGone();
+        // Tags identify the intended build. Require the running image to confirm
+        // its protocol before sending credentials or accepting replayed events.
+        if (!attached) {
+          if (frame.event !== "attached" || frame.runtime !== playerRuntime || frame.login !== !!login) {
+            if (login) throw new PlayerNotReady("Incompatible Minecraft player image");
+            await vm.terminate({ wait: true });
+            throw new PlayerGone();
+          }
+          attached = true;
+          if (!login) continue;
           const payload = login;
           login = undefined;
           await send(payload);

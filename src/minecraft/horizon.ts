@@ -1,5 +1,6 @@
 // Use native travel hooks between batches of horizon-ctl commands. Never
 // forward commands for chat, networking, files, debug hooks or other worlds.
+export const playerRuntime = "horizon-2";
 export const maxScriptLength = 4096;
 // Enough for every slot of a double chest and a final verification.
 export const maxScriptLines = 64;

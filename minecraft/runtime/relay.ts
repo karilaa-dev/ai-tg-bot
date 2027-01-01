@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { playerIdleMs } from "../../src/minecraft/horizon.js";
+import { playerIdleMs, playerRuntime } from "../../src/minecraft/horizon.js";
 import type { Frame } from "../../src/minecraft/modal.js";
 import { Client } from "./client.js";
 
@@ -121,7 +121,7 @@ function serve(protocol: string) {
     sent = 0;
     peer.on("error", () => peer.destroy()).on("drain", pump);
     peer.once("close", () => { if (controller === peer) detach(); });
-    peer.write(JSON.stringify({ event: "attached", login: login && !ended }) + "\n");
+    peer.write(JSON.stringify({ event: "attached", runtime: playerRuntime, login: login && !ended }) + "\n");
     pump();
     const reader = createInterface({ input: peer });
     reader.on("error", () => peer.destroy());

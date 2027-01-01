@@ -162,17 +162,33 @@ it("batches Horizon commands around boat waypoints, walking and Elytra travel in
 it.each([
   ["invalid JSON", '{"boats":'],
   ["invalid boat", '{"boats":[{"id":0,"type":"minecraft:oak_boat","pos":[0,63,2],"occupied":false}]}'],
-])("stops both controllers on a malformed boat list (%s) without proceeding", async (_, reply) => {
-  const client = new Client(dir, vi.fn(), vi.fn());
-  client["control"] = control;
-  const run = vi.spyOn(control, "run").mockResolvedValue([{ ok: true }, { ok: true }]);
-  try {
-    const pending = expect(client.run({ op: "script", script: "boats\njump" })).rejects.toThrow();
-    await answerGoal("list", reply, "boat");
-    await answerStops();
-    await pending;
-    expect(run.mock.calls.map(([lines]) => lines)).toEqual([["stop", "release"]]);
-  } finally { await client.close(); }
+])("retains completed actions when a boat scan fails (%s)", async (_, reply) => {
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ ok: true }, { ok: true }]);
+  const plan = control.play("select 1\nplace 1 2 3\nboats\njump", undefined, signal);
+  await answerGoal("list", reply, "boat");
+  const error = expect.stringMatching(/boat scan failed/i);
+  await expect(plan).resolves.toMatchObject({ completed: 2, failedLine: 3, error,
+    results: [{ ok: true }, { ok: true }, { line: 3, error }] });
+  expect(run.mock.calls.map(([lines]) => lines)).toEqual([["select 1", "place 1 2 3"]]);
+});
+
+it("reports the failed scan line on timeout without running the rest", async () => {
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const run = vi.spyOn(control, "run").mockResolvedValueOnce([{ ok: true }]);
+  const plan = control.play("jump\nboats\nselect 1", undefined, signal);
+  await waitForGoal("list", "boat");
+  deadline.abort();
+  await expect(plan).resolves.toMatchObject({ completed: 1, failedLine: 2, error: expect.stringMatching(/boat scan failed/i) });
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("propagates parent cancellation during a boat scan", async () => {
+  const cancel = new AbortController();
+  const plan = control.play("boats", undefined, cancel.signal);
+  await waitForGoal("list", "boat");
+  cancel.abort(new Error("cancelled by owner"));
+  await expect(plan).rejects.toThrow("cancelled by owner");
 });
 
 it.each([

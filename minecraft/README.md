@@ -34,7 +34,7 @@ Astra manages the conversation, tasks and owner decisions. It hands a running ta
 The player runs [Horizon](https://github.com/horizon-rust/horizon) headlessly with [Horizon Baritone PR #4](https://github.com/luhnox/horizon-baritone/pull/4). Terra can use either one or combine them in a single script. Each leg waits for arrival before the next command. Add `--timeout S` (1–60 seconds) to any travel command. The whole script still has a 75-second limit.
 
 - `goto X Y Z [--near R]` walks to a foot block or a radius of 0–9 blocks. Baritone cannot dig or place blocks to clear a route. Horizon handles short moves and local movement inside `collect` and `hunt`.
-- `elytra X Y Z` asks Baritone to take off, steer, use rockets and land near the target. Equip usable wings and carry at least six plain rockets. Choose a high, clear ledge and open landing area. Terra checks the resulting position before walking the last stretch. An interrupted flight may leave the player airborne.
+- `elytra X Y Z` asks Baritone to take off, steer, use rockets and land near the target. Equip usable wings and carry at least six plain rockets. Choose a high, clear ledge and open landing area. A successful flight ends on the ground within 16 blocks horizontally and four vertically. Check the landing position before walking the last stretch. An interrupted flight may leave the player airborne.
 - `boats` lists the nearest 16 boats within 32 blocks, their entity IDs, positions and occupancy. Walk within reach of an empty boat. Use `boat ID X Z [X Z ...]` for one to eight waypoints. Horizon boards, steers between them and dismounts at the last one. Use open water and choose waypoints around obstacles. A blocked route stops the script.
 
 ### Terra scripts
