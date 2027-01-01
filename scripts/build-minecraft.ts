@@ -38,7 +38,7 @@ async function addResources(resources: string, player: string) {
 }
 
 // The result can be reused offline, including after a nightly leaves GitHub.
-// Always rebundle the relay with the worker's exact gameplay grammar.
+// Always rebundle the relay with the worker's gameplay controls.
 export async function prepare(directory: string, input?: string, resources = process.env.MINECRAFT_HORIZON_RESOURCES,
   native = process.env.MINECRAFT_HORIZON_NATIVE) {
   if (!input && !resources) throw new Error("Set MINECRAFT_HORIZON_RESOURCES to prepared Java 26.4.1 resources, or MINECRAFT_PLAYER_DIR to a previous build.");

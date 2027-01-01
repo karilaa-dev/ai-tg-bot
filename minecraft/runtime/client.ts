@@ -191,6 +191,13 @@ export class Client {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(scriptTimeoutMs)]);
     try {
       const result = await this.control.play(cmd.script, cmd.inspection, signal);
+      if ("cleanupError" in result) {
+        // Retry through the full emergency stop. If it also fails, let the
+        // relay queue the actual script result before closing the session.
+        try { await this.control.stop(); }
+        catch { return { ...result, disconnect: true }; }
+        return result;
+      }
       // An unavailable snapshot can wait for the observer's next poll. The
       // script already ran, and losing its result could cause duplicate work.
       await this.poll();

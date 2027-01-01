@@ -15,8 +15,8 @@ export const cache = resolve(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cac
 export const nativeAsset = "toybox-horizon-linux-x86_64.tar.gz";
 // Keep reusing this exact release across app updates until the native code changes.
 export const runtime = {
-  url: "https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.1/" + nativeAsset,
-  sha256: "e162b90b753b7d976a121c65a34ba1a7f70bb7116f22d226797d6312e5b77f10",
+  url: "https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.2/" + nativeAsset,
+  sha256: "adac499df7d3e6c464942b9f8b75e4ae27636e0737bcc7374a2c2291065d562f",
 };
 
 // https://github.com/luhnox/horizon-baritone/pull/4. The PR uses game internals.

@@ -1,13 +1,29 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { scriptLines, scriptTimeoutMs, storageClick } from "../../src/minecraft/horizon.js";
+import { baritoneActions, localCommands, nativeGameplay, scriptLines, scriptTimeoutMs, storageClick } from "../../src/minecraft/horizon.js";
 
 type Row = Record<string, unknown>;
-const travel = /^(?:goto |elytra |boat |boats$)/;
+const separate = /^(?:goto|elytra|boat|boats|baritone|help|type|type-back)(?: |$)/;
+
+// The installed reference supplies usage and availability, never permission.
+export function gameplayCatalog(reference: string) {
+  const commands = new Map<string, string>();
+  for (const line of reference.split("\n")) {
+    const entry = /^\| `(([a-z-]+)[^`]*)` \| [^|]+ \| ([^|]+)/.exec(line);
+    if (!entry) continue;
+    const [, usage, verb, description] = entry;
+    if (nativeGameplay.has(verb))
+      commands.set(verb, usage.replaceAll("\\|", "|") + " — " + description.trim());
+  }
+  commands.set("effects", "effects");
+  commands.set("type", "type TEXT in an open sign, book or station");
+  commands.set("type-back", "type-back in an open station");
+  return commands;
+}
 const boatScan = z.object({ boats: z.array(z.object({
   id: z.int().positive(), type: z.string().max(96), pos: z.tuple([z.number(), z.number(), z.number()]),
   occupied: z.boolean(), mounted: z.boolean().optional(),
@@ -38,7 +54,7 @@ export function playerInventory(raw: unknown) {
   ] };
 }
 
-const container = z.object({ container: position, slots: z.array(slot), carried: z.null() });
+const container = z.object({ container: position, slots: z.array(slot), carried: slot.omit({ slot: true }).nullable() });
 export function storageContents(screen: unknown, block: Row, dimension: string) {
   const parsed = container.safeParse(screen);
   if (!parsed.success) return;
@@ -66,7 +82,7 @@ function compact(row: Row) {
   const copy = { ...row };
   for (const key of ["hotbar", "main", "armor", "slots"] as const) {
     const values = copy[key];
-    if (Array.isArray(values)) copy[key] = values.filter(s => s.item);
+    if (Array.isArray(values)) copy[key] = values.filter(s => s.item || s.stack);
   }
   if (Array.isArray(row.entities) && row.entities.length > 40) {
     copy.entities = row.entities.slice(0, 40);
@@ -79,6 +95,18 @@ export class HorizonControl {
   private inspection?: { id: string; menu: string };
   private opened?: number[];
   constructor(private readonly cli: string, private readonly socket: string, private readonly mod: string) {}
+
+  private commands?: Map<string, string>;
+  catalog() {
+    return this.commands ??= gameplayCatalog(execFileSync(this.cli, ["help", "--markdown"], { encoding: "utf8", timeout: 5000 }));
+  }
+
+  private help(name?: string): Row {
+    if (!name) return { commands: [...new Set([...this.catalog().keys(), ...localCommands.keys()])].sort() };
+    const usage = localCommands.get(name) ?? this.catalog().get(name);
+    if (!usage) return { error: "Unknown gameplay command. Use help to list commands." };
+    return name === "baritone" ? { usage, actions: baritoneActions } : { usage };
+  }
 
   // One native invocation per run of ordinary Horizon commands. No shell, source files,
   // --keep-going, or evaluation of player-supplied code.
@@ -142,16 +170,19 @@ export class HorizonControl {
         return { error: "Horizon boat scan failed. Check state before continuing." };
       }
     }
-    const [command, seconds] = line.split(" --timeout ");
+    const work = line.startsWith("baritone ");
+    const [command, seconds] = line.split(work ? " --for " : " --timeout ");
     const [mode, ...args] = command.split(" ");
     const boat = mode === "boat";
-    const payload = mode === "goto" ? [...args.slice(0, 3), args[4] ?? "0"].join(" ") : boat ? args.join(" ") : command;
-    const deadline = AbortSignal.timeout(Number(seconds ?? 60) * 1000);
+    const payload = work ? ["baritone", seconds, ...args].join(" ")
+      : mode === "goto" ? [...args.slice(0, 3), args[4] ?? "0"].join(" ") : boat ? args.join(" ") : command;
+    const deadline = AbortSignal.timeout(Number(seconds ?? 60) * 1000 + (work ? 2000 : 0));
     const status = await this.navigate(boat ? "boat" : "goal", payload, AbortSignal.any([signal, deadline]))
       .catch(error => { if (deadline.aborted && !signal.aborted) return "timed out"; throw error; });
     if (status === "timed out") await this.stop();
     const [state] = await this.check(["state"], signal);
     const position = (state.player as Row | undefined)?.block_pos;
+    if (work && (status === "inactive" || status === "elapsed")) return { via: "baritone", status, position };
     return status === "arrived" ? { ok: true, via: boat ? "horizon" : "baritone", position }
       : { error: (boat ? "Horizon boat" : "Baritone " + mode) + " " + status + ". Check state before continuing.", position };
   }
@@ -161,9 +192,16 @@ export class HorizonControl {
     while (rows.length < lines.length) {
       const start = rows.length;
       let end = start;
-      while (end < lines.length && !travel.test(lines[end])) end++;
-      if (start === end) rows.push(await this.travel(lines[start], signal));
-      else rows.push(...await this.run(lines.slice(start, end), signal));
+      while (end < lines.length && !separate.test(lines[end])) end++;
+      const line = lines[start];
+      if (end > start) rows.push(...await this.run(lines.slice(start, end).map(l => l.replace(/^horizon /, "")), signal));
+      else if (line.startsWith("help")) rows.push(this.help(line.split(" ")[1]));
+      else if (line.startsWith("type")) {
+        const [current] = await this.check(["screen"], signal);
+        const editors = line === "type-back" ? ["station"] : ["sign", "book", "station"];
+        if (!editors.includes(String(current.screen))) rows.push({ error: "Open a sign, book or station editor first." });
+        else rows.push(...await this.run([line === "type-back" ? line : "type " + JSON.stringify(line.slice(5))], signal));
+      } else rows.push(await this.travel(line, signal));
       const last = rows.at(-1)!;
       if (last.error) {
         last.line = rows.length;
@@ -174,7 +212,7 @@ export class HorizonControl {
   }
 
   async play(script: string, inspection: string | undefined, signal: AbortSignal) {
-    const lines = scriptLines(script);
+    const lines = scriptLines(script, this.catalog());
     const seen = this.inspection;
     this.inspection = undefined;
     const clicks = lines.filter(line => line.startsWith("click-slot "));
@@ -182,21 +220,34 @@ export class HorizonControl {
       const [before] = await this.check(["screen"], signal);
       if (before.container || inspection || clicks.some(storageClick)) {
         if (!before.container || !seen || seen.id !== inspection || JSON.stringify(before) !== seen.menu
-          || clicks.some((line, i) => !line.endsWith(" shift") || line !== lines[i]) || lines.includes("open-inventory"))
-          return { completed: 0, failedLine: 1, results: [], error: "Storage changed or missing inspection. Read screen before shift-clicking." };
+          || clicks.some((line, i) => line !== lines[i]) || lines.includes("open-inventory"))
+          return { completed: 0, failedLine: 1, results: [], error: "Storage changed or missing inspection. Read screen before clicking, then start with the slot clicks." };
       }
     }
-    const rows = await this.execute(lines, signal);
+    let rows: Row[];
+    let released = true;
+    try {
+      rows = await this.execute(lines, signal);
+    } finally {
+      // A failed line can skip a matching key-up or mouse-up.
+      if (lines.some(l => /^(?:key|mouse|hold) /.test(l))) {
+        try { await this.check(["release"], AbortSignal.timeout(2000)); }
+        catch { released = false; }
+      }
+    }
     for (const [i, row] of rows.entries()) {
       const line = lines[i];
       if (line.startsWith("interact ")) this.opened = row.error ? undefined : line.split(" ").slice(1, 4).map(Number);
-      else if (line === "close" || line === "open-inventory" || /^(?:interact-entity|goto|boat|elytra) /.test(line)) this.opened = undefined;
+      else if (line === "close" || line === "open-inventory" || /^(?:interact-entity|goto|boat|elytra|horizon|baritone|key|mouse|use-item|hold)\b/.test(line)) this.opened = undefined;
     }
     const last = rows.at(-1)!;
     const failed = typeof last.error === "string";
     const results = rows.map(compact);
-    if (failed) return { results, completed: rows.length - 1, failedLine: rows.length, error: last.error };
-    const result = { results, completed: rows.length };
+    const result = failed
+      ? { results, completed: rows.length - 1, failedLine: rows.length, error: last.error }
+      : { results, completed: rows.length };
+    if (!released) return { ...result, cleanupError: "Input release failed. Verify state before continuing. Do not replay completed actions." };
+    if (failed) return result;
     if (lines.at(-1) !== "screen" || !last.container) return result;
     // Remote double and ender chests use a sentinel instead of a single
     // block position. Bind them to the actual block we just interacted with.

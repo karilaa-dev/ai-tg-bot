@@ -150,8 +150,10 @@ function serve(protocol: string) {
         if (typeof cmd.id !== "string") return peer.destroy();
         const id: string = cmd.id;
         if (cmd.op === "logout") return endSession({ id, result: { loggedOut: true } });
-        void client.run(cmd).then(result => emit({ id, result }),
-          () => emit({ id, error: "Action interrupted or unavailable. Check the world before retrying." }));
+        void client.run(cmd).then(result => {
+          if ("disconnect" in result) endSession({ id, result });
+          else emit({ id, result });
+        }, () => emit({ id, error: "Action interrupted or unavailable. Check the world before retrying." }));
       } catch { peer.destroy(); }
     });
   }
