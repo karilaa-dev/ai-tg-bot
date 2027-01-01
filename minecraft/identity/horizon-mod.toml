@@ -50,3 +50,14 @@ bindings = [
     { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
     { name = "words", ty = "&[&str]", value = "words" },
 ]
+
+[[native.mixin]]
+id = "sneak_guard"
+target = "horizon_client::game::agent::Game::step_task"
+kind = "HEAD"
+cancellable = true
+helper = "src/sneak_guard.rs"
+bindings = [
+    { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+    { name = "kind", ty = "&mut TaskKind", value = "kind" },
+]

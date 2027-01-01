@@ -224,20 +224,25 @@ describe("private Minecraft workspace", () => {
     expect((await task("ceiling", "running")).executorName).not.toBe(first.executorName);
   });
 
-  it.each(["active", "paused", "waiting", "stopped", "offline", "rejected"])("reviews abandoned running work once and respects %s state", async mode => {
+  it.each(["active", "paused", "pause during access check", "waiting", "stopped", "offline", "rejected"])("reviews abandoned running work once and respects %s state", async mode => {
     await service.close();
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     try {
       store = new MinecraftStore(root, 1000);
       const setup = testSetup(store, server);
       vi.spyOn(setup, "token").mockResolvedValue("local-test");
+      const allowed = vi.fn(async () => true);
       service = new MinecraftService(store, setup, provider, () => ({
         send, reply, busy: false, async close() {}, stop,
-      }), async () => true);
+      }), allowed);
       if (mode !== "offline") await service.action(42, { action: "connect" });
       if (mode === "rejected") send.mockRejectedValueOnce(new Error("Submission failed"));
       await service.send(42, { text: "Work", requestId: crypto.randomUUID() });
       await service.handle(42, { tool: "mc_task", args: open }, signal);
+      if (mode === "pause during access check") allowed.mockImplementationOnce(async () => {
+        await service.action(42, { action: "pause" });
+        return true;
+      });
       if (mode === "paused") await service.action(42, { action: "pause" });
       if (mode === "waiting") await service.handle(42, { tool: "mc_ask", args: { task: open.id, title: "Which wall?", choices: [] } }, signal);
       if (mode === "stopped") await service.action(42, { action: "stop", task: open.id });

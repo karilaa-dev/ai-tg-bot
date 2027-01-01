@@ -163,8 +163,11 @@ export class MinecraftService {
       if (since === undefined) this.unused.set(user, Date.now());
       else if (Date.now() - since >= 20_000 && this.reviewPending.delete(user)) {
         await this.ordered(user, async () => {
+          // Pause can commit while access is being checked. Read the board
+          // last and submit without yielding again.
+          if (!await this.allowed(user)) return;
           const bot = await this.store.load(user);
-          if (!bot?.credential || !bot.thread || !bot.state.session || !await this.allowed(user)) return;
+          if (!bot?.credential || !bot.thread || !bot.state.session) return;
           const { player, paused, manual, inFlight, outbox, tasks } = bot.state;
           const running = tasks.some(t => t.state === "running" && !t.question && !t.completeOnConnect);
           if (!running || player !== "online" || paused || manual || inFlight || outbox?.length || this.closing ||

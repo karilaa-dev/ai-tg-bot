@@ -10,13 +10,13 @@ export const root = fileURLToPath(new URL("../", import.meta.url));
 export const game = "26.4.1";
 export const nightly = "nightly-2026-12-30-66610a2";
 const horizon = "66610a21ef0f07dd79a9c333f58d96a10c3b4186";
-export const hooks = ["Cargo.toml", "Cargo.lock", "horizon-mod.toml", "src/lib.rs", "src/navigation.rs", "src/builder_use.rs", "src/edit_guard.rs", "src/boat.rs", "src/handshake.rs"];
+export const hooks = ["Cargo.toml", "Cargo.lock", "horizon-mod.toml", "src/lib.rs", "src/navigation.rs", "src/builder_use.rs", "src/edit_guard.rs", "src/sneak_guard.rs", "src/boat.rs", "src/handshake.rs"];
 export const cache = resolve(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "toybox-horizon", nightly);
 export const nativeAsset = "toybox-horizon-linux-x86_64.tar.gz";
 // Keep reusing this exact release across app updates until the native code changes.
 export const runtime = {
   url: "https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.4/" + nativeAsset,
-  sha256: "ab75bc419f3b9eb210d716af15535a16fd1399167243157818c14abfd49c20b5",
+  sha256: "580557cd7427e31b40dfc5c32d6c7be26884b0d8592fcae16babbee00d808a95",
 };
 
 // https://github.com/luhnox/horizon-baritone/pull/4 plus f528305 and 1727b6e
