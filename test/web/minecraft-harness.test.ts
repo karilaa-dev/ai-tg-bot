@@ -207,7 +207,7 @@ it("validates the entire Terra script and suggests a drop check only when the sc
       return { success: result.success, data: JSON.parse(result.contentItems[0].text) };
     };
     const task = { task: "house", generation: 1 };
-    for (const invalid of ["chat hello", "quit", "script secret", "#goto 1 2 3"]) {
+    for (const invalid of ["chat hello", "quit", "script secret", "#goto 1 2 3", "boat stop", "boats list", "elytra 7 75 3 --dig"]) {
       expect(await play("break 1 64 3\n" + invalid)).toMatchObject({ success: false, data: { error: expect.stringContaining("Line 2") } });
     }
     expect(await call("worker", "build", "mc_play", { ...task, op: "mine" })).toMatchObject({ success: false });
@@ -221,7 +221,13 @@ it("validates the entire Terra script and suggests a drop check only when the sc
     const response = { completed: 4, results: [{ ok: true }, { ok: true }, { selected: 1 }, { entities: [] }] };
     handle.mockResolvedValueOnce(response);
     expect(await play(script)).toEqual({ success: true, data: response });
-    const scripts = [...scansFirst, script];
+    const travel = "boat 42 -3 8 -10 3\ngoto -9 64 3\nelytra 50 75 -24\ninventory";
+    const arrived = { completed: 4, results: [
+      { ok: true, via: "horizon" }, { ok: true, via: "baritone" }, { ok: true, via: "baritone" }, { selected: 1 },
+    ] };
+    handle.mockResolvedValueOnce(arrived);
+    expect(await play(travel)).toEqual({ success: true, data: arrived });
+    const scripts = [...scansFirst, script, travel];
     expect(handle.mock.calls.map(([call]) => call)).toEqual(scripts.map(script => ({ tool: "mc_play", args: { ...task, script } })));
     const calls = bot.terraLive?.draft.toolActivity?.calls;
     expect(calls?.map(c => JSON.parse(c.args!.text))).toEqual(scripts.map(script => ({ commands: script.split("\n").length })));
@@ -262,8 +268,8 @@ it("shows ordinary game obstacles neutrally but returns failures to Terra and fl
       type: "subAgentActivity", kind: "started", agentThreadId: "worker", model: "gpt-6.1-terra",
     } });
     start("worker", "build");
-    const play = () => call("worker", "build", "mc_play", {
-      task: "house", generation: 1, script: "goto 8 64 12\nplace 9 64 12 --item minecraft:oak_door\nblock 9 64 12",
+    const play = (travel = "goto 8 64 12") => call("worker", "build", "mc_play", {
+      task: "house", generation: 1, script: travel + "\nplace 9 64 12 --item minecraft:oak_door\nblock 9 64 12",
     });
     const reason = "no visible face to place minecraft:oak_door";
     const partial = { completed: 1, failedLine: 2, error: reason, results: [
@@ -275,11 +281,15 @@ it("shows ordinary game obstacles neutrally but returns failures to Terra and fl
     expect(bot.terraLive?.draft.toolActivity?.calls[0]).toMatchObject({
       status: "blocked", result: { text: expect.stringContaining(reason) },
     });
-    for (const status of ["unreachable", "timed out"]) {
-      const error = "Baritone " + status + ". Check state and choose a reachable foot block.";
+    for (const [travel, status] of [
+      ["goto 8 64 12", "Baritone goto unreachable"],
+      ["elytra 8 64 12", "Baritone elytra timed out"],
+      ["boat 17 8 12", "Horizon boat unreachable"],
+    ]) {
+      const error = status + ". Check state before continuing.";
       const blocked = { completed: 0, failedLine: 1, error, results: [{ line: 1, error }] };
       handle.mockResolvedValueOnce(blocked);
-      expect(await play()).toMatchObject({ success: false, contentItems: [{ text: JSON.stringify(blocked) }] });
+      expect(await play(travel)).toMatchObject({ success: false, contentItems: [{ text: JSON.stringify(blocked) }] });
       expect(bot.terraLive?.draft.toolActivity?.calls.at(-1)).toMatchObject({ status: "blocked", result: { text: expect.stringContaining(error) } });
     }
     handle.mockRejectedValueOnce(new WebHttpError(409, "Placement unconfirmed. Inspect before retrying."));
@@ -291,7 +301,7 @@ it("shows ordinary game obstacles neutrally but returns failures to Terra and fl
     end("bot", "turn1");
     await vi.waitFor(() => expect(message).toHaveBeenCalled());
     const activity = message.mock.calls.find(([, kind]) => kind === "agent")?.[2]?.toolActivity;
-    expect(activity?.calls.map(c => c.status)).toEqual(["blocked", "blocked", "blocked", "error", "error", "succeeded"]);
+    expect(activity?.calls.map(c => c.status)).toEqual(["blocked", "blocked", "blocked", "blocked", "error", "error", "succeeded"]);
     expect(JSON.stringify(activity)).not.toContain("private transport details");
   } finally { await bot.close(); }
 });

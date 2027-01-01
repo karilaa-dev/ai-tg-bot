@@ -33,6 +33,7 @@ export interface GameProvider {
   terminate(bot: Bot): Promise<void>;
   close(): void;
 }
+const runtime = "horizon-2";
 const relay = ["node", "/opt/horizon/relay.mjs"];
 export class PlayerGone extends Error {}
 export class PlayerNotReady extends Error {}
@@ -50,7 +51,7 @@ export class ModalPlayers implements GameProvider {
       if (!bot.state.session || !bot.thread || tags.session !== bot.state.session || tags.bot !== bot.thread) throw new PlayerGone();
       // An incompatible relay cannot be reattached. Stop only the matching
       // session so that its name is free for the next login.
-      if (attach && tags.runtime !== "horizon") {
+      if (attach && tags.runtime !== runtime) {
         await vm.terminate({ wait: true });
         throw new PlayerGone();
       }
@@ -91,7 +92,7 @@ export class ModalPlayers implements GameProvider {
         timeoutMs: MAX_LIFETIME_MS, includeOidcIdentityToken: false,
         // Billing groups sandbox costs by the volume tag, even for players
         // without a mounted volume.
-        tags: { bot: bot.thread, session: bot.state.session, runtime: "horizon", volume: "mc-" + bot.thread },
+        tags: { bot: bot.thread, session: bot.state.session, runtime, volume: "mc-" + bot.thread },
         command: [...relay, String(bot.server.protocol)],
       });
     } else vm = await this.existing(bot, true);

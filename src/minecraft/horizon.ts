@@ -1,4 +1,4 @@
-// Baritone handles goto. Batch everything else with horizon-ctl script. Never
+// Use native travel hooks between batches of horizon-ctl commands. Never
 // forward commands for chat, networking, files, debug hooks or other worlds.
 export const maxScriptLength = 4096;
 // Enough for every slot of a double chest and a final verification.
@@ -20,6 +20,8 @@ const patterns: Record<string, string> = {
   blocks: block + " " + block,
   "find-block": item + "(?: " + radius + ")?",
   entities: "(?:" + radius + "(?: " + item + ")?)?",
+  boats: "", boat: "[1-9][0-9]{0,9}(?: " + integer + " " + integer + "){1,8}" + timeout,
+  elytra: block + timeout,
   goto: block + "(?: --near [0-9])?" + timeout,
   move: "(?:forward|back|left|right) " + duration + "(?: --sprint)?(?: --sneak)?(?: --jump)?",
   jump: "", look: number + " " + number, "look-at": "(?:" + point + "|block " + block + face + "|entity " + entity + ")",
@@ -47,6 +49,12 @@ export function scriptLines(script: string): string[] {
     const at = "Line " + (index + 1) + ". ";
     if (/[^a-z0-9_:. -]/.test(line) || !allowed.get(name)?.test(args.join(" ")))
       throw new Error(at + "Use a supported Horizon gameplay command and check its arguments.");
+    if (name === "boat" || name === "elytra") {
+      const values = args.slice(0, args.at(-2) === "--timeout" ? -2 : undefined).map(Number);
+      if (name === "boat" && values.shift()! > 2_147_483_647) throw new Error(at + "Invalid boat entity ID.");
+      if (values.some((v, i) => name === "elytra" && i === 1 ? v < -2048 || v > 2047 : Math.abs(v) > 29_999_984))
+        throw new Error(at + "Travel destination outside world bounds.");
+    }
     if (name === "blocks") {
       const p = args.map(Number);
       const cells = [0, 1, 2].reduce((n, i) => n * (Math.abs(p[i] - p[i + 3]) + 1), 1);

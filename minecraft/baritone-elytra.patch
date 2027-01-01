@@ -1,0 +1,35 @@
+--- a/src/behavior/pathing_behavior.rs
++++ b/src/behavior/pathing_behavior.rs
+@@ -293,5 +293,6 @@
+         let facts = ctx.calculation_facts();
+         let calc = CalculationContext::new(settings, ctx.bsi(), tools, &facts);
+-        self.tick_path(ctx, settings, &calc, ticks);
++        // Toybox, 2027-01-01: validate the launch step under the same rules as the search.
++        self.tick_path(ctx, settings, &calc.with_hooks(self.hooks.clone()), ticks);
+         self.ticks_elapsed_so_far += 1;
+         self.dispatch_events();
+@@ -393,4 +394,8 @@
+             self.unpaused_last_tick = false;
+             self.paused_this_tick = true;
++            // Toybox, 2027-01-01: let the takeoff search advance without moving the player.
++            if self.current.is_none() {
++                self.search_tick(ctx, settings, calc, ticks);
++            }
+             return;
+         }
+--- a/src/process/elytra.rs
++++ b/src/process/elytra.rs
+@@ -62,5 +62,5 @@
+ impl CostHooks for WalkOffHooks {
+     fn configure(&self, ctx: &mut CalculationContext) {
+-        ctx.allow_fall_into_lava = true;
++        ctx.allow_fall_into_lava = false; // Toybox, 2027-01-01: avoid lava launches.
+         ctx.min_fall_height = 8;
+         ctx.max_fall_height_no_water = 10000;
+@@ -771,4 +771,6 @@
+                 self.state = State::StartFlying;
+             } else {
++                // Toybox, 2027-01-01: keep the launch hooks while walking to the drop.
++                core.path_hooks = Some(Rc::new(WalkOffHooks));
+                 return match self.goal.clone() {
+                     Some(g) => PathingCommand::SetGoalAndPath(g),

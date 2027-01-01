@@ -185,7 +185,7 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   const player = await open;
   expect(create.mock.calls[0][0]).toMatchObject({
     secretSources: [],
-    tags: expect.arrayContaining([{ tagName: "runtime", tagValue: "horizon" }, { tagName: "bot", tagValue: bot.thread }, { tagName: "session", tagValue: "session" }, { tagName: "volume", tagValue: "mc-" + bot.thread }]),
+    tags: expect.arrayContaining([{ tagName: "runtime", tagValue: "horizon-2" }, { tagName: "bot", tagValue: bot.thread }, { tagName: "session", tagValue: "session" }, { tagName: "volume", tagValue: "mc-" + bot.thread }]),
     definition: { entrypointArgs: ["node", "/opt/horizon/relay.mjs", String(protocol)], runtime: "vm",
       name: "mc-" + astraProfile.uuid, timeoutSecs: 86400, includeOidcIdentityToken: false,
       resources: { milliCpu: 125, milliCpuMax: 2000, memoryMb: 128, memoryMbMax: 1024 },
@@ -197,7 +197,7 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   player.detach();
   first.end();
   const vm = exec.mock.contexts[0] as Sandbox;
-  const tags = vi.spyOn(vm, "getTags").mockResolvedValue({ session: "session", bot: bot.thread!, runtime: "horizon" });
+  const tags = vi.spyOn(vm, "getTags").mockResolvedValue({ session: "session", bot: bot.thread!, runtime: "horizon-2" });
   vi.spyOn(sdk.sandboxes, "fromName").mockResolvedValue(vm);
   const recovery = provider.open(bot, undefined, async () => {}, vi.fn());
   second.emit({ event: "attached", login: false });
@@ -216,7 +216,7 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   tags.mockResolvedValueOnce({ session: "session", bot: "other-thread" });
   await expect(provider.open(bot, undefined, async () => {}, vi.fn())).rejects.toBeInstanceOf(PlayerGone);
   expect(stop).not.toHaveBeenCalled();
-  tags.mockResolvedValueOnce({ session: "session", bot: bot.thread! });
+  tags.mockResolvedValueOnce({ session: "session", bot: bot.thread!, runtime: "horizon" });
   await expect(provider.open(bot, undefined, async () => {}, vi.fn())).rejects.toBeInstanceOf(PlayerGone);
   expect(stop).toHaveBeenCalledExactlyOnceWith({ wait: true });
   tags.mockRejectedValueOnce(new NotFoundError("gone"));

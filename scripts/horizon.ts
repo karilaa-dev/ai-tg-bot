@@ -10,13 +10,13 @@ export const root = fileURLToPath(new URL("../", import.meta.url));
 export const game = "26.4.1";
 export const nightly = "nightly-2026-12-30-66610a2";
 const horizon = "66610a21ef0f07dd79a9c333f58d96a10c3b4186";
-export const hooks = ["Cargo.toml", "Cargo.lock", "horizon-mod.toml", "src/lib.rs", "src/navigation.rs", "src/handshake.rs"];
+export const hooks = ["Cargo.toml", "Cargo.lock", "horizon-mod.toml", "src/lib.rs", "src/navigation.rs", "src/boat.rs", "src/handshake.rs"];
 export const cache = resolve(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "toybox-horizon", nightly);
 export const nativeAsset = "toybox-horizon-linux-x86_64.tar.gz";
 // Keep reusing this exact release across app updates until the native code changes.
 export const runtime = {
-  url: "https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.0/" + nativeAsset,
-  sha256: "0f63b81cdd9430b18ecd149f9d16b8e25e791cb502b7a76539d958883bcada1b",
+  url: "https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.1/" + nativeAsset,
+  sha256: "0dc1f7627957efb8a646cef05030801f0a134356f55e5b20842166b2077e6054",
 };
 
 // https://github.com/luhnox/horizon-baritone/pull/4. The PR uses game internals.
@@ -24,7 +24,7 @@ export const runtime = {
 export const baritone = {
   url: "https://codeload.github.com/luhnox/horizon-baritone/tar.gz/51ab69cc0e29c92fbface69886d141c45dee0cf4",
   sha256: "f33d91aa9aaf090123e15e44ab8cfe047e560cb11989570e2f219594006895df",
-  mod: "b24e7d838b4c716b9c322c1a1b6b100a354f0d455bd78ad0dbef5527e3441afb",
+  mod: "66971840090e5a6c7e66559fc3f2bd6813178b1960ca2d4a6f046e9ba865af32",
 };
 
 export async function digest(file: string) {

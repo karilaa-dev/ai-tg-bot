@@ -703,7 +703,7 @@ it.each([undefined, "main"])("limits targeted ore mining while preserving diggin
     expect(settings.developerInstructions).toContain(rule);
     expect(settings.developerInstructions).toContain("breaking ore in the way of a build");
     expect(settings.developerInstructions).toContain("Only Terra can call mc_play");
-    expect(settings.developerInstructions).toContain("batch related actions into Horizon scripts");
+    expect(settings.developerInstructions).toContain("combine Horizon actions and Baritone travel");
     expect(settings.developerInstructions).toContain("Use all available capacity each trip");
     expect(settings.developerInstructions).not.toContain("Toybox → Minecraft");
     const turn = request.mock.calls.find(([name]) => name === "turn/start")![1];

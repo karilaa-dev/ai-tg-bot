@@ -31,11 +31,24 @@ Only the linked owner’s authenticated messages reach the management chat. Othe
 
 Astra manages the conversation, tasks and owner decisions. It hands a running task to one Terra agent. Only that agent can use `mc_play`. Terra can survey the area, craft, build from a Litematica file, harvest, replant, interact with mobs and recover dropped gear. It chooses a short plan, runs the known steps together and checks the result before deciding what to do next.
 
-The player runs [Horizon](https://github.com/horizon-rust/horizon) headlessly. Every explicit `goto` uses the native goal process from [Horizon Baritone PR #4](https://github.com/luhnox/horizon-baritone/pull/4). It waits for the requested foot block or radius. Baritone cannot dig or place blocks to clear a route. Horizon handles short moves and the local movement inside `collect` and `hunt`. Dedicated boat-route and Elytra-glide actions are unavailable in this version.
+The player runs [Horizon](https://github.com/horizon-rust/horizon) headlessly with [Horizon Baritone PR #4](https://github.com/luhnox/horizon-baritone/pull/4). Terra can use either one or combine them in a single script. Each leg waits for arrival before the next command. Add `--timeout S` (1–60 seconds) to any travel command. The whole script still has a 75-second limit.
+
+- `goto X Y Z [--near R]` walks to a foot block or a radius of 0–9 blocks. Baritone cannot dig or place blocks to clear a route. Horizon handles short moves and local movement inside `collect` and `hunt`.
+- `elytra X Y Z` asks Baritone to take off, steer, use rockets and land near the target. Equip usable wings and carry at least six plain rockets. Choose a high, clear ledge and open landing area. Terra checks the resulting position before walking the last stretch. An interrupted flight may leave the player airborne.
+- `boats` lists the nearest 16 boats within 32 blocks, their entity IDs, positions and occupancy. Walk within reach of an empty boat. Use `boat ID X Z [X Z ...]` for one to eight waypoints. Horizon boards, steers between them and dismounts at the last one. Use open water and choose waypoints around obstacles. A blocked route stops the script.
 
 ### Terra scripts
 
-One `mc_play` call supplies the running task ID, the current generation from `mc_status`, and a multiline `script`. For example, Terra can walk to a chest, open it and inspect its slots in one request.
+One `mc_play` call supplies the running task ID, the current generation from `mc_status`, and a multiline `script`. After scanning the dock, Terra can use the observed boat ID and coordinates to combine a crossing with a walk and a status check.
+
+```text
+goto 8 64 12 --near 1 --timeout 10
+boat 42 18 12 30 16 --timeout 30
+goto 33 64 16 --timeout 10
+state
+```
+
+Terra can also walk to a chest, open it and inspect its slots in one request.
 
 ```text
 goto -352 140 -31 --timeout 15
@@ -57,7 +70,7 @@ screen
 
 Use the slot numbers from the latest `screen`. Hotbar slots are 0–8, main inventory slots 9–35 and chest slots 300–353. Deposits use player-side slots. A trip can fill all 36 available inventory slots. Check the resulting counts because a click can partially merge stacks or leave them in place when the destination is full. Reopen for a fresh server check when counts matter.
 
-The worker and player validate the entire script before it starts. A script can contain up to 64 lines and 4,096 characters and run for 75 seconds. The player batches consecutive [Horizon commands](https://github.com/horizon-rust/horizon/blob/66610a21ef0f07dd79a9c333f58d96a10c3b4186/docs/horizon-ctl-commands.md) through `horizon-ctl script` between Baritone goals. The allowlist is in [horizon.ts](../src/minecraft/horizon.ts). Scripts have no shell, file, chat, connection or raw Baritone command access.
+The worker and player validate the entire script before it starts. A script can contain up to 64 lines and 4,096 characters and run for 75 seconds. The player batches consecutive [Horizon commands](https://github.com/horizon-rust/horizon/blob/66610a21ef0f07dd79a9c333f58d96a10c3b4186/docs/horizon-ctl-commands.md) through `horizon-ctl script` between native travel commands. The allowlist is in [horizon.ts](../src/minecraft/horizon.ts). Scripts have no shell, file, chat, connection or raw Baritone command access.
 
 A failure reports the line and completed prefix. Earlier world changes remain. Pause, Stop and controller loss cancel movement and pending commands. Inspect the world before retrying an interrupted action.
 
@@ -105,7 +118,7 @@ export MINECRAFT_HORIZON_RESOURCES=/path/to/prepared/26.4.1
 bun run minecraft:build
 ```
 
-The builder downloads the [compiled Linux runtime](https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.0/toybox-horizon-linux-x86_64.tar.gz) and verifies its [pinned SHA-256](../scripts/horizon.ts) before extraction. For an offline or prerelease build set `MINECRAFT_HORIZON_NATIVE` to the same archive. Missing or mismatched binaries stop the build.
+The builder downloads the [compiled Linux runtime](https://github.com/karilaa-dev/ai-tg-bot/releases/download/v3.3.1/toybox-horizon-linux-x86_64.tar.gz) and verifies its [pinned SHA-256](../scripts/horizon.ts) before extraction. For an offline or prerelease build set `MINECRAFT_HORIZON_NATIVE` to the same archive. Missing or mismatched binaries stop the build.
 
 Keep the printed build directory private. It includes game resources. Retain a copy outside `dist` before a full app build. To reuse it offline set `MINECRAFT_PLAYER_DIR` to that directory. The build verifies the private archive and rebundles the current relay. The live tests use the same variable to locate `player/relay.mjs`.
 
@@ -113,7 +126,7 @@ Keep the printed build directory private. It includes game resources. Retain a c
 
 ### Updating the native release
 
-Only run `bun run minecraft:native` when updating the native code. The [release builder](../scripts/build-horizon.ts) uses a separate launcher cache under `$XDG_CACHE_HOME/toybox-horizon` or `~/.cache/toybox-horizon`. It verifies the launcher and [Baritone PR #4 at 51ab69c](https://github.com/luhnox/horizon-baritone/commit/51ab69cc0e29c92fbface69886d141c45dee0cf4), then compiles the mods against [Horizon at 66610a2](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186). Use a clean Linux x86-64 build environment with a C linker. This step needs no Minecraft resources or account.
+Only run `bun run minecraft:native` when updating the native code. The [release builder](../scripts/build-horizon.ts) uses a separate launcher cache under `$XDG_CACHE_HOME/toybox-horizon` or `~/.cache/toybox-horizon`. It verifies the launcher and [Baritone PR #4 at 51ab69c](https://github.com/luhnox/horizon-baritone/commit/51ab69cc0e29c92fbface69886d141c45dee0cf4), then compiles the mods against [Horizon at 66610a2](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186). Use a clean Linux x86-64 build environment with a C linker. GNU patch applies the [takeoff fixes](baritone-elytra.patch) to PR #4. These let the paused search run, preserve its fall limits for launch and avoid lava. The archive includes the modified source. This step needs no Minecraft resources or account.
 
 Pin the next release URL and checksum in [horizon.ts](../scripts/horizon.ts), test the archive with `MINECRAFT_HORIZON_NATIVE`, then attach only `dist/minecraft/toybox-horizon-linux-x86_64.tar.gz` and its `.sha256` to the release. The archive includes the compiled client, native libraries, mod sources and licenses. Never upload the private `horizon.tar.gz` or the prepared player directory.
 
@@ -138,6 +151,8 @@ Use an otherwise empty, disposable local Calcite 26.4.1 world. Set `MINECRAFT_PL
 
 ```sh
 bun --no-env-file test/web/minecraft-workshop-live.ts --live
+bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=boat
+bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=elytra
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=storage
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=craft
 bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=recovery
@@ -145,6 +160,8 @@ bun --no-env-file test/web/minecraft-workshop-live.ts --live --only=hostile
 ```
 
 The default run exercises a blocked goal, warehouse transfer, seven-block schematic, crops and livestock. Isolate a scenario with `--only=arch`, `--only=farm` or `--only=mob`. The storage test checks stale inspections, blocked access, partial merges, a full chest and moving 35 and 36 full stacks in a single script each way.
+
+The boat scenario verifies a two-waypoint crossing and dismount. The Elytra scenario uses a temporary ledge and landing pad. Keep X −354 through −271 and Z −47 through −13 clear above Y 138. The test checks the landing and wing durability against the actual game.
 
 Recovery kills and respawns the test player. It requires a non-hardcore world with `keep_inventory` disabled. Add `--missing-food` to take away the bread drop. Hostile combat temporarily changes the world from Peaceful to Normal. The fixture restores Peaceful afterward.
 

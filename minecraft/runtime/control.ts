@@ -7,6 +7,11 @@ import { z } from "zod";
 import { scriptLines, scriptTimeoutMs, storageClick } from "../../src/minecraft/horizon.js";
 
 type Row = Record<string, unknown>;
+const travel = /^(?:goto |elytra |boat |boats$)/;
+const boatScan = z.object({ boats: z.array(z.object({
+  id: z.int().positive(), type: z.string().max(96), pos: z.tuple([z.number(), z.number(), z.number()]),
+  occupied: z.boolean(), mounted: z.boolean().optional(),
+})).max(16) });
 const position = z.tuple([z.int(), z.int(), z.int()]);
 const slot = z.object({
   slot: z.int(), item: z.string().max(160).nullable(), count: z.int().positive().optional(),
@@ -102,18 +107,17 @@ export class HorizonControl {
     return rows;
   }
 
-  // Only a numeric goal or a stop reaches the native Baritone hook. Never
-  // route commands through chat. Each reply identifies the request it ended.
-  private async navigate(goal: string, signal: AbortSignal) {
+  // Use private, request-scoped replies. Nothing is routed through game chat.
+  private async navigate(channel: "goal" | "boat", goal: string, signal: AbortSignal) {
     signal.throwIfAborted();
     const id = randomUUID();
     const tmp = join(this.mod, id);
     await writeFile(tmp, id + " " + goal);
     signal.throwIfAborted();
-    await rename(tmp, join(this.mod, "goal"));
+    await rename(tmp, join(this.mod, channel));
     while (true) {
       await delay(75, undefined, { signal });
-      const reply = await readFile(join(this.mod, "reply"), "utf8").catch(() => "");
+      const reply = await readFile(join(this.mod, channel === "boat" ? "boat-reply" : "reply"), "utf8").catch(() => "");
       if (reply.startsWith(id + " ")) return reply.slice(id.length + 1);
     }
   }
@@ -121,20 +125,30 @@ export class HorizonControl {
   async stop() {
     this.inspection = undefined;
     this.opened = undefined;
-    const [, status] = await Promise.all([this.check(["stop", "release"]), this.navigate("stop", AbortSignal.timeout(2500))]);
-    if (status !== "stopped") throw new Error("Could not confirm a Baritone stop.");
+    const deadline = AbortSignal.timeout(2500);
+    const [, goal, boat] = await Promise.all([
+      this.check(["stop", "release"]), this.navigate("goal", "stop", deadline), this.navigate("boat", "stop", deadline),
+    ]);
+    if (goal !== "stopped" || boat !== "stopped") throw new Error("Could not confirm travel stop.");
   }
 
-  private async walk(line: string, signal: AbortSignal): Promise<Row> {
-    const [, x, y, z, near, seconds] = /^goto (\S+) (\S+) (\S+)(?: --near (\d))?(?: --timeout (\d+))?$/.exec(line)!;
+  private async travel(line: string, signal: AbortSignal): Promise<Row> {
+    if (line === "boats") {
+      const reply = await this.navigate("boat", "list", AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+      return boatScan.parse(JSON.parse(reply));
+    }
+    const [command, seconds] = line.split(" --timeout ");
+    const [mode, ...args] = command.split(" ");
+    const boat = mode === "boat";
+    const payload = mode === "goto" ? [...args.slice(0, 3), args[4] ?? "0"].join(" ") : boat ? args.join(" ") : command;
     const deadline = AbortSignal.timeout(Number(seconds ?? 60) * 1000);
-    const status = await this.navigate([x, y, z, near ?? 0].join(" "), AbortSignal.any([signal, deadline]))
+    const status = await this.navigate(boat ? "boat" : "goal", payload, AbortSignal.any([signal, deadline]))
       .catch(error => { if (deadline.aborted && !signal.aborted) return "timed out"; throw error; });
     if (status === "timed out") await this.stop();
     const [state] = await this.check(["state"], signal);
     const position = (state.player as Row | undefined)?.block_pos;
-    return status === "arrived" ? { ok: true, via: "baritone", position }
-      : { error: "Baritone " + status + ". Check state and choose a reachable foot block.", position };
+    return status === "arrived" ? { ok: true, via: boat ? "horizon" : "baritone", position }
+      : { error: (boat ? "Horizon boat" : "Baritone " + mode) + " " + status + ". Check state before continuing.", position };
   }
 
   private async execute(lines: string[], signal: AbortSignal) {
@@ -142,8 +156,8 @@ export class HorizonControl {
     while (rows.length < lines.length) {
       const start = rows.length;
       let end = start;
-      while (end < lines.length && !lines[end].startsWith("goto ")) end++;
-      if (start === end) rows.push(await this.walk(lines[start], signal));
+      while (end < lines.length && !travel.test(lines[end])) end++;
+      if (start === end) rows.push(await this.travel(lines[start], signal));
       else rows.push(...await this.run(lines.slice(start, end), signal));
       const last = rows.at(-1)!;
       if (last.error) {
@@ -171,7 +185,7 @@ export class HorizonControl {
     for (const [i, row] of rows.entries()) {
       const line = lines[i];
       if (line.startsWith("interact ")) this.opened = row.error ? undefined : line.split(" ").slice(1, 4).map(Number);
-      else if (line === "close" || line === "open-inventory" || line.startsWith("interact-entity ")) this.opened = undefined;
+      else if (line === "close" || line === "open-inventory" || /^(?:interact-entity|goto|boat|elytra) /.test(line)) this.opened = undefined;
     }
     const last = rows.at(-1)!;
     const failed = typeof last.error === "string";
