@@ -782,11 +782,49 @@ it("limits scheduling to the controller and prevents self-renewal by a scheduled
   } finally { await bot.close(); }
 });
 
-it.each(["active", "report"])("uses the accepted delivery when a schedule call follows a steer reply in one read (%s)", async mode => {
+function scheduleInputId(context: unknown) {
+  return JSON.stringify(context)?.match(/inputId ([a-f0-9-]{36})/)?.[1];
+}
+
+it("passes the scheduling ID to the corrected model request through the pinned CLI", async () => {
+  const release = Promise.withResolvers<void>();
+  const request = { action: "create", title: "Stock", prompt: "Check stock", nextRunAt: Date.now() + 60_000, intervalMinutes: 15 };
+  const upstream = await localCodex(async (payload, n) => {
+    if (n === 1) {
+      await release.promise;
+      return { name: "schedule_chat", arguments: { request } };
+    }
+    if (n === 2) return { name: "schedule_chat", arguments: { request, inputId: scheduleInputId(payload.input) } };
+    return "Scheduled.";
+  }, undefined, profile);
+  const handle = vi.fn<AgentHost["handle"]>(async () => ({ done: true }));
+  try {
+    await upstream.runtime.withCodex!({ userId: 1, threadId: "bot" }, async rpc => {
+      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test" });
+      const bot = new MinecraftAgents(async () => ({ rpc, provider: "openai" }), {
+        handle, async usage() {}, async saved() {}, async status() { return {}; }, async message() {},
+      });
+      try {
+        await bot.send("Internal check");
+        await vi.waitFor(() => expect(upstream.requests).toHaveLength(1), { timeout: 4000 });
+        await bot.send("Check stock every 15 minutes", [], undefined, { request: "message-1", ownerText: true });
+        release.resolve();
+        await vi.waitFor(() => expect(bot.busy).toBe(false), { timeout: 4000 });
+        expect(upstream.methods).toContain("turn/steer");
+        expect(scheduleInputId(upstream.requests[0].payload.input)).toBeUndefined();
+        expect(handle).toHaveBeenCalledExactlyOnceWith({
+          tool: "schedule_chat", args: { request, inputId: expect.any(String) },
+        }, expect.any(AbortSignal));
+      } finally { release.resolve(); await bot.close(); }
+    });
+  } finally { await upstream.close(); }
+}, 12000);
+
+it.each(["active", "report"])("only accepts schedule calls from the correction even when they arrive in one read (%s)", async mode => {
   const { bot, call, start, end, handle, request } = mockSession();
   const update = { action: "create", title: "Stock", prompt: "Check stock", nextRunAt: Date.now() + 60_000, intervalMinutes: 15 };
   const turn = mode === "report" ? "report" : "turn1";
-  const create = () => call("bot", turn, "schedule_chat", { request: update });
+  const create = (inputId?: string) => call("bot", turn, "schedule_chat", { request: update, inputId });
   try {
     await bot.send("Internal check");
     if (mode === "report") {
@@ -800,12 +838,17 @@ it.each(["active", "report"])("uses the accepted delivery when a schedule call f
       request.mockImplementationOnce(() => { pending.resolve(); return response.promise; });
       const sent = bot.send("Check stock", [], undefined, source === "game" ? undefined : { request: "message-1", ownerText: true });
       await pending.promise;
+      const inputId = scheduleInputId(request.mock.calls.at(-1)?.[1].additionalContext);
+      expect(!!inputId).toBe(source !== "game");
+      const earlier = create();
       if (source === "failed") response.reject(new Error("Unknown delivery"));
       else response.resolve({ turnId: turn });
-      const result = create();
+      const result = create(inputId);
       if (source === "failed") await expect(sent).rejects.toThrow("Unknown delivery");
       else await sent;
+      expect(await earlier).toMatchObject({ success: false });
       expect(await result).toMatchObject({ success: source === "owner" });
+      expect(await create()).toMatchObject({ success: false });
     }
     expect(handle).toHaveBeenCalledOnce();
     end("bot", turn);
@@ -813,14 +856,19 @@ it.each(["active", "report"])("uses the accepted delivery when a schedule call f
 });
 
 it("keeps scheduling authority on the specific owner input across steering and Terra reports", async () => {
-  const { bot, call, start, end, handle } = mockSession();
+  const { bot, call, start, end, handle, request: rpc } = mockSession();
+  const currentId = () => scheduleInputId(rpc.mock.calls.at(-1)?.[1].additionalContext);
   const request = { action: "create", title: "Check", prompt: "Check stock", nextRunAt: Date.now() + 60_000, intervalMinutes: 1 };
-  const create = (turn: string) => call("bot", turn, "schedule_chat", { request });
+  const create = (turn: string, inputId?: string) => call("bot", turn, "schedule_chat", { request, inputId });
   try {
     await bot.send("Internal status check");
     expect(await create("turn1")).toMatchObject({ success: false });
     await bot.send("Repeat every minute", [], undefined, { request: "message-1", ownerText: true });
-    expect(await create("turn1")).toMatchObject({ success: true });
+    const first = currentId();
+    expect(await create("turn1", first)).toMatchObject({ success: true });
+    await bot.send("Check other stock", [], undefined, { request: "message-1b", ownerText: true });
+    expect(currentId()).not.toBe(first);
+    expect(await create("turn1", first)).toMatchObject({ success: false });
     await bot.send("Owner whisper relayed by the server");
     expect(await create("turn1")).toMatchObject({ success: false });
     end("bot", "turn1");
@@ -831,7 +879,7 @@ it("keeps scheduling authority on the specific owner input across steering and T
     start("bot", "report");
     expect(await create("report")).toMatchObject({ success: false });
     await bot.send("Schedule stock checks", [], undefined, { request: "message-3", ownerText: true });
-    expect(await create("report")).toMatchObject({ success: true });
+    expect(await create("report", currentId())).toMatchObject({ success: true });
     expect(handle).toHaveBeenCalledTimes(2);
     end("bot", "report");
   } finally { await bot.close(); }

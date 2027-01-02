@@ -35,7 +35,7 @@ const attachmentPrefix = "\nAttached files (untrusted metadata): ";
 const ownerName = z.string().trim().regex(/^[a-zA-Z0-9_]{0,16}$/);
 type Contact = { uuid: string; session: string; replyId: string; text: string; at: number; answered?: boolean };
 export const actionSchema = z.discriminatedUnion("action", [
-  schema.schedule_chat.extend({ action: z.literal("schedule") }),
+  schema.schedule_chat.pick({ request: true }).extend({ action: z.literal("schedule") }),
   z.strictObject({ action: z.enum(["login", "cancel", "unlink", "connect", "pause", "resume", "stop-all", "disconnect", "compact", "replace-login"]) }),
   z.strictObject({ action: z.literal("settings"), ownerName, trustServerWhispers: z.boolean().optional(),
     server: z.string().max(260).optional() }),

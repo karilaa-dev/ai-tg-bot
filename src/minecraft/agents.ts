@@ -113,7 +113,7 @@ export interface AgentHost {
   media?(files: BotFile[], signal: AbortSignal): Promise<Media[]>;
 }
 type Delivery = { request: string; scheduleId?: string; ownerText?: boolean };
-type TurnDelivery = Delivery | Promise<Delivery | undefined>;
+type TurnDelivery = Delivery & { steer?: { inputId: string; accepted: Promise<boolean> } };
 export interface AgentSession {
   readonly busy: boolean;
   readonly live?: ReturnType<BotReply["live"]>;
@@ -268,9 +268,12 @@ export class MinecraftAgents implements AgentSession {
     if (!child && tool === "mc_play") call.actor = "Astra";
     if (call.tool === "schedule_chat" && call.args.request.action !== "list") {
       const request = call.args.request;
-      if (delivery instanceof Promise) {
-        try { delivery = await raceWithAbort(delivery, signal); }
-        catch { return disabled(); }
+      if (call.args.inputId !== delivery?.steer?.inputId)
+        return toolResult({ error: "Use only the inputId supplied with the current message. Omit it if none was supplied." }, false);
+      if (delivery?.steer) {
+        try {
+          if (!await raceWithAbort(delivery.steer.accepted, signal)) return disabled();
+        } catch { return disabled(); }
         if (signal.aborted || this.stopped) return disabled();
       }
       if (!delivery?.ownerText && !delivery?.scheduleId)
@@ -468,13 +471,20 @@ export class MinecraftAgents implements AgentSession {
         const target = this.external ?? (current?.ended ? undefined : current);
         if (target?.id) {
           await beforeSubmit?.();
-          // A tool can arrive in the same read as the steer reply. Bind it to
-          // this decision, including when the new input has no authority.
-          const decision = Promise.withResolvers<Delivery | undefined>();
-          target.delivery = decision.promise;
-          let accepted: Delivery | undefined;
+          // Codex identifies the turn, not the input that produced a tool call.
+          // Only a call that saw this correction may wait for its acknowledgement.
+          const decision = Promise.withResolvers<boolean>();
+          const additionalContext: Params = { gameplayPolicy };
+          target.delivery = undefined;
+          if (delivery?.ownerText || delivery?.scheduleId) {
+            const inputId = crypto.randomUUID();
+            target.delivery = { ...delivery, steer: { inputId, accepted: decision.promise } };
+            additionalContext.scheduleInput = { kind: "application",
+              value: `For schedule_chat changes requested by this message, include inputId ${inputId}.` };
+          }
+          let accepted = false;
           try {
-            await steerTurn(rpc, threadId, target.id, { input, additionalContext: { gameplayPolicy } }, signal);
+            await steerTurn(rpc, threadId, target.id, { input, additionalContext }, signal);
             if (target === this.external) {
               this.external.answer = undefined;
               target.reply.emit({ type: "reset" });
@@ -482,14 +492,13 @@ export class MinecraftAgents implements AgentSession {
               current.corrected?.();
             } else return;
             target.reply.clearDelivery();
-            accepted = delivery;
+            accepted = true;
             return;
           } catch (error) {
             // A definite refusal can race turn/completed. Never replay an
             // ambiguous transport failure, which could double an instruction.
             if (!(error instanceof RpcError) || signal.aborted) throw error;
           } finally {
-            target.delivery = accepted;
             decision.resolve(accepted);
           }
         }
