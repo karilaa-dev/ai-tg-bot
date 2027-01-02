@@ -12,6 +12,7 @@ import { Select } from "@cloudflare/kumo/components/select";
 import { Switch } from "@cloudflare/kumo/components/switch";
 import { IconAlertCircle, IconCalendarClock, IconDeviceDesktop, IconDots, IconMessage, IconPencil, IconPlayerPause, IconPlayerPlay, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { ComputerIcon } from "./computer-icon.js";
+import type { ScheduleRequest } from "../../../scheduling/types.js";
 import type { ChatSchedule, ChatThread } from "../../chat-types.js";
 import { useUiLanguage } from "../i18n.js";
 import { chatApi, ChatApiError, describeError, type ChatSchedulePatch } from "./api.js";
@@ -119,7 +120,7 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
   onOpenChange: (open: boolean) => void;
   thread: Pick<ChatThread, "id" | "title" | "device"> | null;
   schedule: ChatSchedule | null;
-  schedules: Schedules;
+  schedules: Schedules | { minecraft(request: ScheduleRequest): Promise<void>; description: string; placeholder: string };
   /** Opened from Resume because the saved time has passed: the switch starts on and a new time is required. */
   resume?: boolean;
 }) {
@@ -127,7 +128,8 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
   const language = useUiLanguage();
   const id = useId();
   const device = schedule?.device ?? thread?.device;
-  const [form, setForm] = useState<Form>(() => initialForm(schedule, thread?.title ?? "", !!device));
+  const minuteIntervals = !!device || "minecraft" in schedules;
+  const [form, setForm] = useState<Form>(() => initialForm(schedule, thread?.title ?? "", minuteIntervals));
   const openingSchedule = useRef(schedule);
   const [problems, setProblems] = useState<Problems>({});
   const [editor, setEditor] = useState<ScheduleEditor>({ kind: "editing" });
@@ -140,7 +142,7 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
   useEffect(() => {
     if (!open) return;
     openingSchedule.current = schedule;
-    const next = initialForm(schedule, thread?.title ?? "", !!device);
+    const next = initialForm(schedule, thread?.title ?? "", minuteIntervals);
     setForm(resume ? { ...next, enabled: true } : next);
     setProblems({}); setEditor({ kind: "editing" });
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps -- reset only when the dialog opens
@@ -151,10 +153,26 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
   };
   const interval = (): number | null | undefined => {
     if (form.repeat !== "custom") return presets[form.repeat];
-    const value = Number(form.custom) * (device ? 1 : 60);
+    const value = Number(form.custom) * (minuteIntervals ? 1 : 60);
     const minutes = Math.round(value);
-    return minutes >= (device ? 1 : 60) && minutes <= MAX_INTERVAL_MINUTES
+    return minutes >= (minuteIntervals ? 1 : 60) && minutes <= MAX_INTERVAL_MINUTES
       && Math.abs(value - minutes) < 1e-7 ? minutes : undefined;
+  };
+
+  const apply = async (request: Exclude<ScheduleRequest, { action: "list" }>) => {
+    if ("minecraft" in schedules) return schedules.minecraft(request);
+    if (request.action === "delete") {
+      await deleteSchedule(request.id);
+      if (mounted.current) schedules.drop(request.id);
+    } else if (thread) {
+      let saved: ChatSchedule;
+      if (request.action === "create") {
+        const { action: _, ...input } = request;
+        saved = await chatApi.createSchedule({ threadId: thread.id, ...input });
+      } else saved = await chatApi.updateSchedule(request.id, request.patch);
+      if (mounted.current) schedules.put(saved);
+    }
+    if (mounted.current) schedules.refresh();
   };
 
   const save = async () => {
@@ -168,7 +186,7 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
     if (!prompt) found.prompt = t.scheduleNeedsPrompt;
     const when = fromLocalInput(form.when);
     const minutes = interval();
-    if (minutes === undefined) found.custom = device ? t.scheduleNeedsMinutes : t.scheduleNeedsHours;
+    if (minutes === undefined) found.custom = minuteIntervals ? t.scheduleNeedsMinutes : t.scheduleNeedsHours;
     // An unchanged time may be overdue by seconds while it runs; only new times and resumed schedules must lie ahead.
     const timeChanged = !original || when !== fromLocalInput(toLocalInput(original.nextRunAt));
     const resuming = Boolean(original && !original.enabled && form.enabled);
@@ -178,8 +196,7 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
     if (Object.keys(found).length || when === null || minutes === undefined) return;
     setEditor({ kind: "saving" });
     try {
-      let saved: ChatSchedule | null = null;
-      if (!original) saved = await chatApi.createSchedule({ threadId: thread.id, title, prompt, intervalMinutes: minutes, nextRunAt: when });
+      if (!original) await apply({ action: "create", title, prompt, intervalMinutes: minutes, nextRunAt: when });
       else {
         const patch: ChatSchedulePatch = {};
         if (title !== original.title) patch.title = title;
@@ -187,12 +204,9 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
         if (minutes !== original.intervalMinutes) patch.intervalMinutes = minutes;
         if (timeChanged) patch.nextRunAt = when;
         if (form.enabled !== original.enabled) patch.enabled = form.enabled;
-        if (Object.keys(patch).length) saved = await chatApi.updateSchedule(original.id, patch);
+        if (Object.keys(patch).length) await apply({ action: "update", id: original.id, patch });
       }
-      if (!mounted.current) return;
-      if (saved) schedules.put(saved);
-      schedules.refresh();
-      onOpenChange(false);
+      if (mounted.current) onOpenChange(false);
     } catch (error) {
       if (mounted.current) setEditor({ kind: "save-failed", error: error ?? new Error() });
     }
@@ -201,10 +215,8 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
     if (!schedule || busy) return;
     setEditor({ kind: "deleting" });
     try {
-      await deleteSchedule(schedule.id);
-      if (!mounted.current) return;
-      schedules.drop(schedule.id); schedules.refresh();
-      onOpenChange(false);
+      await apply({ action: "delete", id: schedule.id });
+      if (mounted.current) onOpenChange(false);
     } catch (error) {
       if (mounted.current) setEditor({ kind: "delete-failed", error: error ?? new Error() });
     }
@@ -230,21 +242,21 @@ export function ScheduleDialog({ open, onOpenChange, thread, schedule, schedules
       </> : <>
         <Dialog.Title>{schedule ? t.editScheduleTitle : t.newScheduleTitle}</Dialog.Title>
         <Dialog.Description>
-          {device ? <><ScheduleComputer device={device} workspace={thread?.device} />{t.scheduleComputerDescription}</> : t.scheduleDialogDescription}
+          {"minecraft" in schedules ? schedules.description : device ? <><ScheduleComputer device={device} workspace={thread?.device} />{t.scheduleComputerDescription}</> : t.scheduleDialogDescription}
         </Dialog.Description>
         <form className="chat-schedule-form" noValidate onSubmit={event => { event.preventDefault(); void save(); }}>
           <Input label={t.scheduleName} value={form.title} maxLength={MAX_TITLE} required autoComplete="off" error={problems.title}
             onChange={event => set("title", event.target.value)} />
-          <InputArea label={t.schedulePrompt} value={form.prompt} maxLength={MAX_PROMPT} rows={4} required placeholder={t.schedulePromptPlaceholder} error={problems.prompt}
+          <InputArea label={t.schedulePrompt} value={form.prompt} maxLength={MAX_PROMPT} rows={4} required placeholder={"minecraft" in schedules ? schedules.placeholder : t.schedulePromptPlaceholder} error={problems.prompt}
             onChange={event => set("prompt", event.target.value)} />
           <div className="chat-schedule-when">
             <Input type="datetime-local" label={schedule ? t.scheduleNextRun : t.scheduleFirstRun} value={form.when} min={toLocalInput(Date.now())} required error={problems.when}
               description={zone ? t.scheduleZone(zone) : undefined} onChange={event => set("when", event.target.value)} />
             <Select<Repeat> label={t.scheduleRepeat} items={repeatItems} value={form.repeat} onValueChange={value => { if (value) set("repeat", value); }} />
           </div>
-          {form.repeat === "custom" && <Input type="number" inputMode={device ? "numeric" : "decimal"} min={1} max={device ? MAX_INTERVAL_MINUTES : MAX_INTERVAL_MINUTES / 60}
-            step={device ? 1 : "any"} label={device ? t.repeatMinutes : t.repeatHours}
-            description={device ? undefined : t.repeatHoursDescription} value={form.custom} error={problems.custom} onChange={event => set("custom", event.target.value)} />}
+          {form.repeat === "custom" && <Input type="number" inputMode={minuteIntervals ? "numeric" : "decimal"} min={1} max={minuteIntervals ? MAX_INTERVAL_MINUTES : MAX_INTERVAL_MINUTES / 60}
+            step={minuteIntervals ? 1 : "any"} label={minuteIntervals ? t.repeatMinutes : t.repeatHours}
+            description={minuteIntervals ? undefined : t.repeatHoursDescription} value={form.custom} error={problems.custom} onChange={event => set("custom", event.target.value)} />}
           {schedule && <div className="chat-schedule-active">
             <div className="chat-setting-copy"><span className="chat-setting-label" id={`${id}-active`}>{t.scheduleActive}</span><p className="chat-muted">{t.scheduleActiveDescription}</p></div>
             <Switch aria-labelledby={`${id}-active`} checked={form.enabled} onCheckedChange={checked => set("enabled", checked)} />

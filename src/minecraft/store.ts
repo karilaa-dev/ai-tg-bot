@@ -15,7 +15,7 @@ import { recordStorage, storageSchema } from "./storage.js";
 import { maxMinecraftFile, keepsPlayerOnline, openTask, type Activity, type Board, type BotFile, type Profile, type ServerInfo } from "./types.js";
 
 export interface State extends Board {
-  workspace?: { deployment: string; id: string; ready: boolean };
+  workspace?: { deployment: string; id: string; ready: boolean; dedicated?: boolean };
   executorName?: string;
   codex?: string;
   toolVersion?: number;
@@ -41,7 +41,7 @@ export function publicBoard(state: State): Board {
   const { tasks, player, paused, started, issue, last, death, inventory, owner } = state;
   const progress = state.progress;
   const current = progress?.task ? tasks.find(t => t.id === progress.task) : undefined;
-  return { tasks, player, paused, started, issue, last, death, inventory, owner, trustServerWhispers: state.trustServerWhispers,
+  return { tasks, player, paused, started, issue, last, death, inventory, owner, schedule: state.schedule, trustServerWhispers: state.trustServerWhispers,
     progress: current && openTask(current) ? progress : undefined };
 }
 function readState(raw: string): State {
@@ -63,6 +63,15 @@ export class MinecraftStore {
   onIdleChange?: (user: number, session: string, since?: number) => void;
   private connections = new Map<number, Promise<SqlExecutor>>();
   private candidates = new Set<number>();
+  // Player tracking drops offline accounts. Their saved checks must still run.
+  private wakes = new Map<number, number>();
+  trackWake(user: number, state?: State) {
+    if (state?.schedule?.enabled && !state.paused && !state.manual) this.wakes.set(user, state.schedule.nextRunAt);
+    else this.wakes.delete(user);
+  }
+  due(now: number) {
+    return [...this.wakes].filter(([, at]) => at <= now).map(([user]) => user);
+  }
   private closed = false;
 
   constructor(readonly root: string, readonly budget: number) {
@@ -225,13 +234,13 @@ export class MinecraftStore {
   // Reserve the identity before touching the shared volume. Once verified,
   // a missing folder or changed deployment must never create a blank replacement.
   async workspace(user: number, thread: string, deployment: string) {
-    const { id, ready } = await this.change(user, bot => {
+    const { id, ready, dedicated } = await this.change(user, bot => {
       if (!bot.credential || bot.thread !== thread) throw new WebHttpError(409, "Minecraft account changed.");
-      const folder = bot.state.workspace ??= { deployment, id: crypto.randomUUID(), ready: false };
+      const folder = bot.state.workspace ??= { deployment, id: crypto.randomUUID(), ready: false, dedicated: true };
       if (folder.deployment !== deployment) throw new WebHttpError(409, "Minecraft workspace deployment changed.");
       return folder;
     });
-    return { id, ready, initialized: async () => {
+    return { id, ready, dedicated, initialized: async () => {
       await this.change(user, bot => {
         const folder = bot.state.workspace;
         if (!bot.credential || bot.thread !== thread || !folder || folder.id !== id || folder.deployment !== deployment)
@@ -291,6 +300,7 @@ export class MinecraftStore {
       return { result, state, idleChanged: idleSince !== state.idleSince };
     });
     const { state, idleChanged } = change;
+    this.trackWake(user, state);
     if (state.session) {
       this.candidates.add(user);
       // Push only committed transitions. An older supervisor read must never
@@ -327,7 +337,7 @@ export class MinecraftStore {
   async ownerMessage(user: number, thread: string, request: string) {
     const row = await queryOne<{ payload: string }>(await this.database(user),
       sql`select payload from minecraft_events where thread_id = ${thread} and request_id = ${request} and kind = 'owner'`);
-    return row && JSON.parse(row.payload) as Pick<Entry, "text" | "files">;
+    return row && JSON.parse(row.payload) as Pick<Entry, "text" | "files" | "scheduled">;
   }
   async messageId(user: number, thread: string, request: string) {
     return (await queryOne<{ id: number }>(await this.database(user),

@@ -112,14 +112,14 @@ export interface AgentHost {
   idle?(window?: IdleWindow): Promise<void>;
   media?(files: BotFile[], signal: AbortSignal): Promise<Media[]>;
 }
+type Delivery = { request: string; scheduleId?: string };
 export interface AgentSession {
   readonly busy: boolean;
-  readonly draft?: string;
   readonly live?: ReturnType<BotReply["live"]>;
   readonly terraLive?: ReturnType<BotReply["live"]>;
   readonly compacting?: MessageDetails["action"];
   readonly responding?: boolean;
-  send(text: string, files?: BotFile[], beforeSubmit?: () => Promise<void>, request?: string): Promise<void>;
+  send(text: string, files?: BotFile[], beforeSubmit?: () => Promise<void>, delivery?: Delivery): Promise<void>;
   reply(prompt: string): Promise<string>;
   compact?(idle?: IdleWindow): Promise<void>;
   stop(): Promise<void>;
@@ -127,7 +127,7 @@ export interface AgentSession {
 }
 
 type Connection = { rpc: CodexRpc; provider: CodexProvider } & Partial<Awaited<ReturnType<typeof loginCodex>>>;
-type Turn = { id?: string; corrected?: () => void; reply: BotReply; done: Promise<void>; ended?: boolean };
+type Turn = { id?: string; scheduleId?: string; corrected?: () => void; reply: BotReply; done: Promise<void>; ended?: boolean };
 const sharedTools = new Set<Tool>(["mc_status", "mc_storage", "mc_read", "mc_write", "mc_workspace", "mc_skill", "mc_route", "mc_locations", "mc_journal", "mc_play"]);
 const toolResult = (output: unknown, success = true) => ({
   success, contentItems: [{ type: "inputText", text: JSON.stringify(output) ?? "null" } satisfies ContentItem],
@@ -171,7 +171,6 @@ export class MinecraftAgents implements AgentSession {
 
   get busy() { return !!(this.pending || this.active || this.external || this.restoring || this.child?.turn || this.compacting || this.socialCount); }
   get responding() { return !!(this.pending || this.active || this.external); }
-  get draft() { return this.active?.reply.draft; }
   get live() { return (this.active ?? this.external)?.reply.live(); }
   get terraLive() { return this.child?.reply?.live(); }
 
@@ -247,13 +246,22 @@ export class MinecraftAgents implements AgentSession {
   private async tool(params: Params, reply: BotReply, child: boolean, signal: AbortSignal) {
     const tool = params.tool as Tool;
     if (signal.aborted || this.stopped || params.namespace || !Object.hasOwn(schema, tool)
-      || (child ? !sharedTools.has(tool) : tool === "mc_play")) return disabled();
+      || (child && !sharedTools.has(tool))) return disabled();
+    if (!child && tool === "mc_play" && (this.child?.turn || this.restoring))
+      return toolResult({ error: "Terra has control. Steer it or wait for its report." }, false);
     const input = schema[tool].safeParse(params.arguments);
     if (!input.success) return toolResult({
       error: tool === "mc_play" ? input.error.issues[0].message : "Check arguments.",
       issues: input.error.issues.map(i => i.path.join(".")),
     }, false);
     const call = { tool, args: input.data } as Call;
+    if (!child && tool === "mc_play") call.actor = "Astra";
+    if (call.tool === "schedule_chat" && this.active?.scheduleId) {
+      const request = call.args.request;
+      if (request.action !== "list" && (request.action === "create" || request.id !== this.active.scheduleId ||
+        request.action === "update" && (request.patch.enabled !== false || Object.keys(request.patch).length !== 1)))
+        return toolResult({ error: "A scheduled check cannot create or extend schedules." }, false);
+    }
     const common = { toolName: tool, toolCallId: String(params.callId) };
     // The activity stream should not duplicate notebooks, private chat or file contents.
     const args = call.tool === "mc_play" && typeof call.args.script === "string" ? { commands: call.args.script.trim().split("\n").length }
@@ -430,7 +438,7 @@ export class MinecraftAgents implements AgentSession {
     }
   }
 
-  send(text: string, files: BotFile[] = [], beforeSubmit?: () => Promise<void>, request?: string) {
+  send(text: string, files: BotFile[] = [], beforeSubmit?: () => Promise<void>, delivery?: Delivery) {
     const signal = this.work.signal;
     return this.queue(async () => {
       if (signal.aborted) return;
@@ -451,6 +459,7 @@ export class MinecraftAgents implements AgentSession {
               external.reply.clearDelivery();
               external.reply.emit({ type: "reset" });
             } else if (current && current === this.active && !current.ended) {
+              delete current.scheduleId;
               current.corrected?.();
               current.reply.clearDelivery();
             }
@@ -462,10 +471,10 @@ export class MinecraftAgents implements AgentSession {
           }
         }
         await current?.done;
-        const status = await raceWithAbort(this.host.status(request), signal);
+        const status = await raceWithAbort(this.host.status(delivery?.request), signal);
         if (!running) await beforeSubmit?.();
         signal.throwIfAborted();
-        const active: Turn = { reply: new BotReply(), done: Promise.resolve() };
+        const active: Turn = { reply: new BotReply(), done: Promise.resolve(), scheduleId: delivery?.scheduleId };
         const ready = Promise.withResolvers<void>();
         this.active = active;
         active.done = executeTurn({

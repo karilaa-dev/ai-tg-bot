@@ -29,6 +29,8 @@ const progressLabels: Record<string, Record<UiLanguage, string>> = {
   "use-item": { en: "Using item", ru: "Использую предмет", uk: "Використовую предмет" },
   break: { en: "Breaking block", ru: "Ломаю блок", uk: "Ламаю блок" },
   place: { en: "Placing block", ru: "Ставлю блок", uk: "Ставлю блок" },
+  "break-visible": { en: "Checking block before breaking it", ru: "Проверяю блок перед разрушением", uk: "Перевіряю блок перед руйнуванням" },
+  "place-visible": { en: "Checking space for a block", ru: "Проверяю место для блока", uk: "Перевіряю місце для блока" },
   interact: { en: "Using block", ru: "Взаимодействую с блоком", uk: "Взаємодію з блоком" },
   "interact-entity": { en: "Interacting with entity", ru: "Взаимодействую с сущностью", uk: "Взаємодію із сутністю" },
   attack: { en: "Attacking", ru: "Атакую", uk: "Атакую" },
@@ -42,7 +44,7 @@ const progressLabels: Record<string, Record<UiLanguage, string>> = {
 };
 
 export function minecraftProgress(text: string, language: UiLanguage) {
-  const [, count, command, args] = /^(?:(\d+) commands · )?([a-z-]+)(?: ([a-z0-9_:. -]+))?$/.exec(text) ?? [];
+  const [, count, command, args] = /^(?:(\d+) commands · )?([a-z-]+)(?: ([a-z0-9_:.= -]+))?$/.exec(text) ?? [];
   if (!Object.hasOwn(progressLabels, command)) return text;
   const label = progressLabels[command][language] + (args ? " · " + args : "");
   if (!count) return label;
@@ -67,7 +69,7 @@ const en = {
   version: "Java 26.4 or 26.4.1 required", players: "players", unlink: "Sign out", private: "Joining is a separate step. You can keep talking while the bot is offline.",
   idlePolicy: "The bot disconnects after 30 idle minutes. Unanswered questions stay saved.",
   offline: "Offline", joining: "Joining", online: "Online", disconnecting: "Leaving", recovering: "Reconnecting",
-  disconnect: "Disconnect", pause: "Pause", resume: "Resume", stopAll: "Stop all",
+  disconnect: "Disconnect", pause: "Pause", resume: "Resume",
   tasks: "Tasks", paused: "Paused", running: "Working", done: "Done", queued: "Queued", stopped: "Stopped", waiting: "Waiting",
   chat: "Game chat", all: "Console", notebook: "Notebook", terra: "Agent",
   readOnly: "Read only · The bot talks to its agent here", terraEmpty: "No assignments yet", terraHint: "The agent’s instructions, game actions and replies will appear here.",
@@ -75,10 +77,12 @@ const en = {
   export: "Export log", empty: "Nothing here yet", greeting: "What shall we do on the server?",
   example: "Ask me to inspect nearby chests, plan a build from a .litematic file, or reply to a particular player.",
   inventory: "Inventory", equipment: "Armor and offhand", hotbar: "Hotbar", held: "Selected", damage: "Damage", emptySlot: "Empty slot", total: "Total",
-  stopTitle: "Stop work and disconnect?", stopText: "This closes all open tasks and questions. Your conversation, files and activity will stay here.", stopConfirm: "Stop and disconnect",
+  scheduleDescription: "Wake this chat once or repeat in minutes. A check every 15 minutes may reuse the 30-minute cache but runs four times per hour. Hourly checks usually start cold. Disconnect pauses the schedule.",
+  schedulePrompt: "Check the wheat field and harvest ripe crops.",
+  stopTitle: "Stop work and disconnect?", stopText: "This closes all open tasks and questions and removes the schedule. Your conversation, files and activity will stay here.", stopConfirm: "Stop and disconnect",
   connect: "Connect",
   route: "Route", health: "Health", food: "Hunger", slots: "Slots", copyPosition: "Copy coordinates", died: "Death", death: "Last death", seen: "Last seen",
-  prompt: "Message {name}", working: "Working…", failed: "Couldn’t refresh Minecraft.", safe: "Players can chat with the bot. Only this conversation can direct its work.",
+  prompt: "Message {name}", failed: "Couldn’t refresh Minecraft.", safe: "Players can chat with the bot. Only this conversation can direct its work.",
 };
 const ru: typeof en = {
   allTasks: "Все задачи", attempted: "Отправлено без подтверждения", confirmed: "Подтверждено", deliveryFailed: "Не отправлено",
@@ -95,7 +99,7 @@ const ru: typeof en = {
   version: "Нужна Java 26.4 или 26.4.1", players: "игроков", unlink: "Выйти", private: "Подключение запускается отдельно. Общаться можно и без входа на сервер.",
   idlePolicy: "Через 30 минут без работы бот отключается. Вопросы без ответа сохраняются.",
   offline: "Не в игре", joining: "Вход", online: "В игре", disconnecting: "Выход", recovering: "Восстановление",
-  connect: "Войти", disconnect: "Отключить", pause: "Пауза", resume: "Продолжить", stopAll: "Остановить всё",
+  connect: "Войти", disconnect: "Отключить", pause: "Пауза", resume: "Продолжить",
   tasks: "Задачи", paused: "На паузе", running: "В работе", done: "Готово", queued: "В очереди", stopped: "Остановлено", waiting: "Жду ответа",
   chat: "Чат игры", all: "Консоль", notebook: "Блокнот", terra: "Агент",
   readOnly: "Только просмотр · Здесь бот общается с агентом", terraEmpty: "Пока нет поручений", terraHint: "Здесь появятся поручения, действия в игре и ответы агента.",
@@ -103,9 +107,11 @@ const ru: typeof en = {
   export: "Скачать журнал", empty: "Тут пока пусто", greeting: "Что сделаем на сервере?",
   example: "Могу проверить сундуки рядом, изучить файл .litematic или отвечать конкретному игроку.",
   inventory: "Инвентарь", equipment: "Броня и вторая рука", hotbar: "Быстрый доступ", held: "В руке", damage: "Износ", emptySlot: "Пустой слот", total: "Всего",
-  stopTitle: "Остановить задачи и отключиться?", stopText: "Все открытые задачи и вопросы будут закрыты. Переписка, файлы и журнал сохранятся.", stopConfirm: "Остановить и отключиться",
+  scheduleDescription: "Разбудить этот чат один раз или с интервалом в минутах. При проверке каждые 15 минут возможен повторный доступ к 30-минутному кешу, но это четыре запуска в час. При ежечасной проверке кеш обычно уже недоступен. Отключение ставит расписание на паузу.",
+  schedulePrompt: "Проверь пшеничное поле и собери созревший урожай.",
+  stopTitle: "Остановить задачи и отключиться?", stopText: "Все открытые задачи и вопросы будут закрыты, расписание будет удалено. Переписка, файлы и журнал сохранятся.", stopConfirm: "Остановить и отключиться",
   route: "Маршрут", health: "Здоровье", food: "Голод", slots: "Слоты", copyPosition: "Копировать координаты", died: "Смерть", death: "Место смерти", seen: "Последние данные",
-  prompt: "Напишите {name}", working: "Работаю…", failed: "Не удалось обновить Minecraft.", safe: "Бот может общаться с игроками. Только вы даёте ему задания здесь.",
+  prompt: "Напишите {name}", failed: "Не удалось обновить Minecraft.", safe: "Бот может общаться с игроками. Только вы даёте ему задания здесь.",
 };
 const uk: typeof en = {
   allTasks: "Усі завдання", attempted: "Надіслано без підтвердження", confirmed: "Підтверджено", deliveryFailed: "Не надіслано",
@@ -122,7 +128,7 @@ const uk: typeof en = {
   version: "Потрібна Java 26.4 або 26.4.1", players: "гравців", unlink: "Вийти", private: "Підключення запускається окремо. Можна спілкуватися й без входу на сервер.",
   idlePolicy: "Через 30 хвилин без роботи бот від’єднується. Запитання без відповіді зберігаються.",
   offline: "Поза грою", joining: "Вхід", online: "У грі", disconnecting: "Вихід", recovering: "Відновлення",
-  connect: "Увійти", disconnect: "Відключити", pause: "Пауза", resume: "Продовжити", stopAll: "Зупинити все",
+  connect: "Увійти", disconnect: "Відключити", pause: "Пауза", resume: "Продовжити",
   tasks: "Завдання", paused: "На паузі", running: "У роботі", done: "Готово", queued: "У черзі", stopped: "Зупинено", waiting: "Чекаю відповідь",
   chat: "Чат гри", all: "Консоль", notebook: "Нотатник", terra: "Агент",
   readOnly: "Лише перегляд · Тут бот спілкується з агентом", terraEmpty: "Доручень ще немає", terraHint: "Тут з’являться доручення, дії в грі й відповіді агента.",
@@ -130,9 +136,11 @@ const uk: typeof en = {
   export: "Завантажити журнал", empty: "Тут поки порожньо", greeting: "Що зробимо на сервері?",
   example: "Можу перевірити скрині поруч, дослідити файл .litematic або відповідати конкретному гравцю.",
   inventory: "Інвентар", equipment: "Броня та друга рука", hotbar: "Швидкий доступ", held: "У руці", damage: "Зношення", emptySlot: "Порожній слот", total: "Разом",
-  stopTitle: "Зупинити завдання й відключитися?", stopText: "Усі відкриті завдання й запитання закриються. Розмова, файли та журнал збережуться.", stopConfirm: "Зупинити й відключитися",
+  scheduleDescription: "Активувати цей чат один раз або з інтервалом у хвилинах. Перевірки кожні 15 хвилин можуть повторно використовувати 30-хвилинний кеш, але це чотири запуски на годину. За годину кеш зазвичай уже недоступний. Від’єднання призупиняє розклад.",
+  schedulePrompt: "Перевір пшеничне поле та збери стиглий урожай.",
+  stopTitle: "Зупинити завдання й відключитися?", stopText: "Усі відкриті завдання й запитання закриються, а розклад буде видалено. Розмова, файли та журнал збережуться.", stopConfirm: "Зупинити й відключитися",
   route: "Маршрут", health: "Здоров’я", food: "Голод", slots: "Слоти", copyPosition: "Скопіювати координати", died: "Смерть", death: "Місце смерті", seen: "Останні дані",
-  prompt: "Напишіть {name}", working: "Працюю…", failed: "Не вдалося оновити Minecraft.", safe: "Бот може спілкуватися з гравцями. Лише ви даєте йому завдання тут.",
+  prompt: "Напишіть {name}", failed: "Не вдалося оновити Minecraft.", safe: "Бот може спілкуватися з гравцями. Лише ви даєте йому завдання тут.",
 };
 export function useMinecraftStrings() {
   const language = useUiLanguage();

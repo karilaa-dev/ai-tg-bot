@@ -4,13 +4,15 @@ import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:
 import { join, resolve } from "node:path";
 import { digest, game, releaseArchive, root, verifyRuntime } from "./horizon.js";
 
-const files = ["horizon.tar.gz", "relay.mjs", "SHA256SUMS"];
+const files = ["horizon.tar.gz", "relay.mjs", "workspace.py", "play.py", "SHA256SUMS"];
 const base = "node:24-trixie-slim";
 const destination = "/opt/horizon";
 const install = [
   "sha256sum -c SHA256SUMS",
   "apt-get update",
-  "apt-get install -y --no-install-recommends libasound2t64 libudev1 ca-certificates",
+  "apt-get install -y --no-install-recommends libasound2t64 libudev1 ca-certificates python3 bubblewrap util-linux",
+  "install -D -m 644 -t /usr/local/libexec workspace.py play.py",
+  "python3 -I -m py_compile /usr/local/libexec/workspace.py /usr/local/libexec/play.py",
   "rm -rf /var/lib/apt/lists/*",
   "tar -xzf horizon.tar.gz",
   "rm horizon.tar.gz",
@@ -65,10 +67,12 @@ export async function prepare(directory: string, input?: string, resources = pro
     const bundle = await Bun.build({ entrypoints: [join(root, "minecraft/runtime/relay.ts")], target: "node", format: "esm" });
     if (!bundle.success) throw new AggregateError(bundle.logs, "Cannot bundle Horizon relay.");
     await writeFile(join(stage, "relay.mjs"), new Uint8Array(await bundle.outputs[0].arrayBuffer()));
-    const manifest = (await Promise.all(files.slice(0, 2).map(async name => (await digest(join(stage, name))) + "  " + name + "\n"))).join("");
+    await copyFile(join(root, "modal-template/workspace.py"), join(stage, "workspace.py"));
+    await copyFile(join(root, "minecraft/runtime/play.py"), join(stage, "play.py"));
+    const manifest = (await Promise.all(files.slice(0, -1).map(async name => (await digest(join(stage, name))) + "  " + name + "\n"))).join("");
     const output = resolve(directory, createHash("sha256").update(manifest).update(dockerfile).digest("hex").slice(0, 16));
     await copyFile(join(stage, "relay.mjs"), join(player, "relay.mjs"));
-    for (const name of files.slice(0, 2)) await rename(join(stage, name), join(build, name));
+    for (const name of files.slice(0, -1)) await rename(join(stage, name), join(build, name));
     await writeFile(join(build, "SHA256SUMS"), manifest);
     await writeFile(join(build, "Dockerfile"), dockerfile);
     await writeFile(join(build, ".dockerignore"), "player/\n");

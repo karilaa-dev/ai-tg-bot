@@ -18,6 +18,10 @@ it("localizes the first Horizon command and count on the task board without losi
   expect(minecraftProgress("55 commands · click-slot 353 shift", "ru")).toBe("55 команд · Нажимаю на слот · 353 shift");
   expect(minecraftProgress("collect", "uk")).toBe("Підбираю предмети");
   expect(minecraftProgress("hold w 2", "en")).toBe("Holding key · w 2");
+  expect(minecraftProgress("break-visible 2 64 -5 wheat age=7", "en"))
+    .toBe("Checking block before breaking it · 2 64 -5 wheat age=7");
+  expect(minecraftProgress("place-visible 2 64 -5 stone --sneak", "uk"))
+    .toBe("Перевіряю місце для блока · 2 64 -5 stone --sneak");
 });
 
 it("leaves server messages, script failures and unknown progress intact", () => {

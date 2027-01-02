@@ -2,12 +2,26 @@ import { posix } from "node:path";
 import { z } from "zod";
 import { sha256Hex } from "../files/hash.js";
 import { SANDBOX_WORKSPACE } from "../sandbox/paths.js";
-import type { MinecraftComputer, WithMinecraftWorkspace } from "../sandbox/types.js";
+import type { SandboxCommandResult } from "../sandbox/types.js";
+import { maxProgramLength, python, type PlayBatch } from "./program.js";
 import { asRecord } from "../util/records.js";
 import { WebHttpError } from "../web/auth.js";
-import { maxScriptLength, scriptLines } from "./horizon.js";
+import { maxScriptLength } from "./horizon.js";
 import type { ConfiguredBot, MinecraftStore } from "./store.js";
 import { maxMinecraftFile } from "./types.js";
+
+// A private Toybox thread lives in its own store, outside the regular chat
+// tables. Only the host supplies these bindings. A tool gets file and command
+// operations in a single folder, never the machine or an alternate thread ID.
+export interface MinecraftComputer {
+  program?(source: string, play: PlayBatch): Promise<{ output: string; exitCode: number }>;
+  execute(command: string, timeoutMs: number, maxOutputChars: number): Promise<Omit<SandboxCommandResult, "threadFiles">>;
+  read(path: string, maxBytes: number): Promise<Buffer>;
+  write(path: string, bytes: Buffer): Promise<void>;
+}
+export type WithMinecraftWorkspace = <T>(scope: {
+  userId: number; threadId: string; signal: AbortSignal; session?: string;
+}, operation: (computer: MinecraftComputer) => Promise<T>) => Promise<T>;
 
 export const workspacePath = z.string().min(1).max(384).refine(path =>
   !/[\\\x00-\x1f\x7f]/.test(path) && path.split("/").every(part => !!part && part !== "." && part !== ".." && part.length <= 150),
@@ -25,19 +39,23 @@ function absolute(path: string) {
   return SANDBOX_WORKSPACE + "/" + workspacePath.parse(path);
 }
 
+async function reviewed(computer: MinecraftComputer, file: z.infer<typeof scriptFile>, limit: number) {
+  const bytes = await computer.read(absolute(file.path), limit * 4);
+  if (sha256Hex(bytes) !== file.sha256) throw new WebHttpError(409, "The script changed. Review it and check sha256sum again.");
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch { throw new WebHttpError(400, "Use a UTF-8 script."); }
+}
+
 // The user's Minecraft thread, never a model-specified chat or workspace,
 // selects the folder. Commands run as the cloud user inside the standard
-// isolated runner. The authenticated client is a completely different VM.
+// isolated runner. Only a scoped gameplay program gets a command channel.
 export class MinecraftWorkspace {
   constructor(private store: MinecraftStore, private cloud?: WithMinecraftWorkspace) {}
 
   private async use<T>(bot: ConfiguredBot, signal: AbortSignal, run: (computer: MinecraftComputer) => Promise<T>) {
     if (!this.cloud) throw new WebHttpError(503, "Minecraft cloud workspace unavailable.");
     const { user, thread } = bot;
-    return this.cloud({
-      userId: user, threadId: thread, signal,
-      bind: deployment => this.store.workspace(user, thread, deployment),
-    }, run);
+    return this.cloud({ userId: user, threadId: thread, session: bot.state.session, signal }, run);
   }
 
   async run(bot: ConfiguredBot, input: z.infer<typeof workspaceSchema>, signal: AbortSignal) {
@@ -70,14 +88,18 @@ export class MinecraftWorkspace {
     return { path, size: bytes.length };
   }
 
+  async program(bot: ConfiguredBot, source: string | z.infer<typeof scriptFile>, play: PlayBatch, signal: AbortSignal) {
+    return this.use(bot, signal, async computer => {
+      if (!computer.program) throw new WebHttpError(503, "Gameplay programs are unavailable.");
+      const text = typeof source === "string" ? source : await reviewed(computer, source, maxProgramLength);
+      const code = python.safeParse(text);
+      if (!code.success) throw new WebHttpError(400, "Use a Python program of up to 32,000 characters.");
+      return computer.program(code.data, play);
+    });
+  }
+
   async script(bot: ConfiguredBot, file: z.infer<typeof scriptFile>, signal: AbortSignal) {
-    const bytes = await this.use(bot, signal, computer => computer.read(absolute(file.path), maxScriptLength * 4));
-    if (sha256Hex(bytes) !== file.sha256) throw new WebHttpError(409, "The script changed. Review it and check sha256sum again.");
-    try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      scriptLines(text);
-      return text;
-    } catch (error) { throw new WebHttpError(400, (error as Error).message); }
+    return this.use(bot, signal, computer => reviewed(computer, file, maxScriptLength));
   }
 
   async saveResult(bot: ConfiguredBot, path: string, value: unknown, signal: AbortSignal) {
@@ -87,7 +109,7 @@ export class MinecraftWorkspace {
     try {
       await this.writeJson(bot, path, results, signal);
       // Keep evidence of partial work visible even when a large survey
-      // goes straight to disk. Control-flow skips have no target position.
+      // goes straight to disk.
       const skipped = results.filter(row => row?.skipped && Array.isArray(row.pos));
       const build = results.find(row => row?.via === "baritone" && typeof row.matched === "number");
       return { ...summary, resultsPath: path, rows: results.length,

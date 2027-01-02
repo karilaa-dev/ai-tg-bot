@@ -3,7 +3,7 @@ import { Button } from "@cloudflare/kumo/components/button";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
 import { InventoryViewer, Location, Vitals } from "./minecraft-inventory.js";
-import { IconTerminal2, IconFiles, IconMessageCircle, IconMessage, IconRoute, IconBackpack, IconRobot, IconBook2, IconChevronDown, IconDownload, IconFile, IconListCheck, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconPlug, IconPlugOff } from "@tabler/icons-react";
+import { IconCalendarClock, IconTerminal2, IconFiles, IconMessageCircle, IconMessage, IconRoute, IconBackpack, IconRobot, IconBook2, IconChevronDown, IconDownload, IconFile, IconListCheck, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconPlug, IconPlugOff } from "@tabler/icons-react";
 import { keepsPlayerOnline, openTask, type Activity, type BotFile, type Snapshot } from "../../../minecraft/types.js";
 import type { ToyThread } from "../../chat-types.js";
 import { TranscriptSkeleton } from "./transcript.js";
@@ -15,6 +15,7 @@ import { chatFetch, chatJson } from "./api.js";
 import { type DraftStore } from "./drafts.js";
 import { useUiLanguage } from "../i18n.js";
 import { minecraftProgress, useMinecraftStrings } from "./minecraft-strings.js";
+import { ScheduleDialog } from "./schedules.js";
 import { MobileNavButton } from "./shell-parts.js";
 import { useChatStrings } from "./strings.js";
 import { PlayerIcon } from "./toybox.js";
@@ -211,6 +212,7 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
   const [preview, setPreview] = useState<Preview>();
   const [view, setView] = useState<View>("messages");
   const [expanded, expand] = useState(true);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
   const [revision, bump] = useState(0);
   const refresh = useCallback(() => bump(n => n + 1), []);
@@ -308,10 +310,19 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
         </div>
       </div>
       {board && <>
+        <Button size="sm" shape="square" variant="ghost" aria-haspopup="dialog" data-online={!!board.schedule?.enabled}
+          title={board.schedule ? board.schedule.title + " · " + (board.schedule.enabled
+            ? new Date(board.schedule.nextRunAt).toLocaleString() : common.schedulePaused) : common.scheduleChat}
+          aria-label={board.schedule ? common.editSchedule : common.scheduleChat} disabled={controlsBusy} onClick={() => setScheduleOpen(true)}>
+          <IconCalendarClock size={17} />
+        </Button>
+        <ScheduleDialog open={scheduleOpen} onOpenChange={setScheduleOpen} thread={snap?.thread ?? null} schedule={board.schedule ?? null}
+          schedules={{ description: t.scheduleDescription, placeholder: t.schedulePrompt,
+            minecraft: async request => onSettings(await chatJson<Snapshot>(endpoint, post({ action: "schedule", request }))) }} />
         <MinecraftSettings snap={snap!} pending={pending} onSnapshot={onSettings} />
         <Button className="mc-stop-trigger" size="sm" shape="square" variant="ghost" title={t.stopTitle}
           aria-label={common.stop} aria-haspopup="dialog" onClick={() => setStopOpen(true)}
-          disabled={controlsBusy || (board.player === "offline" && !joining && !snap?.busy && !open.length)}>
+          disabled={controlsBusy || (board.player === "offline" && !joining && !snap?.busy && !open.length && !board.schedule)}>
           <IconPlayerStop size={17} />
         </Button>
         <button type="button" className="mc-connection" data-disconnect={disconnectable}

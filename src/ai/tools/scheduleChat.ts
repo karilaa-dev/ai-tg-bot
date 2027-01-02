@@ -1,17 +1,7 @@
 import { z } from "zod";
 import { AccessControl } from "../../access/control.js";
-import { ScheduleInputSchema, SchedulePatchSchema, ScheduleError, CLOUD_MIN_MINUTES, MAX_FOLLOW_UP_HOURS, type ChatSchedule } from "../../scheduling/types.js";
+import { ScheduleInputSchema, scheduleRequest, ScheduleError, CLOUD_MIN_MINUTES, MAX_FOLLOW_UP_HOURS, type ChatSchedule } from "../../scheduling/types.js";
 import { defineBotTool, type ToolBuildInput } from "./types.js";
-
-function scheduleRequest(computer: boolean) {
-  const intervalMinutes = ScheduleInputSchema.shape.intervalMinutes.unwrap().min(computer ? 1 : CLOUD_MIN_MINUTES).nullable();
-  return z.discriminatedUnion("action", [
-    z.object({ action: z.literal("list") }).strict(),
-    ScheduleInputSchema.omit({ threadId: true }).extend({ action: z.literal("create"), intervalMinutes }).strict(),
-    z.object({ action: z.literal("update"), id: z.uuid(), patch: SchedulePatchSchema.safeExtend({ intervalMinutes: intervalMinutes.optional() }) }).strict(),
-    z.object({ action: z.literal("delete"), id: z.uuid() }).strict(),
-  ]);
-}
 
 export function createScheduleChatTool(input: ToolBuildInput) {
   const saved = (schedule: ChatSchedule) => ({
@@ -25,7 +15,7 @@ export function createScheduleChatTool(input: ToolBuildInput) {
       ? `Schedule reminders or continue an independent long-running job in this computer chat. When only waiting remains, schedule a one-time check and end the turn. For jobs needing further checks, set followUpUntil alongside request in the original turn only. Use Unix milliseconds, at most ${MAX_FOLLOW_UP_HOURS} hours after the first check. Scheduled runs may only update their own job with enabled:true and a new nextRunAt within that deadline. Preserve unrelated schedules.`
       : "Manage this user's scheduled checks only on request.")
       + ` Create one per current chat. Write a self-contained prompt with the task, relevant constraints and expected result for each run. Results go to the same chat. nextRunAt is a future Unix timestamp in milliseconds. Use intervalMinutes null for once or ${input.device ? 1 : CLOUD_MIN_MINUTES}–525600 for elapsed minutes, which can drift across DST. List to find the right id before editing. Pause via update with enabled:false. Resume overdue schedules with a future nextRunAt. Confirm only a successful change.`,
-    inputSchema: z.object({ request: scheduleRequest(!!input.device),
+    inputSchema: z.object({ request: scheduleRequest(input.device ? 1 : CLOUD_MIN_MINUTES),
       ...(input.device && { followUpUntil: ScheduleInputSchema.shape.nextRunAt.optional() }) }).strict(),
     execute: async ({ request: args, followUpUntil: deadline }, signal) => {
       signal?.throwIfAborted();

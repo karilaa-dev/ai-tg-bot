@@ -84,6 +84,9 @@ it("rejects a late join after Stop and disconnect and ignores that connection's 
   const joining = players.connect(user, true);
   await waitUntil(() => expect(attach).toHaveBeenCalledOnce());
   await begin();
+  await expect(players.control(user, "stop-all", undefined, signal)).rejects.toThrow("Only the owner");
+  expect((await state()).tasks).toEqual([work]);
+  expect(interrupt).not.toHaveBeenCalled();
   await players.control(user, "stop-all");
   expect(interrupt).toHaveBeenCalledOnce();
   expect(terminate).toHaveBeenCalledOnce();
@@ -402,7 +405,7 @@ it.each(["queued", "running", "waiting", "paused"] as const)(
     await players.connect(user, true);
     advance(idleLimit - 1);
     await store.change(user, ({ state }) => {
-      state.tasks.push({ ...work, state: taskState }, { ...work, id: "closed", state: "stopped" });
+      state.tasks.push({ ...work, state: taskState === "paused" ? "running" : taskState }, { ...work, id: "closed", state: "stopped" });
       state.paused = taskState === "paused";
     });
     advance(2 * idleLimit);
@@ -628,4 +631,115 @@ it("finishes an explicit owner disconnect after restart", async () => {
   await waitUntil(async () => expect((await state()).player).toBe("offline"));
   expect(terminate).toHaveBeenCalledOnce();
   expect(attach).toHaveBeenCalledOnce();
+});
+
+const program = { task: work.id, generation: 0, script: { python: "print(play('state'))" } };
+
+it.each(["pause", "death", "lost"] as const)("revokes program control between batches on %s", async interruption => {
+  await players.connect(user, true);
+  await begin();
+  const ready = Promise.withResolvers<void>();
+  run.mockResolvedValue({ completed: 1, results: [{}] });
+  const pending = expect(players.play(user, program, signal, async (play, active) => {
+    await play({ script: "state" });
+    ready.resolve();
+    await new Promise(resolve => active.addEventListener("abort", resolve, { once: true }));
+    await play({ script: "drop" });
+    return { output: "unexpected", exitCode: 0 };
+  })).rejects.toThrow(/interrupted/);
+  await ready.promise;
+  expect((await state()).inFlight).toBe(work.id);
+  await expect(observe()).rejects.toThrow("busy");
+  if (interruption === "pause") await players.control(user, "pause");
+  else if (interruption === "lost") attach.mock.calls[0][3]();
+  else await attach.mock.calls[0][2]({ eventId: "died", event: "death" });
+  await pending;
+  await waitUntil(async () => expect((await state()).inFlight).toBeUndefined());
+  expect(run.mock.calls.filter(([command]) => command.op === "script").map(([command]) => command.script)).toEqual(["state"]);
+});
+
+it("keeps partial progress and stops a program on the first failed action", async () => {
+  await players.connect(user, true);
+  await begin();
+  const failure = { completed: 1, results: [{ ok: true }, { error: "out of reach" }], failedLine: 2, error: "out of reach" };
+  run.mockResolvedValueOnce({ completed: 1, results: [{}] }).mockResolvedValueOnce(failure);
+  const result = await players.play(user, { ...program, actor: "Astra" }, signal, async play => {
+    await play({ script: "state" });
+    await play({ script: "select 2\nbreak 20 65 30" });
+    await play({ script: "drop" });
+    return { output: "", exitCode: 0 };
+  });
+  expect(result).toMatchObject({ batches: 2, completed: 2, error: "out of reach", failure: { completed: 1, failedLine: 2 } });
+  expect(result).not.toHaveProperty("failure.results");
+  expect(run).toHaveBeenCalledTimes(2);
+  expect((await state()).inFlight).toBeUndefined();
+  const log = await store.activity(user, thread, "all");
+  expect(log.filter(e => e.kind === "action").map(e => e.text)).toEqual(["Astra · state", "Astra · select 2\nbreak 20 65 30"]);
+});
+
+it("binds each program request to the current task, menu and generation", async () => {
+  const plan = await inspectStorage();
+  const start = vi.fn();
+  await expect(players.play(user, { ...program, generation: 1 }, signal, start)).rejects.toThrow("stale");
+  expect(start).not.toHaveBeenCalled();
+  const use = (inspection: string) => players.play(user, program, signal, async play => {
+    await play({ script: plan.script, inspection });
+    return { output: "ok", exitCode: 0 };
+  });
+  await expect(use(crypto.randomUUID())).resolves.toMatchObject({ error: expect.stringContaining("inspection") });
+  expect(run).not.toHaveBeenCalled();
+  run.mockResolvedValue({ completed: 2, results: [{}, {}] });
+  await expect(use(plan.inspection)).resolves.toMatchObject({ batches: 1, completed: 2, output: "ok" });
+  await expect(use(plan.inspection)).resolves.toMatchObject({ error: expect.stringContaining("inspection") });
+  expect(run).toHaveBeenCalledOnce();
+});
+
+it("bounds program batches even if the program keeps requesting valid commands", async () => {
+  await players.connect(user, true);
+  await begin();
+  run.mockResolvedValue({ completed: 1, results: [{}] });
+  const result = await players.play(user, program, signal, async play => {
+    for (let i = 0; i < 65; i++) await play({ script: "state" });
+    return { output: "", exitCode: 0 };
+  });
+  expect(result).toMatchObject({ batches: 64, completed: 64, error: expect.stringContaining("limit") });
+  expect(run).toHaveBeenCalledTimes(64);
+});
+
+it("stops movement immediately when a model cancels, even if the shared folder is still syncing", async () => {
+  await players.connect(user, true);
+  await begin();
+  const command = new AbortController();
+  const sync = Promise.withResolvers<void>();
+  const moving = Promise.withResolvers<unknown>();
+  run.mockReturnValueOnce(moving.promise);
+  const interrupted = expect(players.play(user, program, command.signal, async play => {
+    try { await play({ script: "goto 5 65 5" }); }
+    finally { await sync.promise; }
+    return { output: "", exitCode: 0 };
+  })).rejects.toThrow(/interrupted/);
+  await waitUntil(() => expect(run).toHaveBeenCalledOnce());
+  command.abort();
+  expect(run).toHaveBeenLastCalledWith({ op: "cancel" });
+  moving.resolve(true);
+  sync.resolve();
+  await interrupted;
+  expect(run).toHaveBeenCalledTimes(2);
+  expect((await state()).inFlight).toBeUndefined();
+});
+
+it("ignores a replay of a previous death while recovering gear", async () => {
+  await players.connect(user, true);
+  await begin();
+  const event = attach.mock.calls[0][2];
+  const death = { event: "death", eventId: "old-death" } as const;
+  await event(death);
+  run.mockResolvedValue({ completed: 1, results: [{}] });
+  const result = await players.play(user, program, signal, async play => {
+    await event(death);
+    await play({ script: "inventory" });
+    return { output: "", exitCode: 0 };
+  });
+  expect(result).toMatchObject({ batches: 1, completed: 1 });
+  expect(run).toHaveBeenCalledOnce();
 });

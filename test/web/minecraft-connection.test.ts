@@ -2,9 +2,10 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ModalClient, NotFoundError, Sandbox } from "modal";
+import { ModalClient, NotFoundError, Sandbox, Volume } from "modal";
 import { PNG } from "pngjs";
 import { afterEach, expect, it, vi } from "vitest";
+import { RUNNER, SdkMachine } from "../../src/modal/client.js";
 import { loadTestConfig } from "../../src/config.js";
 import { MinecraftAuth, TokenVault } from "../../src/minecraft/account.js";
 import { connectPlayer, ModalPlayers, PlayerGone, PlayerNotReady, type Frame } from "../../src/minecraft/modal.js";
@@ -168,39 +169,46 @@ function transport() {
 it.each([778, 779])("launches Horizon for protocol %i without login arguments and validates tags on reattach", async protocol => {
   const config = loadTestConfig({ MINECRAFT_IMAGE_ID: "im-test" });
   const sdk = new ModalClient({ tokenId: "ak-synthetic", tokenSecret: "as-synthetic", environment: "test" });
-  const provider = new ModalPlayers(config, sdk);
+  const { store } = await database();
+  const volumes = { getVolume: vi.fn() };
+  const provider = new ModalPlayers(config, store, volumes, sdk);
   cleanups.push(async () => provider.close());
-  const bot: Bot = { user: 42, profile: astraProfile, server: { ...server, protocol }, credential: "encrypted", thread: "thread",
-    state: { ...fresh(), session: "session" } };
-  const volume = vi.fn();
+  await store.link(42, astraProfile, "encrypted");
+  await store.confirm(42, astraProfile.uuid, { ...server, protocol });
+  await store.change(42, ({ state }) => { state.session = "session"; state.player = "online"; });
+  const bot = (await store.load(42))!;
+  const volume = vi.spyOn(sdk.volumes, "fromName").mockResolvedValue(new Volume("vo-test"));
   const create = vi.fn(async (_request: unknown) => ({ sandboxId: "sb-test", tunnels: [] }));
-  Object.assign(sdk.cpClient, { volumeGetOrCreate: volume, imageFromId: async (req: object) => req, sandboxCreateV2: create });
+  Object.assign(sdk.cpClient, { imageFromId: async (req: object) => req, sandboxCreateV2: create });
   vi.spyOn(sdk.apps, "fromName").mockResolvedValue({ appId: "ap-test" } as never);
   const first = transport();
   const second = transport();
   const exec = vi.spyOn(Sandbox.prototype, "exec").mockResolvedValueOnce(first.proc as never).mockResolvedValueOnce(second.proc as never);
   const open = provider.open(bot, "game-token", async () => {}, vi.fn());
-  first.emit({ event: "attached", runtime: "horizon-5", login: true });
+  first.emit({ event: "attached", runtime: "horizon-7", login: true });
   first.emit({ event: "ready", uuid: astraProfile.uuid });
   const player = await open;
+  const saved = (await store.load(42))!;
+  const folder = saved.state.workspace!.id;
   expect(create.mock.calls[0][0]).toMatchObject({
     secretSources: [],
-    tags: expect.arrayContaining([{ tagName: "runtime", tagValue: "horizon-5" }, { tagName: "bot", tagValue: bot.thread }, { tagName: "session", tagValue: "session" }, { tagName: "volume", tagValue: "mc-" + bot.thread }]),
+    tags: expect.arrayContaining([{ tagName: "runtime", tagValue: "horizon-7" }, { tagName: "bot", tagValue: bot.thread }, { tagName: "session", tagValue: "session" }, { tagName: "volume", tagValue: "mc-" + bot.thread }]),
     definition: { entrypointArgs: ["node", "/opt/horizon/relay.mjs", String(protocol)], runtime: "vm",
       name: "mc-" + astraProfile.uuid, timeoutSecs: 86400, includeOidcIdentityToken: false,
       resources: { milliCpu: 125, milliCpuMax: 2000, memoryMb: 128, memoryMbMax: 1024 },
-      volumeMounts: [] },
+      volumeMounts: [{ volumeId: "vo-test", mountPath: "/workspace", readOnly: false }] },
   });
-  expect(volume).not.toHaveBeenCalled();
+  expect(volume).toHaveBeenCalledExactlyOnceWith("mc-" + folder, { version: 2, createIfMissing: true });
+  expect(volumes.getVolume).not.toHaveBeenCalled();
   expect(JSON.stringify(create.mock.calls)).not.toContain("game-token");
   expect(first.writes).toEqual([expect.objectContaining({ token: "game-token", socket: server.address, uuid: bot.profile.uuid })]);
   player.detach();
   first.end();
   const vm = exec.mock.contexts[0] as Sandbox;
-  const tags = vi.spyOn(vm, "getTags").mockResolvedValue({ session: "session", bot: bot.thread!, runtime: "horizon-5" });
+  const tags = vi.spyOn(vm, "getTags").mockResolvedValue({ session: "session", bot: bot.thread!, runtime: "horizon-7", workspace: folder });
   vi.spyOn(sdk.sandboxes, "fromName").mockResolvedValue(vm);
-  const recovery = provider.open(bot, undefined, async () => {}, vi.fn());
-  second.emit({ event: "attached", runtime: "horizon-5", login: false });
+  const recovery = provider.open(saved, undefined, async () => {}, vi.fn());
+  second.emit({ event: "attached", runtime: "horizon-7", login: false });
   second.emit({ event: "ready", uuid: astraProfile.uuid });
   const restored = await recovery;
   expect(second.writes).toEqual([]);
@@ -210,6 +218,27 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   restored.setIdleDeadline!(null);
   await vi.waitFor(() => expect(second.writes).toEqual([{ idleUntil: until }, { idleUntil: null }]));
   expect(create).toHaveBeenCalledOnce();
+  const run = vi.spyOn(SdkMachine.prototype, "run").mockImplementation(async argv => ({
+    exitCode: 0, stderr: "", stdout: Buffer.from(argv.includes("command") ?
+      JSON.stringify({ exitCode: 0, timedOut: false, stdout: "b2s=", stderr: "" }) : ""),
+  }));
+  const scope = { userId: 42, threadId: bot.thread!, session: "session", signal: new AbortController().signal };
+  for (const command of ["mkdir workshop", "ls workshop"]) {
+    const output = await provider.workspace(scope, computer => computer.execute(command, 5_000, 512));
+    expect(output.stdout).toBe("ok");
+    expect(output).not.toHaveProperty("threadFiles");
+  }
+  expect(run.mock.calls.filter(([args]) => args.includes("initialize"))).toHaveLength(1);
+  expect(run.mock.calls.filter(([args]) => args[0] === "sync")).toHaveLength(3);
+  for (const [args] of run.mock.calls.filter(([args]) => args.includes("command")))
+    expect(args.slice(0, 9)).toEqual(["/usr/bin/unshare", "--net", "--", ...RUNNER, "command", bot.thread, folder]);
+  expect(create).toHaveBeenCalledOnce();
+  const operation = vi.fn();
+  tags.mockResolvedValueOnce({ session: "session", bot: bot.thread!, runtime: "horizon-7", workspace: "wrong" });
+  await expect(provider.workspace(scope, operation)).rejects.toBeInstanceOf(PlayerGone);
+  await expect(provider.workspace({ ...scope, session: "other" }, operation)).rejects.toBeInstanceOf(PlayerGone);
+  await expect(provider.workspace({ ...scope, signal: AbortSignal.abort() }, operation)).rejects.toThrow();
+  expect(operation).not.toHaveBeenCalled();
   restored.detach();
   second.end();
   const stop = vi.spyOn(vm, "terminate").mockResolvedValue(undefined as never);
@@ -244,7 +273,7 @@ it("acknowledges only persisted frames and reports control loss before rejecting
   const vm = { detach: vi.fn(), terminate: vi.fn() };
   const event = vi.fn(async () => persist.promise);
   const connecting = connectPlayer(vm, proc, astraProfile.uuid, undefined, event, () => actions.push("lost"));
-  emit({ event: "attached", runtime: "horizon-5", login: false });
+  emit({ event: "attached", runtime: "horizon-7", login: false });
   emit({ event: "ready", uuid: astraProfile.uuid });
   const player = await connecting;
   emit({ event: "chat", eventId: "chat", text: "hello", authenticated: true });
@@ -268,7 +297,7 @@ it.each(["acknowledged", "late", "missing", "closed stream"])("waits for Modal t
   const vm = { detach: vi.fn(), terminate: vi.fn(() => stopped.promise) };
   const lost = vi.fn();
   const connecting = connectPlayer(vm, proc, astraProfile.uuid, undefined, async () => {}, lost);
-  emit({ event: "attached", runtime: "horizon-5", login: false });
+  emit({ event: "attached", runtime: "horizon-7", login: false });
   emit({ event: "ready", uuid: astraProfile.uuid });
   const player = await connecting;
   const deadline = new AbortController();
@@ -296,7 +325,8 @@ it.each(["acknowledged", "late", "missing", "closed stream"])("waits for Modal t
 it("terminates a detached VM only when its player session and thread still match", async () => {
   const config = loadTestConfig({});
   const sdk = new ModalClient({ tokenId: "ak-synthetic", tokenSecret: "as-synthetic", environment: "test" });
-  const provider = new ModalPlayers(config, sdk);
+  const { store } = await database();
+  const provider = new ModalPlayers(config, store, { getVolume: vi.fn() }, sdk);
   cleanups.push(async () => provider.close());
   const bot: Bot = { user: 42, profile: astraProfile, server, credential: "encrypted", thread: "thread",
     state: { ...fresh(), player: "disconnecting", session: "expired" } };
@@ -328,12 +358,52 @@ it("terminates a detached VM only when its player session and thread still match
 it("reports a missing runtime before provisioning a player or trying to build one during login", async () => {
   const config = loadTestConfig({ MINECRAFT_IMAGE_ID_FILE: join(tmpdir(), crypto.randomUUID()) });
   const sdk = new ModalClient({ tokenId: "ak-synthetic", tokenSecret: "as-synthetic", environment: "test" });
-  const provider = new ModalPlayers(config, sdk);
+  const { store } = await database();
+  const provider = new ModalPlayers(config, store, { getVolume: vi.fn() }, sdk);
   cleanups.push(async () => provider.close());
   const create = vi.fn();
   Object.assign(sdk.cpClient, { sandboxCreateV2: create });
-  const bot: Bot = { user: 42, profile: astraProfile, server, credential: "encrypted", thread: "thread",
-    state: { ...fresh(), session: "session" } };
+  await store.link(42, astraProfile, "encrypted");
+  await store.confirm(42, astraProfile.uuid, server);
+  await store.change(42, ({ state }) => { state.session = "session"; });
+  const bot = (await store.load(42))!;
   await expect(provider.open(bot, "test-token", async () => {}, vi.fn())).rejects.toBeInstanceOf(PlayerNotReady);
   expect(create).not.toHaveBeenCalled();
+});
+
+it("mounts only the existing Minecraft subdirectory for offline work and rejects a substituted legacy volume", async () => {
+  const { store } = await database();
+  const config = loadTestConfig({ MINECRAFT_IMAGE_ID: "im-test" });
+  const sdk = new ModalClient({ tokenId: "ak-synthetic", tokenSecret: "as-synthetic", environment: "test" });
+  const row = { volume_id: "vo-old", volume_name: "tg-test", app_name: config.MODAL_APP_NAME,
+    deployment_id: config.SANDBOX_DEPLOYMENT_ID, user_id: 42 };
+  const volumes = { getVolume: vi.fn(async () => row) };
+  const provider = new ModalPlayers(config, store, volumes, sdk);
+  cleanups.push(async () => provider.close());
+  await store.link(42, astraProfile, "encrypted");
+  await store.confirm(42, astraProfile.uuid, server);
+  const threadId = await store.change(42, bot => {
+    bot.state.workspace = { id: crypto.randomUUID(), ready: true, deployment: row.deployment_id };
+    return bot.thread;
+  });
+  const create = vi.fn(async (_request: unknown) => ({ sandboxId: "sb-test", tunnels: [] }));
+  Object.assign(sdk.cpClient, { imageFromId: async (req: object) => req, sandboxCreateV2: create });
+  vi.spyOn(sdk.apps, "fromName").mockResolvedValue({ appId: "ap-test" } as never);
+  const volume = vi.spyOn(sdk.volumes, "fromName").mockResolvedValueOnce(new Volume("vo-wrong")).mockResolvedValue(new Volume("vo-old"));
+  const terminate = vi.spyOn(Sandbox.prototype, "terminate").mockResolvedValue(undefined as never);
+  const run = vi.spyOn(SdkMachine.prototype, "run").mockResolvedValue({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" });
+  const use = () => provider.workspace({ userId: 42, threadId, signal: new AbortController().signal }, async computer => {
+    expect(computer.program).toBeUndefined();
+  });
+  await expect(use()).rejects.toBeInstanceOf(PlayerNotReady);
+  expect(create).not.toHaveBeenCalled();
+  await use();
+  expect(volumes.getVolume).toHaveBeenCalledWith(row.deployment_id, 42);
+  expect(volume).toHaveBeenCalledWith(row.volume_name, { version: 2 });
+  const path = "/workspace/chats/" + threadId;
+  expect(create.mock.calls[0][0]).toMatchObject({ definition: {
+    entrypointArgs: ["sleep", "300"], volumeMounts: [{ volumeId: "vo-old", mountPath: path, subPath: "/chats/" + threadId }],
+  } });
+  expect(run).toHaveBeenCalledExactlyOnceWith(["sync", path], 120_000);
+  expect(terminate).toHaveBeenCalledExactlyOnceWith({ wait: true });
 });

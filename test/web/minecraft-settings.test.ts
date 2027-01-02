@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { afterEach, expect, it, vi } from "vitest";
 import { TokenVault } from "../../src/minecraft/account.js";
+import { manageSchedule } from "../../src/minecraft/schedule.js";
 import { MinecraftSetup } from "../../src/minecraft/setup.js";
 import { MinecraftStore } from "../../src/minecraft/store.js";
 
@@ -47,6 +48,9 @@ async function fixture() {
         values(${thread},'overworld',${block},${block},1,${block})`);
     }
   });
+  await store.change(42, bot => manageSchedule(bot, {
+    action: "create", title: "Stock", prompt: "Check the chest", nextRunAt: Date.now() + 60_000, intervalMinutes: 15,
+  }, Date.now()));
   const [file] = await store.saveFiles(42, [{ name: "notes.txt", data: Buffer.from("a note") }], async (_, files) => files);
   const checkHistory = async () => {
     expect((await store.load(42))?.thread).toBe(thread);
@@ -81,6 +85,7 @@ it("stages a new login without exposing secrets, then atomically switches the of
     owner, generation: 1, worldSince: 100, tasks: [], player: "offline",
   } });
   expect(bot.state.inventory).toBeUndefined();
+  expect(bot.state.schedule).toBeUndefined();
   expect(bot.state.trustServerWhispers).toBeUndefined();
   expect(bot.state.workspace).toEqual({ id: "kept", deployment: "test", ready: true });
   expect(bot.state.codex).toBeUndefined();
@@ -110,7 +115,7 @@ it("keeps controls, tasks, inventory and observations when refreshing the same J
   expect(attempts.map(attempt => attempt.status).sort()).toEqual(["fulfilled", "rejected"]);
   const bot = (await store.load(42))!;
   expect(bot.profile.name).toBe("Renamed");
-  expect(bot.state).toMatchObject({ owner, tasks: [{ id: "pending" }], codex: "current-session", inventory: { slots: [] } });
+  expect(bot.state).toMatchObject({ owner, tasks: [{ id: "pending" }], schedule: { enabled: true }, codex: "current-session", inventory: { slots: [] } });
   expect(await checkStorage()).toHaveLength(2);
 });
 
@@ -136,6 +141,7 @@ it("checks server identity and version, clears owner access and observations for
   expect(bot.state).toMatchObject({ player: "offline", generation: 1, tasks: [] });
   expect(bot.state.owner).toBeUndefined();
   expect(bot.state.inventory).toBeUndefined();
+  expect(bot.state.schedule).toBeUndefined();
   expect(bot.state.trustServerWhispers).toBeUndefined();
   expect(bot.state.workspace).toEqual({ id: "kept", deployment: "test", ready: true });
   expect(bot.state.worldSince).toBeGreaterThanOrEqual(before);

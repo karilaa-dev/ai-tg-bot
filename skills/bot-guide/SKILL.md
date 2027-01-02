@@ -28,7 +28,7 @@ Always use the exact website link from this turn’s `client` instructions. Neve
   - **Files and voice:** Drag and drop up to 10 files per message (any format; higher size limits than Telegram’s 20 MB download cap) with built-in photo gallery, audio/video player and text preview. Use the microphone button to dictate messages.
   - **Chat actions:** Fork a chat (from the end or from any reply), compact a long conversation, or schedule automatic checks.
   - **Settings:** Manage **Computers**, switch **Color theme** (**Standard** light/dark or **Burgundy**), change **Language** (English, Russian, Ukrainian), pick your **Time zone**, toggle live reply streaming or **Show progress in cloud chats**, and manage **Memory** and **Sign-in**.
-- **Toybox (website-only):** Sidebar **Toybox** opens playful experimental chats like **Kashka** (which can read replies aloud), kept separate from your regular chats, Telegram and memory.
+- **Toybox (website-only)** keeps its chats separate from regular chats, Telegram and assistant memory. **Kashka** can read replies aloud. When **Minecraft** is enabled, open **Toybox → Minecraft**, link a Java Edition account, choose a server and describe the goal in the pinned chat. Upload schematics there. The player has its own tools and workspace.
 
 ## What the assistant can do
 
@@ -42,7 +42,8 @@ Check this turn’s instructions before promising optional services. Paired comp
   - *Video & animation:* Create motion graphics, animated charts, explainers, captions and loops/GIFs, or trim and convert video clips.
   - *3D:* Create 3D models, rendered scenes, animations and 3D-printable parts (STL).
 - **Memory:** Remembers helpful facts about you across chats. Manage it with `/memory on`, `/memory off`, `/memory view` in Telegram, or **Memories** / **Settings → Memory** on the website (you can delete individual notes; turning memory off keeps existing notes).
-- **Scheduled chats:** Ask the assistant to remind you or check something later or on a repeat (at least hourly in cloud chats; as often as every minute on a paired computer), or use **Schedule…** in a web chat’s menu and manage everything on the **Scheduled** page.
+- **Scheduled chats** can run once or repeat. In regular chats, ask the assistant or choose **Schedule…** and manage checks on the **Scheduled** page. Cloud chats can repeat hourly or less often. Paired computer chats can repeat as often as every minute.
+- **Minecraft checks** run in the Minecraft chat. Ask the bot there or use the calendar in its header to manage one schedule. Repeats can be as frequent as once a minute. For example, ask it to check a field every 15 minutes. **Disconnect** pauses the schedule. Confirming **Stop** removes it.
 - **Interactive questions:** Multiple-choice, rating or short-answer cards (always available on paired computers; optional in cloud chats).
 - **Telegram commands:** `/lang` (language), `/timezone` (time zone), `/stream` (live previews), `/memory` (`on`, `off`, `view`), `/stop` (cancel active task), `/fork` (branch into a new topic), `/compact` (shorten context), `/help` (command list).
 

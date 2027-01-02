@@ -6,7 +6,7 @@ import { CodexCredentials } from "../../src/codex/credentials.js";
 import { agents, type AgentHost, type AgentSession } from "../../src/minecraft/agents.js";
 import { MinecraftService } from "../../src/minecraft/service.js";
 import { MinecraftStore } from "../../src/minecraft/store.js";
-import { calciteProvider, testSetup, calciteAddress } from "../helpers/minecraft.js";
+import { astraProfile, calciteProvider, testSetup, calciteAddress } from "../helpers/minecraft.js";
 import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { AccessControl } from "../../src/access/control.js";
@@ -44,8 +44,9 @@ chat.service.threads = async () => ({ items: [{ id: fixtureUuid(1), userId: 42, 
   unread: false, lastMessageId: null }], nextOffset: null });
 const store = new MinecraftStore(join(root, "players"), 64 * 1024 ** 2);
 const setup = testSetup(store, live ? undefined : { address: "localhost:25565", motd: "Calcite · Toybox\nPrivate test world",
-  version: "26.4.1", protocol: 779, online: 0, max: 2, icon: (await import("../helpers/minecraft.js")).astraProfile.head });
+  version: "26.4.1", protocol: 779, online: 0, max: 2, icon: astraProfile.head });
 const credentials = new CodexCredentials(config);
+const inspectChest = "interact -346 70 -30\nwait 4\nscreen";
 const finishCompaction = Promise.withResolvers<void>();
 const scripted = (host: AgentHost): AgentSession => {
   const call = (input: Parameters<typeof host.handle>[0]) => host.handle(input, new AbortController().signal);
@@ -70,6 +71,8 @@ const scripted = (host: AgentHost): AgentSession => {
     async reply() { return ""; }, async close() {}, async stop() {},
     async send(text) {
       if (text.startsWith("Answer for")) {
+        const { generation } = await call({ tool: "mc_task", args: { ...task, state: "running" } }) as { generation: number };
+        await call({ tool: "mc_play", args: { task: task.id, generation, script: inspectChest } });
         const report = await call({ tool: "mc_write", args: { name: "chest.csv", text: "oak_planks,16\nstone_bricks,48" } }) as { id: string };
         const deliver = await call({ tool: "prepare_response", args: { file_ids: [report.id] } });
         await host.message("Inspect the chest without moving anything.", "agent", { role: "system" });
@@ -110,7 +113,6 @@ const screenshot = async (name: string) => {
   if (process.env.MC_TEST_SHOTS) await page.screenshot({ path: join(process.env.MC_TEST_SHOTS, name + ".png"), animations: "disabled" });
 };
 if (!live && !config.MINECRAFT_CLIENT_JAR) {
-  const { astraProfile } = await import("../helpers/minecraft.js");
   const names = ["hud_health","hud_food","slot_helmet","slot_chestplate","slot_leggings","slot_boots","slot_shield",
     "diamond_helmet","oak_planks","stone_bricks","diamond_pickaxe","carrot","shield"];
   await page.route("**/minecraft/textures?**", r => r.request().url().endsWith("?view=head") ? r.continue()
@@ -265,7 +267,7 @@ try {
     };
     const shift = (stack: { slot: number; inspection: string }) =>
       readChest("click-slot " + stack.slot + " shift\nwait 4\nscreen", stack.inspection);
-    const original = await readChest("interact -346 70 -30\nwait 4\nscreen");
+    const original = await readChest(inspectChest);
     assert(original.slot >= 300);
     const moved = await shift(original);
     assert(moved.slot < 36);
@@ -385,7 +387,7 @@ try {
   await button("Console").click();
   await page.locator(".mc-event").first().waitFor();
   await screenshot("console");
-  if (live) await page.locator(".mc-event").filter({ hasText: /Read slots and closed storage/ }).first().waitFor();
+  await page.locator('.mc-event[data-kind="action"]').filter({ hasText: inspectChest }).first().waitFor();
   const joinEvent = page.locator(".mc-event").filter({ hasText: /Joined localhost/ });
   await joinEvent.first().waitFor();
   if (!live) {
@@ -460,9 +462,41 @@ try {
     assert.equal(await entry(4).count(), 1);
     assert(Math.abs((await entry(4).boundingBox())!.y - y) < 2, "The message being read moved when new activity arrived.");
     await testMinecraftSettings(page);
+
+    // Use an independent account to exercise schedule isolation and keep the
+    // onboarding and settings scenario within its normal write quota.
+    await access.allow(43);
+    await repos.users.ensure({ tgId: 43, firstName: "Bob" });
+    await store.link(43, astraProfile, "fixture");
+    await store.confirm(43, astraProfile.uuid, { address: "test.local", version: "26.4.1", protocol: 779, motd: "Test" });
+    const [cookieName, cookieValue] = (await login.signIn(web.url, 43)).split("=");
+    await page.context().addCookies([{ name: cookieName, value: cookieValue, url: web.url.href }]);
+    await page.goto(new URL("/?view=minecraft", web.url).href);
+    await button("Schedule…").click();
+    const calendar = page.getByRole("dialog");
+    await calendar.getByText(/30-minute cache/).waitFor();
+    await calendar.getByLabel("Prompt").fill("Check wheat stocks.");
+    await calendar.getByRole("combobox", { name: "Repeat" }).click();
+    await page.getByRole("option", { name: "Custom" }).click();
+    await calendar.getByLabel("Minutes between runs").fill("15");
+    await button("Schedule").click();
+    await calendar.waitFor({ state: "hidden" });
+    assert.equal((await minecraft.snapshot(43)).board?.schedule?.intervalMinutes, 15);
+    assert.equal((await minecraft.snapshot(42)).board?.schedule, undefined);
+    await button("Edit schedule").click();
+    assert.equal(await calendar.getByLabel("Minutes between runs").inputValue(), "15");
+    await calendar.getByRole("switch", { name: "Active" }).click();
+    await button("Save").click();
+    await calendar.waitFor({ state: "hidden" });
+    assert.equal((await minecraft.snapshot(43)).board?.schedule?.enabled, false);
+    await button("Edit schedule").click();
+    await button("Delete").click();
+    await page.getByRole("dialog", { name: "Delete this schedule?" }).getByRole("button", { name: "Delete" }).click();
+    await calendar.waitFor({ state: "hidden" });
+    assert.equal((await minecraft.snapshot(43)).board?.schedule, undefined);
   }
   assert.deepEqual(errors, []);
-  console.log("PASS Minecraft onboarding, task question, pause, resume, conversation reload, files, activity, player and mobile");
+  console.log("PASS Minecraft onboarding, task question, pause, resume, conversation reload, files, activity, player, schedules and mobile");
 } catch (error) {
   await screenshot("failure").catch(() => {});
   const bot = await store.load(42);

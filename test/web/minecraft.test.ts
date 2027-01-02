@@ -85,7 +85,7 @@ describe("private Minecraft workspace", () => {
     const setup = testSetup(store, server);
     service = new MinecraftService(store, setup, provider, (_, controller) => {
       host = controller;
-      return { send, reply, busy: false, draft: "", async close() {}, stop };
+      return { send, reply, busy: false, async close() {}, stop };
     }, async user => user === 42);
     await setup.start(42);
     await vi.waitFor(async () => expect((await store.load(42))?.profile.name).toBe("astra"), { timeout: 3000 });
@@ -188,7 +188,7 @@ describe("private Minecraft workspace", () => {
     });
   });
 
-  it("refreshes a v3.3.3 tool context while keeping the conversation and task board", async () => {
+  it("refreshes an outdated tool context while keeping the conversation and task board", async () => {
     await store.change(42, async ({ state }, log) => {
       state.codex = "previous-context";
       state.toolVersion = 10;
@@ -265,7 +265,7 @@ describe("private Minecraft workspace", () => {
       const close = vi.fn(async () => {});
       const factory = vi.fn((_thread: string, controller: AgentHost, _saved?: string) => {
         host = controller;
-        return { send, reply, busy: false, draft: "", close, stop };
+        return { send, reply, busy: false, close, stop };
       });
       const setup = testSetup(store, server);
       vi.spyOn(setup, "token").mockResolvedValue("local-test");
@@ -847,7 +847,7 @@ it.each([undefined, "main"])("limits targeted ore mining while preserving diggin
     const rule = "Do not mine specifically to find or collect ores";
     expect(settings.developerInstructions).toContain(rule);
     expect(settings.developerInstructions).toContain("breaking ore in the way of a build");
-    expect(settings.developerInstructions).toContain("Only Terra can call mc_play");
+    expect(settings.developerInstructions).toContain("while Terra is idle");
     expect(settings.developerInstructions).toContain("prefer Baritone whenever it can safely do the job");
     expect(settings.developerInstructions).toContain("Use all available capacity each trip");
     expect(settings.developerInstructions).not.toContain("Toybox → Minecraft");

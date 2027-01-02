@@ -15,6 +15,17 @@ export const SchedulePatchSchema = ScheduleInputSchema.omit({ threadId: true }).
   enabled: z.boolean().optional(),
 }).strict().refine(value => Object.keys(value).length > 0, "Choose a schedule setting to update.");
 
+export function scheduleRequest(minMinutes: number) {
+  const intervalMinutes = ScheduleInputSchema.shape.intervalMinutes.unwrap().min(minMinutes).nullable();
+  return z.discriminatedUnion("action", [
+    z.object({ action: z.literal("list") }).strict(),
+    ScheduleInputSchema.omit({ threadId: true }).extend({ action: z.literal("create"), intervalMinutes }).strict(),
+    z.object({ action: z.literal("update"), id: z.uuid(), patch: SchedulePatchSchema.safeExtend({ intervalMinutes: intervalMinutes.optional() }) }).strict(),
+    z.object({ action: z.literal("delete"), id: z.uuid() }).strict(),
+  ]);
+}
+
+export type ScheduleRequest = z.infer<ReturnType<typeof scheduleRequest>>;
 export type ChatScheduleInput = z.infer<typeof ScheduleInputSchema>;
 export type ChatSchedulePatch = z.infer<typeof SchedulePatchSchema>;
 export interface ChatSchedule extends ChatScheduleInput {

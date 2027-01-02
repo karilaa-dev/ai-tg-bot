@@ -22,7 +22,7 @@ function message(item: Activity, threadId: string): WebMessage {
   const { id, text, role, at, durationMs, toolActivity, action, openui, openuiLanguage } = item;
   return {
     id, threadId, role: role ?? (item.kind === "owner" ? "user" : "assistant"), createdAt: at,
-    text,
+    text, scheduled: item.scheduled,
     minecraftSender: item.kind === "owner" && item.actor && (item.channel === "whisper" || item.channel === "public")
       ? { name: item.actor, private: item.channel === "whisper" } : undefined,
     attachments: (item.files ?? []).map(file => ({ ...file, mimeType: file.mimeType ?? null, caption: null })),

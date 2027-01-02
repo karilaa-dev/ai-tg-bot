@@ -22,6 +22,9 @@ it("uses the pinned CLI for cached search, the private tool set, native media, a
     if (n === 1) return { name: "mc_locations", arguments: { action: "save", name: "Warehouse", dimension: "minecraft:overworld", position: [1, 2, 3] } };
     if (n === 2) return { name: "mc_journal", arguments: { action: "append", text: "Use the west door." } };
     if (n === 3) return { name: "create_file", arguments: { name: "supplies.csv", text: "oak,16" } };
+    if (n === 4) return { name: "schedule_chat", arguments: { request: {
+      action: "create", title: "Stock", prompt: "Review warehouse stock", nextRunAt: Date.now() + 900_000, intervalMinutes: 15,
+    } } };
     return "Here is your **report**.";
   }, undefined, profile);
   const config = loadTestConfig({ CODEX_IDLE_COMPACTION_MIN_TOKENS: 100, CODEX_REASONING_EFFORT: "medium" });
@@ -43,13 +46,14 @@ it("uses the pinned CLI for cached search, the private tool set, native media, a
   }
   try {
     await conversation(async service => {
-      const input = { requestId: crypto.randomUUID(), text: "Remember this warehouse and make a report.",
+      const input = { requestId: crypto.randomUUID(), text: "Remember this warehouse, make a report and check stock every 15 minutes.",
         files: [new File([new Uint8Array(TEST_PNG)], "storage.png")] };
       const [one, two] = await Promise.all([service.send(42, input), service.send(42, input)]);
       expect(one).toEqual(two);
       await vi.waitFor(async () => expect((await service.snapshot(42)).busy).toBe(false), { timeout: 12000 });
       const snap = await service.snapshot(42);
       expect(snap.messages.map(m => m.text)).toEqual([input.text, "Here is your **report**."]);
+      expect(snap.board?.schedule).toMatchObject({ title: "Stock", intervalMinutes: 15, enabled: true });
       expect(snap.messages[1].files).toMatchObject([{ name: "supplies.csv", size: 6, mimeType: "text/csv" }]);
       expect(JSON.stringify(snap.messages[1].toolActivity)).not.toContain("oak,16");
       const request = upstream.requests[0].payload;
@@ -198,9 +202,19 @@ it("commits a replacement context only after the first turn accepts its recap", 
   try {
     await expect(bot.send("Cancelled", [], async () => { throw new Error("Cancelled"); })).rejects.toThrow("Cancelled");
     expect(saved).not.toHaveBeenCalled();
-    await bot.send("Continue", [], undefined, "message-1");
+    await bot.send("Continue", [], undefined, { request: "message-1" });
     expect(status).toHaveBeenLastCalledWith("message-1");
     expect(saved).toHaveBeenCalledExactlyOnceWith("bot");
+    end("bot", "turn1");
+  } finally { await bot.close(); }
+});
+
+it("keeps Stop all out of Astra’s player controls", async () => {
+  const { bot, call, end, handle } = mockSession();
+  try {
+    await bot.send("Stop all work");
+    expect(await call("bot", "turn1", "mc_control", { action: "stop-all" })).toMatchObject({ success: false });
+    expect(handle).not.toHaveBeenCalled();
     end("bot", "turn1");
   } finally { await bot.close(); }
 });
@@ -421,7 +435,7 @@ it.each(["wrong parent", "wrong id", "wrong model", "missing", "stopped"])(
   },
 );
 
-it("only accepts gameplay from the active Terra turn and revokes both turns on Stop", async () => {
+it("gives the active Terra turn exclusive control and revokes both turns on Stop", async () => {
   const { rpc, start, bot, call, request, handle } = mockSession();
   await bot.send("Find my chest");
   const play = { task: "find", generation: 1, script: "state\nfind-block minecraft:chest 16" };
@@ -481,9 +495,9 @@ it("discards the earlier draft and staged attachments after an accepted correcti
     const emit = (text: string) => rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1",
       item: { type: "agentMessage", id: crypto.randomUUID(), text, phase: "final_answer" } });
     emit("See my attached CSV.");
-    expect(bot.draft).toContain("CSV");
+    expect(bot.live?.draft.text).toContain("CSV");
     await bot.send("Actually just tell me the count");
-    expect(bot.draft).toBe("");
+    expect(bot.live?.draft.text).toBe("");
     emit("There are 16.");
     end("bot", "turn1");
     await vi.waitFor(() => expect(bot.busy).toBe(false));
@@ -583,7 +597,7 @@ it("compacts Astra and Terra mid-turn in the pinned CLI and continues gameplay w
   } finally { await upstream.close(); }
 }, 16000);
 
-it("shares the skill and computer between Astra and Terra without granting controller gameplay", async () => {
+it("shares one computer and hands control back to Astra when Terra finishes", async () => {
   const { bot, rpc, call, handle, start, end } = mockSession();
   try {
     await bot.send("Plan an arch");
@@ -599,6 +613,10 @@ it("shares the skill and computer between Astra and Terra without granting contr
     expect(await call("bot", "turn1", "mc_play", { task: "arch", generation: 1, script: "state" })).toMatchObject({ success: false });
     expect(handle.mock.calls.map(([call]) => call.tool)).toEqual(["mc_skill", "mc_workspace", "mc_skill", "mc_workspace"]);
     end("worker", "build");
+    const args = { task: "arch", generation: 1, script: { python: 'print(play("state"))' } };
+    expect(await call("bot", "turn1", "mc_play", args)).toMatchObject({ success: true });
+    expect(handle.mock.calls.at(-1)?.[0]).toEqual({ tool: "mc_play", args, actor: "Astra" });
+    expect(JSON.stringify(bot.live)).not.toContain("print(play");
     end("bot", "turn1");
   } finally { await bot.close(); }
 });
@@ -642,3 +660,30 @@ it("keeps Astra while a fresh native Terra receives only its own assignment afte
     });
   } finally { await upstream.close(); }
 }, 16000);
+
+it("limits scheduling to the controller and prevents self-renewal by a scheduled check", async () => {
+  const { bot, rpc, call, start, end, handle } = mockSession();
+  const request = { action: "create", title: "Check", prompt: "Check stock", nextRunAt: Date.now() + 60_000, intervalMinutes: 15 };
+  try {
+    const id = crypto.randomUUID();
+    await bot.send("Check storage", [], undefined, { request: "scheduled-" + id + "-" + Date.now(), scheduleId: id });
+    expect(await call("bot", "turn1", "schedule_chat", { request })).toMatchObject({ success: false });
+    expect(await call("bot", "turn1", "schedule_chat", { request: {
+      action: "update", id: crypto.randomUUID(), patch: { enabled: true },
+    } })).toMatchObject({ success: false });
+    rpc.onNotification!("item/completed", { threadId: "bot", turnId: "turn1", item: {
+      type: "subAgentActivity", kind: "started", agentThreadId: "worker", model: "gpt-6.1-terra",
+    } });
+    start("worker", "check");
+    expect(await call("worker", "check", "schedule_chat", { request })).toMatchObject({ success: false });
+    end("worker", "check");
+    expect(handle).not.toHaveBeenCalled();
+    expect(await call("bot", "turn1", "schedule_chat", { request: { action: "list" } })).toMatchObject({ success: true });
+    expect(await call("bot", "turn1", "schedule_chat", { request: { action: "delete", id: crypto.randomUUID() } })).toMatchObject({ success: false });
+    expect(await call("bot", "turn1", "schedule_chat", { request: { action: "update", id, patch: { enabled: false } } })).toMatchObject({ success: true });
+    end("bot", "turn1");
+    await bot.send("Repeat every 15 minutes");
+    expect(await call("bot", "turn2", "schedule_chat", { request })).toMatchObject({ success: true });
+    end("bot", "turn2");
+  } finally { await bot.close(); }
+});
