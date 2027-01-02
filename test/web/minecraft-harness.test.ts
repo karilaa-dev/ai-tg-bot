@@ -102,6 +102,67 @@ it("uses the pinned CLI for cached search, the private tool set, native media, a
   } finally { await store.close(); await upstream.close(); }
 }, 40000);
 
+it("upgrades a saved chat with open work and gives Astra and a fresh Terra the current tools", async () => {
+  let executor: string | undefined, played = false;
+  const python = 'print(play("inventory"))';
+  const upstream = await localCodex((p, n) => {
+    if (n === 1) return { name: "schedule_chat", arguments: { request: { action: "list" } } };
+    if (n === 2) {
+      executor = JSON.stringify(p.input).match(/terra_[a-f0-9]+/)?.[0];
+      return { item: { type: "function_call", namespace: "collaboration", name: "spawn_agent",
+        call_id: "agent1", id: "agent1", arguments: JSON.stringify({
+          task_name: executor, message: "Verify inventory before continuing.", fork_turns: "none", model: "gpt-6.1-terra" }) } };
+    }
+    if (p.model !== "gpt-6.1-terra") return "Assigned.";
+    if (played) return "Verified.";
+    played = true;
+    return { name: "mc_play", arguments: { task: "stock", generation: 2, script: { python } } };
+  }, undefined, profile);
+  const store = new MinecraftStore(upstream.root + "/players", 100000);
+  const run = vi.fn(async () => ({ completed: 1, results: [{ slots: [] }] }));
+  try {
+    await store.link(42, astraProfile, "fixture");
+    await store.confirm(42, astraProfile.uuid, server);
+    const thread = await store.change(42, async ({ thread, state }, log) => {
+      state.codex = crypto.randomUUID();
+      state.toolVersion = 11;
+      state.executorName = "terra_old";
+      state.generation = 2;
+      state.tasks.push({ id: "stock", title: "Count supplies", state: "running" });
+      await log({ kind: "owner", text: "Count the oak planks." });
+      return thread;
+    });
+    await upstream.runtime.withCodex!({ userId: 42, threadId: thread }, async rpc => {
+      await rpc.request("account/login/start", { type: "apiKey", apiKey: "test" });
+      const setup = testSetup(store, server);
+      vi.spyOn(setup, "token").mockResolvedValue("test");
+      const service = new MinecraftService(store, setup, {
+        async open() { return { run, async logout() {}, detach() {} }; }, async terminate() {}, close() {},
+        workspace: async (_, use) => use({
+          execute: vi.fn(), read: vi.fn(), write: vi.fn(),
+          async program(source, play) {
+            expect(source).toBe(python);
+            return { output: JSON.stringify(await play({ script: "inventory" })), exitCode: 0 };
+          },
+        }),
+      }, (_, host, saved) => new MinecraftAgents(async () => ({ rpc, provider: "openai" }), host, saved), async () => true);
+      try {
+        await service.action(42, { action: "connect" });
+        await service.send(42, { text: "Check my schedule and continue.", requestId: crypto.randomUUID() });
+        await vi.waitFor(() => expect(run).toHaveBeenCalledOnce(), { timeout: 5000 });
+        expect(run).toHaveBeenCalledWith({ op: "script", script: "inventory" }, expect.any(String));
+        expect(upstream.methods).not.toContain("thread/resume");
+        const input = JSON.stringify(upstream.requests[1].payload.input);
+        expect(input).toContain("Count the oak planks.");
+        expect(input).toContain('\\"schedules\\":[]');
+        expect(input).not.toContain("terra_old");
+        expect(executor).toMatch(/^terra_[a-f0-9]+$/);
+        expect(await store.load(42)).toMatchObject({ thread, state: { executorName: executor, tasks: [{ id: "stock" }] } });
+      } finally { await service.close(); }
+    });
+  } finally { await store.close(); await upstream.close(); }
+}, 15000);
+
 it("executes a controller chat tool in the native harness without echoing the message in the tool trace", async () => {
   const upstream = await localCodex((_, n) => n === 1
     ? { name: "mc_chat", arguments: { channel: "public", text: "Meet at the workshop" } }

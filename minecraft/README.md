@@ -189,7 +189,7 @@ The worker stores profiles, encrypted credentials, confirmed servers, threads, t
 
 ## Existing conversations after an upgrade
 
-When a Minecraft tool update requires a new Codex thread, the next management turn automatically starts with the current tools, open tasks, notebook recall and up to 14 recent messages. Astra starts Terra with the updated tools. A cancelled submission leaves the recap available for the next attempt. The website history, attachments and account stay in place. No background model calls or automatic replay of game commands are required.
+When the Minecraft tools change, keep using the same chat. On the next turn Astra gets the current tools, open tasks, notebook recall and up to 14 recent messages. The first accepted turn saves the new context and a fresh Terra name together. A cancelled submission leaves the recap available for the next attempt. Astra starts Terra with the updated tools when gameplay is needed. The website history, attachments, account, workspace and schedule stay in place. Upgrading alone triggers no model calls or replay of game commands.
 
 ## Prepare the player image
 

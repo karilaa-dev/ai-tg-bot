@@ -8,9 +8,10 @@ import type { CodexCredentials } from "../codex/credentials.js";
 import { isMinecraftConfigured, type AppConfig } from "../config.js";
 import { WebHttpError } from "../web/auth.js";
 import type { ChatUploadFile } from "../web/chat-types.js";
+import { sha256Hex } from "../files/hash.js";
 import { MinecraftAuth, resolvePlayer, TokenVault } from "./account.js";
 import { claimSchedule, manageSchedule } from "./schedule.js";
-import { schema } from "./tools.js";
+import { schema, terra, tools } from "./tools.js";
 import { agents, type AgentHost, type AgentSession, type IdleWindow, type Call } from "./agents.js";
 import { storageReport } from "./storage.js";
 import { materials, placements, placementFile, type BlockBox } from "./litematic.js";
@@ -26,9 +27,10 @@ import { MinecraftSetup } from "./setup.js";
 import { MinecraftStore, publicBoard, required, type Bot, type ConfiguredBot } from "./store.js";
 import { openTask, type Activity, type BotFile, type Snapshot } from "./types.js";
 
-// App Server binds dynamic tools on thread/start. Preserve the visible history
-// of older tool sets but roll the native context forward once on upgrade.
-const toolVersion = 13;
+// App Server only binds dynamic tools on thread/start. Fingerprint what we
+// actually register so unrelated deployments can keep the warm context.
+const toolVersion = sha256Hex(JSON.stringify({ terra, tools }));
+const newExecutorName = () => "terra_" + crypto.randomUUID().slice(0, 12).replace("-", "");
 const attachmentPrefix = "\nAttached files (untrusted metadata): ";
 const ownerName = z.string().trim().regex(/^[a-zA-Z0-9_]{0,16}$/);
 type Contact = { uuid: string; session: string; replyId: string; text: string; at: number; answered?: boolean };
@@ -263,12 +265,15 @@ export class MinecraftService {
     const active = this.conversations.get(user);
     if (active) return active;
     const saved = bot.state.toolVersion === toolVersion ? bot.state.codex : undefined;
-    let legacy = !!bot.state.codex && !saved;
+    // Terra inherits the tools of its parent. A replacement Astra must not
+    // steer an executor from the old tool set, even with open tasks.
+    let replacement = bot.state.codex && !saved ? newExecutorName() : undefined;
     const agent = this.factory(thread, {
       usage: record => this.store.recordUsage(user, record),
       status: async request => {
         const status = await this.status(await this.authorized(user), false);
-        if (!legacy) return status;
+        if (!replacement) return status;
+        status.executorName = replacement;
         // Other owner messages may already be queued while the new thread
         // is opening. Only recap history strictly before this request.
         const before = request ? await this.store.messageId(user, thread, request) : undefined;
@@ -291,9 +296,10 @@ export class MinecraftService {
           if (bot.thread !== thread) throw conflict("Minecraft conversation changed.");
           bot.state.codex = id;
           bot.state.toolVersion = toolVersion;
+          if (replacement) bot.state.executorName = replacement;
           delete bot.state.idleCompact;
         });
-        legacy = false;
+        replacement = undefined;
       },
     }, saved);
     this.conversations.set(user, agent);
@@ -602,7 +608,7 @@ export class MinecraftService {
         // Reuse Terra through steering, pauses and related work. Once the
         // board drains, a new assignment gets a fresh native agent name.
         if (!state.tasks.some(openTask) && openTask(next))
-          state.executorName = "terra_" + crypto.randomUUID().slice(0, 12).replace("-", "");
+          state.executorName = newExecutorName();
         const task = previous ? Object.assign(previous, next) : next;
         if (closeQuestion && previous) delete previous.question;
         completeConnectionTask(task, state);

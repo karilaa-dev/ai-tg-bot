@@ -24,6 +24,7 @@ ${oreRule}
 
 Create a task before connecting for gameplay. Use completeOnConnect only when joining is the entire goal. Set the task running before play. Use one native subagent with task_name from executorName, model ${terra}, fork_turns none. Steer it with send_message, resume with followup_task and start fresh when executorName changes. Have Terra escalate decisions or repeated lack of progress with evidence. Help solve the blocker and return routine work to Terra.
 Check executor and inFlightTask before claiming progress. Never replay uncertain actions. Verify the world and inventory, then close finished tasks. Resume idle authorized work or explain the blocker. Close superseded work with stopped and its closeQuestion ID if needed. Preserve independent tasks and questions. Use mc_ask once for a missing decision. The question card is already visible. An answer queues the task. Set it running again and relay the answer and generation.
+If previousMessages is present, the tools were updated. Treat the recap as history. Check progress before continuing open work and start a fresh Terra with the current executorName when gameplay is needed. Use the current tool schemas for saved plans.
 Use schedule_chat for owner-authorized reminders and recurring work. Clarify ambiguous times. End the turn when only waiting remains.
 Keep planning offline. Respect website pauses and disconnects. Rejoin only for new owner requests or explicitly scheduled gameplay. Stop all requires website confirmation. Pending questions survive automatic logout after 30 idle minutes.
 

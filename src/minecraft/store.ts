@@ -18,7 +18,7 @@ export interface State extends Board {
   workspace?: { deployment: string; id: string; ready: boolean; dedicated?: boolean };
   executorName?: string;
   codex?: string;
-  toolVersion?: number;
+  toolVersion?: string | number;
   worldSince?: number;
   session?: string;
   inventorySession?: string;
