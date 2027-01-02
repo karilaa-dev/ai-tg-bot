@@ -61,19 +61,37 @@ export class ModalPlayers implements GameProvider {
     finally { if (this.queue.get(user) === tail) this.queue.delete(user); }
   }
 
-  private async mount(user: number, thread: string, folder: MinecraftFolder) {
-    if (folder.dedicated) {
-      const volume = await this.client.volumes.fromName("mc-" + folder.id, { version: 2, createIfMissing: !folder.ready });
-      return { "/workspace": volume };
+  // Before the upgrade, a failed first use could leave a reservation
+  // without a directory. Probe only that thread on the verified v2 volume.
+  private async hasFolder(volumeId: string, path: string) {
+    try {
+      for await (const page of this.client.cpClient.volumeListFiles2({ volumeId, path, recursive: false, maxEntries: 1 }))
+        if (page.entries.length) return true;
+      return false;
+    } catch (error) {
+      if (error instanceof NotFoundError || error instanceof Error && error.name === "ClientError" && "code" in error && error.code === 5)
+        return false;
+      throw error;
     }
-    // Pre-upgrade workspaces already exist on the user's chat volume.
-    // Mount just the bound Minecraft directory, never the rest of that volume.
-    const row = await this.volumes.getVolume(this.config.SANDBOX_DEPLOYMENT_ID, user);
-    if (!row?.volume_id || row.app_name !== this.config.MODAL_APP_NAME) throw new PlayerNotReady();
-    const volume = await this.client.volumes.fromName(row.volume_name, { version: 2 });
-    if (volume.volumeId !== row.volume_id) throw new PlayerNotReady();
-    const path = "/chats/" + z.uuid().parse(thread);
-    return { ["/workspace" + path]: volume.withMountOptions({ subPath: path }) };
+  }
+
+  private async mount(user: number, thread: string, folder: MinecraftFolder) {
+    if (!folder.dedicated) {
+      const row = await this.volumes.getVolume(this.config.SANDBOX_DEPLOYMENT_ID, user);
+      if (row && row.app_name !== this.config.MODAL_APP_NAME) throw new PlayerNotReady();
+      if (row?.volume_id) {
+        const volume = await this.client.volumes.fromName(row.volume_name, { version: 2 });
+        if (volume.volumeId !== row.volume_id) throw new PlayerNotReady();
+        const path = "/chats/" + z.uuid().parse(thread);
+        // initialize() verifies the original identity marker before first use.
+        if (folder.ready || await this.hasFolder(volume.volumeId, path))
+          return { ["/workspace" + path]: volume.withMountOptions({ subPath: path }) };
+      }
+      if (folder.ready) throw new PlayerNotReady();
+      await folder.dedicate();
+    }
+    const volume = await this.client.volumes.fromName("mc-" + folder.id, { version: 2, createIfMissing: !folder.ready });
+    return { "/workspace": volume };
   }
 
   private async create(bot: Bot, folder: MinecraftFolder, session?: string) {
@@ -85,6 +103,7 @@ export class ModalPlayers implements GameProvider {
     const [app, image, volumes] = await Promise.all([
       this.client.apps.fromName(MODAL_APP_NAME), this.client.images.fromId(imageId), this.mount(bot.user, bot.thread, folder),
     ]);
+    if (session) await this.checkJoin(bot, session);
     return this.client.sandboxes.create(app, image, {
       runtime: "vm", ...MODAL_REQUESTS, memoryLimitMiB: 1024, cpuLimit: 2, volumes,
       includeOidcIdentityToken: false, timeoutMs: session ? MAX_LIFETIME_MS : 300_000,
@@ -162,7 +181,11 @@ export class ModalPlayers implements GameProvider {
       throw error;
     }
   }
-  async terminate(bot: Bot) {
+  terminate(bot: Bot) {
+    // A lookup during creation can miss the VM and leave its name reserved.
+    return this.ordered(bot.user, () => this.terminateSession(bot));
+  }
+  private async terminateSession(bot: Bot) {
     let vm: Sandbox | undefined;
     try {
       vm = await this.existing(bot, "terminate");
@@ -171,17 +194,28 @@ export class ModalPlayers implements GameProvider {
       if (!(error instanceof PlayerGone || error instanceof NotFoundError || error instanceof SandboxTerminatedError)) throw error;
     } finally { vm?.detach(); }
   }
+  private async checkJoin(bot: Bot, session: string) {
+    const current = await this.store.load(bot.user);
+    if (!current?.credential || current.thread !== bot.thread || current.profile.uuid !== bot.profile.uuid ||
+      current.server?.address !== bot.server?.address ||
+      current.state.session !== session || current.state.player !== "joining") throw new PlayerGone();
+  }
   async open(bot: Bot, token: string | undefined, event: (frame: Frame) => Promise<void>, lost: () => void) {
     if (!bot.thread || !bot.server || !bot.state.session) throw new Error("Missing Minecraft player configuration");
     let vm: Sandbox;
-    let login: Record<string, unknown> | undefined;
+    let login: (() => Promise<Record<string, unknown>>) | undefined;
     if (token) {
+      const session = bot.state.session;
       const { host, port, socket } = await resolveServer(bot.server.address);
-      login = { token, name: bot.profile.name, uuid: bot.profile.uuid, host, port, socket };
+      login = async () => {
+        await this.checkJoin(bot, session);
+        return { token, name: bot.profile.name, uuid: bot.profile.uuid, host, port, socket };
+      };
       const thread = bot.thread;
       vm = await this.ordered(bot.user, async () => {
+        await this.checkJoin(bot, session);
         const folder = await this.store.workspace(bot.user, thread, this.config.SANDBOX_DEPLOYMENT_ID);
-        return this.create(bot, folder, bot.state.session);
+        return this.create(bot, folder, session);
       });
     } else vm = await this.existing(bot, "attach");
     const process = await vm.exec([...relay, "attach"], { mode: "binary", timeoutMs: MAX_LIFETIME_MS })
@@ -197,7 +231,7 @@ export class ModalPlayers implements GameProvider {
 
 export async function connectPlayer(vm: { detach(): void; terminate(options: { wait: true }): Promise<unknown> },
   process: { stdin: WritableStream<Uint8Array>; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; wait(): Promise<unknown> },
-  uuid: string, login: Record<string, unknown> | undefined, event: (frame: Frame) => Promise<void>, lost: () => void) {
+  uuid: string, login: (() => Promise<Record<string, unknown>>) | undefined, event: (frame: Frame) => Promise<void>, lost: () => void) {
   const writer = process.stdin.getWriter();
   const send = (v: object) => writer.write(Buffer.from(JSON.stringify(v) + "\n"));
   const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
@@ -279,7 +313,8 @@ export async function connectPlayer(vm: { detach(): void; terminate(options: { w
           }
           attached = true;
           if (!login) continue;
-          const payload = login;
+          const payload = await login();
+          closed.signal.throwIfAborted();
           login = undefined;
           await send(payload);
         } else if (frame.event === "ready") {

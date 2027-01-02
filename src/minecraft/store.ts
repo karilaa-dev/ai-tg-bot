@@ -234,20 +234,23 @@ export class MinecraftStore {
   // Reserve the identity before touching the shared volume. Once verified,
   // a missing folder or changed deployment must never create a blank replacement.
   async workspace(user: number, thread: string, deployment: string) {
-    const { id, ready, dedicated } = await this.change(user, bot => {
+    const binding = await this.change(user, bot => {
       if (!bot.credential || bot.thread !== thread) throw new WebHttpError(409, "Minecraft account changed.");
       const folder = bot.state.workspace ??= { deployment, id: crypto.randomUUID(), ready: false, dedicated: true };
       if (folder.deployment !== deployment) throw new WebHttpError(409, "Minecraft workspace deployment changed.");
-      return folder;
+      return { ...folder };
     });
-    return { id, ready, dedicated, initialized: async () => {
+    const update = async (field: "dedicated" | "ready") => {
       await this.change(user, bot => {
         const folder = bot.state.workspace;
-        if (!bot.credential || bot.thread !== thread || !folder || folder.id !== id || folder.deployment !== deployment)
+        if (!bot.credential || bot.thread !== thread || !folder || folder.id !== binding.id || folder.deployment !== deployment ||
+          folder.dedicated !== binding.dedicated || (field === "dedicated" && folder.ready))
           throw new WebHttpError(409, "Minecraft workspace changed.");
-        folder.ready = true;
+        folder[field] = true;
       });
-    } };
+      binding[field] = true;
+    };
+    return Object.assign(binding, { initialized: () => update("ready"), dedicate: () => update("dedicated") });
   }
   async summary(user: number) {
     const bot = await this.load(user);

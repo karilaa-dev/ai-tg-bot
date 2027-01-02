@@ -175,7 +175,7 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   cleanups.push(async () => provider.close());
   await store.link(42, astraProfile, "encrypted");
   await store.confirm(42, astraProfile.uuid, { ...server, protocol });
-  await store.change(42, ({ state }) => { state.session = "session"; state.player = "online"; });
+  await store.change(42, ({ state }) => { state.session = "session"; state.player = "joining"; });
   const bot = (await store.load(42))!;
   const volume = vi.spyOn(sdk.volumes, "fromName").mockResolvedValue(new Volume("vo-test"));
   const create = vi.fn(async (_request: unknown) => ({ sandboxId: "sb-test", tunnels: [] }));
@@ -188,6 +188,7 @@ it.each([778, 779])("launches Horizon for protocol %i without login arguments an
   first.emit({ event: "attached", runtime: "horizon-7", login: true });
   first.emit({ event: "ready", uuid: astraProfile.uuid });
   const player = await open;
+  await store.change(42, ({ state }) => { state.player = "online"; });
   const saved = (await store.load(42))!;
   const folder = saved.state.workspace!.id;
   expect(create.mock.calls[0][0]).toMatchObject({
@@ -257,7 +258,7 @@ it.each([true, false])("rejects an old relay before login or replay (login %s)",
   const { proc, emit, writes } = transport();
   const vm = { detach: vi.fn(), terminate: vi.fn(async () => {}) };
   const event = vi.fn();
-  const connecting = connectPlayer(vm, proc, astraProfile.uuid, login ? { token: "test" } : undefined, event, vi.fn());
+  const connecting = connectPlayer(vm, proc, astraProfile.uuid, login ? async () => ({ token: "test" }) : undefined, event, vi.fn());
   emit({ event: "attached", login });
   emit({ event: "ready", uuid: astraProfile.uuid });
   await expect(connecting).rejects.toBeInstanceOf(login ? PlayerNotReady : PlayerGone);
@@ -365,33 +366,40 @@ it("reports a missing runtime before provisioning a player or trying to build on
   Object.assign(sdk.cpClient, { sandboxCreateV2: create });
   await store.link(42, astraProfile, "encrypted");
   await store.confirm(42, astraProfile.uuid, server);
-  await store.change(42, ({ state }) => { state.session = "session"; });
+  await store.change(42, ({ state }) => { state.session = "session"; state.player = "joining"; });
   const bot = (await store.load(42))!;
   await expect(provider.open(bot, "test-token", async () => {}, vi.fn())).rejects.toBeInstanceOf(PlayerNotReady);
   expect(create).not.toHaveBeenCalled();
 });
 
-it("mounts only the existing Minecraft subdirectory for offline work and rejects a substituted legacy volume", async () => {
+async function playerFixture() {
   const { store } = await database();
   const config = loadTestConfig({ MINECRAFT_IMAGE_ID: "im-test" });
   const sdk = new ModalClient({ tokenId: "ak-synthetic", tokenSecret: "as-synthetic", environment: "test" });
   const row = { volume_id: "vo-old", volume_name: "tg-test", app_name: config.MODAL_APP_NAME,
     deployment_id: config.SANDBOX_DEPLOYMENT_ID, user_id: 42 };
-  const volumes = { getVolume: vi.fn(async () => row) };
+  const volumes = { getVolume: vi.fn<() => Promise<typeof row | undefined>>(async () => row) };
   const provider = new ModalPlayers(config, store, volumes, sdk);
   cleanups.push(async () => provider.close());
   await store.link(42, astraProfile, "encrypted");
   await store.confirm(42, astraProfile.uuid, server);
-  const threadId = await store.change(42, bot => {
-    bot.state.workspace = { id: crypto.randomUUID(), ready: true, deployment: row.deployment_id };
-    return bot.thread;
-  });
+  const threadId = (await store.load(42))!.thread!;
   const create = vi.fn(async (_request: unknown) => ({ sandboxId: "sb-test", tunnels: [] }));
   Object.assign(sdk.cpClient, { imageFromId: async (req: object) => req, sandboxCreateV2: create });
   vi.spyOn(sdk.apps, "fromName").mockResolvedValue({ appId: "ap-test" } as never);
-  const volume = vi.spyOn(sdk.volumes, "fromName").mockResolvedValueOnce(new Volume("vo-wrong")).mockResolvedValue(new Volume("vo-old"));
+  const volume = vi.spyOn(sdk.volumes, "fromName").mockImplementation(async name => new Volume(name === row.volume_name ? "vo-old" : "vo-new"));
   const terminate = vi.spyOn(Sandbox.prototype, "terminate").mockResolvedValue(undefined as never);
   const run = vi.spyOn(SdkMachine.prototype, "run").mockResolvedValue({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" });
+  const scope = { userId: 42, threadId, signal: new AbortController().signal };
+  return { store, sdk, provider, volumes, row, threadId, create, volume, terminate, run, scope };
+}
+
+it("mounts only the existing Minecraft subdirectory for offline work and rejects a substituted legacy volume", async () => {
+  const { store, volumes, row, threadId, provider, volume, create, run, terminate } = await playerFixture();
+  await store.change(42, bot => {
+    bot.state.workspace = { id: crypto.randomUUID(), ready: true, deployment: row.deployment_id };
+  });
+  volume.mockResolvedValueOnce(new Volume("vo-wrong"));
   const use = () => provider.workspace({ userId: 42, threadId, signal: new AbortController().signal }, async computer => {
     expect(computer.program).toBeUndefined();
   });
@@ -406,4 +414,80 @@ it("mounts only the existing Minecraft subdirectory for offline work and rejects
   } });
   expect(run).toHaveBeenCalledExactlyOnceWith(["sync", path], 120_000);
   expect(terminate).toHaveBeenCalledExactlyOnceWith({ wait: true });
+});
+
+it.each(["no volume", "missing directory", "initialized", "lookup failed"] as const)(
+  "recovers an unconfirmed legacy workspace safely (%s)", async scenario => {
+    const { store, sdk, provider, volumes, row, scope, create, run } = await playerFixture();
+    const id = crypto.randomUUID();
+    await store.change(42, bot => {
+      bot.state.workspace = { id, deployment: row.deployment_id, ready: false };
+    });
+    if (scenario === "no volume") volumes.getVolume.mockResolvedValue(undefined);
+    const path = "/chats/" + scope.threadId;
+    const list = vi.fn(async function* () {
+      if (scenario === "lookup failed") throw new Error("temporary failure");
+      if (scenario === "missing directory") throw new NotFoundError("directory missing");
+      yield { entries: [{ path: path + "/.workspace-id" }] };
+    });
+    Object.assign(sdk.cpClient, { volumeListFiles2: list });
+    const work = provider.workspace(scope, async () => {});
+    if (scenario === "lookup failed") {
+      await expect(work).rejects.toThrow("temporary failure");
+      expect(create).not.toHaveBeenCalled();
+      expect((await store.load(42))!.state.workspace).toEqual({ id, deployment: row.deployment_id, ready: false });
+      return;
+    }
+    await work;
+    const legacy = scenario === "initialized";
+    if (scenario !== "no volume") expect(list).toHaveBeenCalledWith(expect.objectContaining({ volumeId: "vo-old", path, recursive: false }));
+    expect(create.mock.calls[0][0]).toMatchObject({ definition: { volumeMounts: [legacy
+      ? { volumeId: "vo-old", mountPath: "/workspace" + path, subPath: path }
+      : { volumeId: "vo-new", mountPath: "/workspace" }] } });
+    expect(run.mock.calls[0][0]).toEqual([...RUNNER, "initialize", scope.threadId, id]);
+    expect((await store.load(42))!.state.workspace).toEqual({
+      id, deployment: row.deployment_id, ready: true, ...(!legacy && { dedicated: true }),
+    });
+  });
+
+it.each(["offline work", "creation", "handshake"] as const)("does not send a cancelled login during %s", async stage => {
+  const { store, provider, sdk, scope, create } = await playerFixture();
+  const release = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const offline = stage === "offline work" ? provider.workspace(scope, () => {
+    entered.resolve();
+    return release.promise;
+  }) : undefined;
+  if (offline) await entered.promise;
+  const bot = await store.change(42, bot => {
+    bot.state.session = "joining";
+    bot.state.player = "joining";
+    return bot;
+  });
+  const { proc, emit, writes } = transport();
+  const exec = vi.spyOn(Sandbox.prototype, "exec").mockResolvedValue(proc as never);
+  let provisioned = false;
+  create.mockImplementationOnce(async () => {
+    if (stage === "creation") await release.promise;
+    provisioned = true;
+    return { sandboxId: "sb-player", tunnels: [] };
+  });
+  const stop = vi.fn(async () => {});
+  vi.spyOn(sdk.sandboxes, "fromName").mockImplementation(async () => {
+    if (!provisioned) throw new NotFoundError("not created");
+    return { getTags: async () => ({ session: "joining", bot: scope.threadId }), terminate: stop, detach() {} } as never;
+  });
+  const opening = provider.open(bot, "test-token", async () => {}, vi.fn()).catch(error => error);
+  if (stage === "creation") await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+  if (stage === "handshake") await vi.waitFor(() => expect(exec).toHaveBeenCalledOnce());
+  const closing = await store.change(42, bot => { bot.state.player = "disconnecting"; return bot; });
+  const logout = provider.terminate(closing);
+  release.resolve();
+  emit({ event: "attached", runtime: "horizon-7", login: true });
+  emit({ event: "ready", uuid: astraProfile.uuid });
+  await Promise.all([offline, logout]);
+  expect(await opening).toBeInstanceOf(PlayerGone);
+  expect(writes).toEqual([]);
+  if (offline) expect(create).toHaveBeenCalledOnce(); // Only the offline VM.
+  else expect(stop).toHaveBeenCalledOnce();
 });
