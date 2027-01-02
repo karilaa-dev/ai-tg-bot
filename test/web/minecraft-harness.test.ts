@@ -270,6 +270,39 @@ it("commits a replacement context only after the first turn accepts its recap", 
   } finally { await bot.close(); }
 });
 
+it.each(["accepted", "failed"])("holds early board tools until the new context is saved (%s)", async outcome => {
+  const { bot, host, handle, call, request, rpc, start, end } = mockSession();
+  const saving = Promise.withResolvers<void>();
+  const checkpoint = vi.spyOn(host, "saved").mockImplementation(() => saving.promise);
+  const original = request.getMockImplementation()!;
+  const early: Promise<unknown>[] = [];
+  request.mockImplementation(async (method, params) => {
+    const result = await original(method, params);
+    if (method === "turn/start") {
+      // The reader has seen turn/started but hasn't resumed onStarted yet.
+      early.push(call("bot", "turn1", "mc_status", {}));
+      early.push(call("bot", "turn1", "mc_task", { id: "stock", title: "Check stock", state: "running" }));
+      rpc.onNotification!("thread/started", { thread: { id: "worker", parentThreadId: "bot", model: "gpt-6.1-terra" } });
+      start("worker", "check");
+      early.push(call("worker", "check", "mc_status", {}));
+    }
+    return result;
+  });
+  try {
+    const sent = bot.send("Continue");
+    await vi.waitFor(() => expect(checkpoint).toHaveBeenCalledOnce());
+    expect(handle).not.toHaveBeenCalled();
+    if (outcome === "accepted") saving.resolve();
+    else saving.reject(new Error("Save failed"));
+    await sent;
+    const success = outcome === "accepted";
+    expect(await Promise.all(early)).toMatchObject([{ success }, { success }, { success }]);
+    expect(handle).toHaveBeenCalledTimes(success ? 3 : 0);
+    end("worker", "check");
+    if (success) end("bot", "turn1");
+  } finally { saving.resolve(); await bot.close(); }
+});
+
 it("keeps Stop all out of Astra’s player controls", async () => {
   const { bot, call, end, handle } = mockSession();
   try {
@@ -746,6 +779,36 @@ it("limits scheduling to the controller and prevents self-renewal by a scheduled
     await bot.send("Repeat every 15 minutes", [], undefined, { request: "message-1", ownerText: true });
     expect(await call("bot", "turn2", "schedule_chat", { request })).toMatchObject({ success: true });
     end("bot", "turn2");
+  } finally { await bot.close(); }
+});
+
+it.each(["active", "report"])("uses the accepted delivery when a schedule call follows a steer reply in one read (%s)", async mode => {
+  const { bot, call, start, end, handle, request } = mockSession();
+  const update = { action: "create", title: "Stock", prompt: "Check stock", nextRunAt: Date.now() + 60_000, intervalMinutes: 15 };
+  const turn = mode === "report" ? "report" : "turn1";
+  const create = () => call("bot", turn, "schedule_chat", { request: update });
+  try {
+    await bot.send("Internal check");
+    if (mode === "report") {
+      end("bot", "turn1");
+      await vi.waitFor(() => expect(bot.busy).toBe(false));
+      start("bot", turn);
+    }
+    for (const source of ["owner", "game", "failed"]) {
+      const response = Promise.withResolvers<Params>();
+      const pending = Promise.withResolvers<void>();
+      request.mockImplementationOnce(() => { pending.resolve(); return response.promise; });
+      const sent = bot.send("Check stock", [], undefined, source === "game" ? undefined : { request: "message-1", ownerText: true });
+      await pending.promise;
+      if (source === "failed") response.reject(new Error("Unknown delivery"));
+      else response.resolve({ turnId: turn });
+      const result = create();
+      if (source === "failed") await expect(sent).rejects.toThrow("Unknown delivery");
+      else await sent;
+      expect(await result).toMatchObject({ success: source === "owner" });
+    }
+    expect(handle).toHaveBeenCalledOnce();
+    end("bot", turn);
   } finally { await bot.close(); }
 });
 
