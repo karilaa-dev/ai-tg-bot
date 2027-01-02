@@ -156,6 +156,28 @@ it.each([true, false])("restores a queued check without retrying an uncertain su
   expect(send).toHaveBeenCalledTimes(sending ? 0 : 1);
 });
 
+it.each([true, false])("retires a claimed check on denied restore and allows a fresh wake (sending %s)", async sending => {
+  const current = await setup();
+  vi.setSystemTime(current.nextRunAt);
+  await store.change(user, async (bot, log) => {
+    const entry = claimSchedule(bot, Date.now())!;
+    await log({ kind: "owner", ...entry });
+    bot.state.outbox![0].sending = sending;
+  });
+  await service.close();
+  allowed.mockResolvedValue(false);
+  start();
+  await vi.waitFor(async () => expect((await state()).schedule?.enabled).toBe(false));
+  expect((await state()).outbox).toBeUndefined();
+  expect(create).not.toHaveBeenCalled();
+  allowed.mockResolvedValue(true);
+  const nextRunAt = Date.now() + minute;
+  await schedule({ action: "update", id: current.id, patch: { enabled: true, nextRunAt } });
+  await tick(nextRunAt + 10_000);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send.mock.calls[0][3]?.request).toBe("scheduled-" + current.id + "-" + nextRunAt);
+});
+
 it("accepts an explicit schedule resume from the website after disconnect without starting a player", async () => {
   const { id } = await setup();
   await service.action(user, { action: "disconnect" });

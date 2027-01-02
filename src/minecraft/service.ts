@@ -105,11 +105,25 @@ export class MinecraftService {
     const bot = await this.store.load(user);
     if (this.closing || !bot?.credential || !bot.thread || !bot.server) return;
     this.store.trackWake(user, bot.state);
+    if ((bot.state.outbox?.length || bot.state.schedule?.enabled) && !await this.allowed(user)) {
+      // Nothing will drain this queue after a denied restore. Keep the
+      // messages in history, but never replay them when access returns.
+      await this.store.change(user, async ({ state }, log) => {
+        if (state.schedule?.enabled) {
+          state.schedule.enabled = false;
+          state.schedule.updatedAt = Date.now();
+        }
+        if (state.outbox?.length) {
+          delete state.outbox;
+          await log({ kind: "bot", text: "Access was revoked. I cleared pending deliveries. Check progress before retrying." });
+        }
+      });
+      return;
+    }
     if (!bot.state.outbox?.length) {
       if (bot.state.idleCompact && bot.state.toolVersion === toolVersion) this.idleCompaction(user, bot.state.idleCompact);
       return;
     }
-    if (!await this.allowed(user)) return;
     for (const { request, sending } of bot.state.outbox) {
       if (this.closing) return;
       if (sending) {
