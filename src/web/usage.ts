@@ -12,7 +12,7 @@ import { usageEstimate, type WebMessageUsage, type WebModelUsage, type WebUsageR
 
 export type MinecraftUsageSource = Pick<MinecraftStore, "usage" | "usageOwners">;
 type UsagePerson = Pick<UserRow, "tg_id" | "first_name" | "username" | "lang" | "memory_enabled" | "stream_mode">;
-export interface UsageScope { userId?: number; threadId?: string; days?: number }
+export interface UsageScope { userId?: number; threadId?: string; days?: number; minecraftOnly?: boolean }
 interface UsageRow {
   rowId: number; id: string; userId: number; title: string; archived: number;
   messageId: number | null; provider: string | null; model: string | null; usage: string | null; timestamp: number;
@@ -299,7 +299,7 @@ export class UsageRepository {
         if (userModels) mergeModel(userModels, model);
       }
     }
-    const people = await this.db.transaction(async db => {
+    const people = scope.minecraftOnly ? [] : await this.db.transaction(async db => {
       signal?.throwIfAborted();
       if (db.dialect === "postgres") await db.execute(sql`set transaction isolation level repeatable read read only`);
       const filter = sql`${this.botUserId === undefined ? sql`true` : sql`"userId" <> ${this.botUserId}`}
@@ -356,7 +356,9 @@ export class UsageRepository {
         for (const turn of game.turns) {
           const summary = summarizeUsage({ usage: turn.usage, provider: null, model: null }, pricing.catalog);
           addUsage(usage, summary);
-          addDay(Math.floor(turn.at / 86_400_000) * 86_400_000, summary);
+          const day = Math.floor(turn.at / 86_400_000) * 86_400_000;
+          addDay(day, summary);
+          modal.recordMinecraftDay(userId, game.id, day);
           recordModels(userId, summary.models);
         }
         if (!game.turns.length) usage.estimatedCostUsd = 0;

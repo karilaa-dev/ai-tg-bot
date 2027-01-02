@@ -184,7 +184,80 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
     const response = Response.json(current);
     return current.authenticated ? auth.refreshSession(request, response) : response;
   });
+  // The owner and admin routes bind the user independently. Share only reads.
+  const minecraftReads = {
+    async snapshot(request: Request, userId: number, audience: "owner" | "admin") {
+      const params = new URL(request.url).searchParams;
+      const panel = z.enum(["chat", "terra", "files", "board"]).optional().parse(params.get("panel") ?? undefined);
+      const after = panel === "chat" || panel === "terra" ? integer(params.get("after"), 0) : 0;
+      const page = options.minecraft ? await minecraft().snapshot(userId, panel, after, audience) : { configured: false, files: [], messages: [] };
+      return conditionalJson(request, JSON.stringify(audience === "admin" ? { ...page, ...webFileLimits(options.config) } : page));
+    },
+    async textures(request: Request, userId: number) {
+      const view = new URL(request.url).searchParams.get("view");
+      if (view === "head") {
+        const bot = await options.minecraft?.store.load(userId);
+        return Response.json(bot?.credential && bot.thread ? { head: bot.profile.head } : {});
+      }
+      const bot = await minecraft().store.load(userId);
+      // The server preview appears after linking, before a thread exists.
+      if (view === "server" && bot?.credential) {
+        const data = await textures.get("unknown_server").catch(() => undefined);
+        return Response.json({ unknown_server: data && Buffer.from(data).toString("base64") });
+      }
+      required(bot);
+      const hud = view === "hud";
+      const ids = hud ? new Set(["hud_health", "hud_food"])
+        : new Set(["slot_helmet", "slot_chestplate", "slot_leggings", "slot_boots", "slot_shield"]);
+      if (!hud) for (const { item } of bot.state.inventory?.slots ?? []) ids.add(item.replace(/^minecraft:/, ""));
+      const icons: Record<string, string> = Object.create(null);
+      await Promise.all([...ids].map(async id => {
+        const data = await textures.get(id).catch(() => undefined);
+        if (data) icons[id] = Buffer.from(data).toString("base64");
+      }));
+      return Response.json(icons);
+    },
+    async notebook(_: Request, userId: number) {
+      const { store } = minecraft();
+      const bot = await store.load(userId);
+      required(bot);
+      return Response.json(await readNotebook(await store.database(userId), bot));
+    },
+    async privatePlayers(_: Request, userId: number) {
+      const { store } = minecraft();
+      const bot = await store.load(userId);
+      required(bot);
+      return Response.json(await store.privatePlayers(userId, bot.thread));
+    },
+    async history(request: Request, userId: number) {
+      const { store } = minecraft();
+      const bot = await store.load(userId);
+      required(bot);
+      const p = new URL(request.url).searchParams;
+      const view = z.enum(["messages", "chat", "all", "route", "terra"]).parse(p.get("view"));
+      const before = integer(p.get("before"), Number.MAX_SAFE_INTEGER);
+      const task = view === "all" ? z.string().max(64).nullable().parse(p.get("task")) : undefined;
+      const peer = view === "chat" ? z.string().regex(/^(?:private|[a-f0-9]{32})$/).nullish().parse(p.get("peer")) : undefined;
+      const events = await store.activity(userId, bot.thread, view, before, 80, task ?? undefined, bot.state.worldSince, 0, peer ?? undefined);
+      return conditionalJson(request, JSON.stringify(events));
+    },
+    async file(request: Request & { params: { id: string } }, userId: number) {
+      const { store } = minecraft();
+      const bot = await store.load(userId);
+      required(bot);
+      const id = uuid(request.params.id);
+      const mode = new URL(request.url).searchParams.get("mode") ?? "download";
+      const info = await store.fileInfo(userId, bot.thread, id);
+      downloadLimit(webFileLimits(options.config), info.size, mode);
+      const file = await store.file(userId, bot.thread, id);
+      return new Response(new Uint8Array(file.data), { headers: {
+        ...await attachmentHeaders(file.data, file, mode),
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+      } });
+    },
+  };
   return {
+    minecraftReads,
     routes: {
       "/api/chat/session": {
         GET: sessionRead, HEAD: sessionRead,
@@ -236,13 +309,7 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
       }) },
       "/api/chat/toybox/threads": toyThreads(),
       "/api/chat/toybox/minecraft": {
-        ...read(async (request, userId) => {
-          const params = new URL(request.url).searchParams;
-          const panel = z.enum(["chat", "terra", "files", "board"]).optional().parse(params.get("panel") ?? undefined);
-          const after = panel === "chat" || panel === "terra" ? integer(params.get("after"), 0) : 0;
-          const page = options.minecraft ? await minecraft().snapshot(userId, panel, after) : { configured: false, files: [], messages: [] };
-          return conditionalJson(request, JSON.stringify(page));
-        }),
+        ...read((request, userId) => minecraftReads.snapshot(request, userId, "owner")),
         POST: user(async (request, userId) => Response.json(await minecraft().action(userId, actionSchema.parse(await json(request))))),
       },
       "/api/chat/toybox/minecraft/messages": { POST: user(async (request, userId) => {
@@ -255,68 +322,11 @@ export function createChatRoutes(options: WebServerOptions, shutdownSignal: Abor
           return Response.json(await mc.send(userId, input));
         } finally { await upload?.dispose(); }
       }) },
-      "/api/chat/toybox/minecraft/textures": read(async (request, userId) => {
-        const view = new URL(request.url).searchParams.get("view");
-        if (view === "head") {
-          const bot = await options.minecraft?.store.load(userId);
-          return Response.json(bot?.credential && bot.thread ? { head: bot.profile.head } : {});
-        }
-        const bot = await minecraft().store.load(userId);
-        // The server preview appears after linking, before a thread exists.
-        if (view === "server" && bot?.credential) {
-          const data = await textures.get("unknown_server").catch(() => undefined);
-          return Response.json({ unknown_server: data && Buffer.from(data).toString("base64") });
-        }
-        required(bot);
-        const hud = view === "hud";
-        const ids = hud ? new Set(["hud_health", "hud_food"])
-          : new Set(["slot_helmet", "slot_chestplate", "slot_leggings", "slot_boots", "slot_shield"]);
-        if (!hud) for (const { item } of bot.state.inventory?.slots ?? []) ids.add(item.replace(/^minecraft:/, ""));
-        const icons: Record<string, string> = Object.create(null);
-        await Promise.all([...ids].map(async id => {
-          const data = await textures.get(id).catch(() => undefined);
-          if (data) icons[id] = Buffer.from(data).toString("base64");
-        }));
-        return Response.json(icons);
-      }),
-      "/api/chat/toybox/minecraft/notebook": read(async (_, userId) => {
-        const { store } = minecraft();
-        const bot = await store.load(userId);
-        required(bot);
-        return Response.json(await readNotebook(await store.database(userId), bot));
-      }),
-      "/api/chat/toybox/minecraft/private-players": read(async (_, userId) => {
-        const { store } = minecraft();
-        const bot = await store.load(userId);
-        required(bot);
-        return Response.json(await store.privatePlayers(userId, bot.thread));
-      }),
-      "/api/chat/toybox/minecraft/history": read(async (request, userId) => {
-        const { store } = minecraft();
-        const bot = await store.load(userId);
-        required(bot);
-        const p = new URL(request.url).searchParams;
-        const view = z.enum(["messages", "chat", "all", "route", "terra"]).parse(p.get("view"));
-        const before = integer(p.get("before"), Number.MAX_SAFE_INTEGER);
-        const task = view === "all" ? z.string().max(64).nullable().parse(p.get("task")) : undefined;
-        const peer = view === "chat" ? z.string().regex(/^(?:private|[a-f0-9]{32})$/).nullish().parse(p.get("peer")) : undefined;
-        const events = await store.activity(userId, bot.thread, view, before, 80, task ?? undefined, bot.state.worldSince, 0, peer ?? undefined);
-        return conditionalJson(request, JSON.stringify(events));
-      }),
-      "/api/chat/toybox/minecraft/files/:id": read<"/api/chat/toybox/minecraft/files/:id">(async (request, userId) => {
-        const { store } = minecraft();
-        const bot = await store.load(userId);
-        required(bot);
-        const id = uuid(request.params.id);
-        const mode = new URL(request.url).searchParams.get("mode") ?? "download";
-        const info = await store.fileInfo(userId, bot.thread, id);
-        downloadLimit(webFileLimits(options.config), info.size, mode);
-        const file = await store.file(userId, bot.thread, id);
-        return new Response(new Uint8Array(file.data), { headers: {
-          ...await attachmentHeaders(file.data, file, mode),
-          "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
-        } });
-      }),
+      "/api/chat/toybox/minecraft/textures": read(minecraftReads.textures),
+      "/api/chat/toybox/minecraft/notebook": read(minecraftReads.notebook),
+      "/api/chat/toybox/minecraft/private-players": read(minecraftReads.privatePlayers),
+      "/api/chat/toybox/minecraft/history": read(minecraftReads.history),
+      "/api/chat/toybox/minecraft/files/:id": read<"/api/chat/toybox/minecraft/files/:id">(minecraftReads.file),
       "/api/chat/toybox/kashka/threads": {
         // Older clients assume every thread from this URL can be opened with Kashka.
         ...toyThreads("kashka"),

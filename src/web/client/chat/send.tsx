@@ -7,9 +7,11 @@ import { ChatApiError, describeError, type ChatMessage } from "./api.js";
 import { newRequestId, type Draft, type DraftStore, type PendingSend } from "./drafts.js";
 import { useChatStrings } from "./strings.js";
 
-export function usePendingSends(drafts: DraftStore, threadId: string) {
-  const pendingSnapshot = useCallback(() => drafts.pending(threadId), [drafts, threadId]);
-  return useSyncExternalStore(drafts.subscribe, pendingSnapshot, pendingSnapshot);
+const noPending: readonly PendingSend[] = [];
+const noSubscription = () => () => {};
+export function usePendingSends(drafts: DraftStore | undefined, threadId: string) {
+  const pendingSnapshot = useCallback(() => drafts?.pending(threadId) ?? noPending, [drafts, threadId]);
+  return useSyncExternalStore(drafts?.subscribe ?? noSubscription, pendingSnapshot, pendingSnapshot);
 }
 
 export async function sendDraft(threadId: string, drafts: DraftStore, input: Draft, { deliver, current, follow, refreshed }: {

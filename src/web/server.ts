@@ -182,6 +182,14 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
     } finally { release(); }
   };
   const chat = createChatRoutes(options, shutdownSignal, attachment, auth, passkeys);
+  function playerRead(handler: (request: Request, userId: number) => Promise<Response>) {
+    return read<"/api/users/:userId/minecraft">(async request => {
+      const user = await options.repository.user(integer(request.params.userId));
+      const response = await handler(request, user.id);
+      for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
+      return response;
+    });
+  }
   return {
     browser: browserSocket(options, auth, shutdownSignal),
     routes: {
@@ -261,13 +269,26 @@ export function createWebRoutes(options: WebServerOptions, shutdownSignal: Abort
         const query = new URL(request.url).searchParams;
         const days = integer(query.get("days"), 30, true);
         if (![0, 7, 30, 90].includes(days)) throw new HttpError(400, "Choose 7, 30, 90 days, or 0 for all time.");
+        const userId = optionalInteger(query.get("user"));
+        const threadId = query.has("thread") ? uuid(query.get("thread")) : undefined;
+        const minecraftOnly = query.get("scope") === "minecraft";
+        if (query.has("scope") && (!minecraftOnly || !userId || threadId)) throw new HttpError(400, "Select one Minecraft user.");
         return Response.json(await options.repository.usageReport({
-          userId: optionalInteger(query.get("user")), threadId: query.has("thread") ? uuid(query.get("thread")) : undefined, days,
+          userId, threadId, days, ...(minecraftOnly && { minecraftOnly }),
         }, AbortSignal.any([request.signal, shutdownSignal])), { headers });
       }),
       "/api/users": read(async request => {
         const { search, offset } = directoryQuery(request);
         return Response.json(await options.repository.users(search, offset), { headers });
+      }),
+      "/api/users/:userId/minecraft": playerRead((request, user) => chat.minecraftReads.snapshot(request, user, "admin")),
+      "/api/users/:userId/minecraft/textures": playerRead(chat.minecraftReads.textures),
+      "/api/users/:userId/minecraft/notebook": playerRead(chat.minecraftReads.notebook),
+      "/api/users/:userId/minecraft/private-players": playerRead(chat.minecraftReads.privatePlayers),
+      "/api/users/:userId/minecraft/history": playerRead(chat.minecraftReads.history),
+      "/api/users/:userId/minecraft/files/:id": read<"/api/users/:userId/minecraft/files/:id">(async request => {
+        const user = await options.repository.user(integer(request.params.userId));
+        return chat.minecraftReads.file(request, user.id);
       }),
       "/api/users/:userId/devices": read<"/api/users/:userId/devices">(async request => {
         const { search, offset } = directoryQuery(request);

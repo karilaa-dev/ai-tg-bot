@@ -9,7 +9,7 @@ import { valueList } from "../db/sql.js";
 import type { Repos } from "../db/repos/index.js";
 import { messageSearchScopesForChain } from "../db/repos/messages.js";
 import { messageScopePredicate, type MessageSearchScope } from "../db/search.js";
-import type { MessageRow, ThreadRow } from "../db/types.js";
+import type { MessageRow, ThreadRow, UserRow } from "../db/types.js";
 import { withoutChatFileMarkers } from "../files/contextMarker.js";
 import type { WebThread, WebThreadActivity, WebUser, WebPage, WebUserProfile } from "./types.js";
 import { userOffsetMinutes } from "../bot/timezone.js";
@@ -117,16 +117,19 @@ export class ConversationRepository {
     return page(rows.map(row => ({ ...row, threadCount: Number(row.threadCount) })), offset, limit);
   }
 
-  async user(id: number): Promise<WebUser> {
+  private async visibleUser(id: number) {
     const user = await this.repos.users.get(id);
     if (!user || id === this.botUserId) throw new WebNotFound();
-    return { id: user.tg_id, name: user.first_name, username: user.username, lastActivity: user.created_at, threadCount: 0 };
+    return user;
+  }
+
+  async user(id: number): Promise<WebUser> {
+    return userView(await this.visibleUser(id));
   }
 
   /** Account details, saved settings and activity totals. Access and passkeys are added by the caller. */
   async profile(userId: number): Promise<Omit<WebUserProfile, "allowed" | "admin" | "stats"> & { stats: Omit<WebUserProfile["stats"], "passkeys"> }> {
-    const row = await this.repos.users.get(userId);
-    if (!row || userId === this.botUserId) throw new WebNotFound();
+    const row = await this.visibleUser(userId);
     const counts = await this.db.query<{ threads: number; archived: number; web: number; messages: number; files: number; memories: number; lastMessage: number | null; lastThread: number | null }>(sql`
       select
         (select count(*) from threads where user_id = ${userId}) as threads,
@@ -153,9 +156,8 @@ export class ConversationRepository {
   }
 
   async memories(userId: number, offset: number): Promise<WebMemories> {
-    const user = await this.user(userId);
-    const owner = await this.repos.users.get(userId);
-    return { ...await readUserMemories(this.db, userId, offset, 50), user, enabled: owner?.memory_enabled === 1 };
+    const owner = await this.visibleUser(userId);
+    return { ...await readUserMemories(this.db, userId, offset, 50), user: userView(owner), enabled: owner.memory_enabled === 1 };
   }
 
   async chatDevice(thread: ThreadRow) {
@@ -304,8 +306,10 @@ export class ConversationRepository {
     }
     const activities = await this.threadActivities([threadId]);
     const lastMessageId = selected.findLast(message => message.id <= (reads?.lastMessageId ?? 0))?.id ?? null;
+    const owner = await this.visibleUser(thread.user_id);
     return {
-      user: await this.user(thread.user_id), thread: { ...threadView(thread, activities.get(threadId)), computer: computers.get(threadId),
+      ...(options?.admin && { groupedActivity: Boolean(thread.device_workspace || owner.cloud_activity) }),
+      user: userView(owner), thread: { ...threadView(thread, activities.get(threadId)), computer: computers.get(threadId),
         origin: thread.origin, topicId: thread.topic_id, unread: reads?.unread ?? false, lastMessageId },
       chain: chain.map(t => ({ id: t.id, title: t.title, parentThreadId: t.parent_thread_id, forkPointMessageId: t.fork_point_message_id })),
       messages,
@@ -493,6 +497,10 @@ export function threadComputer(device?: DeviceWorkspace) {
   if (!device) return;
   const { name, platform, mode } = device;
   return { name, platform, mode };
+}
+
+function userView(user: UserRow): WebUser {
+  return { id: user.tg_id, name: user.first_name, username: user.username, lastActivity: user.created_at, threadCount: 0 };
 }
 
 function threadView(t: ThreadRow & { lastActivity?: number }, activity: WebThreadActivity | null = null): WebThread {

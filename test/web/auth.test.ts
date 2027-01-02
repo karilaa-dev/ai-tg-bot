@@ -31,7 +31,9 @@ type StatusMock = ReturnType<typeof vi.fn<() => Promise<CodexStatus>>>;
 let codex: { status: StatusMock; start: StatusMock; cancel: StatusMock; stop: ReturnType<typeof vi.fn<() => Promise<void>>> };
 const request = (pathname: string, init?: RequestInit) => fetch(new URL(pathname, server.url), init);
 const signIn = (userId = adminId) => login.signIn(server.url, userId);
-const adminPaths = ["/api/users", "/api/users/1/threads", "/api/users/1/memories", "/api/users/1/profile", `/api/threads/${fixtureUuid(1)}/messages`, "/api/usage", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`, "/api/admin/codex", "/api/admin/codex/status", "/api/admin/allowed-users", "/api/users/1/devices"];
+const adminPaths = ["/api/users", "/api/users/1/threads", "/api/users/1/memories", "/api/users/1/profile", `/api/threads/${fixtureUuid(1)}/messages`, "/api/usage", `/api/threads/${fixtureUuid(1)}/files/${fixtureUuid(1)}`, "/api/admin/codex", "/api/admin/codex/status", "/api/admin/allowed-users", "/api/users/1/devices",
+  ...["", "/notebook", "/history?view=chat", "/private-players", "/textures", `/files/${fixtureUuid(1)}`].map(path => "/api/users/1/minecraft" + path),
+  "/api/usage?user=1&scope=minecraft"];
 
 beforeAll(async () => { login = await fakeTelegramLogin(); });
 beforeEach(async () => {

@@ -116,8 +116,13 @@ try {
     assert(await toolbar.evaluate(element => element.scrollWidth <= element.clientWidth &&
       new Set([...element.children].map(button => button.getBoundingClientRect().top)).size === 1), `User actions fit in one row at ${width}px`);
   }
+  await toolbar.getByRole("button", { name: "Minecraft" }).click();
+  await main.getByRole("heading", { name: "Minecraft is unavailable" }).waitFor();
+  assert.equal(await main.getByRole("button", { name: "Sign in with Microsoft" }).count(), 0);
+  await main.getByRole("button", { name: "Back to conversations" }).click();
   await main.getByRole("button", { name: "Profile" }).click();
   await main.getByRole("heading", { name: "Account", exact: true }).waitFor();
+  await main.getByRole("button", { name: "Minecraft", exact: true }).waitFor();
   await main.getByText("VM starts", { exact: true }).waitFor();
   await main.getByText("Modal sandboxes", { exact: true }).waitFor();
   await main.getByText("$0.014", { exact: true }).waitFor();
@@ -129,6 +134,12 @@ try {
   await main.getByText(/Travel note 50:/).waitFor();
   await main.getByRole("button", { name: "Back to conversations" }).click();
   await main.getByRole("button", { name: /Planning the autumn trip/ }).waitFor();
+  if (process.env.MC_TEST_SHOTS) {
+    await resizeAdmin(1180, 860);
+    await navigation.getByText("Alice Morgan").waitFor();
+    await page.screenshot({ path: path.join(process.env.MC_TEST_SHOTS, "admin-user.png") });
+    await resizeAdmin(390);
+  }
   await main.getByRole("button", { name: "Usage" }).click();
   await main.getByRole("button", { name: "All usage" }).waitFor();
   await main.locator(".usage-stats").getByText("$0.014", { exact: true }).waitFor();
@@ -255,6 +266,9 @@ try {
   await toolDetails.waitFor();
   const reply = page.locator(".chat-turn").filter({ has: thinking });
   const usageDetails = reply.locator(".admin-message-usage");
+  const usageButton = main.getByRole("button", { name: "Usage", exact: true });
+  assert.equal(await main.locator(".admin-message-usage, .thread-usage").count(), 0);
+  await usageButton.click();
   await usageDetails.getByText("VM reused · 2s").waitFor();
   assert.match(await usageDetails.innerText(), /gpt-6-astra.*tokens/);
   assert.doesNotMatch(await usageDetails.innerText(), /reported|estimated|cache|tier|Fast mode/i);
@@ -276,8 +290,15 @@ try {
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `No transcript overflow at ${width}px`);
   }
+  await usageButton.click();
+  await usageDetails.waitFor({ state: "detached" });
+  assert.equal(await main.locator(".thread-usage").count(), 0);
   await thinking.click();
   await toolDetails.waitFor({ state: "hidden" });
+  if (process.env.MC_TEST_SHOTS) {
+    await thinking.evaluate(button => button.scrollIntoView({ block: "center" }));
+    await page.screenshot({ path: path.join(process.env.MC_TEST_SHOTS, "admin-chat.png") });
+  }
 
   await reply.locator(".file-block").filter({ hasText: "packing-list.txt" }).scrollIntoViewIfNeeded();
   const textTrigger = reply.getByRole("button", { name: "Text preview — packing-list.txt" });

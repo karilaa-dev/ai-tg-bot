@@ -3,7 +3,7 @@ import { Badge } from "@cloudflare/kumo/components/badge";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Sidebar, useSidebar } from "@cloudflare/kumo/components/sidebar";
 import { cn } from "@cloudflare/kumo/utils";
-import { IconArchive, IconArrowDown, IconBrain, IconBrandApple, IconBrandLinux, IconBrandWindows, IconChartBar, IconChevronRight, IconDevices, IconFingerprint, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconShieldCheck, IconSun, IconUser, IconUsers, IconX } from "@tabler/icons-react";
+import { IconArchive, IconArrowDown, IconBrain, IconBrandApple, IconBrandLinux, IconBrandWindows, IconChartBar, IconCube, IconChevronRight, IconDevices, IconFingerprint, IconGitFork, IconKey, IconLoader2, IconLock, IconMessage, IconMessageChatbot, IconMoon, IconSearch, IconShieldCheck, IconSun, IconUser, IconUsers, IconX } from "@tabler/icons-react";
 import { AdminHeader, AdminPage } from "./admin-page.js";
 import { WorkspaceShell, WorkspaceSidebarHeader } from "./chat/shell-parts.js";
 import { ThreadPreview } from "./chat/thread-list.js";
@@ -21,6 +21,7 @@ import type { AdminDevice } from "../admin-types.js";
 import type { ChatHistory, ChatThread } from "../chat-types.js";
 import { adminAttachmentSource } from "./attachments.js";
 import { mergeMessages, TranscriptContent, useLiveChain, useTranscriptScroll } from "./chat/transcript.js";
+import { AdminMinecraft } from "./admin-minecraft.js";
 import { UserProfile } from "./user-profile.js";
 import { ThreadActivity, activityLabel } from "./thread-activity.js";
 import { ComputerLabel, MessageUsage, ThreadUsage, UsageDashboard } from "./usage.js";
@@ -50,7 +51,7 @@ function selection() {
   }
   if (view === "usage") return { view, userId, threadId: null } as const;
   if (!userId) return { view: "users", userId: null, threadId: null } as const;
-  return { view: view === "memories" || view === "profile" || view === "devices" ? view : "threads", userId, threadId: null } as const;
+  return { view: view === "minecraft" || view === "memories" || view === "profile" || view === "devices" ? view : "threads", userId, threadId: null } as const;
 }
 
 type DirectoryItem = WebUser | WebThread | AdminDevice;
@@ -175,6 +176,7 @@ function App() {
   const openProfile = (id: number) => visit(`/admin?user=${id}&view=profile`);
   const openDevices = () => visit(`/admin?user=${userId}&view=devices`);
   const openMemories = () => visit(`/admin?user=${userId}&view=memories`);
+  const openMinecraft = () => visit(`/admin?user=${userId}&view=minecraft`);
   const openUsage = () => visit(`/admin?user=${userId}&view=usage`);
   const people = <PeopleList users={users} activeId={userId} filtered={Boolean(query)} onSelect={id => visit(`/admin?user=${id}`)} />;
   const conversations = userId && <ConversationList threads={threads} activeId={threadId} onSelect={id => openThread(userId, id)} />;
@@ -188,8 +190,9 @@ function App() {
       case "usage": return <UsageDashboard key={userId} userId={userId} title={userId ? name : "All conversations"} back={back}
         days={usageDays} setDays={setUsageDays} all={() => visit("/admin?view=usage")}
         openUser={id => visit(`/admin?user=${id}&view=usage`)} openThread={openThread} />;
+      case "minecraft": return <AdminMinecraft key={userId} userId={userId} name={name} back={back} />;
       case "profile": return <UserProfile key={userId} userId={userId} back={back} openThread={id => openThread(userId, id)}
-        openMemories={openMemories} openUsage={openUsage} openDevices={openDevices} />;
+        openMinecraft={openMinecraft} openMemories={openMemories} openUsage={openUsage} openDevices={openDevices} />;
       case "memories": return <div className="chat-view chat-memories">
         <Memories key={userId} renderHeader={props => <AdminHeader {...props} back={back} icon={IconBrain} />} load={(offset, signal) => apiJson(`/api/users/${userId}/memories?offset=${offset}`, { signal })} />
       </div>;
@@ -199,6 +202,7 @@ function App() {
           <Button variant="secondary" onClick={() => openProfile(userId)} icon={<IconUser size={16} aria-hidden="true" />}>Profile</Button>
           <Button variant="secondary" onClick={openDevices} icon={<IconDevices size={16} aria-hidden="true" />}>Devices</Button>
           <Button variant="secondary" onClick={openMemories} icon={<IconBrain size={16} aria-hidden="true" />}>Memories</Button>
+          <Button variant="secondary" onClick={openMinecraft} icon={<IconCube size={16} aria-hidden="true" />}>Minecraft</Button>
           <Button variant="secondary" onClick={openUsage} icon={<IconChartBar size={16} aria-hidden="true" />}>Usage</Button>
         </div>
         {conversations}
@@ -215,7 +219,7 @@ function App() {
 
   return <>
     {!isMobile && open && <a className="skip-link" href="#main-content">Skip to main content</a>}
-    <Sidebar className="chat-sidebar" role="navigation" aria-label="Main navigation" inert={isMobile ? undefined : !open}>
+    <Sidebar className="chat-sidebar admin-sidebar" role="navigation" aria-label="Main navigation" inert={isMobile ? undefined : !open}>
       <WorkspaceSidebarHeader href="/admin" onHome={home} collapseLabel="Collapse navigation" />
       <div className="chat-sidebar-actions">
         <a className="chat-side-action chat-new" href="/"><IconMessageChatbot size={18} aria-hidden="true" />Back to chat</a>
@@ -371,6 +375,8 @@ function ConversationList({ threads, activeId, onSelect }: {
 }
 
 function Transcript({ threadId, back, openProfile, showUsage }: { threadId: string; back: () => void; openProfile: (id: number) => void; showUsage: boolean }) {
+  const [usageVisible, setUsageVisible] = useState(showUsage);
+  useEffect(() => setUsageVisible(showUsage), [showUsage]);
   const [data, setData] = useState<ChatHistory | null>(null);
   const dataRef = useRef<ChatHistory | null>(null);
   const [poll, setPoll] = useState<PollState<string>>({ kind: "ready" });
@@ -430,9 +436,11 @@ function Transcript({ threadId, back, openProfile, showUsage }: { threadId: stri
         {data?.thread.parentThreadId && <span className="chat-view-mark" title="Forked conversation"><IconGitFork size={16} aria-label="Forked conversation" /></span>}
         {data?.thread.archived && <span className="admin-archived" title="Archived"><IconArchive size={16} aria-hidden="true" /><span>Archived</span></span>}
         <span className="admin-read-only" title="Read-only"><IconLock size={15} aria-hidden="true" /><span>Read-only</span></span>
+        <Button size="sm" variant={usageVisible ? "primary" : "secondary"} aria-pressed={usageVisible}
+          onClick={() => setUsageVisible(value => !value)} icon={<IconChartBar size={16} aria-hidden="true" />}>Usage</Button>
       </div>} />
     {error && <div className="px-5"><Failure message={error} retry={() => setRevision(v => v + 1)} /></div>}
-    <ThreadUsage threadId={threadId} computer={data?.thread.computer} initiallyOpen={showUsage} />
+    {usageVisible && <ThreadUsage threadId={threadId} computer={data?.thread.computer} initiallyOpen={showUsage} />}
     {!data ? !error && <Loading /> : <>
       <div className="chat-view">
         <div className="chat-scroller">
@@ -440,7 +448,8 @@ function Transcript({ threadId, back, openProfile, showUsage }: { threadId: stri
             <div className="chat-transcript" role="log" aria-label="Messages">
               {data.olderCursor !== null && <div className="chat-older"><Button variant="secondary" disabled={busy} onClick={() => void load(true)}>Load older</Button></div>}
               {!data.messages.length && !live && <Notice title="No messages yet" />}
-              <TranscriptContent history={data} threadId={threadId} source={adminAttachmentSource} after={usageFor} live={live} />
+              <TranscriptContent history={data} threadId={threadId} source={adminAttachmentSource}
+                cloudActivity={data.groupedActivity} after={usageVisible ? usageFor : undefined} live={live} />
             </div>
           </div>
           {showJump && <Button className="chat-jump" variant="secondary" shape="square" aria-label="Jump to latest" onClick={toBottom}><IconArrowDown aria-hidden="true" /></Button>}

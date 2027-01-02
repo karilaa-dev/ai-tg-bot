@@ -81,6 +81,20 @@ it("renders empty and zero-value graphs with finite coordinates and a keyboard d
   expect(html).toContain("Cost per day");
 });
 
+it("graphs combined Minecraft prices and distinguishes quiet, partial and unknown days", () => {
+  const html = renderToStaticMarkup(createElement(UsageGraphs, { costsOnly: true, daily: [
+    { ...emptyUsage(), date: "2026-09-13", estimatedCostUsd: 0 },
+    { ...emptyUsage(), date: "2026-09-14", missingUsageTurns: 1 },
+    { ...emptyUsage(), date: "2026-09-15", estimatedCostUsd: 0.25, modalCostsIncomplete: true },
+    { ...emptyUsage(), date: "2026-09-16", estimatedCostUsd: 0.5, modalCost: { usd: 1, basis: "reported" } },
+  ] }));
+  expect(html).toContain("2026-09-13 · Total $0.00");
+  expect(html).toContain("2026-09-14 · Total Unavailable");
+  expect(html).toContain("2026-09-15 · Total $0.25 · Partial");
+  expect(html).toContain("2026-09-16 · Total $1.50 · Models $0.50 · Player VM $1.00");
+  expect(html).not.toContain("Tokens per day");
+});
+
 it("renders message formatting without active HTML, unsafe links, or external image loads", () => {
   const html = renderToStaticMarkup(createElement(RichText, { text: '**Hello**\n\n<script>window.pwned=true</script>\n\n<img src="https://example.test/track" onerror="alert(1)">\n\n![tracking](https://example.test/image.png)\n\n[unsafe](javascript:alert(1))\n\n[safe](https://example.test)\n\n```html\n<script>literal code</script>\n```' }));
   expect(html).toContain("<strong>Hello</strong>");

@@ -115,6 +115,15 @@ it("splits one reattached session at midnight, uses actual player costs once and
   expect((await repo.report({ userId: 1, days: 1 }, now)).threads[0]?.minecraft?.activeMs).toBe(60_000);
   expect((await repo.report({ userId: 2, days: 2 }, now)).threads).toEqual([]);
   expect((await repo.report({ threadId: chat.id, days: 2 }, now)).totals.modalCost).toBeUndefined();
+  await store.recordUsage(1, { thread: "manager", turn: "sample", counter: 1, at: now, call: {
+    provider: "openai-codex", model: mainModel, inputTokens: 100, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+  } });
+  const player = await repo.report({ userId: 1, days: 7, minecraftOnly: true }, now);
+  expect(player.daily).toHaveLength(7);
+  expect(player.daily.map(d => usageEstimate(d).usd)).toEqual([0, 0, 0, 0, 0, expect.closeTo(hourly, 10), expect.closeTo(0.22, 10)]);
+  expect(usageEstimate(player.totals).usd).toBeCloseTo(hourly + 0.22, 10);
+  expect(player.threads.map(t => t.id)).toEqual([game]);
+  expect((await repo.report({ userId: 2, days: 7, minecraftOnly: true }, now)).totals.totalTokens).toBe(0);
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   try { await store.change(1, ({ state }) => { state.player = "offline"; delete state.session; }); }
   finally { clock.mockRestore(); }
@@ -147,10 +156,26 @@ it("keeps known prices partial when one player model or the day's hosting bill i
   const load = vi.fn(async (_days: number[]) => new Map<number, Map<string, number>>());
   const report = await new UsageRepository(app.db, 99, pricing, { ...deploy, load }, store).report({ days: 90 }, now);
   expect(load.mock.calls[0]?.[0]).toEqual([midnight]);
+  expect(report.daily.filter(d => d.modalCostsIncomplete).map(d => d.date)).toEqual(["2026-12-11"]);
   const person = report.users![0]!;
   expect(person.minecraft).toMatchObject({ sessions: 1, totalTokens: 200, unpricedTurns: 1, modalCostsIncomplete: true });
   expect(usageEstimate(person)).toEqual(usageEstimate(person.minecraft!));
   expect(usageEstimate(person).usd).toBeCloseTo(0.10 + hourly / 60, 9);
   expect(usageEstimate(person).partial).toBe(true);
   expect(report.users![1]!.modalCostsIncomplete).toBeUndefined();
+});
+
+it("counts billed offline workspace time once even with several turns and no server sessions", async () => {
+  for (const turn of ["one", "two"]) {
+    await store.recordUsage(1, { thread: "player", turn, counter: 1, at: now, call: {
+      provider: "openai-codex", model: mainModel, inputTokens: 50, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+    } });
+  }
+  const costs = { ...deploy, load: async () => new Map([[midnight, new Map([["mc-" + game, 0.12], ["other", 45]])]]) };
+  const repo = new UsageRepository(app.db, 99, pricing, costs, store);
+  const report = await repo.report({ userId: 1, days: 7, minecraftOnly: true }, now);
+  expect(report.threads[0].minecraft?.sessions).toBe(0);
+  expect(report.totals.modalCost).toEqual({ usd: 0.12, basis: "reported" });
+  expect(usageEstimate(report.daily.at(-1)!)).toEqual({ usd: 0.22, partial: false });
+  expect(usageEstimate((await repo.report({ days: 7 }, now)).users![0].minecraft!)).toEqual({ usd: 0.22, partial: false });
 });

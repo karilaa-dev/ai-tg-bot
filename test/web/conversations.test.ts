@@ -79,6 +79,40 @@ describe("conversation browser", () => {
     await database.destroy();
   });
 
+  it("groups admin chat activity according to the conversation owner's preference", async () => {
+    const first = await thread(1);
+    const second = await thread(2);
+    const grouped = async (id: string) => (await (await request(`/api/threads/${id}/messages`)).json() as WebHistory).groupedActivity;
+    expect(await grouped(first.id)).toBe(false);
+    await database.db.execute(sql`update users set cloud_activity = 1 where tg_id = 1`);
+    expect(await grouped(first.id)).toBe(true);
+    expect(await grouped(second.id)).toBe(false);
+    expect(await repository.history(first.id)).not.toHaveProperty("groupedActivity");
+  });
+
+  it("limits Minecraft reads and pricing to a single visible user without exposing any owner actions", async () => {
+    const ordinary = await thread(1);
+    await usageTurn(ordinary.id);
+    await thread(99);
+    const path = "/api/users/1/minecraft";
+    const snapshot = await request(path);
+    expect(snapshot.headers.get("Cache-Control")).toBe("no-store");
+    expect(await snapshot.json()).toMatchObject({ configured: false, files: [], messages: [] });
+    for (const user of [99, 404]) expect((await request(`/api/users/${user}/minecraft`)).status).toBe(404);
+    for (const method of ["POST", "DELETE", "PATCH"]) {
+      for (const suffix of ["", "/messages", "/notebook", "/history", "/textures", "/private-players", `/files/${fixtureUuid(1)}`]) {
+        expect((await request(path + suffix, { method })).status).toBe(405);
+      }
+    }
+    for (const query of ["scope=minecraft", "scope=other&user=1", `scope=minecraft&user=1&thread=${ordinary.id}`]) {
+      expect((await request("/api/usage?" + query)).status).toBe(400);
+    }
+    const result = await (await request("/api/usage?user=1&scope=minecraft&days=7")).json() as WebUsageReport;
+    expect(result.threads).toEqual([]);
+    expect(result.daily).toHaveLength(7);
+    expect(result.totals).toMatchObject({ estimatedCostUsd: 0, totalTokens: 0 });
+  });
+
   it("lists devices only for the selected user, excluding private paths and pairing credentials", async () => {
     await thread(1);
     await thread(2);

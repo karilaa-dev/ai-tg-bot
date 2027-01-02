@@ -5,7 +5,9 @@ import { IconBook2, IconDownload, IconMapPin, IconRefresh, IconSearch } from "@t
 import type { Notebook, SavedLocation } from "../../../minecraft/types.js";
 import { localeFor, useUiLanguage, type UiLanguage } from "../i18n.js";
 import { RichText } from "../rich-text.js";
-import { ChatApiError, chatJson } from "./api.js";
+import { ChatApiError } from "./api.js";
+import { ApiError } from "../api.js";
+import { useMinecraftReads } from "./minecraft-reads.js";
 import { dimensionName, Location } from "./minecraft-inventory.js";
 import "./minecraft-notebook.css";
 
@@ -85,6 +87,7 @@ function Journal({ journal }: { journal: Notebook["journal"] }) {
 export function MinecraftNotebook({ revision }: { revision?: number }) {
   const t = strings[useUiLanguage()];
   const [view, setView] = useState<"locations" | "journal">("locations");
+  const api = useMinecraftReads();
   const [book, setBook] = useState<Notebook>();
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -93,16 +96,16 @@ export function MinecraftNotebook({ revision }: { revision?: number }) {
     const controller = new AbortController();
     setLoading(true);
     setError(false);
-    void chatJson<Notebook>("/api/chat/toybox/minecraft/notebook", { signal: controller.signal })
+    void api.json<Notebook>(api.endpoint + "/notebook", { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setBook(data); })
       .catch(error => {
         if (controller.signal.aborted) return;
-        if (error instanceof ChatApiError && [401, 403, 409].includes(error.status)) setBook(undefined);
+        if ((error instanceof ChatApiError || error instanceof ApiError) && [401, 403, 409].includes(error.status)) setBook(undefined);
         setError(true);
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [revision, refresh]);
+  }, [api, revision, refresh]);
 
   return <div className="chat-scroller"><div className="chat-viewport">
     <section className="chat-transcript mc-notebook" aria-label={t.notebook} aria-busy={loading}>

@@ -99,6 +99,22 @@ describe("private Minecraft workspace", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("omits login codes, account replacement keys and private state from admin snapshots", async () => {
+    const pending = vi.spyOn(service.setup, "pending").mockReturnValue({
+      link: { code: "PRIVATE-CODE", url: "https://example.com", expiresAt: Date.now() + 60000 },
+      replacement: { key: "PRIVATE-KEY", profile: astraProfile }, issue: "Login issue",
+    });
+    const admin = await service.snapshot(42, "board", 0, "admin");
+    expect(admin.board?.player).toBe("offline");
+    expect(JSON.stringify(admin)).not.toMatch(/PRIVATE-|Login issue|credential|workspace/);
+    expect(pending).not.toHaveBeenCalled();
+    expect((await service.snapshot(42)).link?.code).toBe("PRIVATE-CODE");
+    pending.mockRestore();
+    await service.setup.unlink(42);
+    expect((await service.snapshot(42)).board).toBeUndefined();
+    expect((await service.snapshot(42, "chat", 0, "admin")).thread?.id).toBe(admin.thread?.id);
+  });
+
   it("keeps agent traffic out of chat and its preview, including old task title bubbles", async () => {
     const { messageId } = await service.send(42, { text: "Check storage", requestId: crypto.randomUUID() });
     const thread = (await service.snapshot(42)).thread!;

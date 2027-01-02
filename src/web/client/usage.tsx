@@ -4,6 +4,7 @@ import { Collapsible } from "@base-ui/react/collapsible";
 import { Select } from "@cloudflare/kumo/components/select";
 import { AdminHeader } from "./admin-page.js";
 import { IconArrowUpRight, IconChartBar, IconChevronDown, IconCpu, IconRefresh } from "@tabler/icons-react";
+import type { ChatSchedule } from "../chat-types.js";
 import type { ThreadComputer, WebMessageUsage, WebModelUsage, WebUsageReport, WebUsageTotals, WebUserUsage } from "../types.js";
 import { usageEstimate, userLabel } from "../types.js";
 import { englishLanguageNames } from "../../locales.js";
@@ -149,7 +150,10 @@ export function ThreadUsage({ threadId, computer, initiallyOpen = false }: { thr
   useEffect(() => setOpen(initiallyOpen), [threadId, initiallyOpen]);
   const { report, error, retry } = useUsageReport(null, threadId, 0);
   if (!report || !hasUsage(report.totals)) {
-    return error ? <div className="failure" role="alert">{error}<Button onClick={retry}>Retry</Button></div> : null;
+    return <div className="thread-usage"><div>
+      {error ? <div className="failure" role="alert">{error}<Button onClick={retry}>Retry</Button></div>
+        : <div className="thread-usage-summary" role="status">{report ? "No usage recorded" : "Loading usage…"}</div>}
+    </div></div>;
   }
   const { totals, models } = report;
   const metrics = <>
@@ -196,13 +200,13 @@ export function ProfileUsage({ userId }: { userId: number }) {
   </>;
 }
 
-function useUsageReport(userId: number | null, threadId: string | null, days: number) {
+function useUsageReport(userId: number | null, threadId: string | null, days: number, minecraftOnly = false) {
   const [report, setReport] = useState<WebUsageReport | null>(null);
   const [poll, setPoll] = useState<PollState<string>>({ kind: "ready" });
   const error = "error" in poll ? poll.error : "";
   const busy = poll.kind === "loading" || poll.kind === "retrying";
   const [revision, setRevision] = useState(0);
-  useEffect(() => { setReport(null); setPoll({ kind: "ready" }); }, [userId, threadId, days]);
+  useEffect(() => { setReport(null); setPoll({ kind: "ready" }); }, [userId, threadId, days, minecraftOnly]);
   useEffect(() => {
     const controller = new AbortController();
     let fetching = false;
@@ -212,6 +216,7 @@ function useUsageReport(userId: number | null, threadId: string | null, days: nu
       try {
         const query = new URLSearchParams({ days: String(days) });
         if (userId) query.set("user", String(userId));
+        if (minecraftOnly) query.set("scope", "minecraft");
         if (threadId) query.set("thread", String(threadId));
         const value = await apiJson<WebUsageReport>(`/api/usage?${query}`, { signal: controller.signal });
         if (!controller.signal.aborted) { setReport(value); setPoll({ kind: "ready" }); }
@@ -223,7 +228,7 @@ function useUsageReport(userId: number | null, threadId: string | null, days: nu
     const visible = () => { if (!document.hidden) void load(); };
     document.addEventListener("visibilitychange", visible);
     return () => { controller.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
-  }, [userId, threadId, days, revision]);
+  }, [userId, threadId, days, minecraftOnly, revision]);
   return { report, error, busy, retry: () => setRevision(n => n + 1) };
 }
 
@@ -315,7 +320,56 @@ export function UsageDashboard({ userId, title, back, days, setDays, all, openUs
   </>;
 }
 
-export function UsageGraphs({ daily }: { daily: WebUsageReport["daily"] }) {
+export function MinecraftCosts({ userId, days, setDays, schedule }: {
+  userId: number; days: number; setDays: (days: number) => void; schedule?: ChatSchedule;
+}) {
+  const { report, error, retry, busy } = useUsageReport(userId, null, days, true);
+  const game = report?.threads[0]?.minecraft;
+  const totals = report?.totals;
+  return <div className="chat-page-scroll usage-scroll">
+    <div className="usage-dashboard mc-costs">
+      <div className="mc-cost-heading">
+        <h2>Estimated cost</h2>
+        <Select<number> aria-label="Cost period" items={periods} value={days} onValueChange={value => { if (value !== null) setDays(value); }} />
+        <Button variant="ghost" shape="square" aria-label="Refresh costs" onClick={retry} disabled={busy}><IconRefresh size={16} /></Button>
+      </div>
+      {schedule && <details className="usage-section mc-daily">
+        <summary>{schedule.enabled ? "Scheduled" : "Paused"} · {schedule.title}</summary>
+        <p>{schedule.intervalMinutes ? `Every ${schedule.intervalMinutes} min` : "Once"}
+          {schedule.enabled && ` · Next run ${new Date(schedule.nextRunAt).toLocaleString()}`}</p>
+        <p>{schedule.prompt}</p>
+      </details>}
+      {error && <div className="failure" role="alert">{error}<Button onClick={retry}>Retry</Button></div>}
+      {!report && !error && <p role="status" className="loading">Loading costs…</p>}
+      {report && totals && <>
+        <div className="usage-stats">
+          <div><span>Est. total</span><strong>{estimatedTotal(totals, report.modalCostsIncomplete)}</strong></div>
+          <div><span>Models</span><strong>{money(totals.estimatedCostUsd)}</strong><span><Tokens usage={totals} /> tokens</span></div>
+          <div><span>Player VM</span><strong>{money(totals.modalCost?.usd ?? (report.modalCostsIncomplete ? null : 0))}</strong><span>{game ? playerTime(game) : "No sessions"}</span></div>
+        </div>
+        {!!(totals.unpricedTurns || totals.missingUsageTurns) &&
+          <p className="usage-modal-note">Partial totals exclude turns without usage or a known price. A dash marks an unavailable amount.</p>}
+        <UsageGraphs key={days} daily={report.daily} costsOnly />
+        {report.dailyTruncated && <p className="usage-modal-note">Daily comparisons cover the latest 365 days. The total includes all days.</p>}
+        {!game && <p className="usage-modal-note">No Minecraft usage recorded in this period.</p>}
+        <ModalNote report={report} />
+        {game && <details className="usage-section mc-daily">
+          <summary>Daily breakdown (UTC)</summary>
+          <div className="usage-table-scroll"><table className="usage-table" aria-label="Daily Minecraft costs">
+            <thead><tr><th>Date</th><th>Models</th><th>Player VM</th><th>Est. total</th></tr></thead>
+            <tbody>{report.daily.slice().reverse().map(day => <tr key={day.date}>
+              <td>{day.date}</td><td>{money(day.estimatedCostUsd)}</td><td>{money(day.modalCost?.usd ?? (day.modalCostsIncomplete ? null : 0))}</td>
+              <td><strong>{estimatedTotal(day)}</strong></td>
+            </tr>)}</tbody>
+          </table></div>
+        </details>}
+        {report.models.some(hasUsage) && <section className="usage-section"><h3>By model</h3><ModelTable models={report.models} /></section>}
+      </>}
+    </div>
+  </div>;
+}
+
+export function UsageGraphs({ daily, costsOnly = false }: { daily: WebUsageReport["daily"]; costsOnly?: boolean }) {
   const [selected, setSelected] = useState<number | null>(null);
   const id = useId();
   const chart = useRef<SVGSVGElement>(null);
@@ -331,33 +385,65 @@ export function UsageGraphs({ daily }: { daily: WebUsageReport["daily"] }) {
   if (!daily.length) return null;
   const index = Math.min(selected ?? daily.length - 1, daily.length - 1);
   const day = daily[index]!;
-  const height = 200, left = 56, right = 12, bottom = 26, top = 16;
-  const plotWidth = width - left - right, plotHeight = height - top - bottom;
+  const height = 166, left = 70, right = 10, bottom = 24, top = 16;
+  const plotWidth = Math.max(1, width - left - right), plotHeight = height - top - bottom;
   const step = plotWidth / daily.length;
   const x = (i: number) => left + step * (i + 0.5);
   const maxTokens = Math.max(1, ...daily.map(d => d.totalTokens));
-  const maxCost = Math.max(0.01, ...daily.map(d => d.estimatedCostUsd ?? 0));
+  const costs = daily.map(d => usageEstimate(d));
+  const peak = Math.max(0.001, ...costs.map(c => c.usd ?? 0));
+  const unit = 10 ** (Math.floor(Math.log10(peak)) - 1);
+  const maxCost = Math.ceil(peak / unit) * unit;
   const y = (value: number, max: number) => top + plotHeight * (1 - value / max);
-  const costSegments: string[] = [];
-  let drawing = false;
-  daily.forEach((d, i) => {
-    if (d.estimatedCostUsd === null && (d.recordedTurns > 0 || d.missingUsageTurns > 0)) { drawing = false; return; }
-    costSegments.push(`${drawing ? "L" : "M"}${x(i)},${y(d.estimatedCostUsd ?? 0, maxCost)}`);
-    drawing = true;
-  });
+  const barWidth = Math.max(0.5, Math.min(62, step * 0.68));
+  const showModal = daily.some(d => d.modalCost);
   const dateLabel = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
-  const axes = (max: number, cost: boolean) => <>{[0, 0.5, 1].map(fraction => <g key={fraction}><line x1={left} x2={width - right} y1={y(fraction * max, max)} y2={y(fraction * max, max)} className="usage-grid-line" /><text x={left - 8} y={y(fraction * max, max) + 4} textAnchor="end">{cost ? `$${Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 2 }).format(fraction * max)}` : compact(fraction * max)}</text></g>)}<text x={left} y={height - 5}>{dateLabel(daily[0]!.date)}</text><text x={width - right} y={height - 5} textAnchor="end">{dateLabel(daily.at(-1)!.date)}</text></>;
-  const details = (d: WebUsageReport["daily"][number]) => `${number(d.totalTokens)} tokens · Models ${money(d.estimatedCostUsd)}${d.modalCost ? ` · Modal ${modalMoney(d.modalCost)}` : ""}`;
-  const targets = daily.map((d, i) => <rect key={d.date} x={left + step * i} y={top} width={step} height={plotHeight} fill="transparent" onMouseEnter={() => setSelected(i)} onClick={() => setSelected(i)}><title>{d.date} · {details(d)}</title></rect>);
-  return <section className="usage-graphs" aria-label="Daily usage graphs">
-    <div className="usage-chart"><h3>Tokens per day</h3>
-      <svg ref={chart} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Daily token counts">{axes(maxTokens, false)}
+  const axes = (max: number, cost: boolean) => <>
+    {[0, 0.5, 1].map(fraction => <g key={fraction}>
+      <line x1={left} x2={width - right} y1={y(fraction * max, max)} y2={y(fraction * max, max)} className="usage-grid-line" />
+      <text x={left - 8} y={y(fraction * max, max) + 4} textAnchor="end">
+        {cost ? `$${Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 }).format(fraction * max)}` : compact(fraction * max)}
+      </text>
+    </g>)}
+    {costsOnly && step >= 70 ? daily.map((d, i) =>
+      <text key={d.date} x={x(i)} y={height - 5} textAnchor="middle">{dateLabel(d.date)}</text>) : <>
+      <text x={left} y={height - 5}>{dateLabel(daily[0].date)}</text>
+      {daily.length > 1 && <text x={width - right} y={height - 5} textAnchor="end">{dateLabel(daily.at(-1)!.date)}</text>}
+    </>}
+  </>;
+  const details = (d: WebUsageReport["daily"][number]) =>
+    `Total ${estimatedTotal(d)} · Models ${money(d.estimatedCostUsd)}${d.modalCost ? ` · ${costsOnly ? "Player VM" : "Modal"} ${modalMoney(d.modalCost)}` : ""} · ${number(d.totalTokens)} tokens`;
+  const targets = daily.map((d, i) => <rect key={d.date} x={left + step * i} y={top} width={step} height={plotHeight}
+    fill="transparent" onMouseEnter={() => setSelected(i)} onClick={() => setSelected(i)}>
+    <title>{`${d.date} · ${details(d)}`}</title>
+  </rect>);
+  return <section className="usage-graphs" data-costs-only={costsOnly} aria-label="Daily usage graphs">
+    {!costsOnly && <div className="usage-chart"><h3>Tokens per day</h3>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Daily token counts">{axes(maxTokens, false)}
         {daily.map((d, i) => <rect key={d.date} x={x(i) - Math.max(1, step * 0.7) / 2} y={y(d.totalTokens, maxTokens)}
           width={Math.max(1, step * 0.7)} height={d.totalTokens / maxTokens * plotHeight} fill="var(--primary)" />)}
         <line className="usage-cursor" x1={x(index)} x2={x(index)} y1={top} y2={height - bottom} />{targets}
       </svg>
+    </div>}
+    <div className="usage-chart">
+      <div className="usage-cost-heading"><h3>Cost per day <small>USD · UTC</small></h3>
+        {showModal && <div className="usage-legend"><span>Models</span><span>{costsOnly ? "Player VM" : "Modal"}</span></div>}
+      </div>
+      <svg ref={chart} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Daily total cost in US dollars">
+        {axes(maxCost, true)}
+        {costs.map(({ usd, partial }, i) => {
+          const model = daily[i].estimatedCostUsd ?? 0;
+          const base = y(0, maxCost), split = y(model, maxCost), total = y(usd ?? 0, maxCost);
+          return <g key={daily[i].date} opacity={i === index ? 1 : 0.8}>
+            <rect x={x(i) - barWidth / 2} width={barWidth} y={split} height={base - split} fill="var(--primary)" />
+            <rect x={x(i) - barWidth / 2} width={barWidth} y={total} height={split - total} fill="var(--usage-vm)" />
+            {partial && <circle cx={x(i)} cy={total - 6} r={Math.min(3, step / 2)} stroke="currentColor" fill={usd === null ? "none" : "currentColor"} />}
+          </g>;
+        })}
+        <line className="usage-cursor" x1={x(index)} x2={x(index)} y1={top} y2={height - bottom} />{targets}
+      </svg>
+      {costs.some(c => c.partial) && <p className="usage-modal-note">● Partial estimate · ○ Cost unavailable</p>}
     </div>
-    <div className="usage-chart"><h3>{daily.some(d => d.modalCost) ? "Model cost per day" : "Cost per day"}</h3><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Daily model cost in US dollars">{axes(maxCost, true)}<path d={costSegments.join(" ")} fill="none" stroke="var(--primary)" strokeWidth={2} />{daily.map((d, i) => d.estimatedCostUsd !== null ? <circle key={d.date} cx={x(i)} cy={y(d.estimatedCostUsd, maxCost)} r={daily.length < 100 ? 3 : 1} fill="var(--primary)" /> : null)}<line className="usage-cursor" x1={x(index)} x2={x(index)} y1={top} y2={height - bottom} />{targets}</svg></div>
     <div className="usage-day-detail"><label htmlFor={id}>Inspect day <strong>{day.date}</strong></label><input id={id} type="range" min={0} max={daily.length - 1} value={index} onChange={e => setSelected(Number(e.target.value))} aria-valuetext={day.date} /><p>{details(day)}</p></div>
   </section>;
 }

@@ -178,7 +178,7 @@ export interface WebUsageReport {
   unassignedModalCostUsd?: number;
   modalCostsIncomplete?: boolean;
   dailyTruncated: boolean;
-  daily: (WebUsageTotals & { date: string })[];
+  daily: (WebUsageTotals & { date: string; modalCostsIncomplete?: boolean })[];
   models: WebModelUsage[];
   threads: (WebUsageTotals & { id: string; userId: number; title: string; archived: boolean;
     minecraft?: { sessions: number; activeMs: number; modalCostsIncomplete?: boolean } })[];
@@ -189,6 +189,8 @@ export interface WebUsageReport {
 
 export interface WebPage<T> { items: T[]; nextOffset: number | null }
 export interface WebHistory {
+  /** Admin transcripts follow the owner's cloud progress preference and computer mode. */
+  groupedActivity?: boolean;
   user: WebUser;
   thread: WebThread;
   chain: Pick<WebThread, "id" | "title" | "parentThreadId" | "forkPointMessageId">[];

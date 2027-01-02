@@ -65,15 +65,18 @@ export class ModalUsage {
     this.firstDay = Math.min(this.firstDay, day);
   }
 
-  // A player has a dedicated volume and can remain connected between turns.
-  // Split elapsed time over UTC days without changing the shared chat allocation.
-  recordMinecraft(userId: number, threadId: string, start: number, end: number) {
+  // Offline workspace commands use the same billing tag. Check turn days
+  // for reported charges even when there is no connected time to estimate.
+  recordMinecraftDay(userId: number, threadId: string, day: number, connectedMs = 0) {
     const player = this.players.get(threadId) ?? { userId, days: new Map<number, number>() };
     this.players.set(threadId, player);
+    player.days.set(day, (player.days.get(day) ?? 0) + connectedMs);
+    this.firstDay = Math.min(this.firstDay, day);
+  }
+
+  recordMinecraft(userId: number, threadId: string, start: number, end: number) {
     for (let day = Math.floor(start / DAY) * DAY; day < end; day += DAY) {
-      const ms = Math.min(day + DAY, end) - Math.max(day, start);
-      player.days.set(day, (player.days.get(day) ?? 0) + ms);
-      this.firstDay = Math.min(this.firstDay, day);
+      this.recordMinecraftDay(userId, threadId, day, Math.min(day + DAY, end) - Math.max(day, start));
     }
   }
 
@@ -121,6 +124,10 @@ export class ModalUsage {
     const threads = new Map(report.threads.map(thread => [thread.id, thread]));
     const people = new Map(report.users?.map(user => [user.id, user]));
     if (report.modalCostsIncomplete) {
+      for (const day of days) {
+        const bucket = daily.get(day);
+        if (bucket && !prices?.has(day)) bucket.modalCostsIncomplete = true;
+      }
       for (const owner of this.owners.values()) {
         const person = people.get(owner);
         if (person) person.modalCostsIncomplete = true;
@@ -130,6 +137,13 @@ export class ModalUsage {
       const person = people.get(player.userId);
       for (const [day, ms] of player.days) {
         const charge = prices?.get(day)?.get("mc-" + id);
+        if (prices && !prices.has(day)) {
+          const game = threads.get(id)?.minecraft;
+          if (game) game.modalCostsIncomplete = true;
+          if (person) person.modalCostsIncomplete = true;
+          if (person?.minecraft) person.minecraft.modalCostsIncomplete = true;
+        }
+        if (charge === undefined && !ms) continue;
         const usd = charge ?? ms / 1000 * baseUsdPerSecond;
         const basis = charge === undefined ? "estimated" : "reported";
         addCost(report.totals, usd, basis);
@@ -137,12 +151,6 @@ export class ModalUsage {
         addCost(threads.get(id), usd, basis);
         addCost(person, usd, basis);
         addCost(person?.minecraft, usd, basis);
-        if (prices && !prices.has(day)) {
-          const game = threads.get(id)?.minecraft;
-          if (game) game.modalCostsIncomplete = true;
-          if (person) person.modalCostsIncomplete = true;
-          if (person?.minecraft) person.minecraft.modalCostsIncomplete = true;
-        }
       }
     }
     for (const day of days) {

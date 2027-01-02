@@ -352,11 +352,12 @@ export class MinecraftService {
       || bot.state.player !== "online" || match.at < (bot.state.ownerSince ?? 0)) throw conflict("This owner message is no longer active.");
     return match;
   }
-  async snapshot(user: number, panel?: "chat" | "terra" | "files" | "board", after = 0): Promise<Snapshot> {
+  async snapshot(user: number, panel?: "chat" | "terra" | "files" | "board", after = 0, audience: "owner" | "admin" = "owner"): Promise<Snapshot> {
     const bot = await this.store.load(user);
-    const link = this.setup.pending(user);
+    // Login codes and account replacement keys never leave the owner session.
+    const link = audience === "owner" ? this.setup.pending(user) : undefined;
     const base = { configured: true, messages: [], files: [], ...link };
-    if (!bot?.credential) return base;
+    if (!bot || (!bot.credential && audience === "owner")) return base;
     if (!bot.thread) return { ...base, profile: bot.profile };
     const chat = !panel || panel === "chat";
     const preview = !panel || panel === "terra";

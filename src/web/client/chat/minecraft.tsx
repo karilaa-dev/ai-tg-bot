@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@cloudflare/kumo/components/button";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
@@ -11,7 +11,8 @@ import { useActivityScrollback } from "./minecraft-history.js";
 import { MinecraftChat } from "./minecraft-chat.js";
 import { MinecraftSettings, Setup, type Preview, type Action } from "./minecraft-settings.js";
 import { MinecraftNotebook } from "./minecraft-notebook.js";
-import { chatFetch, chatJson } from "./api.js";
+import { chatJson } from "./api.js";
+import { ownerMinecraft, useMinecraftReads } from "./minecraft-reads.js";
 import { type DraftStore } from "./drafts.js";
 import { useUiLanguage } from "../i18n.js";
 import { minecraftProgress, useMinecraftStrings } from "./minecraft-strings.js";
@@ -20,7 +21,7 @@ import { MobileNavButton } from "./shell-parts.js";
 import { useChatStrings } from "./strings.js";
 import { PlayerIcon } from "./toybox.js";
 
-const endpoint = "/api/chat/toybox/minecraft";
+const endpoint = ownerMinecraft.endpoint;
 const post = (data: object) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
 type LogView = "inventory" | "chat" | "all" | "files" | "route";
 type View = LogView | "messages" | "notebook" | "terra";
@@ -33,9 +34,10 @@ function download(data: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 function FileLink({ file, fail }: { file: BotFile; fail: () => void }) {
+  const api = useMinecraftReads();
   return <button type="button" className="mc-file" onClick={async () => {
     try {
-      const response = await chatFetch(endpoint + "/files/" + file.id);
+      const response = await api.fetch(api.endpoint + "/files/" + file.id);
       if (!response.ok) return fail();
       download(await response.blob(), file.name);
     } catch { fail(); }
@@ -45,16 +47,15 @@ const historyUrl = (view: LogView, filter: string, before?: number) => {
   const query = new URLSearchParams({ view });
   if (before) query.set("before", String(before));
   if (filter) query.set(view === "chat" ? "peer" : "task", filter);
-  return endpoint + "/history?" + query;
+  return "/history?" + query;
 };
-const historyPage = (view: LogView, filter: string, before?: number) => chatJson<Activity[]>(historyUrl(view, filter, before));
 
 // The server validates access on every request. Each mounted panel owns one
 // validator, with no message data in HTTP storage or a cross-user cache.
-function pollReader<T>(signal: AbortSignal) {
+function pollReader<T>(api: typeof ownerMinecraft, signal: AbortSignal) {
   let previous = "", etag: string | null = null;
   return async (url: string): Promise<T | undefined> => {
-    const response = await chatFetch(url, { signal, headers: previous === url && etag ? { "If-None-Match": etag } : undefined });
+    const response = await api.fetch(api.endpoint + url, { signal, headers: previous === url && etag ? { "If-None-Match": etag } : undefined });
     if (response.status === 304) return;
     if (!response.ok) throw new Error("Minecraft refresh failed.");
     const value: T = await response.json();
@@ -66,7 +67,9 @@ function pollReader<T>(signal: AbortSignal) {
 
 function PlayerPanel({ view, snap, fail }: { view: LogView; snap: Snapshot; fail: () => void }) {
   const t = useMinecraftStrings(), common = useChatStrings();
+  const api = useMinecraftReads();
   const [filter, setFilter] = useState("");
+  const historyPage = (before?: number) => api.json<Activity[]>(api.endpoint + historyUrl(view, filter, before));
   const [peers, setPeers] = useState<{ uuid: string; name: string | null }[]>([]);
   const [older, setOlder] = useState<Activity[]>([]);
   const [latest, setLatest] = useState<Activity[]>([]);
@@ -78,11 +81,11 @@ function PlayerPanel({ view, snap, fail }: { view: LogView; snap: Snapshot; fail
   useEffect(() => {
     if (view !== "chat") return;
     const controller = new AbortController();
-    void chatJson<typeof peers>(endpoint + "/private-players", { signal: controller.signal })
+    void api.json<typeof peers>(api.endpoint + "/private-players", { signal: controller.signal })
       .then(rows => { if (!controller.signal.aborted) setPeers(rows); })
       .catch(() => { if (!controller.signal.aborted) report(); });
     return () => controller.abort();
-  }, [view]);
+  }, [api, view]);
   const current = latest;
   const items = [...older.filter(row => row.id < (current[0]?.id ?? Infinity)), ...current];
   useActivityScrollback(latest, stick, pending, setOlder, setEnd);
@@ -97,7 +100,7 @@ function PlayerPanel({ view, snap, fail }: { view: LogView; snap: Snapshot; fail
     if (view === "files" || view === "inventory") return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    const read = pollReader<Activity[]>(controller.signal);
+    const read = pollReader<Activity[]>(api, controller.signal);
     let loading = false;
     const refresh = async () => {
       if (document.hidden || loading) return;
@@ -125,7 +128,7 @@ function PlayerPanel({ view, snap, fail }: { view: LogView; snap: Snapshot; fail
     void refresh();
     document.addEventListener("visibilitychange", refresh);
     return () => { controller.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", refresh); };
-  }, [view, filter]);
+  }, [api, view, filter]);
   useLayoutEffect(() => {
     const v = viewport.current;
     if (v && stick.current && view !== "files") v.scrollTop = v.scrollHeight;
@@ -136,7 +139,7 @@ function PlayerPanel({ view, snap, fail }: { view: LogView; snap: Snapshot; fail
   const more = async () => {
     setPending(true);
     try {
-      const page = await historyPage(view, filter, items[0].id);
+      const page = await historyPage(items[0].id);
       const node = viewport.current?.querySelector("article");
       if (node) anchor.current = { node, top: node.getBoundingClientRect().top };
       setOlder(rows => [...page, ...rows]);
@@ -149,7 +152,7 @@ function PlayerPanel({ view, snap, fail }: { view: LogView; snap: Snapshot; fail
       const parts: string[] = [];
       let before: number | undefined;
       while (true) {
-        const page: Activity[] = await historyPage(view, filter, before);
+        const page: Activity[] = await historyPage(before);
         parts.unshift(page.map(item => JSON.stringify(item) + "\n").join(""));
         if (page.length < 80) break;
         before = page[0].id;
@@ -204,13 +207,22 @@ function PlayerPanel({ view, snap, fail }: { view: LogView; snap: Snapshot; fail
   </div></div>;
 }
 
-export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
-  onThread: (thread: ToyThread) => void; drafts: DraftStore; maxFileBytes: number;
-}) {
+type MinecraftProps = {
+  admin?: never; onThread: (thread: ToyThread) => void; drafts: DraftStore; maxFileBytes: number;
+} | {
+  admin: {
+    header: (snap: Snapshot | undefined, showCosts: () => void, selected: boolean) => ReactNode;
+    costs: (snap: Snapshot) => ReactNode;
+  };
+  onThread?: never; drafts?: never; maxFileBytes?: never;
+};
+
+export function MinecraftConversation({ onThread, drafts, maxFileBytes, admin }: MinecraftProps) {
+  const api = useMinecraftReads();
   const t = useMinecraftStrings(), common = useChatStrings();
-  const [snap, set] = useState<Snapshot & { panel?: "chat" | "terra" | "files" | "board" }>();
+  const [snap, set] = useState<Snapshot & { maxFileBytes?: number; panel?: "chat" | "terra" | "files" | "board" }>();
   const [preview, setPreview] = useState<Preview>();
-  const [view, setView] = useState<View>("messages");
+  const [view, setView] = useState<View | "costs">(admin ? "costs" : "messages");
   const [expanded, expand] = useState(true);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
@@ -230,12 +242,12 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
     if (!value.board) setView("messages");
     refresh();
   };
-  const refreshThread = useEffectEvent(onThread);
+  const refreshThread = useEffectEvent((thread: ToyThread) => onThread?.(thread));
   useEffect(() => { if (snap?.thread) refreshThread(snap.thread); }, [snap?.thread]);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    const read = pollReader<Snapshot>(controller.signal);
+    const read = pollReader<Snapshot>(api, controller.signal);
     let loading = false, interval = 3000;
     const key = panel === "chat" ? "messages" : panel === "terra" ? "terra" : undefined;
     let rows: Activity[] = [];
@@ -248,7 +260,7 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
         // Messages and delivered attachments are immutable. A streaming reply
         // only needs the new events and current draft, never the last 80 files.
         const cursor = rows.at(-1)?.id;
-        const value = await read(endpoint + "?panel=" + panel + (cursor ? "&after=" + cursor : ""));
+        const value = await read("?panel=" + panel + (cursor ? "&after=" + cursor : ""));
         if (!controller.signal.aborted && last === version.current) {
           setStale(false);
           if (value) {
@@ -270,7 +282,7 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
     const visible = () => { if (!document.hidden) void poll(); };
     document.addEventListener("visibilitychange", visible);
     return () => { controller.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
-  }, [panel, revision, !!snap?.link, snap?.busy, snap?.board?.player]);
+  }, [api, panel, revision, !!snap?.link, snap?.busy, snap?.board?.player]);
   const mutate = async (request: () => Promise<Snapshot | Preview>, control?: string) => {
     const interrupt = control === "stop-all" || control === "disconnect";
     if (pending && !(joining && interrupt)) return;
@@ -302,7 +314,7 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
   const progress = board?.progress && minecraftProgress(board.progress.text, language);
   const problem = error ?? snap?.issue ?? board?.issue ?? (stale ? t.failed : undefined);
   return <div className="chat-view mc-view">
-    <header className="chat-view-header">
+    {admin ? admin.header(snap, () => setView("costs"), view === "costs") : <header className="chat-view-header">
       <MobileNavButton />
       <div className="chat-view-title"><PlayerIcon png={snap?.profile?.head} />
         <div className="chat-title-copy"><h1 title={snap?.profile?.name}>{board ? snap?.profile?.name : common.minecraft}</h1>
@@ -341,9 +353,13 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
           </Dialog>
         </Dialog.Root>
       </>}
-    </header>
+    </header>}
     {problem && <p role="alert" className="chat-error-text mc-problem">{problem}</p>}
-    {!snap ? <div className="mc-empty"><Loader size={20} /></div> : !board ?
+    {!snap ? <div className="mc-empty">{stale ? <Button variant="secondary" onClick={refresh}>{common.retry}</Button> : <Loader size={20} />}</div> : !board ?
+      admin ? <div className="mc-empty"><PlayerIcon png={snap.profile?.head} />
+        <h2>{!snap.configured ? "Minecraft is unavailable" : snap.profile ? "Setup incomplete" : "No Minecraft bot"}</h2>
+        {snap.configured && <p>This user hasn’t finished setting up a Minecraft player.</p>}
+      </div> :
       <Setup snap={snap} preview={preview} change={() => { setPreview(undefined); setError(undefined); }} action={action} pending={pending} /> : <>
         <nav className="mc-menu" aria-label={common.minecraft}>
           {([["messages",IconMessageCircle],["files",IconFiles],["notebook",IconBook2],["chat",IconMessage],
@@ -354,25 +370,25 @@ export function MinecraftConversation({ onThread, drafts, maxFileBytes }: {
         {last && <div className="mc-place" data-current={online} title={t.seen + " · " + new Date(last.at).toLocaleString()}>
           <Location last={last} /><Vitals last={last} />
         </div>}
-        {view === "messages" && online && !open.some(keepsPlayerOnline) && <p className="mc-chat-policy">{t.idlePolicy}</p>}
+        {!admin && view === "messages" && online && !open.some(keepsPlayerOnline) && <p className="mc-chat-policy">{t.idlePolicy}</p>}
         {view === "messages" && open.length > 0 && <section className="mc-tasks">
           <div className="mc-taskbar">
             <button type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}><IconListCheck size={17} />{t.tasks} · {open.length}<IconChevronDown size={14} /></button>
             {expanded && board.progress && <p className="mc-progress" title={progress}>{new Date(board.progress.at).toLocaleTimeString()} · {progress}</p>}
-            {open.length > 0 && <Button size="sm" variant="ghost" disabled={pending || (board.paused && board.player === "recovering")} onClick={() => action(board.paused ? "resume" : "pause")}>
+            {!admin && open.length > 0 && <Button size="sm" variant="ghost" disabled={pending || (board.paused && board.player === "recovering")} onClick={() => action(board.paused ? "resume" : "pause")}>
               {board.paused ? <IconPlayerPlay size={15} /> : <IconPlayerPause size={15} />}{board.paused ? t.resume : t.pause}</Button>}
           </div>
           {expanded && <ul>{open.map(task =>
             <li key={task.id} data-state={task.state}>
               <span>{board.paused && openTask(task) ? t.paused : t[task.state]}</span>
               <div>{task.title}{task.detail && <small>{task.detail}</small>}</div>
-              {openTask(task) && <Button variant="ghost" size="sm" disabled={pending} onClick={() => action("stop", { task: task.id })}>{common.cancel}</Button>}
+              {!admin && openTask(task) && <Button variant="ghost" size="sm" disabled={pending} onClick={() => action("stop", { task: task.id })}>{common.cancel}</Button>}
             </li>)}</ul>}
         </section>}
-        {snap.panel && snap.panel !== panel && panel !== "board" ? <div className="chat-scroller">
+        {view === "costs" ? admin?.costs(snap) : snap.panel && snap.panel !== panel && panel !== "board" ? <div className="chat-scroller">
           <div className="chat-viewport"><div className="chat-transcript"><TranscriptSkeleton /></div></div>
         </div> : view === "messages" || view === "terra" ? <MinecraftChat key={view + snap.thread?.id} snap={snap} drafts={drafts}
-          maxFileBytes={maxFileBytes} terra={view === "terra"} action={action} refresh={refresh} fail={() => setError(t.failed)} />
+          maxFileBytes={maxFileBytes ?? snap.maxFileBytes ?? 0} terra={view === "terra"} action={admin ? undefined : action} refresh={refresh} fail={() => setError(t.failed)} />
           : view === "notebook" ? <MinecraftNotebook key={snap.server?.address} revision={snap.thread?.lastActivity} />
           : <PlayerPanel view={view} key={view + snap.server?.address} snap={snap} fail={() => setError(t.failed)} />}
         {view === "chat" && <footer className="mc-chat-policy">{board.owner ? (board.trustServerWhispers ? t.ownerRelayed : t.ownerChat).replace("{name}", board.owner.name) : t.safe}</footer>}

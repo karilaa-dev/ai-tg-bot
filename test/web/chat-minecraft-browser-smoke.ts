@@ -15,6 +15,7 @@ import { createDatabase } from "../../src/db/index.js";
 import { createRepos } from "../../src/db/repos/index.js";
 import { FileResolver } from "../../src/files/resolver.js";
 import { createLogger } from "../../src/logger.js";
+import { UsagePricing } from "../../src/web/usage-pricing.js";
 import { ConversationRepository } from "../../src/web/repository.js";
 import { startWebServer } from "../../src/web/server.js";
 import { fakeTelegramLogin, signInOnlyChat, telegramLoginConfig } from "../helpers/telegram-login.js";
@@ -23,7 +24,7 @@ import { testMinecraftSettings } from "./minecraft-settings-smoke.js";
 const live = process.argv.includes("--live");
 const browser = await chromium.launch();
 const root = await mkdtemp(join(tmpdir(), "mc-web-"));
-const config = loadTestConfig({ ...telegramLoginConfig, WEB_PUBLIC_URL: "http://127.0.0.1", WEB_ENABLED: true,
+const config = loadTestConfig({ ...telegramLoginConfig, WEB_ADMIN_USER_IDS: [7], WEB_PUBLIC_URL: "http://127.0.0.1", WEB_ENABLED: true,
   MINECRAFT_CLIENT_JAR: process.env.MINECRAFT_CLIENT_JAR, WEB_PORT: 0, WEB_HOST: "127.0.0.1", FILE_STORAGE_PATH: root, CODEX_AUTH_DIR: root,
   CODEX_AUTH_FILE: live ? undefined : "/nonexistent/test", OPENAI_API_KEY: undefined });
 const db = createDatabase(config);
@@ -32,6 +33,7 @@ const repos = createRepos(db.db, db.search);
 const access = new AccessControl(db.db);
 await access.initialize();
 await access.allow(42);
+await access.allow(7);
 await repos.users.ensure({ tgId: 42, firstName: "Alice" });
 const login = await fakeTelegramLogin();
 const chat = signInOnlyChat();
@@ -99,7 +101,9 @@ const minecraft = new MinecraftService(store, setup, live ? calciteProvider(root
   async open() { return { async run() {}, async logout() {}, detach() {} }; }, async terminate() {}, close() {},
 }, (id, host, saved) => live ? agents(config, credentials, id, host, saved) : scripted(host), user => access.isAllowed(user));
 const web = await startWebServer({ config, db: db.db, access, telegramAuth: login.dependencies, chat, minecraft,
-  repository: new ConversationRepository(db.db, repos, 999), logger: createLogger(config), fileResolver: new FileResolver(repos.files) });
+  repository: new ConversationRepository(db.db, repos, 999, new UsagePricing(async () => Response.json({
+    fixture: { input_cost_per_token: 0.01, output_cost_per_token: 0.01 },
+  })), undefined, store), logger: createLogger(config), fileResolver: new FileResolver(repos.files) });
 assert(web);
 config.WEB_PUBLIC_URL = web.url.origin;
 const context = await browser.newContext({ viewport: { width: 1180, height: 780 } });
@@ -461,6 +465,74 @@ try {
     await entry(84).waitFor({ state: "attached" });
     assert.equal(await entry(4).count(), 1);
     assert(Math.abs((await entry(4).boundingBox())!.y - y) < 2, "The message being read moved when new activity arrived.");
+    const transcriptStyle = (node: Element) => {
+      const { fontSize, lineHeight, gap, paddingInline, width } = getComputedStyle(node);
+      return { fontSize, lineHeight, gap, paddingInline, width };
+    };
+    const ownerStyle = await page.locator(".chat-transcript").evaluate(transcriptStyle);
+    // Use a different signed-in account so accidental owner reads cannot pass.
+    for (const [offset, tokens] of [90, 155, 70, 0, 115, 40, 25].entries()) {
+      if (tokens) await store.recordUsage(42, { thread: "fixture", turn: String(offset), counter: 1,
+        at: Date.now() - offset * 86400000, call: { provider: "openai-codex", model: "fixture",
+          inputTokens: tokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } });
+    }
+    const admin = await browser.newPage({ viewport: { width: 1180, height: 860 } });
+    admin.setDefaultTimeout(8000);
+    admin.on("pageerror", e => errors.push(e.message));
+    const [key, token] = (await login.signIn(web.url, 7)).split("=");
+    await admin.context().addCookies([{ name: key, value: token, url: web.url.href }]);
+    const unexpected: string[] = [];
+    admin.on("request", req => {
+      const path = new URL(req.url()).pathname;
+      if (path.includes("minecraft") && (req.method() !== "GET" || !path.startsWith("/api/users/42/minecraft"))) unexpected.push(path);
+    });
+    const main = admin.getByRole("main");
+    const click = (name: string) => main.getByRole("button", { name, exact: true }).click();
+    await admin.goto(new URL("/admin?user=42", web.url).href);
+    await click("Minecraft");
+    await main.getByText("Read only", { exact: true }).waitFor();
+    await main.getByRole("img", { name: "Daily total cost in US dollars" }).waitFor();
+    await main.locator(".usage-stats").getByText("$4.95", { exact: true }).last().waitFor();
+    assert.equal(await main.locator(".mc-menu button").count(), 8);
+    if (process.env.MC_TEST_SHOTS) await admin.screenshot({ path: join(process.env.MC_TEST_SHOTS, "admin.png") });
+    const slider = main.getByRole("slider");
+    await slider.press("ArrowLeft");
+    await main.locator(".usage-day-detail").getByText(/Models .1.55/).waitFor();
+    await main.getByRole("combobox", { name: "Cost period" }).click();
+    await admin.getByRole("option", { name: "Last 30 days" }).click();
+    await admin.waitForFunction(() => document.querySelector('input[type="range"]')?.getAttribute("max") === "29");
+    await admin.setViewportSize({ width: 360, height: 800 });
+    await main.locator(".mc-costs").evaluate(el => { if (el.scrollWidth > el.clientWidth) throw Error("Costs overflow"); });
+    if (process.env.MC_TEST_SHOTS) await admin.screenshot({ path: join(process.env.MC_TEST_SHOTS, "admin-mobile.png") });
+    await main.getByText("Daily breakdown (UTC)").click();
+    assert.equal(await main.locator(".mc-daily tbody tr").count(), 30);
+    await click("Chat");
+    await main.getByText("Chest entry 84", { exact: true }).waitFor();
+    assert.deepEqual(await main.locator(".chat-transcript").evaluate(transcriptStyle), ownerStyle);
+    await click("Show earlier messages");
+    await main.getByText("Chest entry 1", { exact: true }).waitFor();
+    assert.equal(await main.locator(".chat-composer, .mc-connection, .mc-stop-trigger, .chat-question-choices").count(), 0);
+    await click("Files");
+    const downloaded = admin.waitForEvent("download");
+    await main.locator(".mc-file").filter({ hasText: "chest.csv" }).first().click();
+    assert.match(await readFile(await (await downloaded).path(), "utf8"), /oak_planks,16/);
+    await click("Notebook");
+    await main.getByText("Stronghold").waitFor();
+    await click("Agent");
+    await main.locator(".chat-message").filter({ hasText: "16 planks" }).waitFor();
+    await click("Game chat");
+    await main.locator(".mc-log-tools select").waitFor();
+    await click("Inventory");
+    await main.locator(".mc-panel").first().waitFor();
+    await click("Route");
+    await main.locator('.mc-event[data-kind="status"]').first().waitFor();
+    await click("Console");
+    await main.locator(".mc-log-tools select").selectOption("chest");
+    await main.locator('.mc-event[data-kind="action"]').first().waitFor();
+    await click("Costs");
+    await main.locator(".usage-stats").waitFor();
+    assert.deepEqual(unexpected, []);
+    await admin.close();
     await testMinecraftSettings(page);
 
     // Use an independent account to exercise schedule isolation and keep the

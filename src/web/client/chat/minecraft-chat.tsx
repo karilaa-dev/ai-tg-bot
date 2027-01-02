@@ -15,8 +15,8 @@ import { PendingMessages, sendDraft, usePendingSends } from "./send.js";
 import { useChatStrings } from "./strings.js";
 import { TranscriptContent, useLiveChain, useTranscriptScroll } from "./transcript.js";
 import { PlayerIcon } from "./toybox.js";
+import { ownerMinecraft, useMinecraftReads } from "./minecraft-reads.js";
 
-const endpoint = "/api/chat/toybox/minecraft";
 const empty: Activity[] = [];
 function message(item: Activity, threadId: string): WebMessage {
   const { id, text, role, at, durationMs, toolActivity, action, openui, openuiLanguage } = item;
@@ -35,30 +35,32 @@ function deliver({ requestId, text, files }: Draft & { requestId: string }) {
   form.set("text", text);
   form.set("requestId", requestId);
   for (const file of files) form.append("files", file, file.name);
-  return chatJson<{ messageId: number }>(endpoint + "/messages", files.length
+  return chatJson<{ messageId: number }>(ownerMinecraft.endpoint + "/messages", files.length
     ? { method: "POST", body: form }
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestId, text }) });
 }
 
 export function MinecraftChat({ snap, drafts, maxFileBytes, terra, action, refresh, fail }: {
-  snap: Snapshot; drafts: DraftStore; maxFileBytes: number; terra: boolean;
-  action: Action; refresh: () => void; fail: () => void;
+  snap: Snapshot; drafts?: DraftStore; maxFileBytes: number; terra: boolean;
+  action?: Action; refresh: () => void; fail: () => void;
 }) {
   const t = useMinecraftStrings(), common = useChatStrings();
+  const api = useMinecraftReads();
   const thread = snap.thread!.id;
   const threadId = terra ? thread + ":terra" : thread;
   const draftKey = terra ? threadId : "toybox:minecraft";
-  const [draft, update] = useState(() => drafts.read(draftKey));
-  const setDraft = (value: Draft) => { drafts.write(draftKey, value); update(value); };
+  const [draft, update] = useState(() => drafts?.read(draftKey) ?? emptyDraft);
+  const setDraft = (value: Draft) => { drafts?.write(draftKey, value); update(value); };
   const pending = usePendingSends(drafts, draftKey);
-  const [source] = useState(() => ({ ...getChatAttachmentSource(), url: (_: string, id: string) => endpoint + "/files/" + id }));
+  const [source] = useState(() => ({ ...(drafts ? getChatAttachmentSource() : { fetch: api.fetch }), url: (_: string, id: string) => api.endpoint + "/files/" + id }));
   const [older, setOlder] = useState<Activity[]>([]);
   const [end, setEnd] = useState(false);
   const [loading, setLoading] = useState(false);
   const latest = terra ? snap.terra ?? empty : snap.messages;
   const reply = terra ? snap.terraLive : snap.live;
-  const questions = useMemo(() => terra ? [] : (snap.board?.tasks ?? []).flatMap(task =>
-    task.question ? [{ task: task.id, ...task.question }] : []), [terra, snap.board?.tasks]);
+  const canAnswer = !!action && !terra;
+  const questions = useMemo(() => !canAnswer ? [] : (snap.board?.tasks ?? []).flatMap(task =>
+    task.question ? [{ task: task.id, ...task.question }] : []), [canAnswer, snap.board?.tasks]);
   const history = useMemo<TranscriptHistory>(() => {
     const rows = [...older.filter(item => item.id < (latest[0]?.id ?? Infinity)), ...latest];
     if (!terra && snap.compacting) rows.push({
@@ -80,10 +82,10 @@ export function MinecraftChat({ snap, drafts, maxFileBytes, terra, action, refre
   const controller = useRef(new AbortController());
   useEffect(() => () => controller.current.abort(), []);
   useEffect(() => {
-    if (pending.length && !terra) drafts.reconcileSends(draftKey, new Set(history.messages.map(item => item.id)));
+    if (pending.length && drafts && !terra) drafts.reconcileSends(draftKey, new Set(history.messages.map(item => item.id)));
   }, [drafts, draftKey, terra, pending, history.messages]);
 
-  const send = useCallback((input: Draft) => sendDraft(draftKey, drafts, input, {
+  const send = useCallback(async (input: Draft) => drafts && sendDraft(draftKey, drafts, input, {
     deliver,
     follow: () => { following.current = true; },
     current: () => current.current.messages,
@@ -97,7 +99,7 @@ export function MinecraftChat({ snap, drafts, maxFileBytes, terra, action, refre
     setLoading(true);
     try {
       const view = terra ? "terra" : "messages";
-      const rows = await chatJson<Activity[]>(endpoint + "/history?view=" + view + "&before=" + first.id, { signal: controller.current.signal });
+      const rows = await api.json<Activity[]>(api.endpoint + "/history?view=" + view + "&before=" + first.id, { signal: controller.current.signal });
       capturePosition();
       setOlder(previous => [...rows, ...previous]);
       setEnd(rows.length < 80);
@@ -114,14 +116,14 @@ export function MinecraftChat({ snap, drafts, maxFileBytes, terra, action, refre
           </div>}
           {!history.messages.length && !active && !pending.length && <div className="chat-empty-state mc-empty">
             {!terra && <PlayerIcon png={snap.profile?.head} />}
-            <h2>{terra ? t.terraEmpty : t.greeting}</h2>
-            <p className="chat-muted">{terra ? t.terraHint : t.example}</p>
+            <h2>{terra ? t.terraEmpty : drafts ? t.greeting : "No messages yet"}</h2>
+            {(terra || drafts) && <p className="chat-muted">{terra ? t.terraHint : t.example}</p>}
           </div>}
           <TranscriptContent history={history} cloudActivity threadId={threadId} source={source} live={live}
             sending={pending.some(item => item.status !== "failed")}
-            onAction={terra ? undefined : sendAction}>
-            {!terra && <PendingMessages pending={pending} send={send} threadId={draftKey} drafts={drafts} setDraft={setDraft} />}
-            {questions.map(question => <QuestionCard key={question.id} questionKey={question.id} items={question.items}
+            onAction={terra || !drafts ? undefined : sendAction}>
+            {!terra && drafts && <PendingMessages pending={pending} send={send} threadId={draftKey} drafts={drafts} setDraft={setDraft} />}
+            {action && questions.map(question => <QuestionCard key={question.id} questionKey={question.id} items={question.items}
               send={text => action("answer", { text, id: question.id })} />)}
           </TranscriptContent>
         </div>
@@ -130,7 +132,7 @@ export function MinecraftChat({ snap, drafts, maxFileBytes, terra, action, refre
         <IconArrowDown size={16} aria-hidden="true" />
       </Button>}
     </div>
-    {!terra && <div className="chat-composer-dock">
+    {!terra && drafts && <div className="chat-composer-dock">
       <Composer draft={draft} onDraftChange={setDraft} onSubmit={value => { void send(value); setDraft(emptyDraft); }}
         autoFocus maxFileBytes={maxFileBytes}
         placeholder={active ? common.steeringPlaceholder : t.prompt.replace("{name}", snap.profile!.name)} />

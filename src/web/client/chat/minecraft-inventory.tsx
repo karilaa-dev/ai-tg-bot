@@ -1,5 +1,5 @@
 import { PlayerIcon } from "./toybox.js";
-import { chatJson } from "./api.js";
+import { useMinecraftReads } from "./minecraft-reads.js";
 import { useEffect, useState } from "react";
 import { IconBackpack, IconCheck, IconCopy, IconHeartFilled, IconMeat } from "@tabler/icons-react";
 import type { Observation, PlayerInventory } from "../../../minecraft/types.js";
@@ -40,15 +40,16 @@ export function Location({ last }: { last: Pick<Observation, "dimension" | "posi
 
 type Icons = Record<string, string>;
 export function useTextures(view: "server" | "hud" | "inventory", key: string | undefined) {
+  const api = useMinecraftReads();
   const [icons, setIcons] = useState<Icons>({});
   useEffect(() => {
     if (key === undefined) return;
     const controller = new AbortController();
-    void chatJson<Icons>("/api/chat/toybox/minecraft/textures?view=" + view, { signal: controller.signal }).then(items => {
+    void api.json<Icons>(api.endpoint + "/textures?view=" + view, { signal: controller.signal }).then(items => {
       if (!controller.signal.aborted) setIcons(previous => ({ ...previous, ...items }));
     }).catch(() => { /* Keep the counts and labels usable without the client archive. */ });
     return () => controller.abort();
-  }, [view, key]);
+  }, [api, view, key]);
   return icons;
 }
 
