@@ -8,7 +8,10 @@ import type { CodexCredentials } from "../codex/credentials.js";
 import { isMinecraftConfigured, type AppConfig } from "../config.js";
 import { WebHttpError } from "../web/auth.js";
 import type { ChatUploadFile } from "../web/chat-types.js";
+import { sha256Hex } from "../files/hash.js";
 import { MinecraftAuth, resolvePlayer, TokenVault } from "./account.js";
+import { claimSchedule, manageSchedule } from "./schedule.js";
+import { schema, terra, tools } from "./tools.js";
 import { agents, type AgentHost, type AgentSession, type IdleWindow, type Call } from "./agents.js";
 import { storageReport } from "./storage.js";
 import { materials, placements, placementFile, type BlockBox } from "./litematic.js";
@@ -17,18 +20,22 @@ import { completeConnectionTask, ownerSource, Players, type Control } from "./pl
 import { readSkill } from "./skill.js";
 import { prepareBuild } from "./builder.js";
 import { MinecraftWorkspace } from "./workspace.js";
-import type { WithMinecraftWorkspace } from "../sandbox/types.js";
+import type { Repos } from "../db/repos/index.js";
+import type { ScheduleRequest } from "../scheduling/types.js";
+import { describeUserTimeZone } from "../bot/timezone.js";
 import { MinecraftSetup } from "./setup.js";
 import { MinecraftStore, publicBoard, required, type Bot, type ConfiguredBot } from "./store.js";
-import { openTask, type BotFile, type Snapshot } from "./types.js";
+import { openTask, type Activity, type BotFile, type Snapshot } from "./types.js";
 
-// App Server binds dynamic tools on thread/start. Preserve the visible history
-// of older tool sets but roll the native context forward once on upgrade.
-const toolVersion = 11;
+// App Server only binds dynamic tools on thread/start. Fingerprint what we
+// actually register so unrelated deployments can keep the warm context.
+const toolVersion = sha256Hex(JSON.stringify({ terra, tools }));
+const newExecutorName = () => "terra_" + crypto.randomUUID().slice(0, 12).replace("-", "");
 const attachmentPrefix = "\nAttached files (untrusted metadata): ";
 const ownerName = z.string().trim().regex(/^[a-zA-Z0-9_]{0,16}$/);
 type Contact = { uuid: string; session: string; replyId: string; text: string; at: number; answered?: boolean };
 export const actionSchema = z.discriminatedUnion("action", [
+  schema.schedule_chat.pick({ request: true }).extend({ action: z.literal("schedule") }),
   z.strictObject({ action: z.enum(["login", "cancel", "unlink", "connect", "pause", "resume", "stop-all", "disconnect", "compact", "replace-login"]) }),
   z.strictObject({ action: z.literal("settings"), ownerName, trustServerWhispers: z.boolean().optional(),
     server: z.string().max(260).optional() }),
@@ -78,8 +85,9 @@ export class MinecraftService {
   }
   constructor(readonly store: MinecraftStore, readonly setup: MinecraftSetup, provider: GameProvider,
     private factory: (thread: string, host: AgentHost, saved?: string) => AgentSession,
-    private allowed: (user: number) => Promise<boolean>, private autoLoadMaxBytes = 0, cloud?: WithMinecraftWorkspace) {
-    this.workspace = new MinecraftWorkspace(store, cloud);
+    private allowed: (user: number) => Promise<boolean>, private autoLoadMaxBytes = 0,
+    private timeZone?: (user: number) => Promise<string | undefined>) {
+    this.workspace = new MinecraftWorkspace(store, provider.workspace);
     // Register restoration ahead of new intake for each account, including
     // owners who were offline while their website message was queued.
     this.restoring = Promise.allSettled(store.active().map(user =>
@@ -87,16 +95,37 @@ export class MinecraftService {
     this.players = new Players(store, provider, bot => setup.token(bot),
       (bot, input) => this.conversation(bot).reply(input),
       async user => this.conversations.get(user)?.stop(), allowed, (bot, frame) => this.receiveOwner(bot, frame));
-    this.cleanup = setInterval(() => { void this.releaseIdle().catch(() => {}); }, 10_000).unref();
+    this.cleanup = setInterval(() => {
+      for (const user of store.due(Date.now())) {
+        if (this.closing || this.operations.has(user) || this.conversations.get(user)?.busy) continue;
+        void this.ordered(user, () => this.wake(user)).catch(() => {});
+      }
+      void this.releaseIdle().catch(() => {});
+    }, 10_000).unref();
   }
   private async restore(user: number) {
     const bot = await this.store.load(user);
     if (this.closing || !bot?.credential || !bot.thread || !bot.server) return;
-    if (!bot.state.outbox?.length) {
-      if (bot.state.idleCompact && bot.state.toolVersion === toolVersion) this.schedule(user, bot.state.idleCompact);
+    this.store.trackWake(user, bot.state);
+    if ((bot.state.outbox?.length || bot.state.schedule?.enabled) && !await this.allowed(user)) {
+      // Nothing will drain this queue after a denied restore. Keep the
+      // messages in history, but never replay them when access returns.
+      await this.store.change(user, async ({ state }, log) => {
+        if (state.schedule?.enabled) {
+          state.schedule.enabled = false;
+          state.schedule.updatedAt = Date.now();
+        }
+        if (state.outbox?.length) {
+          delete state.outbox;
+          await log({ kind: "bot", text: "Access was revoked. I cleared pending deliveries. Check progress before retrying." });
+        }
+      });
       return;
     }
-    if (!await this.allowed(user)) return;
+    if (!bot.state.outbox?.length) {
+      if (bot.state.idleCompact && bot.state.toolVersion === toolVersion) this.idleCompaction(user, bot.state.idleCompact);
+      return;
+    }
     for (const { request, sending } of bot.state.outbox) {
       if (this.closing) return;
       if (sending) {
@@ -105,9 +134,42 @@ export class MinecraftService {
         await this.finishDispatch(user, request, "I lost the connection while submitting your message. Check progress before retrying.");
       } else {
         const message = await this.store.ownerMessage(user, bot.thread, request);
-        if (message) this.dispatch(bot, request, message.text, message.files ?? []);
+        if (message) this.dispatch(bot, request, message.text, message.files ?? [], message.scheduled);
       }
     }
+  }
+
+  private async schedule(bot: ConfiguredBot, request: ScheduleRequest, signal?: AbortSignal) {
+    if (request.action === "list") return { ...manageSchedule(bot, request, Date.now()), timeZone: await this.timeZone?.(bot.user) };
+    return this.store.change(bot.user, async (current, log) => {
+      signal?.throwIfAborted();
+      if (!current.credential || current.thread !== bot.thread || current.server.address !== bot.server.address ||
+        current.profile.uuid !== bot.profile.uuid) throw conflict("Minecraft account changed.");
+      const previous = current.state.schedule?.title;
+      const result = manageSchedule(current, request, Date.now());
+      // Saving or resuming a schedule in the website editor is a new owner
+      // request. It does not resume paused gameplay or launch the player.
+      if (!signal && (request.action === "create" || request.action === "update" && request.patch.enabled))
+        current.state.manual = false;
+      await log({ kind: "system", text: "Schedule · " + request.action + " · " + (current.state.schedule?.title ?? previous) });
+      return result;
+    });
+  }
+
+  private async wake(user: number) {
+    const allowed = await this.allowed(user);
+    const delivery = await this.store.change(user, async (bot, log) => {
+      if (this.closing || this.conversations.get(user)?.busy) return;
+      if (!allowed || !bot.credential) {
+        if (bot.state.schedule) bot.state.schedule.enabled = false;
+        return;
+      }
+      const item = claimSchedule(bot, Date.now());
+      if (!item) return;
+      if (!await log({ kind: "owner", ...item })) throw conflict("Check already queued.");
+      return { bot, ...item };
+    });
+    if (delivery && !this.closing) this.dispatch(delivery.bot, delivery.request, delivery.text, [], delivery.scheduled);
   }
 
   private finishDispatch(user: number, request: string, failure?: string) {
@@ -119,26 +181,35 @@ export class MinecraftService {
     });
   }
 
-  private dispatch(bot: Bot, request: string, text: string, files: BotFile[]) {
-    this.schedule(bot.user);
-    const input = text + (files.length ? attachmentPrefix + JSON.stringify(files) : "");
+  private dispatch(bot: Bot, request: string, text: string, files: BotFile[], scheduled?: Activity["scheduled"]) {
+    this.idleCompaction(bot.user);
+    if (scheduled) this.reviewPending.delete(bot.user);
+    const input = scheduled
+      ? `[Scheduled Minecraft check ${JSON.stringify(scheduled.title)} for ${new Date(scheduled.time).toISOString()}]\n` +
+        "Run the saved request once. Verify current progress first. Honor manual pauses and disconnects. " +
+        "Only connect for authorized gameplay. Do not create or extend schedules.\n\n" + text
+      : text + (files.length ? attachmentPrefix + JSON.stringify(files) : "");
     const beforeSubmit = () => this.store.change(bot.user, ({ state, thread, credential }) => {
       const item = state.outbox?.find(entry => entry.request === request);
       if (!item || item.sending || thread !== bot.thread || !credential || this.closing) throw conflict("Message canceled.");
+      if (scheduled && (state.manual || state.paused || state.schedule?.id !== scheduled.id ||
+        state.schedule.prompt !== text || state.schedule.updatedAt !== state.schedule.lastRunAt ||
+        state.schedule.intervalMinutes !== null && !state.schedule.enabled)) throw conflict("Check canceled.");
       item.sending = true;
     });
     const agent = this.conversation(bot);
-    const done = agent.send(input, files, beforeSubmit, request).then(
+    const delivery = { request, scheduleId: scheduled?.id, ownerText: !scheduled && request.startsWith("message-") && !!text.trim() };
+    const done = agent.send(input, files, beforeSubmit, delivery).then(
       () => {
         if (this.closing) return;
-        if (this.conversations.get(bot.user) === agent) this.reviewPending.add(bot.user);
+        if (!scheduled && this.conversations.get(bot.user) === agent) this.reviewPending.add(bot.user);
         return this.finishDispatch(bot.user, request);
       },
       () => this.closing ? undefined : this.finishDispatch(bot.user, request, "I couldn’t start this turn. Check progress before retrying."),
     ).catch(() => {}).finally(() => this.dispatches.delete(done));
     this.dispatches.add(done);
   }
-  private schedule(user: number, window?: IdleWindow) {
+  private idleCompaction(user: number, window?: IdleWindow) {
     clearTimeout(this.windows.get(user));
     this.windows.delete(user);
     if (!window || this.closing) return;
@@ -149,6 +220,10 @@ export class MinecraftService {
         const bot = await this.store.load(user);
         if (!bot?.credential || bot.state.idleCompact?.expiresAt !== window.expiresAt) return;
         await this.store.change(user, ({ state }) => { delete state.idleCompact; });
+        // A scheduled turn inside the remaining cache window should use the
+        // existing prefix. Avoid a separate paid compaction just before it.
+        if (bot.state.schedule?.enabled && !bot.state.paused && !bot.state.manual &&
+          bot.state.schedule.nextRunAt < window.expiresAt) return;
         if (Date.now() >= window.expiresAt || this.closing || !bot.state.codex ||
           this.conversations.get(user)?.busy || !await this.allowed(user)) return;
         void this.conversation(bot).compact?.(window).catch(() => {});
@@ -170,7 +245,7 @@ export class MinecraftService {
           if (!bot?.credential || !bot.thread || !bot.state.session) return;
           const { player, paused, manual, inFlight, outbox, tasks } = bot.state;
           const running = tasks.some(t => t.state === "running" && !t.question && !t.completeOnConnect);
-          if (!running || player !== "online" || paused || manual || inFlight || outbox?.length || this.closing ||
+          if (!running || bot.state.schedule?.enabled || player !== "online" || paused || manual || inFlight || outbox?.length || this.closing ||
             agent.busy || this.conversations.get(user) !== agent || this.unused.get(user) !== since) return;
           this.tell(bot, "Internal status check. A task is marked running, but Terra has stopped and no gameplay is in flight. " +
             "Check mc_status and Terra’s latest report. Reconcile verified completions, or hand the remaining authorized work back to Terra. " +
@@ -191,24 +266,27 @@ export class MinecraftService {
     const active = this.conversations.get(user);
     if (active) return active;
     const saved = bot.state.toolVersion === toolVersion ? bot.state.codex : undefined;
-    let legacy = !!bot.state.codex && !saved;
+    // Terra inherits the tools of its parent. A replacement Astra must not
+    // steer an executor from the old tool set, even with open tasks.
+    let replacement = bot.state.codex && !saved ? newExecutorName() : undefined;
     const agent = this.factory(thread, {
       usage: record => this.store.recordUsage(user, record),
       status: async request => {
         const status = await this.status(await this.authorized(user), false);
-        if (!legacy) return status;
+        if (!replacement) return status;
+        status.executorName = replacement;
         // Other owner messages may already be queued while the new thread
         // is opening. Only recap history strictly before this request.
         const before = request ? await this.store.messageId(user, thread, request) : undefined;
         if (request && before === undefined) throw conflict("Message no longer available.");
         const history = await this.store.activity(user, thread, "messages", before, 14);
-        return { status, previousMessages: history.map(({ kind, text }) => ({ kind, text: text.slice(0, 1500) })) };
+        return { status, previousMessages: history.map(({ kind, text, scheduled }) => ({ kind, scheduled, text: text.slice(0, 1500) })) };
       },
       media: (files, signal) => mediaInput(this.store, user, thread, files, signal),
       idle: async window => {
         if (this.conversations.get(user) !== agent || this.closing) return;
         await this.store.change(user, ({ state }) => { state.idleCompact = window; });
-        this.schedule(user, window);
+        this.idleCompaction(user, window);
       },
       handle: (call, signal) => this.handle(user, call, signal),
       message: async (text, kind, details) => {
@@ -219,9 +297,10 @@ export class MinecraftService {
           if (bot.thread !== thread) throw conflict("Minecraft conversation changed.");
           bot.state.codex = id;
           bot.state.toolVersion = toolVersion;
+          if (replacement) bot.state.executorName = replacement;
           delete bot.state.idleCompact;
         });
-        legacy = false;
+        replacement = undefined;
       },
     }, saved);
     this.conversations.set(user, agent);
@@ -229,7 +308,7 @@ export class MinecraftService {
   }
   private tell(bot: Bot, text: string, review = false) {
     required(bot);
-    this.schedule(bot.user);
+    this.idleCompaction(bot.user);
     const agent = this.conversation(bot);
     void agent.send(text).then(() => {
       if (!review && !this.closing && this.conversations.get(bot.user) === agent) this.reviewPending.add(bot.user);
@@ -294,6 +373,9 @@ export class MinecraftService {
   }
   async action(user: number, input: z.infer<typeof actionSchema>) {
     switch (input.action) {
+      case "schedule":
+        await this.ordered(user, async () => this.schedule(await this.authorized(user), input.request));
+        break;
       case "replace-login": await this.setup.start(user, true); break;
       case "preview-server": return this.setup.previewServer(user, input.address);
       case "replace-account":
@@ -309,7 +391,7 @@ export class MinecraftService {
           this.conversations.delete(user);
           this.unused.delete(user);
           this.reviewPending.delete(user);
-          this.schedule(user);
+          this.idleCompaction(user);
           await session?.close();
         });
         break;
@@ -320,7 +402,7 @@ export class MinecraftService {
           if (!bot.credential || !bot.state.codex || bot.state.toolVersion !== toolVersion) throw conflict("Send a message before compacting.");
           const agent = this.conversation(bot);
           if (agent.busy || !agent.compact) throw conflict("Wait for the current reply before compacting.");
-          this.schedule(user);
+          this.idleCompaction(user);
           await this.store.change(user, ({ state }) => { delete state.idleCompact; });
           void agent.compact().catch(() => {});
         });
@@ -432,7 +514,10 @@ export class MinecraftService {
       tasks: state.tasks.filter(openTask).map(({ id, title, state, detail, question, completeOnConnect }) =>
         ({ id, title, state, completeOnConnect, detail: detail?.slice(0, 180), question: question?.id })),
     };
-    return { ...board, generation: state.generation, name: bot.profile.name,
+    // The saved prompt can be large. Only schedule_chat.list needs it.
+    const task = state.schedule;
+    return { ...board, now: Date.now(), generation: state.generation, name: bot.profile.name,
+      schedule: task && { id: task.id, enabled: task.enabled, nextRunAt: task.nextRunAt, intervalMinutes: task.intervalMinutes },
       executor: state.inFlight ? "playing" : this.conversations.get(user)?.terraLive ? "thinking" : "idle",
       inFlightTask: state.inFlight, executorName: state.executorName ?? "terra",
       server: bot.server.address, ownerDisconnectedAt: state.disconnectedAt, waitForOwner: !!state.manual,
@@ -444,12 +529,13 @@ export class MinecraftService {
     signal.throwIfAborted();
     switch (call.tool) {
       case "mc_status": return this.status(bot, true);
+      case "schedule_chat": return this.schedule(bot, call.args.request, signal);
       case "mc_locations":
       case "mc_journal": return notebookTool(await this.store.database(user), bot, call, signal);
       case "mc_history": {
         const rows = await this.store.activity(user, bot.thread, call.args.view, call.args.before, 30);
-        return rows.map(({ id, at, kind, actor, text, files, task, channel, role, serverWhisper, senderUuid, recipientUuid, recipientName }) =>
-          ({ id, at, kind, actor, serverWhisper, senderUuid, recipientUuid, recipientName, text: text.slice(0, 2000), files, task, channel, role }));
+        return rows.map(({ id, at, kind, actor, text, files, task, channel, role, scheduled, serverWhisper, senderUuid, recipientUuid, recipientName }) =>
+          ({ id, at, kind, actor, scheduled, serverWhisper, senderUuid, recipientUuid, recipientName, text: text.slice(0, 2000), files, task, channel, role }));
       }
       case "mc_route": return this.store.activity(user, bot.thread, "route", call.args.before, 80, undefined, bot.state.worldSince);
       case "mc_storage": {
@@ -491,6 +577,9 @@ export class MinecraftService {
       case "mc_workspace": return this.workspace.run(bot, call.args, signal);
       case "mc_play": {
         const { script, saveResultsTo, schematic } = call.args;
+        if (typeof script === "object" && "python" in script)
+          return this.players.play(user, { ...call.args, actor: call.actor }, signal,
+            (play, active) => this.workspace.program(bot, script.python, play, active));
         const text = typeof script === "string" ? script : await this.workspace.script(bot, script, signal);
         let build;
         if (schematic) {
@@ -499,11 +588,10 @@ export class MinecraftService {
           try { build = prepareBuild(page, schematic.origin); }
           catch (error) { throw new WebHttpError(422, (error as Error).message); }
         }
-        const result = await this.players.play(user, { ...call.args, script: text, build }, signal);
+        const result = await this.players.play(user, { ...call.args, actor: call.actor, script: text, build }, signal);
         return saveResultsTo ? this.workspace.saveResult(bot, saveResultsTo, result, signal) : result;
       }
       case "mc_control":
-        if (call.args.action === "stop-all") throw conflict("Ask the owner to confirm Stop all at the top of the website.");
         await this.players.control(user, call.args.action, undefined, signal);
         return this.handle(user, { tool: "mc_status", args: {} }, signal);
       case "mc_task": return this.store.change(user, async ({ state }, log) => {
@@ -521,7 +609,7 @@ export class MinecraftService {
         // Reuse Terra through steering, pauses and related work. Once the
         // board drains, a new assignment gets a fresh native agent name.
         if (!state.tasks.some(openTask) && openTask(next))
-          state.executorName = "terra_" + crypto.randomUUID().slice(0, 12).replace("-", "");
+          state.executorName = newExecutorName();
         const task = previous ? Object.assign(previous, next) : next;
         if (closeQuestion && previous) delete previous.question;
         completeConnectionTask(task, state);
@@ -614,10 +702,14 @@ export class MinecraftService {
 }
 
 export function minecraftService(config: AppConfig, credentials: CodexCredentials, allowed: (id: number) => Promise<boolean>,
-  cloud?: WithMinecraftWorkspace) {
+  repos: Pick<Repos, "modalWorkspaces" | "users">) {
   if (!isMinecraftConfigured(config)) return;
   const store = new MinecraftStore(join(config.FILE_STORAGE_PATH, ".minecraft"), config.WEB_UPLOAD_USER_MAX_BYTES);
   const setup = new MinecraftSetup(store, new MinecraftAuth(), new TokenVault(config.MINECRAFT_TOKEN_KEY));
-  return new MinecraftService(store, setup, new ModalPlayers(config),
-    (thread, host, saved) => agents(config, credentials, thread, host, saved), allowed, config.WEB_AUTOLOAD_MAX_BYTES, cloud);
+  const provider = new ModalPlayers(config, store, repos.modalWorkspaces);
+  return new MinecraftService(store, setup, provider,
+    (thread, host, saved) => agents(config, credentials, thread, host, saved), allowed, config.WEB_AUTOLOAD_MAX_BYTES, async user => {
+      const profile = await repos.users.get(user);
+      return profile && (profile.tz_name || profile.tz_offset_min !== null) ? describeUserTimeZone(profile) : undefined;
+    });
 }

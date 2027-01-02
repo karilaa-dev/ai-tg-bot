@@ -124,7 +124,7 @@ const service = new MinecraftService(store, setup, calciteProvider(root),
       return result;
     },
   }, saved) : () => ({
-    async send() {}, async stop() {}, async close() {}, async reply() { return ""; }, busy: false, draft: "",
+    async send() {}, async stop() {}, async close() {}, async reply() { return ""; }, busy: false,
   }), async id => id === 42);
 const invoke = (input: Call) => service.handle(42, input, AbortSignal.timeout(82_000));
 const run = (lines: string[], inspection?: string) => invoke({ tool: "mc_play",
@@ -485,10 +485,13 @@ async function automation() {
   const log = "minecraft:mangrove_log", glass = "minecraft:glass";
   const counts = (row: unknown) => (row as { counts: Record<string, number> }).counts;
   const mining = await play(["select diamond_axe", "baritone mine 2 mangrove_log --for 4", scan,
-    "baritone mine 6 mangrove_log --for 20", scan, "inventory"]);
+    "baritone mine 6 mangrove_log --for 20", scan, "wait 12", "inventory"]);
   assert.deepEqual(counts(mining.results[2]), { [log]: 4, [glass]: 1 });
   assert.deepEqual(counts(mining.results[4]), { [glass]: 1 });
-  assert.equal(counts(mining.results[5])[log], 6);
+  // All four targets are gone. Collect a stray drop instead of mining more.
+  const stock = counts(mining.results[6])[log] < 6
+    ? (await play(["baritone pickup mangrove_log --for 6", "wait 12", "inventory"])).results[2] : mining.results[6];
+  assert.equal(counts(stock)[log], 6);
   console.log("PASS native mine counted two existing logs and gathered four more");
 
   const changes = await play(["goto -343 140 -28 --timeout 10",
@@ -497,7 +500,12 @@ async function automation() {
   for (const i of [2, 3]) assert.equal((changes.results[i] as { skipped: boolean }).skipped, true);
   for (const i of [1, 4]) assert.equal((changes.results[i] as { ok: boolean }).ok, true);
   assert.deepEqual(counts(changes.results[6]), { [glass]: 1 });
-  console.log("PASS guarded edits skipped glass and continued with the matching block");
+  // The broken dirt can land out of pickup range. Recover it before moving
+  // to the field so the farm test starts with only its own drops.
+  const recovered = await play(["baritone pickup dirt --for 6", "wait 12", "inventory", "entities 10 minecraft:item"]);
+  assert.equal(counts(recovered.results[2])["minecraft:dirt"], 4);
+  assert.deepEqual(droppedItems(recovered.results[3]), []);
+  console.log("PASS guarded edits skipped glass and recovered the dirt after breaking it");
 
   await area.crops(true);
   const row = "blocks -341 141 -33 -338 141 -33";

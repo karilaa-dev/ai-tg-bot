@@ -9,10 +9,10 @@ Each website user can link one Java Edition account and confirm one server runni
 - **Bot settings** lets you replace the Java account or the server. Disconnect and let the active turn finish first. Confirm the new profile or server preview before switching. Messages and private files stay in the thread. The game state and model context reset. Recheck owner access after switching servers.
 - **Notebook** shows the server's saved locations, notes and journal. Ask the bot to remember a place with a name, dimension, coordinates and note, or to record a longer observation. Search the locations, copy a position or download the journal as Markdown. You can read them offline.
 - **Connect** joins the game. The player disconnects and stops its Modal VM after 30 minutes with no tasks left except unanswered questions. Questions stay available on the website. Queued, running, paused and other waiting tasks keep the player online. The controller can close a superseded task by identifying its pending question.
-- **Disconnect** interrupts the bot, logs the owner's decision and preserves open work. The bot waits for a new request. **Resume** continues paused tasks. A new message can also ask it to rejoin. Asking an offline question does not force a connection.
-- **Stop** asks for confirmation, interrupts work, closes tasks and questions, and disconnects. History and files stay in the same thread.
+- **Disconnect** interrupts the bot, pauses the schedule and preserves open work. The bot waits for a new request. **Resume** continues paused tasks. A new message can also ask it to rejoin. Asking an offline question does not force a connection.
+- **Stop** asks for confirmation, closes tasks and questions, removes the schedule and disconnects. History and files stay in the same thread.
 - **Game chat** records public and private messages and shows the delivery status of replies. The default policy answers direct mentions and private messages. Filter private messages by player to see both sides. Older replies without a saved recipient stay under all private messages. Ask the bot to mute social replies, restore replies to mentions and whispers, or answer a particular Java username. These preferences are independent of owner access.
-- **Inventory** shows the last reported armor, offhand, main slots and hotbar. Select a stack for totals and wear. The last update time appears when disconnected. Item management runs through Terra.
+- **Inventory** shows the last reported armor, offhand, main slots and hotbar. Select a stack for totals and wear. The last update time appears when disconnected. Terra normally manages items.
 - **Route** records observed positions and deaths. Click the coordinates to copy them. Ask the bot to compare recovered gear with the last inventory it saw before a death. A snapshot can miss very recent changes.
 - **Agent** shows the gameplay agent's assignments, actions and answers. It is read-only. Send corrections through **Chat**.
 - **Console** lists timestamped events, task changes, actions and results. Filter by task and export the selected history as JSON Lines.
@@ -31,7 +31,9 @@ Other players can get isolated social replies without access to management histo
 
 ## How the player works
 
-Astra manages the conversation, tasks and owner decisions. It hands a running task to one Terra agent. Only that agent can use `mc_play`. Terra can survey the area, craft, build from a schematic, harvest, replant, interact with mobs and recover dropped gear. It chooses a short plan, runs the known steps together and checks the result before deciding what to do next.
+Astra manages the conversation, goals and difficult decisions. Terra gets a whole job, including the constraints and how to verify it. It can gather supplies, execute, check progress and adapt without asking Astra to approve each step. Astra can use the same `mc_play` tool for a quick action or recovery when Terra is idle. Only one agent can drive the player at a time.
+
+Use one Baritone process for a route or a multi-step job. Add a Horizon observation to the same call to verify the result. For precise interactions or work Baritone cannot safely scope, use Horizon directly. When observations determine the next action, either agent can run a short Python program on the shared computer.
 
 The player runs [Horizon](https://github.com/horizon-rust/horizon) headlessly with [Horizon Baritone PR #4](https://github.com/luhnox/horizon-baritone/pull/4) and two additional camera fixes from its author. Terra prefers Baritone for movement and supported work. It uses Horizon for observations, precise interactions and fallback. Both agents can load the [Baritone skill](skills/baritone/SKILL.md) through `mc_skill` with just the topic needed for the current job. `entities 64 minecraft:player` identifies nearby players by entity ID, profile name and UUID. For a matched player, `front` estimates a free-standing cell ahead of their body and `aim` estimates the block and face in their line of sight up to five blocks away. Check support and occupancy before placing. Use `baritone follow player Alice --for 30` to follow the named player and recheck the distance before continuing. Each leg waits for arrival before the next command. Add `--timeout S` (1–60 seconds) to any travel command. The whole script still has a 75-second limit.
 
@@ -48,7 +50,7 @@ Terra passes the private upload ID, origin and optional box with `baritone build
 
 Compare `matched` with `total`. The report also counts `missing`, `occupied` and `unloaded` cells with examples. A paused builder may need supplies. The builder yields with `stalled` after six seconds without a change in remaining work or movement of at least two blocks on any axis. Inspect the missing section and adjust the approach before continuing. The samples include requested properties for modern blocks. An occupied cell can have the correct block with the wrong orientation. Scan openings and the perimeter separately.
 
-### Terra scripts
+### Gameplay commands
 
 One `mc_play` call supplies the running task ID, the current generation from `mc_status`, and a multiline `script`. After scanning the dock, Terra can use the observed boat ID and coordinates to combine a crossing with a walk and a status check.
 
@@ -68,24 +70,9 @@ blocks 3 119 4 12 120 10
 entities 12 minecraft:item
 ```
 
-For repeated work use `repeat N` or `for x FROM TO` with an inclusive range in either direction. Use one lowercase letter for the variable and reference it with `$x`. Branch on a freshly observed block and optional property, or compare `health`, `food`, `free` inventory slots, `time` of day in ticks, or `count ITEM` to a number. Use `else` for an alternative and `end` to close each block. For example, check a short row within reach and apply bone meal only to newly planted wheat.
-
-```text
-for x 3 5
-  if block $x 120 7 wheat age=0
-    if count bone_meal >= 1
-      select bone_meal
-      interact $x 120 7
-    end
-  end
-end
-blocks 3 120 7 5 120 7
-inventory
-```
-
 Batch independent changes with `break-visible X Y Z BLOCK [property=value]` and `place-visible X Y Z ITEM [--sneak]`. They skip known mismatches or inaccessible faces and report positions to inspect from a different stand. Ordinary `break` and `place` suit steps that depend on one another. Horizon waits briefly for distant drops after a confirmed break. Check for leftovers and use targeted pickup.
 
-Both the worker and player expand and validate scripts before gameplay. Use up to four nested blocks. The limits below also apply after loop expansion. Results and errors use expanded line numbers and mark skipped instructions. Keep inspected slot transfers together before any condition. An unavailable observation or failed action stops execution.
+The worker and player validate the entire batch before gameplay. Errors identify the failing line. Keep inspected slot transfers together at the start of a batch. Use Python for loops and decisions.
 
 Use `help` inside a script to list available controls or `help drop` to look up one command. Check the item’s components in `inventory` first, especially the map ID for a filled map. If it is in slot 0 and the recipient is nearby, face them and run the following script.
 
@@ -125,9 +112,36 @@ Use the slot numbers from the latest `screen`. Hotbar slots are 0–8, main inve
 
 A script can contain up to 64 lines and 4,096 characters and run for 75 seconds. Both the worker and player require a [reviewed gameplay command](../src/minecraft/horizon.ts). The player looks up native command usage in the pinned [Horizon client](https://github.com/horizon-rust/horizon/blob/66610a21ef0f07dd79a9c333f58d96a10c3b4186/docs/horizon-ctl-commands.md). Upgrading the client cannot grant new commands. Horizon parses ordinary arguments as it runs each batch. Gameplay includes keyboard and mouse input, station menus, book controls, and typing in open sign, book or station editors. The player releases held inputs at the end of the script, including after a failed step. If release fails, the result preserves completed steps and reports a separate cleanup error. The player retries a full stop and disconnects if it cannot confirm the stop.
 
-Scripts control the linked player only. They cannot start clients, switch worlds or servers, access files, run console commands, change settings or use cheats. Astra handles conversation and connection changes. Headless mode has no rendered widgets or pixel controls.
+Gameplay commands control the linked player only. They cannot start clients, switch worlds or servers, access files, run console commands, change settings or use cheats. Astra handles conversation and connection changes. Headless mode has no rendered widgets or pixel controls.
 
 A failure reports the line and completed prefix. Earlier world changes remain. Pause, Stop and controller loss cancel movement and pending commands. Inspect the world before retrying an interrupted action.
+
+### Adaptive work in one model call
+
+Pass `script: {python: code}` to `mc_play` for a job that needs feedback between commands. For example, in an approved logging area with the axe selected, this program asks for four more logs. Baritone counts the logs already held toward its target.
+
+```python
+item = "minecraft:mangrove_log"
+before = play("inventory")["results"][0]["counts"].get(item, 0)
+target = before + 4
+rows = play(f"baritone mine {target} mangrove_log --for 30\ninventory")["results"]
+after = rows[-1]["counts"].get(item, 0)
+print("collected", after - before, "held", after, "target", target)
+```
+
+Each `play(commands, inspection=None)` returns the command batch result to Python. Intermediate observations stay out of the model context. The reply includes the batch count, number of completed commands, exit code and the last 4,000 characters of output. Save large results in the shared folder. A program can run up to 64 batches in five minutes. Every batch uses the current task, permissions and inventory checks. A failed action stops the program and reports partial progress. Pause, death and loss of control interrupt it. Verify the state before continuing.
+
+For loops and decisions, use Python. To reuse a program, review the source and use `script: {python: {path, sha256}}`. A changed file requires a fresh review. See the [automation guide](skills/baritone/references/automation.md) for a bounded loop.
+
+## Scheduled checks
+
+Ask Astra in the website chat to “check the wheat field every 15 minutes and have Terra harvest ripe crops” or open the calendar in the Minecraft chat header. Each Minecraft chat has one schedule. Astra can use `schedule_chat` to list, create, update, pause or delete it. The calendar edits the same schedule. Game messages, file-only uploads, internal checks and Terra reports cannot start or change schedules. A scheduled turn can pause or delete its own schedule. It cannot start a new one or extend it.
+
+Use a future Unix time in milliseconds for `nextRunAt`. List first for the current time, the owner’s saved time zone when available and the schedule ID. Set `intervalMinutes` to `null` for one run or 1–525600 for repeats. Intervals measure elapsed time, so local time can shift across daylight saving changes. To resume an overdue schedule, enable it with a new future time.
+
+Each wake resumes Astra in this conversation. It can delegate gameplay to Terra. Offline checks can use saved information without launching the player. A busy or paused thread waits, including after a restart. Missed intervals produce one check, and the next interval starts from that check. **Disconnect** pauses the schedule. The schedule is removed when you confirm **Stop**, unlink the account, switch characters or change servers.
+
+A 15-minute interval gives 96 checks a day. Each may reuse the previous prompt prefix within the 30-minute Codex cache window. An hourly interval gives 24 checks a day, usually with a cold cache. Cost depends on the size of the reusable prefix and the work done on each wake. Choose the interval for the job. The worker sends no keepalives and skips idle compaction when the next check is due before cache expiry.
 
 ## Storage reports
 
@@ -153,7 +167,7 @@ Use a public server where automation is permitted. The worker checks the destina
 
 Minecraft uses Astra for orchestration and Terra for gameplay, independently of the main chat model. It reuses the Codex session, steering, streaming and compaction code in a dedicated Codex home with local execution and connectors disabled. Web search uses cached mode. A tool schema change starts a fresh native context with a bounded recap. Management history remains in SQLite.
 
-Astra keeps the conversation and the task board. It reuses Terra while work remains open. Opening a task on an empty board supplies a new `executorName` so Astra can start Terra with a fresh context and a short handoff. Both models can compact during a single long turn. The existing idle compaction timer runs separately. If an accepted owner request leaves the player online with a running task and both agents idle for at least 20 seconds, the worker can ask Astra to reconcile progress once. It never automatically repeats an action. The player disconnects after 30 idle minutes. Pending questions survive disconnection.
+Astra keeps the conversation and the task board. It reuses Terra while work remains open. Opening a task on an empty board supplies a new `executorName` so Astra can start Terra with a fresh context and a short handoff. Both models can compact during a single long turn. The existing idle compaction timer runs separately. If there is no enabled schedule and an accepted owner request leaves the player online with a running task and both agents idle for at least 20 seconds, the worker can ask Astra to reconcile progress once. It never automatically repeats an action. The player disconnects after 30 idle minutes. Pending questions survive disconnection.
 
 The player receives a short-lived session on stdin. A native hook provides the current UUID list and player chat identity, blocks server transfers and connects the local controller to Baritone. The game and its control socket stay inside the sandbox.
 
@@ -161,7 +175,9 @@ The bot uses `mc_locations` and `mc_journal` to remember places and longer notes
 
 ### Shared Minecraft workspace
 
-Astra and Terra use `mc_workspace` in the same persistent Minecraft folder on the regular cloud runtime. Only that folder is mounted into the isolated command runner. Network access is disabled. Regular chat files, player credentials and the game control socket are unavailable. The binding lives in the Minecraft thread’s SQLite state and the folder contents live on the configured cloud volume. Back up both when moving a deployment.
+While connected, the same Modal VM hosts Horizon, Baritone and both agents’ `mc_workspace` commands. Offline file work starts a temporary VM using the same image and persistent folder, with no game login. The isolated runner exposes Bash, Python and the Minecraft folder. It hides regular chats, player credentials and the game socket and has no network access. Only `mc_play` programs get the validated gameplay channel.
+
+The folder binding lives in the Minecraft thread’s SQLite state. New folders use a dedicated Modal volume named `mc-<workspace UUID>`. Existing folders keep their original volume and mount only the bound Minecraft thread subdirectory. Back up the database and volume together.
 
 Use task folders for plans, progress, Python analysis and generated scripts. `importFile` copies a private Minecraft upload into the workspace. `exportPath` saves a private copy in Minecraft Files. Commands run with a 30-second default and a 120-second maximum. Large block lists can go directly to JSON with `mc_read`, `view: "blocks"` and `saveTo`. Terra can run a reviewed script by relative path and SHA-256 digest. The player still applies the same limits to file and inline scripts. Use `saveResultsTo` for large surveys. The reply retains build coverage, skipped edits and errors. See the [automation guide](skills/baritone/references/automation.md).
 
@@ -173,11 +189,11 @@ The worker stores profiles, encrypted credentials, confirmed servers, threads, t
 
 ## Existing conversations after an upgrade
 
-When a Minecraft tool update requires a new Codex thread, the next management turn automatically starts with the current tools, open tasks, notebook recall and up to 14 recent messages. Astra starts Terra with the updated tools. A cancelled submission leaves the recap available for the next attempt. The website history, attachments and account stay in place. No background model calls or automatic replay of game commands are required.
+When the Minecraft tools change, keep using the same chat. On the next turn Astra gets the current tools, open tasks, notebook recall and up to 14 recent messages. The first accepted turn saves the new context and a fresh Terra name together. A cancelled submission leaves the recap available for the next attempt. Astra starts Terra with the updated tools when gameplay is needed. The website history, attachments, account, workspace and schedule stay in place. Upgrading alone triggers no model calls or replay of game commands.
 
 ## Prepare the player image
 
-Bot setup only saves the account and server. Each new VM runs the Node relay from `MINECRAFT_IMAGE_ID`. No user request, application build, image preparation or VM startup compiles Rust.
+Bot setup only saves the account and server. Each new player VM runs the Node relay from `MINECRAFT_IMAGE_ID`. The worker requires a matching player image with the isolated workspace and Python runners. No user request, application build, image preparation or VM startup compiles Rust.
 
 Use Linux x86-64, Bun, GNU tar and coreutils. Prepare Minecraft Java 26.4.1 with [Horizon](https://github.com/horizon-rust/horizon/tree/66610a21ef0f07dd79a9c333f58d96a10c3b4186/launcher) using your own installation. Set `MINECRAFT_HORIZON_RESOURCES` to the directory containing `horizon-resources.json` and `registries.json`. The optional inventory texture JAR is separate.
 

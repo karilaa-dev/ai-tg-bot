@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { queryOne, type SqlExecutor } from "../db/sql.js";
 import type { Entry } from "./store.js";
+import type { schema } from "./tools.js";
 import type { materials } from "./litematic.js";
 
 // Each row is the latest observation of a physical container. The events table
@@ -69,9 +70,7 @@ export async function recordStorage(db: SqlExecutor, thread: string, change: Cha
       ${previous?.task ?? task ?? null},${JSON.stringify(storage)})`);
 }
 
-export interface StorageQuery {
-  view?: "totals" | "containers"; offset?: number; item?: string; dimension?: string; task?: string; schematic?: string;
-}
+type StorageQuery = z.infer<typeof schema.mc_storage>;
 
 export async function storageReport(db: SqlExecutor, thread: string, query: StorageQuery, build?: ReturnType<typeof materials>) {
   const { offset = 0, item, dimension, task } = query;

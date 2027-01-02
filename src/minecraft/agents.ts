@@ -112,14 +112,15 @@ export interface AgentHost {
   idle?(window?: IdleWindow): Promise<void>;
   media?(files: BotFile[], signal: AbortSignal): Promise<Media[]>;
 }
+type Delivery = { request: string; scheduleId?: string; ownerText?: boolean };
+type TurnDelivery = Delivery & { steer?: { inputId: string; accepted: Promise<boolean> } };
 export interface AgentSession {
   readonly busy: boolean;
-  readonly draft?: string;
   readonly live?: ReturnType<BotReply["live"]>;
   readonly terraLive?: ReturnType<BotReply["live"]>;
   readonly compacting?: MessageDetails["action"];
   readonly responding?: boolean;
-  send(text: string, files?: BotFile[], beforeSubmit?: () => Promise<void>, request?: string): Promise<void>;
+  send(text: string, files?: BotFile[], beforeSubmit?: () => Promise<void>, delivery?: Delivery): Promise<void>;
   reply(prompt: string): Promise<string>;
   compact?(idle?: IdleWindow): Promise<void>;
   stop(): Promise<void>;
@@ -127,7 +128,7 @@ export interface AgentSession {
 }
 
 type Connection = { rpc: CodexRpc; provider: CodexProvider } & Partial<Awaited<ReturnType<typeof loginCodex>>>;
-type Turn = { id?: string; corrected?: () => void; reply: BotReply; done: Promise<void>; ended?: boolean };
+type Turn = { id?: string; delivery?: TurnDelivery; corrected?: () => void; reply: BotReply; ready: Promise<void>; done: Promise<void>; ended?: boolean };
 const sharedTools = new Set<Tool>(["mc_status", "mc_storage", "mc_read", "mc_write", "mc_workspace", "mc_skill", "mc_route", "mc_locations", "mc_journal", "mc_play"]);
 const toolResult = (output: unknown, success = true) => ({
   success, contentItems: [{ type: "inputText", text: JSON.stringify(output) ?? "null" } satisfies ContentItem],
@@ -164,14 +165,13 @@ export class MinecraftAgents implements AgentSession {
   private assignments = new Map<string, string>();
   private social = new Map<string, { answer: string; done: () => void }>();
   private socialCount = 0;
-  private external?: { id: string; reply: BotReply; answer?: string };
+  private external?: { id: string; reply: BotReply; answer?: string; delivery?: TurnDelivery };
   compacting?: MessageDetails["action"];
   constructor(private create: () => Promise<Connection>, private host: AgentHost, private saved?: string,
     private config = codexChatDefaults) {}
 
   get busy() { return !!(this.pending || this.active || this.external || this.restoring || this.child?.turn || this.compacting || this.socialCount); }
   get responding() { return !!(this.pending || this.active || this.external); }
-  get draft() { return this.active?.reply.draft; }
   get live() { return (this.active ?? this.external)?.reply.live(); }
   get terraLive() { return this.child?.reply?.live(); }
 
@@ -199,7 +199,7 @@ export class MinecraftAgents implements AgentSession {
         if (child?.turn && params.threadId === child.id && params.turnId === child.turn && child.reply)
           return this.tool(params, child.reply, true, active);
         if (this.external && params.threadId === this.thread && params.turnId === this.external.id)
-          return this.tool(params, this.external.reply, false, active);
+          return this.tool(params, this.external.reply, false, active, this.external.delivery);
         return disabled();
       };
       rpc.onNotification = (method, params) => {
@@ -244,16 +244,44 @@ export class MinecraftAgents implements AgentSession {
     return { ...connection, threadId: id };
   }
 
-  private async tool(params: Params, reply: BotReply, child: boolean, signal: AbortSignal) {
+  private async tool(params: Params, reply: BotReply, child: boolean, signal: AbortSignal, delivery?: TurnDelivery) {
     const tool = params.tool as Tool;
+    // turn/started can precede the turn/start reply. Neither agent may read
+    // or change the board until the new thread and Terra name are committed.
+    if (!this.saved) {
+      const first = this.active;
+      if (!first) return disabled();
+      try { await raceWithAbort(first.ready, signal); }
+      catch { return disabled(); }
+      if (!this.saved || this.active !== first) return disabled();
+    }
     if (signal.aborted || this.stopped || params.namespace || !Object.hasOwn(schema, tool)
-      || (child ? !sharedTools.has(tool) : tool === "mc_play")) return disabled();
+      || (child && !sharedTools.has(tool))) return disabled();
+    if (!child && tool === "mc_play" && (this.child?.turn || this.restoring))
+      return toolResult({ error: "Terra has control. Steer it or wait for its report." }, false);
     const input = schema[tool].safeParse(params.arguments);
     if (!input.success) return toolResult({
       error: tool === "mc_play" ? input.error.issues[0].message : "Check arguments.",
       issues: input.error.issues.map(i => i.path.join(".")),
     }, false);
     const call = { tool, args: input.data } as Call;
+    if (!child && tool === "mc_play") call.actor = "Astra";
+    if (call.tool === "schedule_chat" && call.args.request.action !== "list") {
+      const request = call.args.request;
+      if (call.args.inputId !== delivery?.steer?.inputId)
+        return toolResult({ error: "Use only the inputId supplied with the current message. Omit it if none was supplied." }, false);
+      if (delivery?.steer) {
+        try {
+          if (!await raceWithAbort(delivery.steer.accepted, signal)) return disabled();
+        } catch { return disabled(); }
+        if (signal.aborted || this.stopped) return disabled();
+      }
+      if (!delivery?.ownerText && !delivery?.scheduleId)
+        return toolResult({ error: "Ask the owner to request schedule changes in the Minecraft website chat." }, false);
+      if (delivery.scheduleId && (request.action === "create" || request.id !== delivery.scheduleId ||
+        request.action === "update" && (request.patch.enabled !== false || Object.keys(request.patch).length !== 1)))
+        return toolResult({ error: "A scheduled check cannot create or extend schedules." }, false);
+    }
     const common = { toolName: tool, toolCallId: String(params.callId) };
     // The activity stream should not duplicate notebooks, private chat or file contents.
     const args = call.tool === "mc_play" && typeof call.args.script === "string" ? { commands: call.args.script.trim().split("\n").length }
@@ -430,7 +458,7 @@ export class MinecraftAgents implements AgentSession {
     }
   }
 
-  send(text: string, files: BotFile[] = [], beforeSubmit?: () => Promise<void>, request?: string) {
+  send(text: string, files: BotFile[] = [], beforeSubmit?: () => Promise<void>, delivery?: Delivery) {
     const signal = this.work.signal;
     return this.queue(async () => {
       if (signal.aborted) return;
@@ -440,40 +468,53 @@ export class MinecraftAgents implements AgentSession {
         const media = files.length ? await this.host.media?.(files, signal) : undefined;
         const input = [textInput(text), ...(media ?? [])];
         const current = this.active;
-        const external = this.external;
-        const running = external?.id ?? (current?.ended ? undefined : current?.id);
-        if (running) {
+        const target = this.external ?? (current?.ended ? undefined : current);
+        if (target?.id) {
           await beforeSubmit?.();
+          // Codex identifies the turn, not the input that produced a tool call.
+          // Only a call that saw this correction may wait for its acknowledgement.
+          const decision = Promise.withResolvers<boolean>();
+          const additionalContext: Params = { gameplayPolicy };
+          target.delivery = undefined;
+          if (delivery?.ownerText || delivery?.scheduleId) {
+            const inputId = crypto.randomUUID();
+            target.delivery = { ...delivery, steer: { inputId, accepted: decision.promise } };
+            additionalContext.scheduleInput = { kind: "application",
+              value: `For schedule_chat changes requested by this message, include inputId ${inputId}.` };
+          }
+          let accepted = false;
           try {
-            await steerTurn(rpc, threadId, running, { input, additionalContext: { gameplayPolicy } }, signal);
-            if (external && external === this.external) {
-              external.answer = undefined;
-              external.reply.clearDelivery();
-              external.reply.emit({ type: "reset" });
-            } else if (current && current === this.active && !current.ended) {
+            await steerTurn(rpc, threadId, target.id, { input, additionalContext }, signal);
+            if (target === this.external) {
+              this.external.answer = undefined;
+              target.reply.emit({ type: "reset" });
+            } else if (target === current && current === this.active && !current.ended) {
               current.corrected?.();
-              current.reply.clearDelivery();
-            }
+            } else return;
+            target.reply.clearDelivery();
+            accepted = true;
             return;
           } catch (error) {
             // A definite refusal can race turn/completed. Never replay an
             // ambiguous transport failure, which could double an instruction.
             if (!(error instanceof RpcError) || signal.aborted) throw error;
+          } finally {
+            decision.resolve(accepted);
           }
         }
         await current?.done;
-        const status = await raceWithAbort(this.host.status(request), signal);
-        if (!running) await beforeSubmit?.();
+        const status = await raceWithAbort(this.host.status(delivery?.request), signal);
+        if (!target?.id) await beforeSubmit?.();
         signal.throwIfAborted();
-        const active: Turn = { reply: new BotReply(), done: Promise.resolve() };
         const ready = Promise.withResolvers<void>();
+        const active: Turn = { reply: new BotReply(), ready: ready.promise, done: Promise.resolve(), delivery };
         this.active = active;
         active.done = executeTurn({
           ...connection, rpc, threadId, signal: turnSignal(signal, this.config.CODEX_TURN_TIMEOUT_MS),
           model: this.config.CODEX_MODEL, fastMode: this.config.CODEX_FAST_MODE, imageGeneration: "off",
           refreshFailed: connection.refreshFailed ?? (() => false), allowRetry: false,
           workspace: { config: this.config, emit: active.reply.emit,
-            tool: (p, cancelled) => this.tool(p, active.reply, false, cancelled) },
+            tool: (p, cancelled) => this.tool(p, active.reply, false, cancelled, active.delivery) },
           start: { input, effort: this.config.CODEX_REASONING_EFFORT,
             additionalContext: { gameplayPolicy, minecraft: { kind: "untrusted", value: JSON.stringify(status) } } },
           onStarted: async (id, corrected) => {

@@ -1,3 +1,4 @@
+import type { ChatSchedule } from "../scheduling/types.js";
 import type { QuestionItem } from "../application/question.js";
 import type { TurnDraft } from "../ai/types.js";
 import type { WebMessage } from "../web/types.js";
@@ -13,7 +14,7 @@ export interface ServerInfo {
 }
 export interface DeviceLink { code: string; url: string; expiresAt: number }
 export interface Task {
-  id: string; title: string; state: "queued" | "running" | "waiting" | "paused" | "done" | "stopped";
+  id: string; title: string; state: "queued" | "running" | "waiting" | "done" | "stopped";
   completeOnConnect?: boolean; detail?: string; question?: { id: string; items: QuestionItem[]; ownerUuid?: string };
 }
 export interface BotFile { id: string; name: string; size: number; mimeType?: string }
@@ -30,6 +31,7 @@ export type MessageDetails = Pick<WebMessage, "durationMs" | "toolActivity" | "o
 };
 export interface Activity extends MessageDetails {
   id: number; at: number; kind: "owner" | "bot" | "agent" | "task" | "action" | "system" | "chat" | "reply" | "file" | "status" | "death" | "compact";
+  scheduled?: { id: string; title: string; time: number };
   snapshot?: Observation; inventoryBeforeDeath?: PlayerInventory;
   serverWhisper?: boolean;
   session?: string; actionId?: string; senderUuid?: string;
@@ -37,8 +39,9 @@ export interface Activity extends MessageDetails {
   channel?: "public" | "whisper" | "system"; delivery?: "attempted" | "confirmed" | "failed";
   text: string; actor?: string; task?: string;
 }
-export type PlayerState = "offline" | "joining" | "online" | "disconnecting" | "recovering";
+type PlayerState = "offline" | "joining" | "online" | "disconnecting" | "recovering";
 export interface Board {
+  schedule?: ChatSchedule;
   tasks: Task[]; player: PlayerState; paused: boolean; started?: number;
   issue?: string; owner?: Profile; trustServerWhispers?: boolean;
   inventory?: PlayerInventory;
@@ -48,7 +51,7 @@ export interface LiveReply { draft: TurnDraft; startedAt: number }
 export interface Snapshot {
   configured: boolean; profile?: Profile; server?: ServerInfo; link?: DeviceLink; issue?: string;
   replacement?: { key: string; profile: Profile };
-  thread?: ToyThread; board?: Board; messages: Activity[]; files: BotFile[]; busy?: boolean; draft?: string;
+  thread?: ToyThread; board?: Board; messages: Activity[]; files: BotFile[]; busy?: boolean;
   live?: LiveReply; terraLive?: LiveReply; terra?: Activity[]; compacting?: MessageDetails["action"]; responding?: boolean; autoLoadMaxBytes?: number;
 }
 export const openTask = (task: Task) => task.state !== "stopped" && task.state !== "done";

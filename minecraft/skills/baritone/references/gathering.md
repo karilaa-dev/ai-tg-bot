@@ -26,21 +26,7 @@ inventory
 entities 10 minecraft:item
 ```
 
-Substitute the actual field coordinates. Check for mature crops, exposed soil, young replants and drops. Continue while making progress. Wheat, carrots and potatoes mature at `age=7`. Beetroots and nether wart mature at `age=3`. For mixed plots needing exact crop identity, batch Horizon edits. Example for a verified wheat row in reach with seeds available.
-
-```
-for x 10 13
-  if block $x 65 20 wheat age=7
-    break $x 65 20
-    select wheat_seeds
-    interact $x 64 20 up
-  end
-end
-wait 5
-blocks 10 65 20 13 65 20
-entities 10 minecraft:item
-inventory
-```
+Substitute the actual field coordinates. Check for mature crops, exposed soil, young replants and drops. Continue while making progress. Wheat, carrots and potatoes mature at `age=7`. Beetroots and nether wart mature at `age=3`. For mixed plots needing exact crop identity, batch Horizon edits. Read `block X Y Z` from the workspace program, verify the expected plant and maturity in the returned state, then harvest and replant only the authorized cells. Check the row and nearby drops afterward.
 
 After interruption replant exposed cells first. Do not create farmland without permission.
 

@@ -12,7 +12,7 @@
   background-size: 23px 23px; background-position: center; }
 .mc-hero .mc-icon { width: 68px; filter: drop-shadow(0 6px 4px #17352c24); }
 .mc-hero span { position: absolute; right: 14px; top: 12px; font-weight: 550; font-size: 11px; color: var(--mc-green); }
-.mc-setup ol, .mc-setup li, .mc-identity, .mc-server, .mc-primary, .mc-taskbar, .mc-taskbar > button, .mc-busy, .mc-file, .mc-log-tools {
+.mc-setup ol, .mc-setup li, .mc-identity, .mc-server, .mc-primary, .mc-taskbar, .mc-taskbar > button, .mc-file, .mc-log-tools {
   display: flex; align-items: center; gap: 8px; }
 .mc-setup ol { justify-content: space-between; margin: 3px 0 8px; }
 .mc-setup li { font-size: 12px; font-weight: 500; color: var(--chat-subtle); gap: 6px; }
@@ -60,7 +60,6 @@
 .mc-file { padding: 12px; background: var(--chat-panel); border-radius: 12px; border: 1px solid var(--color-kumo-line); max-width: 100%; font-size: 13px; }
 .mc-file span { flex: 1; text-align: left; overflow-wrap: anywhere; }
 .mc-file:hover { background: var(--chat-hover); }
-.mc-busy { font-size: 13px; color: var(--chat-subtle); }
 .mc-log-tools { flex-wrap: wrap; position: sticky; top: 0; background: var(--color-kumo-base); z-index: 1; padding-block: 6px; }
 .mc-event summary { cursor: pointer; color: var(--chat-subtle); }
 @media (max-width: 540px) {
@@ -211,7 +210,6 @@
 .mc-owner-review { color: var(--mc-green); }
 .mc-owner-review:empty { display: none; }
 .mc-settings-dialog form { display: grid; gap: 18px; margin-top: 18px; }
-.mc-from-game { display: block; font-size: 11px; opacity: .78; margin-bottom: 3px; }
 .mc-whisper { padding: 2px 5px; border-radius: 5px; background: var(--mc-fade); color: var(--mc-green); }
 @media (max-height: 880px) {
   .mc-setup[data-step="1"] { padding-block: 12px; }

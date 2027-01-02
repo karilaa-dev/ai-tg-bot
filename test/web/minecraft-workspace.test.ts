@@ -8,7 +8,7 @@ import { MinecraftWorkspace } from "../../src/minecraft/workspace.js";
 import { MinecraftStore, required } from "../../src/minecraft/store.js";
 import { MinecraftService } from "../../src/minecraft/service.js";
 import { schema } from "../../src/minecraft/tools.js";
-import type { MinecraftComputer, WithMinecraftWorkspace } from "../../src/sandbox/types.js";
+import type { MinecraftComputer, WithMinecraftWorkspace } from "../../src/minecraft/workspace.js";
 import { SANDBOX_WORKSPACE } from "../../src/sandbox/paths.js";
 import { astraProfile, testSetup } from "../helpers/minecraft.js";
 import { testArch } from "../helpers/litematic.js";
@@ -27,22 +27,24 @@ const read = vi.fn<MinecraftComputer["read"]>(async (p, limit) => {
   if (!value || value.length > limit) throw new Error("missing or oversized");
   return value;
 });
+const program = vi.fn<NonNullable<MinecraftComputer["program"]>>();
 const mounts: string[] = [];
 const cloud: WithMinecraftWorkspace = async (scope, operation) => {
   expect(scope.userId).toBe(42);
   expect(scope.threadId).toBe(thread);
-  const folder = await scope.bind("deployment");
+  const folder = await store.workspace(scope.userId, scope.threadId, "deployment");
   mounts.push(folder.id);
   if (!folder.ready) await folder.initialized();
-  return operation({ execute, write, read });
+  return operation({ execute, write, read, program });
 };
 function open() {
   store = new MinecraftStore(root, 2048);
   const setup = testSetup(store, server);
   vi.spyOn(setup, "token").mockResolvedValue("local-test");
   service = new MinecraftService(store, setup, {
+    workspace: cloud,
     async open() { return { run: play, async logout() {}, detach() {} }; }, async terminate() {}, close() {},
-  }, () => { throw new Error("No model expected"); }, async id => id === 42, 0, cloud);
+  }, () => { throw new Error("No model expected"); }, async id => id === 42);
 }
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -127,6 +129,41 @@ it("keeps build coverage and guarded skips in view after saving a large result",
   expect(JSON.parse(files.get(SANDBOX_WORKSPACE + "/report.json")!.toString())).toEqual(results);
 });
 
+it("runs inline or reviewed Python against the same player and rejects a changed program before any action", async () => {
+  await service.players.connect(42, true);
+  await service.handle(42, { tool: "mc_task", args: { id: "survey", title: "Survey", state: "running" } }, signal);
+  const generation = (await store.load(42))!.state.generation;
+  const source = 'print(play("block 0 64 0")["results"][0]["block"])';
+  const path = "tasks/survey/scan.py";
+  const file = { path, sha256: sha256Hex(source) };
+  const run = (python: string | typeof file) => service.handle(42, {
+    tool: "mc_play", args: schema.mc_play.parse({ task: "survey", generation, script: { python } }),
+  }, signal);
+  program.mockImplementation(async (code, send) => {
+    expect(code).toBe(source);
+    const response = await send({ script: "block 0 64 0" }) as { results: { block: string }[] };
+    return { exitCode: 0, output: response.results[0].block };
+  });
+  files.set(SANDBOX_WORKSPACE + "/" + path, Buffer.from(source));
+  for (const python of [source, file]) {
+    await expect(run(python)).resolves.toEqual({ exitCode: 0, output: "minecraft:grass_block", completed: 1, batches: 1 });
+  }
+  files.set(SANDBOX_WORKSPACE + "/" + path, Buffer.from('play("drop")'));
+  await expect(run(file)).resolves.toMatchObject({ error: expect.stringContaining("script changed"), completed: 0 });
+  expect(program).toHaveBeenCalledTimes(2);
+  expect(play).toHaveBeenCalledTimes(2);
+  expect(new Set(mounts).size).toBe(1);
+});
+
+it("rejects extra authority, mixed execution modes and malformed Python inputs", () => {
+  const action = { task: "box", generation: 0, script: { python: 'play("state")' } };
+  for (const extra of [
+    { actor: "Astra" }, { inspection: crypto.randomUUID() }, { saveResultsTo: "log" },
+    { schematic: { id: crypto.randomUUID(), origin: [0, 0, 0] } },
+    ...["", "x".repeat(32001), "a\0b", { path: "file.py" }].map(python => ({ script: { python } })),
+  ]) expect(schema.mc_play.safeParse({ ...action, ...extra }).success).toBe(false);
+});
+
 it("rejects alternate mounts, traversal, unbounded commands and unknown workspace operations", () => {
   for (const path of ["", ".", "../private", "report/..", "/etc/passwd", "task//name", "x\\y", "x\0y"]) {
     expect(schema.mc_workspace.safeParse({ exportPath: path }).success).toBe(false);
@@ -146,7 +183,7 @@ it("passes only the selected schematic states from private uploads through the e
   const build = (changes: Partial<typeof args>) => service.handle(42, { tool: "mc_play", args: { ...args, ...changes } }, signal);
   await expect(build({ schematic: undefined })).rejects.toThrow(/schematic/);
   await expect(build({ script: "jump" })).rejects.toThrow(/baritone build/);
-  await expect(build({ script: "repeat 2\nbaritone build --for 8\nend" })).rejects.toThrow(/exactly one/);
+  await expect(build({ script: "baritone build --for 8\nbaritone build --for 8" })).rejects.toThrow(/exactly one/);
   await expect(build({ generation: generation + 1 })).rejects.toThrow(/stale/);
   await expect(build({ schematic: { ...args.schematic!, id: crypto.randomUUID() } })).rejects.toThrow();
   expect(play).not.toHaveBeenCalled();
@@ -172,6 +209,11 @@ it("loads the bundled Baritone skill offline and preflights every documented rec
     const body = await guide(topic);
     pages.push(body);
     for (const [, lang, code] of body.matchAll(/```(\w*)\n([\s\S]*?)\n```/g)) {
+      if (lang === "python") {
+        schema.mc_play.parse({ task: "example", generation: 0, script: { python: code } });
+        examples++;
+        continue;
+      }
       const args = lang === "json" ? JSON.parse(code) : { task: "example", generation: 0, script: code };
       const parsed = schema.mc_play.parse(args);
       expect(parsed.script).toBe(args.script);

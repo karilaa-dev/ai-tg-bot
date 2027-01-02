@@ -2,9 +2,9 @@
 
 Inspect `inventory` and `screen`. Slots 0–8 correspond to hotbar positions 1–9 for `select`. Slots 9–35 are main inventory, 100+ the crafting grid, 200 the result and 300+ storage. Use the returned IDs. Check components such as map IDs, enchantments and wear.
 
-Open storage in reach and end a script with `interact X Y Z`, `wait 5` and `screen`. Pass the returned `inspection` once to the very next `mc_play` containing transfers. Deposits from player slots need it too. An intervening gameplay call invalidates the inspection. Reinspect if the menu changes.
+Open storage in reach and end a script with `interact X Y Z`, `wait 5` and `screen`. Pass the returned `inspection` once to the very next command batch containing transfers (in Python use `play(commands, inspection=view["inspection"])`). Deposits from player slots need it too. An intervening gameplay call invalidates the inspection. Reinspect if the menu changes.
 
-Use `click-slot SLOT [right] [shift]`. Omit `right` for a left click. Begin with consecutive clicks before other commands. A loop of clicks is fine if its expansion stays consecutive. Do not put clicks inside conditions. When these two slots hold the requested stacks and there is room, substitute your task, generation and fresh inspection in this example.
+Use `click-slot SLOT [right] [shift]`. Omit `right` for a left click. Begin with consecutive clicks before other commands. For many slots, generate the consecutive clicks in Python. When these two slots hold the requested stacks and there is room, substitute your task, generation and fresh inspection in this example.
 
 ```json
 {

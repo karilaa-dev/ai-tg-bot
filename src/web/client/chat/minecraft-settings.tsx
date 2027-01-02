@@ -16,28 +16,28 @@ const en = {
   account: "Change account", server: "Change server", useAccount: "Use this account", useServer: "Use this server",
   disconnect: "Disconnect the bot and finish any current response before switching accounts or servers.",
   previous: "Your current account stays linked until you confirm the new one.",
-  accountInfo: "A different account closes open tasks. Your conversation and files stay here.",
-  serverInfo: "Switching closes open tasks and disables in-game control. You can add an owner again in settings. Your chat and files stay here.",
+  accountInfo: "Changing accounts closes open tasks and removes the schedule. Your conversation and files stay here.",
+  serverInfo: "Switching closes open tasks, removes the schedule and disables in-game control. You can add an owner again in settings. Your chat and files stay here.",
   removeOwner: "This account is the owner. Choose a different owner after switching.",
-  unlink: "Sign out of Minecraft?", unlinkInfo: "Remove the saved Microsoft login from this bot. Keep your server, conversation and files.",
+  unlink: "Sign out of Minecraft?", unlinkInfo: "Remove the saved Microsoft login and schedule from this bot. Keep your server, conversation and files.",
 };
 const ru: typeof en = {
   account: "Сменить аккаунт", server: "Сменить сервер", useAccount: "Выбрать аккаунт", useServer: "Выбрать сервер",
   disconnect: "Чтобы сменить аккаунт или сервер, отключите бота и дождитесь конца ответа.",
   previous: "Текущий аккаунт останется привязанным, пока вы не подтвердите новый.",
-  accountInfo: "При смене аккаунта открытые задачи закроются. Переписка и файлы сохранятся.",
-  serverInfo: "Смена сервера закроет открытые задачи и отключит управление из игры. Владельца можно снова указать в настройках. Переписка и файлы сохранятся.",
+  accountInfo: "При смене аккаунта открытые задачи закроются, а расписание удалится. Переписка и файлы сохранятся.",
+  serverInfo: "Смена сервера закроет открытые задачи, удалит расписание и отключит управление из игры. Владельца можно снова указать в настройках. Переписка и файлы сохранятся.",
   removeOwner: "Этот аккаунт указан как владелец. После смены выберите другого владельца.",
-  unlink: "Выйти из Minecraft?", unlinkInfo: "Бот забудет данные для входа в Microsoft. Сервер, переписка и файлы сохранятся.",
+  unlink: "Выйти из Minecraft?", unlinkInfo: "Бот удалит данные для входа в Microsoft и расписание. Сервер, переписка и файлы сохранятся.",
 };
 const uk: typeof en = {
   account: "Змінити акаунт", server: "Змінити сервер", useAccount: "Вибрати акаунт", useServer: "Вибрати сервер",
   disconnect: "Щоб змінити акаунт або сервер, відключіть бота й дочекайтеся завершення відповіді.",
   previous: "Поточний акаунт залишиться прив’язаним, доки ви не підтвердите новий.",
-  accountInfo: "У разі зміни акаунта відкриті завдання закриються. Листування та файли збережуться.",
-  serverInfo: "Зміна сервера закриє відкриті завдання й вимкне керування з гри. Власника можна знову вказати в налаштуваннях. Листування та файли збережуться.",
+  accountInfo: "У разі зміни акаунта відкриті завдання закриються, а розклад буде видалено. Листування та файли збережуться.",
+  serverInfo: "Зміна сервера закриє відкриті завдання, видалить розклад і вимкне керування з гри. Власника можна знову вказати в налаштуваннях. Листування та файли збережуться.",
   removeOwner: "Цей акаунт вказано як власника. Після зміни виберіть іншого власника.",
-  unlink: "Вийти з Minecraft?", unlinkInfo: "Бот забуде дані для входу в Microsoft. Сервер, листування та файли збережуться.",
+  unlink: "Вийти з Minecraft?", unlinkInfo: "Бот видалить дані для входу в Microsoft і розклад. Сервер, листування та файли збережуться.",
 };
 const useSettingsStrings = () => ({ en, ru, uk })[useUiLanguage()];
 

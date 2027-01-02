@@ -85,7 +85,7 @@ describe("private Minecraft workspace", () => {
     const setup = testSetup(store, server);
     service = new MinecraftService(store, setup, provider, (_, controller) => {
       host = controller;
-      return { send, reply, busy: false, draft: "", async close() {}, stop };
+      return { send, reply, busy: false, async close() {}, stop };
     }, async user => user === 42);
     await setup.start(42);
     await vi.waitFor(async () => expect((await store.load(42))?.profile.name).toBe("astra"), { timeout: 3000 });
@@ -188,10 +188,11 @@ describe("private Minecraft workspace", () => {
     });
   });
 
-  it("refreshes a v3.3.3 tool context while keeping the conversation and task board", async () => {
+  it("refreshes an outdated tool context while keeping the conversation and task board", async () => {
     await store.change(42, async ({ state }, log) => {
       state.codex = "previous-context";
-      state.toolVersion = 10;
+      state.toolVersion = 11;
+      state.executorName = "terra_old";
       state.idleCompact = { expiresAt: Date.now() + 60_000, model: "old", provider: "old" };
       state.tasks.push(open);
       await log({ kind: "owner", text: "Move supplies to the workshop." });
@@ -200,17 +201,21 @@ describe("private Minecraft workspace", () => {
     const first = crypto.randomUUID();
     await service.send(42, { text: "Carry on.", requestId: first });
     await service.send(42, { text: "Later request", requestId: crypto.randomUUID() });
-    expect(await host.status("message-" + first)).toMatchObject({
+    const recap = await host.status("message-" + first) as { status: { executorName: string } };
+    expect(recap).toMatchObject({
       status: { tasks: [open] },
       previousMessages: [{ kind: "owner", text: "Move supplies to the workshop." }, { kind: "bot", text: "I found the chest." }],
     });
     // A failed first submission must not consume the recap.
+    expect(recap.status.executorName).toMatch(/^terra_[a-f0-9]+$/);
+    expect((await store.load(42))!.state.executorName).toBe("terra_old");
     expect(await host.status()).toMatchObject({ previousMessages: expect.arrayContaining([{ kind: "owner", text: "Carry on." }]) });
     await host.saved("script-context");
     expect(await host.status()).not.toHaveProperty("previousMessages");
     const state = (await store.load(42))!.state;
     expect(state.codex).toBe("script-context");
-    expect(state.toolVersion).toBeGreaterThan(10);
+    expect(state.toolVersion).toMatch(/^[0-9a-f]{64}$/);
+    expect(state.executorName).toBe(recap.status.executorName);
     expect(state.idleCompact).toBeUndefined();
   });
 
@@ -265,7 +270,7 @@ describe("private Minecraft workspace", () => {
       const close = vi.fn(async () => {});
       const factory = vi.fn((_thread: string, controller: AgentHost, _saved?: string) => {
         host = controller;
-        return { send, reply, busy: false, draft: "", close, stop };
+        return { send, reply, busy: false, close, stop };
       });
       const setup = testSetup(store, server);
       vi.spyOn(setup, "token").mockResolvedValue("local-test");
@@ -847,7 +852,7 @@ it.each([undefined, "main"])("limits targeted ore mining while preserving diggin
     const rule = "Do not mine specifically to find or collect ores";
     expect(settings.developerInstructions).toContain(rule);
     expect(settings.developerInstructions).toContain("breaking ore in the way of a build");
-    expect(settings.developerInstructions).toContain("Only Terra can call mc_play");
+    expect(settings.developerInstructions).toContain("while Terra is idle");
     expect(settings.developerInstructions).toContain("prefer Baritone whenever it can safely do the job");
     expect(settings.developerInstructions).toContain("Use all available capacity each trip");
     expect(settings.developerInstructions).not.toContain("Toybox → Minecraft");

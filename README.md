@@ -126,11 +126,13 @@ Cloud chats keep the compact view by default. Turn on **Settings → Show progre
 
 ## Scheduled chats
 
-Ask the bot to check something later or periodically, or choose **Schedule…** in a web chat's menu. The **Scheduled** page lets you edit, pause, resume, or delete schedules. Each conversation can have one schedule, either once at a future time or repeating every minute or longer on paired computers and every 60 minutes or longer in cloud chats. Repeats measure elapsed time, so daylight saving changes can shift the local start time.
+In a regular chat, ask the bot to check something later or periodically, or choose **Schedule…** in the chat’s website menu. The **Scheduled** page lets you edit, pause, resume, or delete schedules. Each conversation can have one schedule, either once at a future time or repeating every minute or longer on paired computers and every 60 minutes or longer in cloud chats. Repeats measure elapsed time, so daylight saving changes can shift the local start time.
 
 Schedules run while the bot is online, even with the website closed. Cloud results appear in the chat and its Telegram topic. Computer schedules use the same PC, folder and access mode as the chat. Results stay in the website chat. If the computer is offline or the saved mode is disabled, the check waits. Removing a computer pauses its schedules.
 
 After downtime, the bot runs one overdue check and advances to a future occurrence. Checks never overlap another turn in their chat. Cloud checks start at most once per hour per chat, including after edits or deletion and recreation. On paired computers the assistant can schedule a one-time follow-up for a background job, end the turn and check again when due. If the job may need more checks, the assistant sets a deadline up to 24 hours after the first scheduled check. Each scheduled turn can arrange one more check of that same job within the deadline. Editing or pausing the schedule clears this permission. Ordinary one-time reminders cannot renew themselves. The scheduler scans every 30 seconds. Expand the clock entry in the chat to read the saved prompt. Archived chats do not run. Revoked accounts have their schedules paused. Pausing or deleting stops future runs. Use **Stop** in the conversation to cancel an already queued or running check.
+
+In [Toybox → Minecraft](minecraft/README.md#scheduled-checks), ask the bot to schedule a check or use the calendar in the chat header. The Minecraft chat supports one schedule at a time. Run a check once or repeat it as often as every minute. Manage the schedule and read results in that chat.
 
 Chat search shows message snippets and a conversation preview without marking the chat read. Unread indicators apply only to conversations originally created on the website.
 
@@ -322,7 +324,11 @@ When you upload a file to a paired computer, the agent receives its path in the 
 
 If the computer disconnects during a reply, for example during a requested restart, the agent can continue reasoning and tell you what it could verify. The connection loss alone cannot confirm the result of a command. The worker never resends an interrupted command or switches to another computer. Once the client reconnects, send a new message to verify the result. Stopping the turn or revoking access still ends the active session.
 
-**Toybox** opens website-only experiments. Choose **Kashka** to open the shared Toybox history. Each chat shows its toy’s icon, and the most recently active chats appear first. **New chat** starts another conversation with the current toy, and **Back to regular chats** restores the regular sidebar. Toybox stores each account’s histories separately in `toybox_threads`. These chats bypass Telegram, assistant memory, search, tools and the workspace VM.
+**Toybox** opens website-only experiments. Each account’s Toybox history stays separate from regular chats, Telegram and assistant memory. Choose **Back to regular chats** to restore the regular sidebar.
+
+When enabled, [**Minecraft**](minecraft/README.md) has one pinned chat, its own tools and a private workspace. The agents share the same VM as the headless Horizon player during gameplay.
+
+**Kashka** supports multiple conversations. Choose **New chat** to start another one. Kashka runs without search, tools or a workspace VM.
 
 Set `KASHKA_BASE_URL` (for example `http://127.0.0.1:8000/v1`) and `KASHKA_API_KEY` on the web server to connect [Kashka CPU](https://github.com/karilaa-dev/kashka-cpu#openai-compatible-chat-completions). Without these settings, saved threads remain readable. The server uses OpenAI Chat Completions with model `kashka`, text only and up to 40 reply tokens. Each request includes the thread’s history, dropping the oldest complete exchanges only when needed to fit the 64 KiB request limit.
 

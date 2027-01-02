@@ -115,24 +115,7 @@ export interface SandboxStagedFile {
   dispose(): Promise<void>;
 }
 
-// A private Toybox thread lives in its own store, outside the regular chat
-// tables. Only the host supplies these bindings. A tool gets file and command
-// operations in a single folder, never the machine or an alternate thread ID.
-export type MinecraftFolder = {
-  id: string; ready: boolean; initialized(): Promise<void>;
-};
-export interface MinecraftComputer {
-  execute(command: string, timeoutMs: number, maxOutputChars: number): Promise<Omit<SandboxCommandResult, "threadFiles">>;
-  read(path: string, maxBytes: number): Promise<Buffer>;
-  write(path: string, bytes: Buffer): Promise<void>;
-}
-export type WithMinecraftWorkspace = <T>(scope: {
-  userId: number; threadId: string; signal: AbortSignal;
-  bind(deployment: string): Promise<MinecraftFolder>;
-}, operation: (computer: MinecraftComputer) => Promise<T>) => Promise<T>;
-
 export interface CommandRuntime {
-  withMinecraftWorkspace?: WithMinecraftWorkspace;
   deviceTurn?(userId: number, threadId: string): Promise<{
     device: import("../web/device-types.js").DeviceWorkspace;
     commandRuntime: CommandRuntime;

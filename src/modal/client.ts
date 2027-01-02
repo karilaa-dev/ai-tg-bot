@@ -72,12 +72,12 @@ function acquisitionFailure(error: unknown): never {
   throw error;
 }
 
-export async function syncVolume(machine: Machine): Promise<void> {
+export async function syncVolume(machine: Machine, mount = "/workspace"): Promise<void> {
   // Volumes v2 support explicit commit through sync on the mountpoint.
-  checked(await machine.run(["sync", "/workspace"], 120_000));
+  checked(await machine.run(["sync", mount], 120_000));
 }
 
-class SdkMachine implements Machine {
+export class SdkMachine implements Machine {
   private detached = false;
 
   constructor(private readonly sandbox: Sandbox, readonly startedAt: number) {}

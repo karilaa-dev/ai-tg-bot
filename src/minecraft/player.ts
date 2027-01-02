@@ -7,6 +7,7 @@ import { WebHttpError } from "../web/auth.js";
 import { PlayerActionError, PlayerGone, PlayerNotReady, type Frame, type GameProvider, type Player } from "./modal.js";
 import { MinecraftStore, required, type Bot, type State } from "./store.js";
 import { keepsPlayerOnline, openTask, type Task } from "./types.js";
+import { playProgram, programLimitMs, type PlayBatch, type Program } from "./program.js";
 import type { Call } from "./agents.js";
 
 export type Control = "connect" | "resume" | "pause" | "stop" | "stop-all" | "disconnect";
@@ -48,7 +49,7 @@ function offline(state: State, reason?: string) {
   delete state.inventorySession;
   delete state.inFlight;
 }
-type Play = Extract<Call, { tool: "mc_play" }>["args"] & { script: string; build?: BuildCells };
+type Play = Extract<Call, { tool: "mc_play" }>["args"] & { actor?: "Astra" | "Terra"; build?: BuildCells };
 type Recipient = { owner: string } | {
   signal?: AbortSignal;
   whisperTo?: string; name?: string;
@@ -251,10 +252,12 @@ export class Players {
     });
   }
   async disconnect(user: number, stop = false, signal?: AbortSignal) {
+    if (stop && signal) throw conflict("Only the owner can stop all work on the website.");
     const interrupted = !signal ? this.interrupt(user) : undefined;
     const session = await this.store.change(user, async ({ state }, log) => {
       signal?.throwIfAborted();
       if (stop) {
+        delete state.schedule;
         for (const task of state.tasks.filter(openTask)) {
           task.state = "stopped";
           delete task.question;
@@ -263,6 +266,10 @@ export class Players {
       }
       state.manual = !signal || undefined;
       if (!signal) {
+        if (state.schedule?.enabled) {
+          state.schedule.enabled = false;
+          state.schedule.updatedAt = Date.now();
+        }
         state.disconnectedAt = Date.now();
         delete state.outbox;
       }
@@ -335,40 +342,48 @@ export class Players {
     }
   }
 
-  async play(user: number, args: Play, signal: AbortSignal) {
-    const id = crypto.randomUUID();
-    const { generation, task, inspection } = args;
-    let lines: string[];
-    try { lines = scriptLines(args.script); checkBuild(lines, args.build); }
-    catch (error) { throw conflict((error as Error).message); }
-    const clicks = lines.some(line => line.startsWith("click-slot "));
-    const open = lines.at(-1) === "screen" && lines.findLast(line => line.startsWith("interact "));
-    if (!inspection && lines.some(storageClick))
-      throw conflict("Use screen to read the latest storage inspection before moving items.");
-    const command = { op: "script", script: lines.join("\n"), ...(inspection && { inspection }), ...(args.build && { build: args.build }) };
+  async play(user: number, args: Play, signal: AbortSignal, program?: Program) {
+    const { generation, task, actor = "Terra" } = args;
     const connection = this.live.get(user);
-    const valid = (s: State) => this.live.get(user) === connection && !signal.aborted &&
-      !s.paused && s.player === "online" && s.generation === generation &&
-      s.session === connection?.session && s.tasks.some(t => t.id === task && t.state === "running" && !t.completeOnConnect);
-    if (!connection || !await this.allowed(user)) throw conflict("Player unavailable.");
+    if (!connection) throw conflict("Player unavailable.");
     const cancel = new AbortController();
-    await this.store.change(user, async ({ state }, log) => {
-      if (!valid(state) || state.inFlight || connection.cancelling) throw conflict("Task is stale, paused or busy. Read mc_status.");
-      const seen = connection.inspection;
-      if ((inspection || (clicks && seen)) && (!clicks || !seen || seen.id !== inspection
-        || seen.generation !== generation || seen.task !== task || state.last?.dimension !== seen.dimension))
+    if (program) signal = AbortSignal.any([signal, AbortSignal.timeout(programLimitMs)]);
+    const active = AbortSignal.any([signal, cancel.signal]);
+    const valid = (s: State) => this.live.get(user) === connection && !active.aborted &&
+      !s.paused && s.player === "online" && s.generation === generation && !connection.cancelling &&
+      s.session === connection.session && s.tasks.some(t => t.id === task && t.state === "running" && !t.completeOnConnect);
+    let id: string | undefined;
+    const batch: PlayBatch = async ({ script, inspection }) => {
+      let lines: string[];
+      try { lines = scriptLines(script); checkBuild(lines, args.build); }
+      catch (error) { throw conflict((error as Error).message); }
+      const clicks = lines.some(line => line.startsWith("click-slot "));
+      const open = lines.at(-1) === "screen" && lines.findLast(line => line.startsWith("interact "));
+      if (!inspection && lines.some(storageClick))
         throw conflict("Use screen to read the latest storage inspection before moving items.");
-      state.inFlight = task;
-      state.progress = { task, text: lines.length === 1 ? lines[0] : lines.length + " commands · " + lines[0], at: Date.now() };
-      connection.action = cancel;
-      connection.inspection = undefined;
-      await log({ kind: "action", task, actionId: id, text: "Terra · " + command.script + (args.schematic ? "\nSchematic " + JSON.stringify(args.schematic) : ""),
-        storageIntent: clicks && seen ? { pos: seen.pos, transfer: true }
-          : open ? { pos: open.split(" ").slice(1, 4).map(Number), transfer: false } : undefined });
-    });
-    try {
-      if (cancel.signal.aborted || signal.aborted || this.live.get(user) !== connection) throw conflict("Action canceled.");
-      const result = await raceWithAbort(connection.player.run(command, id), AbortSignal.any([signal, cancel.signal]));
+      const command = { op: "script", script: lines.join("\n"), ...(inspection && { inspection }), ...(args.build && { build: args.build }) };
+      if (!await this.allowed(user)) throw conflict("Player unavailable.");
+      id = crypto.randomUUID();
+      await this.store.change(user, async ({ state }, log) => {
+        if (!valid(state) || (program ? state.inFlight !== task || connection.action !== cancel : !!state.inFlight))
+          throw conflict("Task is stale, paused or busy. Read mc_status.");
+        const seen = connection.inspection;
+        if ((inspection || (clicks && seen)) && (!clicks || !seen || seen.id !== inspection
+          || seen.generation !== generation || seen.task !== task || state.last?.dimension !== seen.dimension))
+          throw conflict("Use screen to read the latest storage inspection before moving items.");
+        state.inFlight = task;
+        state.progress = { task, text: lines.length === 1 ? lines[0] : lines.length + " commands · " + lines[0], at: Date.now() };
+        connection.action = cancel;
+        connection.inspection = undefined;
+        await log({ kind: "action", task, actionId: id, text: actor + " · " + command.script + (args.schematic ? "\nSchematic " + JSON.stringify(args.schematic) : ""),
+          storageIntent: clicks && seen ? { pos: seen.pos, transfer: true }
+            : open ? { pos: open.split(" ").slice(1, 4).map(Number), transfer: false } : undefined });
+      });
+      if (active.aborted || this.live.get(user) !== connection) throw conflict("Action canceled.");
+      const result = await raceWithAbort(connection.player.run(command, id), active).catch(error => {
+        if (error instanceof PlayerActionError) throw conflict(error.message);
+        throw error;
+      });
       const bot = await this.store.load(user);
       if (!bot || !valid(bot.state)) throw conflict("Action interrupted. Recheck the world.");
       const next = asRecord(result)?.inspection;
@@ -377,18 +392,35 @@ export class Players {
         connection.inspection = { id: next, pos: storage.container.pos, dimension: storage.dimension, task, generation };
       }
       return result;
+    };
+    // Stop immediately, even when the workspace still has files to sync.
+    const stop = () => {
+      if (connection.action === cancel && !cancel.signal.aborted && this.live.get(user) === connection)
+        void this.cancel(connection).catch(() => {});
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      if (!program) {
+        if (typeof args.script !== "string") throw conflict("Missing gameplay script.");
+        return await batch({ script: args.script, inspection: args.inspection });
+      }
+      // Keep control between observations, including while Python computes.
+      // No other tool can move the player or replace a storage inspection.
+      await this.store.change(user, ({ state }) => {
+        if (!valid(state) || state.inFlight) throw conflict("Task is stale, paused or busy. Read mc_status.");
+        state.inFlight = task;
+        connection.action = cancel;
+      });
+      active.throwIfAborted();
+      return await playProgram(program, batch, active);
     } catch (e) {
-      if (signal.aborted && !cancel.signal.aborted && this.live.get(user) === connection)
-        await this.cancel(connection).catch(() => {});
-      if (signal.aborted || cancel.signal.aborted) throw conflict("Action interrupted. Recheck the world.");
-      // Runner rejections are already in Activity. Give Terra the exact reason
-      // so it can change position or re-inspect without repeating a click.
-      if (e instanceof PlayerActionError) throw conflict(e.message);
+      if (active.aborted) throw conflict("Action interrupted. Recheck the world.");
       if (!(e instanceof WebHttpError)) await this.store.change(user, async (_, log) => {
         await log({ kind: "action", task, actionId: id, text: "Action failed or timed out. Verify before retrying." });
       });
       throw e;
     } finally {
+      signal.removeEventListener("abort", stop);
       if (connection.action === cancel && !this.stopped) {
         connection.action = undefined;
         await connection.cancelling?.catch(() => {});
@@ -426,6 +458,11 @@ export class Players {
           (frame.at === undefined || state.inventory.at <= frame.at) ? state.inventory : undefined;
         if (!await log({ ...common, kind: died ? "death" : "status", actor: died ? profile.name : undefined, text, snapshot, inventoryBeforeDeath })) return;
         if (died) {
+          const live = this.live.get(user);
+          if (live?.session === session) {
+            live.inspection = undefined;
+            live.action?.abort();
+          }
           state.death = snapshot;
           delete state.inventorySession;
         } else state.last = snapshot;

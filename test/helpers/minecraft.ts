@@ -68,7 +68,7 @@ export function calciteProvider(root: string): GameProvider {
         stdout: Readable.toWeb(bridge.stdout) as unknown as ReadableStream<Uint8Array>,
         stderr: Readable.toWeb(bridge.stderr) as unknown as ReadableStream<Uint8Array>,
         wait: () => exit,
-      }, astraProfile.uuid, token ? { ...target, name: astraProfile.name, uuid: astraProfile.uuid, token: "" } : undefined, event, lost);
+      }, astraProfile.uuid, token ? async () => ({ ...target, name: astraProfile.name, uuid: astraProfile.uuid, token: "" }) : undefined, event, lost);
     },
     async terminate() { proc?.kill(); },
     close() { proc?.kill(); },

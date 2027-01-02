@@ -19,7 +19,7 @@ Use `mc_play` with actual task, generation and file values. This example selects
 }
 ```
 
-Use one build per script, outside loops. Limit each selection to 4,096 non-air blocks within 65,536 cells and 128 per axis. A small supported build can omit `box`. Baritone works bottom-up on wide spans. For walls or roofs with difficult access, select one Y level at a time. Keep the origin fixed and change both inclusive relative Y bounds. Stand on a completed course before working higher. Crouching lowers eye height. Check visible supports and keep a safe exit. Pathfinding cannot add temporary steps. Only place scaffolding in scope and plan its removal.
+Use one build per script. Limit each selection to 4,096 non-air blocks within 65,536 cells and 128 per axis. A small supported build can omit `box`. Baritone works bottom-up on wide spans. For walls or roofs with difficult access, select one Y level at a time. Keep the origin fixed and change both inclusive relative Y bounds. Stand on a completed course before working higher. Crouching lowers eye height. Check visible supports and keep a safe exit. Pathfinding cannot add temporary steps. Only place scaffolding in scope and plan its removal.
 
 Compare `matched` with `total` even if `inactive`. Read `samples`.
 

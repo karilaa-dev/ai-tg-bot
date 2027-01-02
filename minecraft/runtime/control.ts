@@ -5,11 +5,10 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { checkBuild, type BuildCells } from "../../src/minecraft/builder.js";
-import { branches, condition } from "../../src/minecraft/automation.js";
 import { baritoneActions, localCommands, nativeGameplay, scriptLines, scriptTimeoutMs, storageClick } from "../../src/minecraft/horizon.js";
 
 type Row = Record<string, unknown>;
-const separate = /^(?:if|else|end|goto|elytra|boat|boats|baritone|help|type|type-back|break-visible|place-visible)(?: |$)/;
+const separate = /^(?:goto|elytra|boat|boats|baritone|help|type|type-back|break-visible|place-visible)(?: |$)/;
 
 // The installed reference supplies usage and availability, never permission.
 export function gameplayCatalog(reference: string) {
@@ -271,14 +270,14 @@ export class HorizonControl {
     const pos = [x, y, z].map(Number);
     const coords = [x, y, z].join(" ");
     const mine = verb === "break-visible";
-    const expected = mine ? [item, extra].filter(Boolean).join(" ") : "air";
-    const check = condition("if block " + coords + " " + expected);
-    const [observed] = await this.run([check.command], signal);
+    const expected = mine ? item.replace(/^minecraft:/, "") : "air";
+    const [observed] = await this.run(["block " + coords], signal);
     if (observed.error) return observed;
-    const match = check.test(observed);
-    if (match === undefined) return { pos, error: "Cannot verify the target block." };
-    if (!match) return { pos, skipped: true, found: observed.state };
-    if (typeof observed.state !== "string" || !/^[a-z0-9_:,=\[\].-]+$/.test(observed.state))
+    if (observed.loaded !== true || typeof observed.block !== "string" || typeof observed.state !== "string")
+      return { pos, error: "Cannot verify the target block." };
+    if (observed.block !== "minecraft:" + expected || (mine && extra && !observed.state.split(/[\[\],]/).includes(extra)))
+      return { pos, skipped: true, found: observed.state };
+    if (!/^[a-z0-9_:,=\[\].-]+$/.test(observed.state))
       return { pos, error: "Cannot verify the target state." };
     const guard = " --toybox-state=" + observed.state;
     const changed = { pos, skipped: true, reason: "target changed before edit" };
@@ -304,7 +303,6 @@ export class HorizonControl {
 
   private async execute(lines: string[], signal: AbortSignal, build?: BuildCells) {
     const rows: Row[] = [];
-    const jumps = branches(lines);
     while (rows.length < lines.length) {
       signal.throwIfAborted();
       const start = rows.length;
@@ -313,21 +311,6 @@ export class HorizonControl {
       const line = lines[start];
       if (end > start) rows.push(...await this.run(lines.slice(start, end).map(l => l.replace(/^horizon /, "")), signal));
       else if (/^(?:break|place)-visible /.test(line)) rows.push(await this.editVisible(line, signal));
-      else if (line.startsWith("if ") || line === "else") {
-        let take = false;
-        if (line.startsWith("if ")) {
-          const check = condition(line);
-          const [observed] = await this.run([check.command], signal);
-          const value = check.test(observed);
-          if (value === undefined || observed.error) {
-            rows.push({ error: observed.error || "Could not verify condition. Inspect the world.", line: start + 1 });
-            break;
-          }
-          take = value;
-          rows.push({ condition: value });
-        } else rows.push({ skipped: true });
-        if (!take) while (rows.length < jumps.get(start)!) rows.push({ skipped: true });
-      } else if (line === "end") rows.push({ end: true });
       else if (line.startsWith("help")) rows.push(this.help(line.split(" ")[1]));
       else if (line.startsWith("type")) {
         const [current] = await this.check(["screen"], signal);

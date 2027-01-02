@@ -237,9 +237,10 @@ export class MinecraftSetup {
       if (!bot.thread) await tx.execute(sql`delete from minecraft_bots where user_id = ${user}`);
       else {
         current(bot);
-        await tx.execute(sql`update minecraft_bots set credential = '' where user_id = ${user}`);
+        await tx.execute(sql`update minecraft_bots set credential = '', state = json_remove(state, '$.schedule', '$.outbox') where user_id = ${user}`);
       }
     });
+    this.store.trackWake(user);
   }
   close() { for (const user of this.drafts.keys()) this.cancel(user); }
 }
