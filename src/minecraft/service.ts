@@ -198,7 +198,8 @@ export class MinecraftService {
       item.sending = true;
     });
     const agent = this.conversation(bot);
-    const done = agent.send(input, files, beforeSubmit, { request, scheduleId: scheduled?.id }).then(
+    const delivery = { request, scheduleId: scheduled?.id, ownerText: !scheduled && request.startsWith("message-") && !!text.trim() };
+    const done = agent.send(input, files, beforeSubmit, delivery).then(
       () => {
         if (this.closing) return;
         if (!scheduled && this.conversations.get(bot.user) === agent) this.reviewPending.add(bot.user);

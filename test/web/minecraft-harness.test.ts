@@ -743,8 +743,33 @@ it("limits scheduling to the controller and prevents self-renewal by a scheduled
     expect(await call("bot", "turn1", "schedule_chat", { request: { action: "delete", id: crypto.randomUUID() } })).toMatchObject({ success: false });
     expect(await call("bot", "turn1", "schedule_chat", { request: { action: "update", id, patch: { enabled: false } } })).toMatchObject({ success: true });
     end("bot", "turn1");
-    await bot.send("Repeat every 15 minutes");
+    await bot.send("Repeat every 15 minutes", [], undefined, { request: "message-1", ownerText: true });
     expect(await call("bot", "turn2", "schedule_chat", { request })).toMatchObject({ success: true });
     end("bot", "turn2");
+  } finally { await bot.close(); }
+});
+
+it("keeps scheduling authority on the specific owner input across steering and Terra reports", async () => {
+  const { bot, call, start, end, handle } = mockSession();
+  const request = { action: "create", title: "Check", prompt: "Check stock", nextRunAt: Date.now() + 60_000, intervalMinutes: 1 };
+  const create = (turn: string) => call("bot", turn, "schedule_chat", { request });
+  try {
+    await bot.send("Internal status check");
+    expect(await create("turn1")).toMatchObject({ success: false });
+    await bot.send("Repeat every minute", [], undefined, { request: "message-1", ownerText: true });
+    expect(await create("turn1")).toMatchObject({ success: true });
+    await bot.send("Owner whisper relayed by the server");
+    expect(await create("turn1")).toMatchObject({ success: false });
+    end("bot", "turn1");
+    await bot.send("Attachment metadata", [], undefined, { request: "message-2", ownerText: false });
+    expect(await create("turn2")).toMatchObject({ success: false });
+    end("bot", "turn2");
+    await vi.waitFor(() => expect(bot.busy).toBe(false));
+    start("bot", "report");
+    expect(await create("report")).toMatchObject({ success: false });
+    await bot.send("Schedule stock checks", [], undefined, { request: "message-3", ownerText: true });
+    expect(await create("report")).toMatchObject({ success: true });
+    expect(handle).toHaveBeenCalledTimes(2);
+    end("bot", "report");
   } finally { await bot.close(); }
 });

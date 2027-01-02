@@ -135,7 +135,7 @@ For loops and decisions, use Python. To reuse a program, review the source and u
 
 ## Scheduled checks
 
-Ask Astra to “check the wheat field every 15 minutes and have Terra harvest ripe crops” or open the calendar in the Minecraft chat header. Each Minecraft chat has one schedule. Astra can use `schedule_chat` to list, create, update, pause or delete it. The calendar edits the same schedule. A scheduled turn can pause or delete its own schedule. It cannot start a new one or extend it.
+Ask Astra in the website chat to “check the wheat field every 15 minutes and have Terra harvest ripe crops” or open the calendar in the Minecraft chat header. Each Minecraft chat has one schedule. Astra can use `schedule_chat` to list, create, update, pause or delete it. The calendar edits the same schedule. Game messages, file-only uploads, internal checks and Terra reports cannot start or change schedules. A scheduled turn can pause or delete its own schedule. It cannot start a new one or extend it.
 
 Use a future Unix time in milliseconds for `nextRunAt`. List first for the current time, the owner’s saved time zone when available and the schedule ID. Set `intervalMinutes` to `null` for one run or 1–525600 for repeats. Intervals measure elapsed time, so local time can shift across daylight saving changes. To resume an overdue schedule, enable it with a new future time.
 
